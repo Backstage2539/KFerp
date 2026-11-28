@@ -39,10 +39,10 @@ func TestProcessingVirtualRoastSupportsGroundCoffeeAndSharedBudget(t *testing.T)
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_boms(code,name,output_type,output_material_id,status) VALUES('GD-A','粉 A','material',$1,'active') RETURNING id`, schema), powderID).Scan(&grindBOM); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,output_qty,output_unit,material_loss_rate) VALUES($1,'1','published',1,'kg',0.02) RETURNING id`, schema), grindBOM).Scan(&versionID); err != nil {
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,output_qty,output_unit,material_loss_rate) VALUES($1,'1','published',0.98,'kg',0) RETURNING id`, schema), grindBOM).Scan(&versionID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_version_items(version_id,variant_id,material_id,component_type,component_product_id,component_bom_spec_id,consume_unit,ratio_pct)VALUES($1,0,0,'finished_product',$2,$3,'ratio_pct',100)`, schema), versionID, f.ProductID, f.BomSpecID); err != nil {
+	if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_version_items(version_id,variant_id,material_id,component_type,component_product_id,component_bom_spec_id,consume_unit,qty_per_unit)VALUES($1,0,0,'product',$2,$3,'kg',1)`, schema), versionID, f.ProductID, f.BomSpecID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_output_bindings(output_type,output_id,bom_id,bom_version_id,is_default)VALUES('material',$1,$2,$3,true)`, schema), powderID, grindBOM, versionID); err != nil {

@@ -468,6 +468,23 @@ func (r Repository) factoryMaterialActualCostTx(ctx context.Context, tx pgx.Tx, 
 		return 0, nil
 	}
 	var total float64
+	var issuedAtStart bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_orders w WHERE id=$1 AND to_jsonb(w)->>'material_consumption_policy'='bom_start_v1')`, r.schema), workOrderID).Scan(&issuedAtStart); err != nil {
+		return 0, err
+	}
+	if issuedAtStart {
+		// Start and return events maintain net actuals on the physical batch.
+		// Modern product components do not produce legacy material-consumption logs.
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(
+         (CASE WHEN cr.consumed_g>0 THEN cr.consumed_g::numeric/1000 ELSE cr.consumed_units END) *
+         CASE WHEN cr.component_type='finished_product' THEN sb.unit_cost ELSE mb.unit_cost END),0)::float8
+         FROM %[1]s.customer_processing_material_reservations cr
+         LEFT JOIN %[1]s.material_batches mb ON cr.component_type<>'finished_product' AND mb.id=cr.material_batch_id
+         LEFT JOIN %[1]s.stock_batches sb ON cr.component_type='finished_product' AND sb.id=cr.finished_stock_batch_id
+         WHERE cr.work_order_id=$1 AND cr.source_owner_type='factory' AND cr.source_customer_id=0
+           AND cr.status IN ('reserved','consumed') AND (cr.consumed_g>0 OR cr.consumed_units>0)`, r.schema), workOrderID).Scan(&total)
+		return total, err
+	}
 	err := tx.QueryRow(ctx, fmt.Sprintf(`
 		WITH reservation_actual AS (
 			SELECT COALESCE(NULLIF(component_type,''),'material') AS component_type,

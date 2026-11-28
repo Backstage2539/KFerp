@@ -25,6 +25,12 @@ func (r Repository) ListTransferOptionsTx(ctx context.Context, tx pgx.Tx, q stoc
 	return r.listTransferOptionsTx(ctx, tx, q, false, false)
 }
 
+// ListPlanTransferOptionsTx credits only the processing request attached to the
+// saved plan item. Ordinary inventory and unrelated plans keep all reservations.
+func (r Repository) ListPlanTransferOptionsTx(ctx context.Context, tx pgx.Tx, q stockapp.TransferOptionsQuery, requestItemID int64) (stockapp.TransferOptionsResult, error) {
+	return r.listTransferOptionsTx(ctx, tx, q, false, false, requestItemID)
+}
+
 // ListCompanyScrapOptionsTx exposes physical company stock for explicit loss approval.
 // It does not authorize a transfer, shipment, allocation, or customer ownership change.
 func (r Repository) ListCompanyScrapOptionsTx(ctx context.Context, tx pgx.Tx, q stockapp.TransferOptionsQuery) (stockapp.TransferOptionsResult, error) {
@@ -33,7 +39,7 @@ func (r Repository) ListCompanyScrapOptionsTx(ctx context.Context, tx pgx.Tx, q 
 
 // allowRetained is internal and only used after proving an original retained
 // receipt. Ordinary transfer APIs cannot change customer ownership this way.
-func (r Repository) listTransferOptionsTx(ctx context.Context, tx pgx.Tx, q stockapp.TransferOptionsQuery, allowRetained, allowScrapQuality bool) (stockapp.TransferOptionsResult, error) {
+func (r Repository) listTransferOptionsTx(ctx context.Context, tx pgx.Tx, q stockapp.TransferOptionsQuery, allowRetained, allowScrapQuality bool, processingItemID ...int64) (stockapp.TransferOptionsResult, error) {
 	type candidate struct {
 		row             stockapp.TransferOptionRow
 		quality, status string
@@ -188,7 +194,7 @@ WHERE fi.warehouse=$1 AND (fi.onhand_units>0 OR fi.onhand_loose_g>0)`, productCo
 			key := fmt.Sprintf("%d:%d:%d:%d", row.ItemID, row.BomSpecID, row.SpecG, row.OwnerCustomerID)
 			matched, cached := summaryMatches[key]
 			if !cached {
-				matched, err = finishedTransferBalancesMatchTx(ctx, tx, r.schema, row.ItemID, row.BomSpecID, row.SpecG, row.OwnerCustomerID, q.Warehouse)
+				matched, err = finishedTransferBalancesMatchTx(ctx, tx, r.schema, row.ItemID, row.BomSpecID, row.SpecG, row.OwnerCustomerID, q.Warehouse, row.BomSpecID > 0 && stockWeightUnitGrams(row.InventoryUnit) > 0)
 				if err != nil {
 					return stockapp.TransferOptionsResult{}, err
 				}
@@ -208,7 +214,7 @@ WHERE fi.warehouse=$1 AND (fi.onhand_units>0 OR fi.onhand_loose_g>0)`, productCo
 		var rg, rn int64
 		var e error
 		if row.BatchID > 0 {
-			rg, rn, e = transferReservedTx(ctx, tx, r.schema, row.BatchID, row.ItemID, row.OwnerCustomerID, q.Warehouse, row.ItemType == "finished_product")
+			rg, rn, e = transferReservedTx(ctx, tx, r.schema, row.BatchID, row.ItemID, row.OwnerCustomerID, q.Warehouse, row.ItemType == "finished_product", processingItemID...)
 		}
 		if e != nil {
 			return stockapp.TransferOptionsResult{}, e
@@ -221,12 +227,12 @@ WHERE fi.warehouse=$1 AND (fi.onhand_units>0 OR fi.onhand_loose_g>0)`, productCo
 		if row.ItemType == "finished_product" {
 			var protected int64
 			if row.BatchID > 0 {
-				protected, e = finishedProtectedWeightTx(ctx, tx, r.schema, row.BatchID, row.ItemID, row.OwnerCustomerID, q.Warehouse, row.SpecG)
+				protected, e = finishedProtectedWeightTx(ctx, tx, r.schema, row.BatchID, row.ItemID, row.OwnerCustomerID, q.Warehouse, row.SpecG, processingItemID...)
 				if e != nil {
 					return stockapp.TransferOptionsResult{}, e
 				}
 			}
-			availableG, availableN, reason := finishedTransferAvailable(row.QtyG, row.QtyUnits, row.SpecG, rg, rn, protected)
+			availableG, availableN, reason := finishedTransferAvailable(row.QtyG, row.QtyUnits, row.SpecG, rg, rn, protected, row.BomSpecID > 0 && stockWeightUnitGrams(row.InventoryUnit) > 0)
 			row.AvailableG, row.AvailableUnits = availableG, availableN
 			if reason != "" {
 				row.UnavailableReason = reason

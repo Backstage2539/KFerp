@@ -33,13 +33,14 @@ WITH ledger AS (
  SELECT l.*, (l.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
  COALESCE(NULLIF(l.item_name,''),m.name,p.name,'未记录') AS product,
  COALESCE(NULLIF(s.name,''),CASE WHEN l.spec_g>0 THEN l.spec_g::text||'g' END,'未记录') AS spec,
- w.name AS warehouse_name, COALESCE(NULLIF(e.entry_no,''),NULLIF(l.source_batch_id,''),NULLIF(l.source_doc_id,0)::text,'未记录') AS document,
+ w.name AS warehouse_name, COALESCE(NULLIF(e.entry_no,''),cp.tracking_no,NULLIF(l.source_batch_id,''),NULLIF(l.source_doc_id,0)::text,'未记录') AS document,
  CASE WHEN m.id IS NOT NULL THEN lower(COALESCE(NULLIF(m.unit,''),'kg')) ELSE lower(COALESCE(s.inventory_unit,CASE WHEN l.spec_g>0 THEN '件' WHEN l.qty_change_units<>0 THEN '件' ELSE 'kg' END)) END AS unit
  FROM @.stock_ledger_entries l
  JOIN @.warehouses w ON w.code=l.warehouse AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual))
  LEFT JOIN @.materials m ON l.item_type='material' AND m.id=l.item_id
  LEFT JOIN @.products p ON l.item_type='finished_product' AND p.id=l.item_id
  LEFT JOIN @.production_bom_specs s ON s.id=l.bom_spec_id
+ LEFT JOIN @.customer_processing_parcels cp ON l.source_doc_type='customer_processing_parcel' AND cp.id=l.source_doc_id AND cp.customer_id=$1
  LEFT JOIN @.stock_entries e ON l.source_doc_id=e.id AND (l.source_doc_type='stock_entry' OR l.source_doc_type='stock_entry_cancel' OR l.source_doc_type=e.entry_type)
  WHERE l.owner_customer_id=$1 AND l.item_type IN ('material','finished_product')
  AND (NULLIF($3,'') IS NULL OR l.created_at < ((NULLIF($3,'')::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
@@ -152,8 +153,8 @@ WITH orders AS (
 ), deducted AS (
  SELECT d.order_id,d.product_id,d.bom_spec_id,d.spec_g,COALESCE(NULLIF(max(oi.name),''),max(pr.name),'未记录') AS product,
  COALESCE(NULLIF(max(oi.spec),''),max(bs.name),CASE WHEN d.spec_g>0 THEN d.spec_g::text||'g' END) AS spec,
- CASE WHEN sum(d.deducted_units)>0 THEN COALESCE(NULLIF(max(bs.inventory_unit),''),NULLIF(max(oi.unit),''),'件') WHEN d.spec_g>0 THEN COALESCE(NULLIF(max(oi.unit),''),'件') ELSE 'kg' END AS unit,
- CASE WHEN sum(d.deducted_units)>0 THEN sum(d.deducted_units)::numeric WHEN d.spec_g>0 THEN sum(d.deducted_g)::numeric/d.spec_g ELSE sum(d.deducted_g)/1000.0 END AS qty,min(d.created_at) AS at
+ CASE WHEN sum(d.deducted_units)>0 THEN COALESCE(NULLIF(max(bs.inventory_unit),''),NULLIF(max(oi.unit),''),'件') WHEN d.spec_g>0 THEN COALESCE(NULLIF(max(oi.unit),''),'件') WHEN lower(COALESCE(NULLIF(max(bs.inventory_unit),''),max(oi.unit))) IN('克','g') THEN 'g' ELSE 'kg' END AS unit,
+ CASE WHEN sum(d.deducted_units)>0 THEN sum(d.deducted_units)::numeric WHEN d.spec_g>0 THEN sum(d.deducted_g)::numeric/d.spec_g WHEN lower(COALESCE(NULLIF(max(bs.inventory_unit),''),max(oi.unit))) IN('克','g') THEN sum(d.deducted_g)::numeric ELSE sum(d.deducted_g)/1000.0 END AS qty,min(d.created_at) AS at
  FROM @.order_stock_deductions d JOIN old_orders o ON o.id=d.order_id LEFT JOIN @.products pr ON pr.id=d.product_id LEFT JOIN @.production_bom_specs bs ON bs.id=d.bom_spec_id
  LEFT JOIN LATERAL(SELECT min(i.item_name) AS name,min(i.spec) AS spec,min(i.unit) AS unit FROM @.order_items i WHERE i.order_id=d.order_id AND i.product_id=d.product_id AND i.bom_spec_id=d.bom_spec_id) oi ON true
  WHERE d.deducted_units>0 OR d.deducted_g>0 GROUP BY d.order_id,d.product_id,d.bom_spec_id,d.spec_g

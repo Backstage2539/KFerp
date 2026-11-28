@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	app "orderapp/internal/application/sales"
+	"orderapp/internal/domain/inventory"
 	postgres "orderapp/internal/infrastructure/postgres"
 	"sort"
 	"strings"
@@ -26,7 +27,11 @@ func ensureProcessingParcels(ctx context.Context, pool *pgxpool.Pool, schema str
  id bigserial PRIMARY KEY,parcel_id bigint NOT NULL REFERENCES %[1]s.customer_processing_parcels(id),
  order_item_id bigint NOT NULL REFERENCES %[1]s.order_items(id), product_id bigint NOT NULL,bom_spec_id bigint NOT NULL,bom_variant_id bigint NOT NULL,spec_g bigint NOT NULL,
  product_name text NOT NULL,spec text NOT NULL,unit text NOT NULL,batch_id bigint NOT NULL,batch_code text NOT NULL,warehouse text NOT NULL,
- shipped_qty bigint NOT NULL CHECK(shipped_qty>0),shipped_g bigint NOT NULL,shipped_units bigint NOT NULL);
+ shipped_qty numeric NOT NULL CHECK(shipped_qty>0),shipped_g bigint NOT NULL,shipped_units bigint NOT NULL);
+ DO $parcel_ddl$ BEGIN
+ IF EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='%[1]s' AND table_name='customer_processing_parcel_items' AND column_name='shipped_qty' AND data_type='bigint') THEN
+ ALTER TABLE %[1]s.customer_processing_parcel_items ALTER COLUMN shipped_qty TYPE numeric;
+ END IF; END $parcel_ddl$;
  CREATE INDEX IF NOT EXISTS customer_processing_parcel_item_line ON %[1]s.customer_processing_parcel_items(order_item_id,parcel_id);
  INSERT INTO %[1]s.ship_statuses(name) SELECT '部分发货' WHERE NOT EXISTS(SELECT 1 FROM %[1]s.ship_statuses WHERE name='部分发货');
  `, schema))
@@ -35,8 +40,8 @@ func ensureProcessingParcels(ctx context.Context, pool *pgxpool.Pool, schema str
 
 type parcelAllocation struct {
 	orderStockDeductionAllocation
-	MirrorID, Remaining, RequestID, OrderLineID int64
-	Warehouse, Spec, Unit                       string
+	MirrorID, Remaining, RequestID, OrderLineID, HeldG, HeldUnits int64
+	Warehouse, Spec, Unit                                         string
 }
 
 func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order int64) ([]app.ProcessingParcelOption, error) {
@@ -46,12 +51,16 @@ func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order
  FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
  JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
  LEFT JOIN LATERAL(SELECT sum(x.shipped_qty) qty FROM %[1]s.customer_processing_parcel_items x WHERE x.order_item_id=i.id)sent ON true
- LEFT JOIN LATERAL(SELECT SUM(LEAST(a.allocated_qty, CASE WHEN a.batch_id>0 THEN
+ LEFT JOIN LATERAL(SELECT floor(SUM(CASE WHEN a.bom_spec_id>0 AND a.allocated_g>0 AND factor.g>0 THEN
+ LEAST(a.allocated_g,CASE WHEN a.batch_id>0 THEN b.remaining_g ELSE f.onhand_loose_g END)::numeric/factor.g
+ ELSE LEAST(a.allocated_qty,CASE WHEN a.batch_id>0 THEN
    CASE WHEN a.bom_spec_id>0 OR a.spec_g=0 THEN b.remaining_units ELSE b.remaining_g/NULLIF(a.spec_g,0) END
-   ELSE CASE WHEN a.bom_spec_id>0 OR a.spec_g=0 THEN f.onhand_units ELSE (f.onhand_units*f.spec_g+f.onhand_loose_g)/NULLIF(a.spec_g,0) END END)) qty
+   ELSE CASE WHEN a.bom_spec_id>0 OR a.spec_g=0 THEN f.onhand_units ELSE (f.onhand_units*f.spec_g+f.onhand_loose_g)/NULLIF(a.spec_g,0) END END) END)) qty
    FROM %[1]s.customer_direct_ship_request_allocations a JOIN %[1]s.warehouses wh ON wh.code=a.warehouse_code AND wh.active AND (wh.customer_id=o.customer_id OR (wh.customer_id=0 AND NOT wh.is_virtual))
    LEFT JOIN %[1]s.stock_batches b ON b.id=a.batch_id AND b.owner_customer_id=o.customer_id AND lower(trim(b.quality_status)) NOT IN('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')
    LEFT JOIN %[1]s.finished_inventory f ON a.batch_id=0 AND f.product_id=a.product_id AND f.bom_spec_id=a.bom_spec_id AND f.spec_g=a.spec_g AND f.warehouse=a.warehouse_code AND f.owner_customer_id=o.customer_id
+   JOIN %[1]s.customer_direct_ship_request_items ri ON ri.id=a.request_item_id
+   CROSS JOIN LATERAL(SELECT CASE lower(COALESCE(NULLIF(ri.inventory_unit,''),i.unit)) WHEN 'kg' THEN 1000 WHEN '公斤' THEN 1000 WHEN '千克' THEN 1000 WHEN 'g' THEN 1 WHEN '克' THEN 1 ELSE 0 END g)factor
    WHERE a.order_id=o.id AND a.order_item_id=i.id AND a.status='reserved' AND (b.id IS NOT NULL OR f.product_id IS NOT NULL))held ON true
  WHERE o.id=$1 AND o.customer_id=$2 AND NOT COALESCE(o.is_void,false) ORDER BY i.line_no,i.id`, r.schema), order, customer)
 	if err != nil {
@@ -159,10 +168,11 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 	if err != nil || line.Qty > left {
 		return fmt.Errorf("本次实发超过该行剩余待发量或订单行无效")
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,i.item_name,i.spec,i.unit
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,a.allocated_g,a.allocated_units,i.item_name,i.spec,COALESCE(NULLIF(ri.inventory_unit,''),i.unit)
  FROM %[1]s.customer_direct_ship_request_allocations a JOIN %[1]s.order_items i ON i.id=a.order_item_id AND i.order_id=a.order_id
+ JOIN %[1]s.customer_direct_ship_request_items ri ON ri.id=a.request_item_id
  JOIN %[1]s.warehouses w ON w.code=a.warehouse_code AND (w.customer_id=$3 OR (w.customer_id=0 AND NOT w.is_virtual)) AND w.active
- WHERE a.order_id=$1 AND a.order_item_id=$2 AND a.status='reserved' AND a.allocated_qty>0
+ WHERE a.order_id=$1 AND a.order_item_id=$2 AND a.status='reserved' AND (a.allocated_qty>0 OR a.allocated_g>0)
  ORDER BY a.id FOR UPDATE OF a`, r.schema), cmd.OrderID, line.OrderItemID, cmd.CustomerID)
 	if err != nil {
 		return err
@@ -170,7 +180,7 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 	allocations := []parcelAllocation{}
 	for rows.Next() {
 		var a parcelAllocation
-		if err = rows.Scan(&a.MirrorID, &a.RequestID, &a.OrderLineID, &a.ProductID, &a.BomSpecID, &a.BomVariantID, &a.SpecG, &a.BatchID, &a.BatchCode, &a.Warehouse, &a.Remaining, &a.ProductName, &a.Spec, &a.Unit); err != nil {
+		if err = rows.Scan(&a.MirrorID, &a.RequestID, &a.OrderLineID, &a.ProductID, &a.BomSpecID, &a.BomVariantID, &a.SpecG, &a.BatchID, &a.BatchCode, &a.Warehouse, &a.Remaining, &a.HeldG, &a.HeldUnits, &a.ProductName, &a.Spec, &a.Unit); err != nil {
 			rows.Close()
 			return err
 		}
@@ -180,19 +190,43 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	needed := line.Qty
+	scale := int64(1)
+	bulk := len(allocations) > 0 && allocations[0].BomSpecID > 0 && inventory.BulkWeightUnitGrams(allocations[0].Unit) > 0
+	if bulk {
+		scale = inventory.BulkWeightUnitGrams(allocations[0].Unit)
+	}
+	needed := line.Qty * scale
 	for _, a := range allocations {
 		if needed == 0 {
 			break
 		}
-		n := min(needed, a.Remaining)
+		available := a.Remaining
+		if bulk {
+			available = a.HeldG
+		}
+		take := min(needed, available)
+		if take <= 0 {
+			continue
+		}
+		credit := take
 		a.OwnerCustomerID = cmd.CustomerID
 		a.ParcelID = parcelID
-		if a.BomSpecID > 0 || a.SpecG <= 0 {
-			a.AllocatedUnits = n
+		if bulk {
+			a.AllocatedG = take
+			credit = min(a.Remaining, take/scale)
+			// A whole kilogram can span multiple receiving batches. Integer credits
+			// close with their original allocation while the gram ledger stays exact.
+			if take == a.HeldG {
+				credit = a.Remaining
+			}
 		} else {
-			a.AllocatedG = n * a.SpecG
+			if a.Remaining <= 0 || a.HeldG%a.Remaining != 0 || a.HeldUnits%a.Remaining != 0 || (a.HeldG == 0 && a.HeldUnits == 0) {
+				return fmt.Errorf("实物预留单位与数量不匹配")
+			}
+			a.AllocatedG = take * (a.HeldG / a.Remaining)
+			a.AllocatedUnits = take * (a.HeldUnits / a.Remaining)
 		}
+
 		var owner int64
 		if a.BatchID > 0 {
 			err = tx.QueryRow(ctx, fmt.Sprintf("SELECT owner_customer_id FROM %s.stock_batches WHERE id=$1 AND lower(trim(COALESCE(quality_status,''))) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收') FOR UPDATE", r.schema), a.BatchID).Scan(&owner)
@@ -218,18 +252,32 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 		if res.RowsAffected() != 1 {
 			return fmt.Errorf("实物预留已变化，请刷新")
 		}
-		_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_direct_ship_request_allocations SET allocated_qty=allocated_qty-$2,allocated_g=allocated_g-$3,allocated_units=allocated_units-$4 WHERE id=$1`, r.schema), a.MirrorID, n, a.AllocatedG, a.AllocatedUnits)
+		_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_direct_ship_request_allocations SET allocated_qty=allocated_qty-$2,allocated_g=allocated_g-$3,allocated_units=allocated_units-$4 WHERE id=$1`, r.schema), a.MirrorID, credit, a.AllocatedG, a.AllocatedUnits)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_processing_parcel_items(parcel_id,order_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,product_name,spec,unit,batch_id,batch_code,warehouse,shipped_qty,shipped_g,shipped_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, r.schema), parcelID, line.OrderItemID, a.ProductID, a.BomSpecID, a.BomVariantID, a.SpecG, a.ProductName, a.Spec, a.Unit, a.BatchID, a.BatchCode, a.Warehouse, n, a.AllocatedG, a.AllocatedUnits)
+		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_processing_parcel_items(parcel_id,order_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,product_name,spec,unit,batch_id,batch_code,warehouse,shipped_qty,shipped_g,shipped_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::numeric/$16,$14,$15)`, r.schema), parcelID, line.OrderItemID, a.ProductID, a.BomSpecID, a.BomVariantID, a.SpecG, a.ProductName, a.Spec, a.Unit, a.BatchID, a.BatchCode, a.Warehouse, take, a.AllocatedG, a.AllocatedUnits, scale)
 		if err != nil {
 			return err
 		}
-		needed -= n
+		needed -= take
 	}
 	if needed > 0 {
 		return fmt.Errorf("实物库存已预留数量不足，还差 %d", needed)
+	}
+	if bulk {
+		// Historical request readers use whole-unit credits. Redistribute them
+		// across remaining grams so fractional receiving batches can be combined.
+		_, err = tx.Exec(ctx, fmt.Sprintf(`WITH credit AS (
+			SELECT id,allocated_g,SUM(allocated_g) OVER(ORDER BY id) cumulative
+			FROM %[1]s.customer_direct_ship_request_allocations
+			WHERE order_id=$1 AND order_item_id=$2 AND status='reserved'
+		) UPDATE %[1]s.customer_direct_ship_request_allocations a
+		SET allocated_qty=floor(c.cumulative/$3)-floor((c.cumulative-c.allocated_g)/$3)
+		FROM credit c WHERE a.id=c.id`, r.schema), cmd.OrderID, line.OrderItemID, scale)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

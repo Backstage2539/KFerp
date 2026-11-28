@@ -423,7 +423,7 @@ func (r Repository) executePlanMaterialTransfers(ctx context.Context, cmd app.Pl
 		if kind == "product" {
 			kind = "finished_product"
 		}
-		candidates, err := stockRepo.ListTransferOptionsTx(ctx, tx, stock.TransferOptionsQuery{Warehouse: choice.Warehouse, ItemType: kind, ItemID: source.ComponentID, BomSpecID: source.ComponentBOMSpecID, SpecG: source.ComponentSpecG, Limit: 100000})
+		candidates, err := stockRepo.ListPlanTransferOptionsTx(ctx, tx, stock.TransferOptionsQuery{Warehouse: choice.Warehouse, ItemType: kind, ItemID: source.ComponentID, BomSpecID: source.ComponentBOMSpecID, SpecG: source.ComponentSpecG, Limit: 100000}, source.ProcessingRequestItemID)
 		if err != nil {
 			return app.PlanMaterialTransferResult{}, err
 		}
@@ -553,7 +553,7 @@ func (r Repository) executePlanMaterialTransfers(ctx context.Context, cmd app.Pl
 				groupIndex[gkey] = idx
 				groups = append(groups, group{warehouse: choice.Warehouse, owner: choice.OwnerCustomerID})
 			}
-			item := stock.StockDocumentItemCommand{ItemType: kind, ItemName: source.ComponentName, BomSpecID: source.ComponentBOMSpecID, BomVariantID: source.ComponentBOMVariantID, SpecG: source.ComponentSpecG, InventoryUnit: source.Unit, FromWarehouse: choice.Warehouse, ToWarehouse: "wip", OwnerCustomerID: choice.OwnerCustomerID, TargetOwnerCustomerID: choice.OwnerCustomerID, QtyG: batch.QtyG, QtyUnits: batch.QtyUnits, BatchCode: batch.BatchCode}
+			item := stock.StockDocumentItemCommand{ItemType: kind, ItemName: source.ComponentName, BomSpecID: source.ComponentBOMSpecID, BomVariantID: source.ComponentBOMVariantID, SpecG: source.ComponentSpecG, InventoryUnit: source.Unit, FromWarehouse: choice.Warehouse, ToWarehouse: "wip", OwnerCustomerID: choice.OwnerCustomerID, QtyG: batch.QtyG, QtyUnits: batch.QtyUnits, BatchCode: batch.BatchCode}
 			if kind == "material" {
 				item.MaterialID = source.ComponentID
 			} else if kind == "finished_product" {

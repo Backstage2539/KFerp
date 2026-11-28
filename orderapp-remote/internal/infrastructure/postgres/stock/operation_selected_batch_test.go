@@ -3,12 +3,14 @@ package stock
 import (
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	app "orderapp/internal/application/stock"
 	"strings"
 	"testing"
 )
 
-func TestOperationProductConsumptionHonoursSelectedBatch(t *testing.T) {
+func setupOperationProductStock(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
 	ctx := context.Background()
 	pool, schema := newStockTestDB(t)
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); pool.Close() })
@@ -29,6 +31,12 @@ CREATE TABLE %[1]s.customer_stock_entitlement_receipts(entitlement_id bigint,sto
 CREATE TABLE %[1]s.stock_entry_items(id bigint primary key,unit_cost numeric,total_cost numeric);
 INSERT INTO %[1]s.stock_entry_items(id) VALUES(1);
 CREATE TABLE %[1]s.stock_entry_batch_allocations(stock_entry_item_id bigint,material_batch_id bigint,stock_batch_id bigint,batch_code text,qty_g bigint,qty_units bigint,unit_cost numeric);`, schema))
+	return pool, schema
+}
+
+func TestOperationProductConsumptionHonoursSelectedBatch(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := setupOperationProductStock(t)
 	repo := NewRepository(pool, schema)
 	cases := []struct {
 		name, selected, want string

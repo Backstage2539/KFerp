@@ -18,7 +18,7 @@
       <ProcessingHistory v-if="workbenchSections.processing && ['overview','fees'].includes(activeTab)" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : 'inventory'" />
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
         <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
-        <button v-if="activeTab === 'orders' && canInternal('stock.write') && workbenchSections.processing" class="primary" type="button" @click="openProcessingWorkflow">代加工申请与进度</button>
+        <button v-if="activeTab === 'orders' && canInternal('stock.write') && workbenchSections.processing" class="primary" type="button" @click="activeAction = 'processingRequests'">代加工申请与进度</button>
         <button v-if="activeTab === 'inventory' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'inventory' ? '' : 'inventory'" :disabled="!workbenchSections.inventory" :title="!workbenchSections.inventory ? '未开通库存托管，仍可查看历史库存' : ''">调整库存</button>
         <button v-if="activeTab === 'orders' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'processing' ? '' : 'processing'" :disabled="!workbenchSections.processing">按托管原料建单</button>
         <template v-if="activeTab === 'dispatch' && (customerAccountActor ? canCustomerSubmit : canInternal('stock.write'))"><button v-for="option in dispatchOptions" :key="option.mode" class="primary" type="button" :disabled="!workbenchSections.directShip || !option.enabled" :class="{ selected: activeAction === 'directShip' && dispatchMode === option.mode }" :aria-pressed="activeAction === 'directShip' && dispatchMode === option.mode" @click="openDirectShip(option.mode)">{{ option.label }}</button></template>
@@ -34,6 +34,10 @@
     </template>
     <section v-if="activeAction" class="panel control-panel action-panel"><div class="panel-head"><h3>{{ actionTitles[activeAction] }}</h3><button class="secondary" @click="activeAction = ''">收起</button></div>
       <div class="ops-grid">
+        <CustomerProcessingPortalView v-if="activeAction === 'processingRequests' && canInternal('stock.write') && workbenchSections.processing"
+          class="embedded-processing" portal-page="customerProcessing" embedded
+          :key="'processing-' + normalizedCustomerId" :customer-context-id="normalizedCustomerId"
+          :customer-context-label="overview.customer_name || selectedCustomerLabel" />
         <CustomerMaterialReceipt v-if="activeAction === 'receive' && workbenchSections.inventory && canInternal('stock.write')" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" @received="loadAll" />
         <div v-if="activeAction === 'processing' && workbenchSections.processing" class="ops-panel">
           <h3>按托管原料提交加工工单</h3>
@@ -440,7 +444,7 @@ import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
 import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confirmation.js'
 import { onBeforeUnmount as onConfirmationUnmount, onMounted as onConfirmationMount } from 'vue'
 
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import DataPanel from '../components/DataPanel.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -487,6 +491,8 @@ import { normalizePageSize } from '../lib/pagination'
 import { CUSTOMER_WORKSPACE_MODE, workspaceCustomerChangeEvent } from '../lib/workspace-mode'
 import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
 
+const CustomerProcessingPortalView = defineAsyncComponent(() => import('./CustomerProcessingPortalView.vue'))
+
 const props = defineProps({
   viewParams: { type: Object, default: () => ({}) },
   customerAccountActor: { type: Boolean, default: false },
@@ -504,7 +510,7 @@ const settingsDrawerOpen = ref(false), editingDefaults = ref(false), effectiveSe
 const settingsDrawerElement=ref(null)
 useDialogFocus(settingsDrawerOpen,settingsDrawerElement,()=>{settingsDrawerOpen.value=false})
 const activeModule = computed(() => moduleTabs.find(tab => tab.key === activeTab.value) || moduleTabs[0])
-const actionTitles = { receive: '客户来料入库', inventory: '调整托管库存', processing: '按托管原料建单', directShip: '代发订单' }
+const actionTitles = { processingRequests: '代加工申请与进度', receive: '客户来料入库', inventory: '调整托管库存', processing: '按托管原料建单', directShip: '代发订单' }
 const parcelOrder=ref(null)
 const dispatchMode = ref('')
 const dispatchOptions = computed(() => [{ mode: 'stock', label: '库存代发' }, { mode: 'on_demand', label: '无库存代发' }].map(option => ({ ...option, enabled: Boolean(effectiveSettings.value?.modes?.some(row => row.mode === option.mode && row.enabled)) })))
@@ -524,13 +530,6 @@ function openTodo(item) { activeTab.value=item.tab; activeAction.value=''; order
 function setOrderQueue(queue) { orderQueue.value=queue; loadFulfillmentOrders(1) }
 function handleSettingsChanged(data) { if (Number(data.customerId) !== normalizedCustomerId.value) return; effectiveSettings.value = {...effectiveSettings.value, modes: data.modes}; if(data.saved) loadAll() }
 function handleDefaultsSaved() { loadAll() }
-function openProcessingWorkflow() {
-  window.dispatchEvent(new CustomEvent('kferp:navigate-view',{detail:{
-    key:'customerProcessing', params:{customer_id:normalizedCustomerId.value},
-    customerContext:{customerID:normalizedCustomerId.value,customerName:selectedCustomerLabel.value},
-    returnNavigation:{key:'customerFulfillment',label:'返回履约运营台',params:{customer_id:normalizedCustomerId.value,tab:'orders'}}
-  }}))
-}
 function openCapabilitySettings() { window.dispatchEvent(new CustomEvent('kferp:navigate-view',{detail:{key:'customerPortalSettings',params:{customer_id:normalizedCustomerId.value},customerContext:{customerID:normalizedCustomerId.value,customerName:overview.value.customer_name || selectedCustomerLabel.value},returnNavigation:{key:'customerFulfillment',label:'返回履约运营台',params:{customer_id:normalizedCustomerId.value}}}})) }
 const customerId = ref(0)
 const customerOptions = ref([])
@@ -1367,6 +1366,8 @@ onConfirmationUnmount(() => stopConfirmationRefresh?.())
 </script>
 
 <style scoped>
+.embedded-processing { grid-column: 1 / -1; width: 100%; min-width: 0 }
+
 .billing-source-detail { display: grid; gap: 4px; padding: 7px 12px; color: #526174; background: #f6f9f7; line-height: 1.6; overflow-wrap: anywhere; }
 .customer-fulfillment {
   display: flex;

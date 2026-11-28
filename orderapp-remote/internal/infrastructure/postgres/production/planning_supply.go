@@ -635,6 +635,9 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if err != nil {
 		return result, err
 	}
+	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
+		return result, err
+	}
 	for _, bom := range boms {
 		consumerOwner := result.Owners[bom.Output.Key()]
 		if root, ok := result.Roots[bom.Output.Key()]; ok {
@@ -750,7 +753,7 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 					}
 				}
 			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer); err != nil {
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer).Scan(&item.SalesSpecSnapshotJSON); err != nil {
 				return result, err
 			}
 		}
@@ -829,7 +832,7 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				typ, id, sg := manufacturingNeedIdentity(need)
 				bs, bv := manufacturingNeedBOMSpecIdentity(need)
 				g, n := manufacturingNeedCanonicalQuantities(need)
-				source := app.ProductionPlanComponentSource{ID: -int64(len(result.ComponentSources) + 1), ProductionPlanItemID: item.ID, BOMVersionID: item.BomVersionID, ComponentType: typ, ComponentID: id, ComponentBOMSpecID: bs, ComponentBOMVariantID: bv, ComponentSpecG: sg, ComponentName: need.MaterialName, Unit: need.Unit, RequiredG: g, RequiredUnits: n, AllocationMode: "auto"}
+				source := app.ProductionPlanComponentSource{ID: -int64(len(result.ComponentSources) + 1), ProductionPlanItemID: item.ID, ProcessingRequestItemID: item.ProcessingRequestItemID, ProcessingCustomerID: item.CustomerID, BOMVersionID: item.BomVersionID, ComponentType: typ, ComponentID: id, ComponentBOMSpecID: bs, ComponentBOMVariantID: bv, ComponentSpecG: sg, ComponentName: need.MaterialName, Unit: need.Unit, RequiredG: g, RequiredUnits: n, AllocationMode: "auto"}
 				for _, edge := range expansion.Plan.Edges {
 					if edge.ConsumerKey != key {
 						continue
@@ -1111,10 +1114,10 @@ func validateInflightSupplyAtSubmitTx(ctx context.Context, tx pgx.Tx, schema str
 }
 
 func loadProductionSupplyAllocationsTx(ctx context.Context, tx pgx.Tx, schema string, planID int64) ([]app.ProductionSupplyAllocation, error) {
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.production_plan_item_id,a.work_order_id,a.supplier_work_order_id,w.work_order_no,a.material_id,COALESCE(m.name,''),a.warehouse,a.owner_customer_id,a.required_g,a.required_units,COALESCE(d.delivered_g,0),COALESCE(d.delivered_units,0),CASE WHEN consumer.status='cancelled' THEN 'released' WHEN w.status='completed' AND (COALESCE(d.delivered_g,0)<a.required_g OR COALESCE(d.delivered_units,0)<a.required_units) THEN 'shortfall' ELSE a.status END
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.production_plan_item_id,a.work_order_id,a.supplier_work_order_id,w.work_order_no,a.material_id,CASE WHEN a.component_type='product' THEN w.product_name ELSE COALESCE(m.name,'') END,a.warehouse,a.owner_customer_id,a.required_g,a.required_units,COALESCE(d.delivered_g,0),COALESCE(d.delivered_units,0),CASE WHEN consumer.status='cancelled' THEN 'released' WHEN w.status='completed' AND (COALESCE(d.delivered_g,0)<a.required_g OR COALESCE(d.delivered_units,0)<a.required_units) THEN 'shortfall' ELSE a.status END
  FROM %[1]s.production_supply_allocations a JOIN %[1]s.work_orders w ON w.id=a.supplier_work_order_id LEFT JOIN %[1]s.materials m ON m.id=a.material_id
  LEFT JOIN %[1]s.work_orders consumer ON consumer.id=a.work_order_id
- LEFT JOIN %[1]s.work_order_dependencies d ON d.work_order_id=a.work_order_id AND d.depends_on_work_order_id=a.supplier_work_order_id AND d.material_id=a.material_id
+ LEFT JOIN %[1]s.work_order_dependencies d ON d.work_order_id=a.work_order_id AND d.depends_on_work_order_id=a.supplier_work_order_id AND d.component_type=a.component_type AND d.component_id=a.material_id
  WHERE a.production_plan_id=$1 ORDER BY a.id`, schema), planID)
 	if err != nil {
 		return nil, err

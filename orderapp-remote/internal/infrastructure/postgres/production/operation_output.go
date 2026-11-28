@@ -67,7 +67,7 @@ func (r Repository) receiveOperationOutputTx(ctx context.Context, tx pgx.Tx, wo 
 	if err = customerstock.ReceiveProductionTx(ctx, tx, r.schema, run.ID, run.ProductID, run.BomSpecID, run.BomVariantID, run.SpecG, add.Units, fmt.Sprintf("operation:%d", receipt.EventID), batch, receipt.Warehouse, run.OrderNos, actor); err != nil {
 		return 0, err
 	}
-	if err = allocateCustomerProcessingOutputReservationsTx(ctx, tx, r.schema, run.ID, run.ProductID, run.BomSpecID, run.BomVariantID, run.SpecG, add.Units, batch, receipt.Warehouse, actor); err != nil {
+	if err = allocateCustomerProcessingOutputReservationsTx(ctx, tx, r.schema, run.ID, run.ProductID, run.BomSpecID, run.BomVariantID, run.SpecG, add.Units, batch, receipt.Warehouse, actor, grams); err != nil {
 		return 0, err
 	}
 	if err = allocateFinishedProductOutputToDownstreamReservationsTx(ctx, tx, r.schema, run.ID, run.ProductID, run.BomSpecID, run.BomVariantID, run.SpecG, grams, add.Units, receipt.EventID); err != nil {

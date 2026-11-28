@@ -8,7 +8,7 @@ import (
 
 // Customer processing has its own reservation projection. Count only the part
 // not already protected by the same work order's generic batch reservation.
-func operationOtherProcessingReservedTx(ctx context.Context, tx pgx.Tx, schema string, workID, batchID, itemID, owner int64, warehouse string, product bool) (int64, int64, error) {
+func operationOtherProcessingReservedTx(ctx context.Context, tx pgx.Tx, schema string, workID, batchID, itemID, owner int64, warehouse string, product bool, processingItemID ...int64) (int64, int64, error) {
 	has, err := stockSchemaColumnExistsTx(ctx, tx, schema, "customer_processing_material_reservations", "id")
 	if err != nil || !has {
 		return 0, 0, err
@@ -18,8 +18,8 @@ func operationOtherProcessingReservedTx(ctx context.Context, tx pgx.Tx, schema s
 		batchColumn, itemColumn, genericBatch = "finished_stock_batch_id", "component_product_id", "stock_batch_id"
 	}
 	var g, n int64
-	err = tx.QueryRow(ctx, fmt.Sprintf(`WITH processing AS(SELECT work_order_id,SUM(GREATEST(0,reserved_g-consumed_g-returned_g)) g,SUM(GREATEST(0,reserved_units-consumed_units-returned_units)) n FROM %[1]s.customer_processing_material_reservations WHERE (%[2]s=$1 OR %[2]s=0) AND %[3]s=$2 AND work_order_id<>$3 AND source_warehouse_code=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND status='reserved' GROUP BY work_order_id)
- SELECT COALESCE(SUM(GREATEST(0,p.g-COALESCE(b.g,0))),0)::bigint,COALESCE(SUM(GREATEST(0,p.n-COALESCE(b.n,0))),0)::bigint FROM processing p LEFT JOIN LATERAL(SELECT SUM(GREATEST(0,rb.reserved_g-rb.consumed_g-rb.returned_g)) g,SUM(GREATEST(0,rb.reserved_units-rb.consumed_units-rb.returned_units)) n FROM %[1]s.work_order_material_reservation_batches rb JOIN %[1]s.work_order_material_reservations r ON r.id=rb.reservation_id WHERE rb.work_order_id=p.work_order_id AND p.work_order_id>0 AND rb.%[4]s=$1 AND rb.warehouse=$4 AND rb.owner_customer_id=$5 AND rb.status='reserved' AND r.status='reserved') b ON true`, schema, batchColumn, itemColumn, genericBatch), batchID, itemID, workID, warehouse, owner).Scan(&g, &n)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`WITH processing AS(SELECT work_order_id,SUM(GREATEST(0,reserved_g-consumed_g-returned_g)) g,SUM(GREATEST(0,reserved_units-consumed_units-returned_units)) n FROM %[1]s.customer_processing_material_reservations cr WHERE ($6::bigint=0 OR COALESCE((to_jsonb(cr)->>'request_item_id')::bigint,0)<>$6) AND (%[2]s=$1 OR %[2]s=0) AND %[3]s=$2 AND work_order_id<>$3 AND COALESCE(NULLIF(to_jsonb(cr)->>'consumption_warehouse_code',''),source_warehouse_code)=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND status='reserved' GROUP BY work_order_id)
+ SELECT COALESCE(SUM(GREATEST(0,p.g-COALESCE(b.g,0))),0)::bigint,COALESCE(SUM(GREATEST(0,p.n-COALESCE(b.n,0))),0)::bigint FROM processing p LEFT JOIN LATERAL(SELECT SUM(GREATEST(0,rb.reserved_g-rb.consumed_g-rb.returned_g)) g,SUM(GREATEST(0,rb.reserved_units-rb.consumed_units-rb.returned_units)) n FROM %[1]s.work_order_material_reservation_batches rb JOIN %[1]s.work_order_material_reservations r ON r.id=rb.reservation_id WHERE rb.work_order_id=p.work_order_id AND p.work_order_id>0 AND rb.%[4]s=$1 AND rb.warehouse=$4 AND rb.owner_customer_id=$5 AND rb.status='reserved' AND r.status='reserved') b ON true`, schema, batchColumn, itemColumn, genericBatch), batchID, itemID, workID, warehouse, owner, planProcessingItem(processingItemID)).Scan(&g, &n)
 	return g, n, err
 }
 
@@ -66,5 +66,8 @@ func consumeOperationProcessingReservationTx(ctx context.Context, tx pgx.Tx, sch
 			return err
 		}
 	}
-	return nil
+	if g <= 0 && n <= 0 {
+		return nil
+	}
+	return consumeIssuedProcessingReservationTx(ctx, tx, schema, workID, batchID, itemID, owner, warehouse, g, n, product)
 }

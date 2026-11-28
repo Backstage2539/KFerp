@@ -14,7 +14,7 @@ func (r Repository) ReturnStartedComponentTx(ctx context.Context, tx pgx.Tx, com
 	var inputID, workID, itemID, spec, variant, specG, materialBatch, stockBatch, owner, reservationID int64
 	var kind, unit, warehouse, name, code string
 	var remaining, cost float64
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT c.input_id,b.work_order_id,c.component_type,c.component_id,c.bom_spec_id,c.bom_variant_id,c.spec_g,c.material_batch_id,c.stock_batch_id,c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,c.remaining_cost::float8,i.item_name,COALESCE((SELECT (m->>'reservation_id')::bigint FROM jsonb_array_elements(b.material_snapshot) m WHERE m->>'key'=c.component_key),0) FROM %[1]s.production_started_input_components c JOIN %[1]s.production_started_inputs b ON b.id=c.input_id JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id JOIN %[1]s.production_operation_events e ON e.id=$2 AND e.work_order_id=b.work_order_id AND e.job_card_id=b.job_card_id AND e.kind IN('material_return','start_reversal') AND e.status='posting' WHERE c.id=$1 AND b.status='posted' FOR UPDATE OF c,b`, r.schema), component, event).Scan(&inputID, &workID, &kind, &itemID, &spec, &variant, &specG, &materialBatch, &stockBatch, &warehouse, &owner, &unit, &remaining, &cost, &name,&reservationID)
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT c.input_id,b.work_order_id,c.component_type,c.component_id,c.bom_spec_id,c.bom_variant_id,c.spec_g,c.material_batch_id,c.stock_batch_id,c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,c.remaining_cost::float8,i.item_name,COALESCE((SELECT (m->>'reservation_id')::bigint FROM jsonb_array_elements(b.material_snapshot) m WHERE m->>'key'=c.component_key),0) FROM %[1]s.production_started_input_components c JOIN %[1]s.production_started_inputs b ON b.id=c.input_id JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id JOIN %[1]s.production_operation_events e ON e.id=$2 AND e.work_order_id=b.work_order_id AND e.job_card_id=b.job_card_id AND e.kind IN('material_return','start_reversal') AND e.status='posting' WHERE c.id=$1 AND b.status='posted' FOR UPDATE OF c,b`, r.schema), component, event).Scan(&inputID, &workID, &kind, &itemID, &spec, &variant, &specG, &materialBatch, &stockBatch, &warehouse, &owner, &unit, &remaining, &cost, &name, &reservationID)
 	if err != nil {
 		return 0, err
 	}
@@ -65,9 +65,15 @@ func (r Repository) ReturnStartedComponentTx(ctx context.Context, tx pgx.Tx, com
 			return 0, err
 		}
 		beforeG = beforeN*specG + loose
+		bulkSpec := spec > 0 && unit == "g"
+		if bulkSpec {
+			beforeG = loose
+		}
 		afterG, afterN = beforeG+g, beforeN+n
 		afterLoose := loose
-		if spec == 0 {
+		if bulkSpec {
+			afterLoose = afterG
+		} else if spec == 0 {
 			afterN, afterLoose, _, err = normalizeFinishedQty(specG, 0, afterG)
 			if err != nil {
 				return 0, err
@@ -76,7 +82,7 @@ func (r Repository) ReturnStartedComponentTx(ctx context.Context, tx pgx.Tx, com
 		if err = upsertFinishedInventoryIdentityOwnedStockTx(ctx, tx, r.schema, itemID, spec, variant, specG, warehouse, afterN, afterLoose, owner); err != nil {
 			return 0, err
 		}
-		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.stock_batches SET remaining_g=remaining_g+$2,remaining_units=CASE WHEN $4 AND spec_g>0 THEN (remaining_g+$2)/spec_g ELSE remaining_units+$3 END WHERE id=$1`, r.schema), stockBatch, g, n, unit == "g"); err != nil {
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.stock_batches SET remaining_g=remaining_g+$2,remaining_units=CASE WHEN $4 AND spec_g>0 THEN (remaining_g+$2)/spec_g ELSE remaining_units+$3 END WHERE id=$1`, r.schema), stockBatch, g, n, spec == 0 && unit == "g"); err != nil {
 			return 0, err
 		}
 	}
@@ -90,7 +96,7 @@ func (r Repository) ReturnStartedComponentTx(ctx context.Context, tx pgx.Tx, com
 	// Release only this work order's consumed projection, retaining other orders'
 	// reservations and the original picking/consumption documents.
 	var reservation int64
-	err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.work_order_material_reservation_batches SET consumed_g=consumed_g-$5,consumed_units=consumed_units-$6,reserved_g=reserved_g-$5,reserved_units=reserved_units-$6,updated_at=now() WHERE work_order_id=$1 AND material_batch_id=$2 AND stock_batch_id=$3 AND warehouse=$4 AND owner_customer_id=$7 AND consumed_g>=$5 AND consumed_units>=$6 AND reservation_id=$8 RETURNING reservation_id`, r.schema), workID, materialBatch, stockBatch, warehouse, g, n, owner,reservationID).Scan(&reservation)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.work_order_material_reservation_batches SET consumed_g=consumed_g-$5,consumed_units=consumed_units-$6,reserved_g=reserved_g-$5,reserved_units=reserved_units-$6,updated_at=now() WHERE work_order_id=$1 AND material_batch_id=$2 AND stock_batch_id=$3 AND warehouse=$4 AND owner_customer_id=$7 AND consumed_g>=$5 AND consumed_units>=$6 AND reservation_id=$8 RETURNING reservation_id`, r.schema), workID, materialBatch, stockBatch, warehouse, g, n, owner, reservationID).Scan(&reservation)
 	if err != nil {
 		return 0, fmt.Errorf("原耗料预留记录不一致：%w", err)
 	}
@@ -122,7 +128,7 @@ func returnProcessingConsumptionTx(ctx context.Context, tx pgx.Tx, schema string
 	if sb > 0 {
 		batchColumn, itemColumn, batch = "finished_stock_batch_id", "component_product_id", sb
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,consumed_g,consumed_units FROM %s.customer_processing_material_reservations WHERE work_order_id=$1 AND %s=$2 AND %s=$3 AND source_warehouse_code=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND (consumed_g>0 OR consumed_units>0) ORDER BY id FOR UPDATE`, schema, batchColumn, itemColumn), work, batch, item, warehouse, owner)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,consumed_g,consumed_units FROM %s.customer_processing_material_reservations cr WHERE work_order_id=$1 AND %s=$2 AND %s=$3 AND COALESCE(NULLIF(to_jsonb(cr)->>'consumption_warehouse_code',''),source_warehouse_code)=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND (consumed_g>0 OR consumed_units>0) ORDER BY id FOR UPDATE`, schema, batchColumn, itemColumn), work, batch, item, warehouse, owner)
 	if err != nil {
 		return err
 	}
@@ -145,7 +151,7 @@ func returnProcessingConsumptionTx(ctx context.Context, tx pgx.Tx, schema string
 		tg, tn := minInt64(g, b.g), minInt64(n, b.n)
 		g -= tg
 		n -= tn
-		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET consumed_g=consumed_g-$2,consumed_units=consumed_units-$3,reserved_g=reserved_g-$2,reserved_units=reserved_units-$3,status='reserved',updated_at=now() WHERE id=$1`, schema), b.id, tg, tn); err != nil {
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations cr SET consumed_g=consumed_g-$2,consumed_units=consumed_units-$3,reserved_g=CASE WHEN COALESCE(to_jsonb(cr)->>'consumption_warehouse_code','')='' THEN reserved_g-$2 ELSE reserved_g END,reserved_units=CASE WHEN COALESCE(to_jsonb(cr)->>'consumption_warehouse_code','')='' THEN reserved_units-$3 ELSE reserved_units END,status='reserved',updated_at=now() WHERE id=$1`, schema), b.id, tg, tn); err != nil {
 			return err
 		}
 	}

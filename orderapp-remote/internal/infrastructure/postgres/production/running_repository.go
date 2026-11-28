@@ -252,7 +252,7 @@ func (repo Repository) Finish(ctx context.Context, cmd productionapp.FinishComma
 	}
 	if err := allocateCustomerProcessingOutputReservationsTx(
 		ctx, tx, schema, r.ID, r.ProductID, r.BomSpecID, r.BomVariantID, r.SpecG, outputQty,
-		finishedProductionBatchCode(r.ID), warehouse, operator,
+		finishedProductionBatchCode(r.ID), warehouse, operator, finishedTotal,
 	); err != nil {
 		return productionapp.FinishResult{}, err
 	}
@@ -504,7 +504,7 @@ func (repo Repository) finishRunningOutputs(ctx context.Context, tx pgx.Tx, r Pr
 		}
 		if err := allocateCustomerProcessingOutputReservationsTx(
 			ctx, tx, schema, r.ID, output.ProductID, output.BomSpecID, output.BomVariantID, output.SpecG, outputQty,
-			finishedProductionBatchCodeForSpec(r.ID, output.SpecG), warehouse, operator,
+			finishedProductionBatchCodeForSpec(r.ID, output.SpecG), warehouse, operator, finishedTotal,
 		); err != nil {
 			return productionapp.FinishResult{}, err
 		}

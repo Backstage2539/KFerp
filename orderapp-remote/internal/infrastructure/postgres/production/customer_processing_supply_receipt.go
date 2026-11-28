@@ -4,15 +4,21 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"orderapp/internal/domain/inventory"
 	infra "orderapp/internal/infrastructure/postgres"
 )
 
 // RecordCustomerProcessingSupplyBatchTx moves only actually received upstream
 // stock to the customer commitment. Milling still requires a separate receipt.
 func RecordCustomerProcessingSupplyBatchTx(ctx context.Context, tx pgx.Tx, schema string, workID, batchID, ownerID int64, warehouse string) error {
-	if ownerID <= 0 {
+	return recordCustomerProcessingSupplyBeforeTx(ctx, tx, schema, workID, batchID, ownerID, warehouse, nil)
+}
+
+func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, schema string, workID, batchID, ownerID int64, warehouse string, cutoff *time.Time) error {
+	if ownerID <= 0 || workID <= 0 {
 		return nil
 	}
 	has, err := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "source_received_qty")
@@ -37,7 +43,7 @@ func RecordCustomerProcessingSupplyBatchTx(ctx context.Context, tx pgx.Tx, schem
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,required_g,required_units,supplier_unit_factor::float8,source_received_qty::float8 FROM %s.customer_processing_supply_reservations WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,required_g,required_units,supplier_unit_factor::float8,source_received_qty::float8 FROM %s.customer_processing_supply_reservations WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID, cutoff)
 	if err != nil {
 		return err
 	}
@@ -54,13 +60,7 @@ func RecordCustomerProcessingSupplyBatchTx(ctx context.Context, tx pgx.Tx, schem
 	if err != nil {
 		return err
 	}
-	sourceFactor := float64(0)
-	switch unit {
-	case "kg", "公斤", "千克":
-		sourceFactor = 1000
-	case "g", "克":
-		sourceFactor = 1
-	}
+	sourceFactor := float64(inventory.BulkWeightUnitGrams(unit))
 	for _, c := range claims {
 		need := math.Max(0, float64(c.g)/c.factor+float64(c.n)-c.received)
 		var addG, addN int64

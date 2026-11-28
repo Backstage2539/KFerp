@@ -374,11 +374,7 @@ func (r Repository) UpdateSemiFinishedStock(ctx context.Context, cmd app.SemiFin
 		if rootIDs[item.ID] {
 			continue
 		}
-		typ, outputID := item.OutputType, item.OutputProductID
-		if typ == "material" {
-			outputID = item.OutputMaterialID
-		}
-		key := manufacturingItemIdentityKey(typ, outputID, item.BomSpecID)
+		key := processingScopedItemKey(item)
 		old, wasLive := oldByKey[key]
 		splits := []app.ProductionPlanOperationSplit{}
 		if wasLive {
@@ -458,15 +454,11 @@ func semiFinishedRootsTx(ctx context.Context, tx pgx.Tx, schema string, planID i
 	roots := []app.ProductionPlanItem{}
 	reuse := map[string]app.ProductionPlanItem{}
 	for _, item := range items {
-		if !children[item.ID] {
+		if !children[item.ID] || item.ProcessingRequestItemID > 0 {
 			roots = append(roots, item)
 			continue
 		}
-		typ, id := item.OutputType, item.OutputProductID
-		if typ == "material" {
-			id = item.OutputMaterialID
-		}
-		key := manufacturingItemIdentityKey(typ, id, item.BomSpecID)
+		key := processingScopedItemKey(item)
 		if _, ok := reuse[key]; ok {
 			return nil, nil, fmt.Errorf("存在多个相同产出任务，请先核对")
 		}

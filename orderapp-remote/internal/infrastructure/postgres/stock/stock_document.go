@@ -503,6 +503,20 @@ func (r Repository) createStockDocumentDraftTx(ctx context.Context, tx pgx.Tx, c
 			return stockapp.StockDocumentDetail{}, err
 		}
 	}
+	if cmd.SourceType == "customer_material_delivery" {
+		if cmd.Purpose != stockapp.PurposeCustomerReceipt || len(cmd.Items) != 1 {
+			return stockapp.StockDocumentDetail{}, fmt.Errorf("客户来料单须包含一条客户物料")
+		}
+		// Lock before inserting any referencing rows. Concurrent FK checks
+		// otherwise both hold KEY SHARE and subsequently upgrade to FOR UPDATE.
+		var ownerID int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT owner_customer_id FROM %s.materials WHERE id=$1 AND owner_customer_id=$2 FOR UPDATE", r.schema), cmd.Items[0].MaterialID, cmd.CustomerID).Scan(&ownerID); err != nil {
+			if err == pgx.ErrNoRows {
+				return stockapp.StockDocumentDetail{}, fmt.Errorf("客户与来料货权不匹配")
+			}
+			return stockapp.StockDocumentDetail{}, err
+		}
+	}
 	if strings.TrimSpace(cmd.SourceType) == "order_resolution_return" || strings.TrimSpace(cmd.SourceType) == "order_resolution_ownership_return_out" || strings.TrimSpace(cmd.SourceType) == "order_resolution_company_scrap" {
 		return stockapp.StockDocumentDetail{}, fmt.Errorf("订单库存处置须从订单处理单完成仓库确认")
 	}
@@ -2366,8 +2380,12 @@ func (r Repository) materialMoveAvailabilityTx(ctx context.Context, tx pgx.Tx, d
 	// received, so close the FIFO cursor before calculating those caps.
 	rows.Close()
 	if detail.Purpose == stockapp.PurposeMaterialTransfer {
+		processingItem, err := processingPlanTransferItemTx(ctx, tx, r.schema, detail, item)
+		if err != nil {
+			return nil, 0, 0, err
+		}
 		for index := range out {
-			g, n, err := transferReservedTx(ctx, tx, r.schema, out[index].BatchID, item.MaterialID, item.OwnerCustomerID, item.FromWarehouse, false)
+			g, n, err := transferReservedTx(ctx, tx, r.schema, out[index].BatchID, item.MaterialID, item.OwnerCustomerID, item.FromWarehouse, false, processingItem)
 			if err != nil {
 				return nil, 0, 0, err
 			}
@@ -2476,7 +2494,7 @@ func (r Repository) postFinishedItemTx(ctx context.Context, tx pgx.Tx, detail st
 			return err
 		}
 		if modern {
-			return r.postPickingProductTransferTx(ctx, tx, detail, *item, actor, 1)
+			return r.postSelectedProductTransferTx(ctx, tx, detail, item, actor, 1)
 		}
 	}
 	ownerCustomerID := item.OwnerCustomerID
@@ -2503,13 +2521,20 @@ func (r Repository) postFinishedItemTx(ctx context.Context, tx pgx.Tx, detail st
 		return err
 	}
 	if detail.Purpose == stockapp.PurposeMaterialTransfer {
-		if err := validateFinishedTransferBatchTx(ctx, tx, r.schema, *item); err != nil {
+		processingItem, err := processingPlanTransferItemTx(ctx, tx, r.schema, detail, *item)
+		if err != nil {
+			return err
+		}
+		if err := validateFinishedTransferBatchTx(ctx, tx, r.schema, *item, processingItem); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "SELECT set_config('kferp.stock_transfer_item_id', $1, true)", fmt.Sprint(item.ID)); err != nil {
 			return err
 		}
 		defer func() { _, _ = tx.Exec(ctx, "SELECT set_config('kferp.stock_transfer_item_id', '', true)") }()
+	}
+	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
+		return r.postSelectedProductTransferTx(ctx, tx, detail, item, actor, 1)
 	}
 	totalG, units, looseG := int64(0), item.QtyUnits, item.QtyG
 	if !canonical {
@@ -3381,7 +3406,7 @@ func (r Repository) reverseFinishedStockDocumentItemTx(ctx context.Context, tx p
 			return err
 		}
 		if modern {
-			return r.postPickingProductTransferTx(ctx, tx, detail, item, actor, -1)
+			return r.postSelectedProductTransferTx(ctx, tx, detail, &item, actor, -1)
 		}
 	}
 	canonical := item.BomSpecID > 0
@@ -3393,6 +3418,9 @@ func (r Repository) reverseFinishedStockDocumentItemTx(ctx context.Context, tx p
 	}
 	if err := postgresinfra.LockFinishedInventoryIdentityTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.SpecG); err != nil {
 		return err
+	}
+	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
+		return r.postSelectedProductTransferTx(ctx, tx, detail, &item, actor, -1)
 	}
 	var hasBatchMoves bool
 	if detail.Purpose != stockapp.PurposeManufacture {

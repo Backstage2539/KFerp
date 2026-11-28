@@ -676,20 +676,23 @@ type ProductionPlanSourceBatch struct {
 	QtyUnits  int64  `json:"qty_units"`
 }
 type ProductionPlanComponentSource struct {
-	PickingVersion    int                              `json:"picking_version"`
-	AllocationMode    string                           `json:"allocation_mode"`
-	Allocations       []ProductionPlanSourceAllocation `json:"allocations"`
-	ManualAllocations []ProductionPlanSourceAllocation `json:"manual_allocations"`
-	WIPCoveredG       int64                            `json:"wip_covered_g"`
-	WIPCoveredUnits   int64                            `json:"wip_covered_units"`
-	TransferG         int64                            `json:"transfer_g"`
-	TransferUnits     int64                            `json:"transfer_units"`
-	UpstreamG         int64                            `json:"upstream_g"`
-	UpstreamUnits     int64                            `json:"upstream_units"`
-	DemandG           int64                            `json:"demand_g"`
-	DemandUnits       int64                            `json:"demand_units"`
-	PreparationStatus string                           `json:"preparation_status"`
-	AdjustmentMessage string                           `json:"adjustment_message,omitempty"`
+	ProcessingRequestItemID   int64                            `json:"-"`
+	ProcessingCustomerID      int64                            `json:"-"`
+	ProcessingReservedSources bool                             `json:"-"`
+	PickingVersion            int                              `json:"picking_version"`
+	AllocationMode            string                           `json:"allocation_mode"`
+	Allocations               []ProductionPlanSourceAllocation `json:"allocations"`
+	ManualAllocations         []ProductionPlanSourceAllocation `json:"manual_allocations"`
+	WIPCoveredG               int64                            `json:"wip_covered_g"`
+	WIPCoveredUnits           int64                            `json:"wip_covered_units"`
+	TransferG                 int64                            `json:"transfer_g"`
+	TransferUnits             int64                            `json:"transfer_units"`
+	UpstreamG                 int64                            `json:"upstream_g"`
+	UpstreamUnits             int64                            `json:"upstream_units"`
+	DemandG                   int64                            `json:"demand_g"`
+	DemandUnits               int64                            `json:"demand_units"`
+	PreparationStatus         string                           `json:"preparation_status"`
+	AdjustmentMessage         string                           `json:"adjustment_message,omitempty"`
 
 	ID                     int64                                 `json:"id"`
 	ProductionPlanID       int64                                 `json:"production_plan_id"`
