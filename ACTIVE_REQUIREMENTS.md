@@ -6824,4 +6824,4 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ### DEV-PR776-PRICES
 
-分支 `codex/mini-order-price-table-speed`。员工选客户后先显示并允许切换当前价格表，按 Van 要求单独发布至生产。验收记录见 `orderapp-remote/docs/acceptance/2026-11-28-mini-order-price-tables.md`。
+分支 `codex/mini-order-price-table-speed`。员工选客户后先显示并允许切换当前价格表，开发集成版本 `711f2dfc4`，已按 Van 要求单独部署正式版本 `c04b55e65`。验收记录见 `orderapp-remote/docs/acceptance/2026-11-28-mini-order-price-tables.md`。
