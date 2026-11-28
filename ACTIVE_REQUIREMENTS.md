@@ -6820,4 +6820,4 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Branch: codex/mini-home-order-search
 - DEV-PR776-HOME / DEV-PR776-HANDOFF：员工首页搜索客户、续填草稿及一次性交接。
 - 验证：小程序单测、接口、类型、微信构建、开发环境及前台真机新旧包计时。
-- 状态：PR #347 已合并并部署 development，提交 e43e1c099。小程序 603 项测试、类型检查、微信构建及 Go/API 回归通过，开发环境已核对需求记录和包清单。真机通过后安排正式发布。验收人 Van。
+- 状态：PR #347 已合并并部署 development，提交 e43e1c099。小程序 603 项测试、类型检查、微信构建及 Go/API 回归通过，开发环境已核对需求记录和包清单。按 Van 的最新安排，PR #348 已合入 main，生产部署提交 3ff31354353e。正式包在开发者工具可完成录单搜索和选品。手机扫码到原生「首页」后内容空白，真机验收待通过。验收人 Van。
