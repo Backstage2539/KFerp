@@ -85,6 +85,24 @@ func TestEmployeeEntryRevisionsFollowCommittedConfiguration(t *testing.T) {
 			t.Fatalf("load %s: %v", part, err)
 		}
 	}
+	// Price-table selection must work while the product and BOM detail tables are unavailable.
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, "LOCK TABLE "+schema+".products, "+schema+".production_bom_specs IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	lightCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	meta, err := repo.EmployeeEntryData(lightCtx, "price-tables", 7101)
+	if err != nil || len(meta.Products) > 0 || len(meta.ProductBOMSpecOptions) > 0 {
+		t.Fatalf("metadata accessed full catalog: %v", err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	exec("UPDATE " + schema + ".customers SET active=false WHERE id=7101")
 	if _, err := repo.EmployeeEntryRevision(ctx, "catalog", 7101); err == nil {
 		t.Fatal("inactive customer retained access")

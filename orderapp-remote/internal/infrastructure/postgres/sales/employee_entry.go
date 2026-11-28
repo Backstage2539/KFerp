@@ -83,14 +83,17 @@ func (r Repository) EmployeeEntryData(ctx context.Context, part string, customer
 	if part == "base" {
 		return r.employeeEntryBase(ctx)
 	}
-	if part != "catalog" || customerID <= 0 {
+	if customerID <= 0 || (part != "catalog" && part != "price-tables" && part != "catalog-details") {
 		return salesapp.OrderFormData{}, fmt.Errorf("invalid catalog customer")
 	}
 	r.entryCustomerID = customerID
 	var data salesapp.OrderFormData
 	var err error
-	if data.BeanListVersionOptions, err = r.fetchOrderBeanListVersionOptions(ctx); err != nil {
-		return data, err
+	if part != "catalog-details" {
+		data.BeanListVersionOptions, err = r.fetchOrderBeanListVersionOptions(ctx)
+		if err != nil || part == "price-tables" {
+			return data, err
+		}
 	}
 	if data.CustomerPublicUsages, err = r.fetchOrderCustomerPublicUsages(ctx); err != nil {
 		return data, err
