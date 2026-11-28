@@ -34,6 +34,12 @@ SELECT r.id,r.work_order_id,9,'product',9,91,191,b.id,b.batch_code,'finished_goo
 INSERT INTO %[1]s.work_order_material_reservation_batches(reservation_id,work_order_id,material_id,component_type,component_id,component_bom_spec_id,component_bom_variant_id,stock_batch_id,batch_code,warehouse,owner_customer_id,reserved_g)
 SELECT r.id,88,9,'product',9,91,191,b.id,b.batch_code,'finished_goods',42,10000 FROM %[1]s.work_order_material_reservations r,%[1]s.stock_batches b WHERE r.work_order_id=88 AND r.material_id=9 AND b.batch_code='ROAST-KG';`, s))
 			}
+			if !picking {
+				options, err := svc.ListTransferOptions(ctx, app.TransferOptionsQuery{Warehouse: "finished_goods", ItemType: "finished_product"})
+				if err != nil || len(options.Rows) != 1 || options.Rows[0].AvailableG != 10000 || options.Rows[0].AvailableUnits != 0 || options.Rows[0].InventoryUnit != "kg" {
+					t.Fatalf("frozen kg options: %+v %v", options, err)
+				}
+			}
 			cmd.Items[0].QtyG = 10001
 			if _, err := svc.CreateAndSubmitStockDocument(ctx, cmd); err == nil {
 				t.Fatal("other work order's 2000g were transferable")

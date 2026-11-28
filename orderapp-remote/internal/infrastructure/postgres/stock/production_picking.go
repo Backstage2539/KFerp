@@ -283,7 +283,7 @@ func (r Repository) postSelectedProductTransferTx(ctx context.Context, tx pgx.Tx
 			return err
 		}
 	} else {
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT m.source_batch_id,m.source_batch_code,m.target_batch_id,m.target_batch_code,b.unit_cost FROM %[1]s.stock_entry_finished_batch_moves m JOIN %[1]s.stock_batches b ON b.id=m.target_batch_id WHERE m.stock_entry_item_id=$1 AND b.remaining_g>=m.qty_g AND b.remaining_units>=m.qty_units FOR UPDATE OF b`, r.schema), item.ID).Scan(&sourceID, &sourceCode, &targetID, &targetCode, &cost); err != nil {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT m.source_batch_id,m.source_batch_code,m.target_batch_id,m.target_batch_code,b.unit_cost,m.qty_g,m.qty_units FROM %[1]s.stock_entry_finished_batch_moves m JOIN %[1]s.stock_batches b ON b.id=m.target_batch_id WHERE m.stock_entry_item_id=$1 AND b.remaining_g>=m.qty_g AND b.remaining_units>=m.qty_units FOR UPDATE OF b`, r.schema), item.ID).Scan(&sourceID, &sourceCode, &targetID, &targetCode, &cost, &totalG, &units); err != nil {
 			return fmt.Errorf("已领商品批次已耗用，不能撤销：%w", err)
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.stock_batches SET remaining_g=remaining_g-$2,remaining_units=remaining_units-$3 WHERE id=$1`, r.schema), targetID, totalG, units); err != nil {
