@@ -92,3 +92,53 @@ it.each([401, 403, 404])('ignores a previous employee’s late %i when invalidat
   await expect(oldRead).rejects.toThrow()
   expect(peekEntryCatalog('current-staff', 7)?.revision).toBe('new-staff-prices')
 })
+
+it('invalidates only the missing customer when a 404 arrives after another customer starts loading', async () => {
+  const staff = 'same-employee'
+  request.mockResolvedValueOnce({ revision: 'initial', selected_revision: 'initial-table', selected_price_table_ids: [9] })
+  await fetchEntryCatalog(staff, 7)
+
+  let rejectWarehouse!: (error: MiniRequestError) => void
+  let finishOldCatalog!: (reply: unknown) => void
+  let finishCurrentCatalog!: (reply: unknown) => void
+  request.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectWarehouse = reject }))
+  request.mockImplementationOnce(() => new Promise(resolve => { finishOldCatalog = resolve }))
+  request.mockImplementationOnce(() => new Promise(resolve => { finishCurrentCatalog = resolve }))
+  const warehouse = fetchEntryWarehouses(staff, 7)
+  const oldCatalog = fetchEntryCatalog(staff, 7)
+  const currentCatalog = fetchEntryCatalog(staff, 70)
+
+  rejectWarehouse(new MiniRequestError('客户已停用', 404))
+  await expect(warehouse).rejects.toThrow('客户已停用')
+  expect(peekEntryCatalog(staff, 7)).toBeUndefined()
+  expect(peekEntryCatalog(staff, 7, [9])).toBeUndefined()
+  finishCurrentCatalog({ revision: 'current', selected_revision: 'current-table', selected_price_table_ids: [9] })
+  await expect(currentCatalog).resolves.toMatchObject({ revision: 'current' })
+  finishOldCatalog({ revision: 'obsolete', selected_revision: 'obsolete-table', selected_price_table_ids: [10] })
+  await expect(oldCatalog).rejects.toThrow()
+  expect(peekEntryCatalog(staff, 7, [10])).toBeUndefined()
+  expect(peekEntryCatalog(staff, 70, [9])?.revision).toBe('current-table')
+})
+
+it('does not restore a selection alias when a customer is removed between accepting the reply and storing the alias', async () => {
+  const staff = 'same-employee'
+  const read = employeeEntryCache.read
+  const spy = vi.spyOn(employeeEntryCache, 'read').mockImplementation(async (session, key, fetch) => {
+    const reply = await read(session, key, fetch)
+    if (key.includes('/catalog?')) {
+      await expect(fetchEntryWarehouses(staff, 7)).rejects.toThrow('客户已停用')
+      await fetchEntryPriceTables(staff, 70)
+    }
+    return reply
+  })
+  try {
+    request.mockResolvedValueOnce({ revision: 'obsolete', selected_revision: 'obsolete-table', selected_price_table_ids: [9] })
+    request.mockRejectedValueOnce(new MiniRequestError('客户已停用', 404))
+    request.mockResolvedValueOnce({ revision: 'active-customer' })
+    await fetchEntryCatalog(staff, 7)
+    expect(peekEntryCatalog(staff, 7)).toBeUndefined()
+    expect(peekEntryCatalog(staff, 7, [9])).toBeUndefined()
+  } finally {
+    spy.mockRestore()
+  }
+})

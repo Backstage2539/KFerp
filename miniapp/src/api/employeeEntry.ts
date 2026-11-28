@@ -5,15 +5,18 @@ import { employeeEntryCache } from '../utils/employeeEntryCache'
 type Conditional = { revision: string; unchanged?: boolean }
 type EntryFields = Partial<EmployeeOrderForm> & Conditional & { selected_revision?: string }
 
-export async function readEntryPart<T extends Conditional>(token: string, path: string, verifiesCustomer = false): Promise<T> {
+export async function readEntryPart<T extends Conditional>(token: string, path: string, verifiedCustomerID?: number): Promise<T> {
   try {
     return await employeeEntryCache.read<T>(token, path, known => {
       const suffix = known ? (path.includes('?') ? '&' : '?') + 'known_revision=' + encodeURIComponent(known) : ''
       return miniRequest<T>(path + suffix, { token })
     })
   } catch (err) {
-    if (isUnauthorizedRequestError(err) || (verifiesCustomer && err instanceof MiniRequestError && err.statusCode === 404)) {
+    if (isUnauthorizedRequestError(err)) {
       employeeEntryCache.clear(token)
+    } else if (verifiedCustomerID !== undefined && err instanceof MiniRequestError && err.statusCode === 404) {
+      const customerParam = 'customer_id=' + verifiedCustomerID
+      employeeEntryCache.invalidate(token, key => key.split('?')[1]?.split('&').includes(customerParam) === true)
     }
     throw err
   }
@@ -38,13 +41,13 @@ export function peekEntryCatalog(token: string, customer: number, selected: numb
 }
 export async function fetchEntryCatalog(token: string, customer: number, selected: number[] = [], preferred: number[] = []) {
   const path = catalogPath(customer, selected, preferred)
-  const result = await readEntryPart<EntryFields>(token, path, true)
+  const result = await readEntryPart<EntryFields>(token, path, customer)
   const explicit = catalogPath(customer,result.selected_price_table_ids || [],[])
-  if (result.selected_revision && explicit !== path) {
+  if (result.selected_revision && explicit !== path && employeeEntryCache.peek(token, path) === result) {
     employeeEntryCache.remember(token, explicit, {...result, revision: result.selected_revision, catalog_updated:false})
   }
   return result
 }
 export function fetchEntryWarehouses(token: string, customer: number) {
-  return readEntryPart<EntryFields>(token, root + 'warehouses?customer_id=' + customer, true)
+  return readEntryPart<EntryFields>(token, root + 'warehouses?customer_id=' + customer, customer)
 }
