@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import {ref} from 'vue'
-import {getProcessingHistory,historyNames,historyPath,type HistoryFilters,type HistoryPage} from '../api/processingHistory'
+import {computed,ref} from 'vue'
+import {getProcessingHistory,historyNames,historyPath,processingBillLines,type HistoryFilters,type HistoryPage} from '../api/processingHistory'
 import type {CustomerBillDetail} from '../api/customerPortal'
 import {miniRequest} from '../api/client'
 import {openMiniappFileOutput} from '../utils/fileOutput'
 const props=defineProps<{token:string;initialSection:string}>()
 const open=ref(false),section=ref(props.initialSection),filters=ref<HistoryFilters>({}),applied=ref<HistoryFilters>({}),page=ref(1)
 const result=ref<HistoryPage|null>(null),bill=ref<CustomerBillDetail|null>(null),loading=ref(false),error=ref(''),busy=ref(false)
+const billLines = computed(() => bill.value ? processingBillLines(bill.value) : [])
 function cellText(column:string,value:string|number|null) {
  if(value==null) return '未记录'
  return typeof value==='number' && column.endsWith('（元）') ? value.toFixed(2) : value
@@ -39,7 +40,7 @@ async function file(part:string,kind:'xlsx'|'pdf'){if(busy.value)return;busy.val
    </view>
    <text v-if="!result.total">当前条件暂无记录</text><view class="filter"><button :disabled="page<=1" @tap="changePage(page-1)">上一页</button><text>{{page}} / {{Math.max(1,Math.ceil(result.total/20))}}</text><button :disabled="page*20>=result.total" @tap="changePage(page+1)">下一页</button></view>
   </view>
-  <view v-if="bill" class="record"><text>{{bill.settlement_no}}　{{bill.total_amount}} {{bill.currency}}</text><text v-for="(l,i) in bill.lines" :key="i">{{l.operation_name||l.fee_name}}　{{l.base_quantity}} {{l.billing_unit||'单位未记录'}} × {{l.unit_price}} = {{l.amount}} 元　阶梯起点 {{l.tier_min_quantity||'未记录'}}</text></view>
+  <view v-if="bill" class="record"><text>{{bill.settlement_no}}　{{bill.total_amount}} {{bill.currency}}</text><text v-for="(l,i) in billLines" :key="i">工单 {{l.work_order_no}}　{{l.operation_name||l.fee_name}}　{{l.base_quantity}} {{l.billing_unit||'单位未记录'}} × {{l.unit_price}} = {{l.amount}} 元　阶梯起点 {{l.tier_min_quantity||'未记录'}}</text></view>
  </view></view>
 </template>
 <style scoped>
