@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { customerReceiptPayload, increasedQuantity, processingSteps } from './customer-processing-workflow.js'
+
+test('staff can open customer processing inside the existing fulfillment permission scope', () => {
+  const view = readFileSync(new URL('../views/CustomerFulfillmentView.vue', import.meta.url), 'utf8')
+  assert.match(view, /@click="activeAction = 'processingRequests'">代加工申请与进度/)
+  assert.match(view, /<CustomerProcessingPortalView[^>]*canInternal\('stock\.write'\)[^>]*portal-page="customerProcessing" embedded/s)
+})
 
 test('incoming coffee retains gram precision, owner, unit and supplier lot', () => {
  const item = {id: 91,unit: 'kg',owner_customer_id: 777}

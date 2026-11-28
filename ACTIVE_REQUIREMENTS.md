@@ -6832,7 +6832,6 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ### PR-777-CUSTOMER-PROCESSING
 
-- Branch: codex/customer-processing-workflow
-- Status: doing
-- DEV: DEV-PR777-STOCK / PROCESS / FEES / REPORTS
-- Verifier: Go、PostgreSQL、HTTP、Vue、小程序和开发环境端到端。
+- 分支 `codex/customer-processing-workflow`，由 [PR #349](https://github.com/Backstage2539/KFerp/pull/349) 合入 `develop`，首版提交 `fe6a6558b`。
+- DEV-PR777-STOCK / PROCESS / FEES / REPORTS，共用[验收记录](orderapp-remote/docs/acceptance/2026-11-28-customer-processing.md)。
+- Go 全套、网页版 2,090 项、小程序 644 项通过。已用浏览器及微信开发者工具登录专用客户。开发环境按实单核验中。

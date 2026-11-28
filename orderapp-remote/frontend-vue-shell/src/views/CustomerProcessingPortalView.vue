@@ -1,7 +1,7 @@
 <template>
   <div class="page customer-processing-portal">
-    <ProductionReturnLink v-if="!customerAccountActor" :source="viewParams.return_navigation" />
-    <header class="portal-head">
+    <ProductionReturnLink v-if="!customerAccountActor && !embedded" :source="viewParams.return_navigation" />
+    <header v-if="!embedded" class="portal-head">
       <select
         v-if="!customerAccountActor && !customerContextId && !viewParams.customer_id"
         v-model.number="internalCustomerID"
@@ -432,6 +432,7 @@ import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { processingDraftKey, processingSteps, increasedQuantity } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 const props = defineProps({
+  embedded: {type: Boolean, default: false},
   portalPage: { type: String, default: 'customerProcessingPortal' },
   viewParams: { type: Object, default: () => ({}) },
   customerContextId: { type: [String, Number], default: 0 },
@@ -617,6 +618,11 @@ async function load() {
   selectedIDs.value = []
   detail.value = null
   try {
+    if (props.embedded && !props.customerAccountActor && props.portalPage === 'customerProcessing') {
+      data.value = {customer_id: Number(props.customerContextId), customer_name: props.customerContextLabel}
+      await loadProcessingWorkspace()
+      return
+    }
     if (
       !props.customerAccountActor &&
       !internalCustomerID.value &&
