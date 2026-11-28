@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	customerportalapp "orderapp/internal/application/customerportal"
+	fulfillment "orderapp/internal/infrastructure/postgres/customerfulfillment"
+ "orderapp/internal/infrastructure/postgres/company"
 	postgresproduction "orderapp/internal/infrastructure/postgres/production"
 	postgresproductspecmigration "orderapp/internal/infrastructure/postgres/productspecmigration"
 	postgresstock "orderapp/internal/infrastructure/postgres/stock"
@@ -30,6 +32,7 @@ func TestProcessingRequestCutoverBOMSpecIdentityPersistsWithoutLegacyMapping(t *
 	ctx := context.Background()
 	pool, schema := newCustomerPortalTestDB(t)
 	fixture := seedPortalProcessingBOMSpecFixture(t, ctx, pool, schema)
+	ensureProcessingReadFixtures(t, ctx, pool, schema)
 	archivedVariantID := fixture.BomVariantID
 	fixture.BomVariantID = switchPortalProcessingBOMSpecFixtureToV2(t, ctx, pool, schema, fixture)
 	repo := NewRepository(pool, schema)
@@ -239,6 +242,9 @@ func seedPortalProcessingBOMSpecFixture(t *testing.T, ctx context.Context, pool 
 	if err := postgresproductspecmigration.EnsureSchema(ctx, pool, schema); err != nil {
 		t.Fatalf("productspecmigration.EnsureSchema: %v", err)
 	}
+	if err := postgresproductspecmigration.EnsureAuthorityView(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
 	fixture := portalProcessingBOMSpecFixture{}
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.customers(name) VALUES('PR600代加工客户') RETURNING id`, schema)).Scan(&fixture.CustomerID); err != nil {
 		t.Fatal(err)
@@ -404,4 +410,14 @@ func seedPortalProcessingNonDefaultPublishedSpec(t *testing.T, ctx context.Conte
 		t.Fatal(err)
 	}
 	return specID, variantID
+}
+
+func ensureProcessingReadFixtures(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) {
+	if err:=company.EnsureSchema(ctx,pool,schema);err!=nil {t.Fatal(err)}
+ if err := fulfillment.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s.order_resolution_stock_returns(id bigint,request_id bigint,step_id bigint,order_id bigint,order_item_id bigint,source_kind text,source_id bigint,batch_id bigint,product_id bigint,bom_spec_id bigint,bom_variant_id bigint,source_warehouse text,target_warehouse text,source_owner_customer_id bigint,target_owner_customer_id bigint,quantity bigint,unit_cost numeric,quality text,target_batch_id bigint,target_batch_code text,status text)`, schema)); err != nil {
+		t.Fatal(err)
+	}
 }

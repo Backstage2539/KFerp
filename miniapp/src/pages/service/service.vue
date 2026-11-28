@@ -46,6 +46,7 @@ import {
 import { isAuthenticationExpiredRequestError } from '../../api/client'
 import { fetchMe, switchCurrentCustomer } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
+import ProcessingHistoryPanel from '../../components/ProcessingHistoryPanel.vue'
 import CustomerBillsPanel from '../../components/CustomerBillsPanel.vue'
 import CustomerDirectShipPanel from '../../components/CustomerDirectShipPanel.vue'
 import CustomerInventoryPanel from '../../components/CustomerInventoryPanel.vue'
@@ -1014,6 +1015,10 @@ onShow(() => { void refreshMiniappShareMenu() })
       />
       <CustomerBillsPanel v-else-if="serviceKey === 'settlement'" :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
 
+      <ProcessingHistoryPanel
+        v-if="session.token && (serviceKey === 'processing' || (serviceKey === 'settlement' && session.capabilities.some(item => item.enabled && item.code === 'processing')))"
+        :key="`history:${session.currentCustomerID}:${serviceKey}`" :token="session.token"
+        :initial-section="serviceKey === 'settlement' ? 'bills' : 'inventory'" />
       <template v-if="!isClosedLoopService">
 
       <view v-if="summary.length" class="metrics">

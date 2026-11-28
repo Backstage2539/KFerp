@@ -1,0 +1,269 @@
+package customerportal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/jackc/pgx/v5"
+	app "orderapp/internal/application/customerportal"
+	"strings"
+)
+
+type historySheet struct {
+	title   string
+	columns []string
+	sql     string
+}
+
+var historySheets = map[string]historySheet{
+	"inventory":  {"库存收发存", []string{"商品或物料", "规格", "仓库", "单位", "期初", "期间收入", "期间发出", "期末", "依据"}, balanceHistorySQL},
+	"movements":  {"库存流水", []string{"业务日期", "商品或物料", "规格", "仓库", "批次", "来源", "来源单号或编号", "单位", "变动量"}, movementHistorySQL},
+	"production": {"工单", []string{"申请日期", "申请单号", "工单号", "来源", "商品", "规格", "计划数量", "单位", "实际入库", "状态"}, productionHistorySQL},
+	"operations": {"工序", []string{"业务日期", "申请单号", "工单号", "商品", "顺序", "工序", "状态", "计划投入", "实际投入", "实际产出", "实际损耗", "单位"}, operationHistorySQL},
+	"expected":   {"预计占用", []string{"申请日期", "来源申请", "使用申请", "物料或商品", "单位", "预计占用", "已转实物", "缺口", "状态"}, expectedHistorySQL},
+	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间"}, shippingHistorySQL},
+	"fees":       {"费用明细", []string{"业务日期", "账单号", "工单号或来源单号", "商品", "服务项目", "单位", "数量", "阶梯起点", "单价", "金额（元）", "状态"}, feeHistorySQL},
+	"bills":      {"加工账单", []string{"出账日期", "账单号", "工单号", "商品", "状态", "账单金额（元）"}, billHistorySQL},
+}
+
+// Only read movements with demonstrable customer ownership. Legacy unowned
+// balances must not be promoted to customer property by a report.
+const historyStock = `
+WITH ledger AS (
+ SELECT l.*, (l.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+ COALESCE(NULLIF(l.item_name,''),m.name,p.name,'未记录') AS product,
+ COALESCE(NULLIF(s.name,''),CASE WHEN l.spec_g>0 THEN l.spec_g::text||'g' END,'未记录') AS spec,
+ w.name AS warehouse_name, COALESCE(NULLIF(e.entry_no,''),NULLIF(l.source_batch_id,''),NULLIF(l.source_doc_id,0)::text,'未记录') AS document,
+ CASE WHEN m.id IS NOT NULL THEN lower(COALESCE(NULLIF(m.unit,''),'kg')) ELSE lower(COALESCE(s.inventory_unit,CASE WHEN l.spec_g>0 THEN '件' WHEN l.qty_change_units<>0 THEN '件' ELSE 'kg' END)) END AS unit
+ FROM @.stock_ledger_entries l
+ JOIN @.warehouses w ON w.code=l.warehouse AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual))
+ LEFT JOIN @.materials m ON l.item_type='material' AND m.id=l.item_id
+ LEFT JOIN @.products p ON l.item_type='finished_product' AND p.id=l.item_id
+ LEFT JOIN @.production_bom_specs s ON s.id=l.bom_spec_id
+ LEFT JOIN @.stock_entries e ON l.source_doc_id=e.id AND (l.source_doc_type='stock_entry' OR l.source_doc_type='stock_entry_cancel' OR l.source_doc_type=e.entry_type)
+ WHERE l.owner_customer_id=$1 AND l.item_type IN ('material','finished_product')
+ AND (NULLIF($3,'') IS NULL OR l.created_at < ((NULLIF($3,'')::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
+), amounts AS (
+ SELECT ledger.*,CASE WHEN unit IN ('kg','千克','公斤') THEN qty_change_g/1000.0 WHEN unit IN ('g','克') THEN qty_change_g ELSE qty_change_units END AS delta,
+ CASE WHEN unit IN ('kg','千克','公斤') THEN qty_before_g/1000.0 WHEN unit IN ('g','克') THEN qty_before_g ELSE qty_before_units END AS before_qty
+ FROM ledger
+)`
+const movementHistorySQL = historyStock + `
+ SELECT day,id::text AS key,product,document,source_doc_type AS status,0::bigint AS bill_id,
+ jsonb_build_array(day,product,spec,warehouse_name,NULLIF(source_batch_code,''),source_doc_type,document,unit,delta) AS cells FROM amounts`
+const balanceHistorySQL = historyStock + `, balances AS (
+ SELECT item_type,item_id,bom_spec_id,bom_variant_id,spec_g,warehouse,unit,
+ (array_agg(product ORDER BY created_at DESC,id DESC))[1] AS product, MAX(spec) AS spec,MAX(warehouse_name) AS warehouse_name,
+ (array_agg(before_qty ORDER BY created_at,id))[1]+COALESCE(sum(delta) FILTER (WHERE day<NULLIF($2,'')::date),0) AS opening,
+ COALESCE(sum(GREATEST(delta,0)) FILTER (WHERE NULLIF($2,'') IS NULL OR day>=NULLIF($2,'')::date),0) AS income,
+ COALESCE(sum(GREATEST(-delta,0)) FILTER (WHERE NULLIF($2,'') IS NULL OR day>=NULLIF($2,'')::date),0) AS outgoing,
+ bool_or((NULLIF($2,'') IS NULL OR day>=NULLIF($2,'')::date) AND strpos(lower(document),lower($5))>0 AND strpos(lower(source_doc_type),lower($6))>0) AS matches_movement
+ FROM amounts GROUP BY item_type,item_id,bom_spec_id,bom_variant_id,spec_g,warehouse,unit),
+ physical AS (
+ SELECT 'material'::text AS item_type,m.id AS item_id,0::bigint AS bom_spec_id,0::bigint AS bom_variant_id,0::bigint AS spec_g,w.code AS warehouse,w.name AS warehouse_name,m.name AS product,'未记录' AS spec,COALESCE(NULLIF(m.unit,''),'kg') AS unit,
+ SUM(CASE WHEN lower(COALESCE(NULLIF(m.unit,''),'kg')) IN ('kg','公斤','千克') THEN loc.qty_g/1000.0 WHEN lower(m.unit) IN ('g','克') THEN loc.qty_g ELSE loc.qty_units END) AS actual
+ FROM @.material_batch_locations loc JOIN @.material_batches b ON b.id=loc.material_batch_id JOIN @.materials m ON m.id=b.material_id
+ JOIN @.warehouses w ON w.code=loc.warehouse AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual)) AND w.active
+ WHERE COALESCE(NULLIF(b.owner_customer_id,0),m.owner_customer_id)=$1 AND (loc.qty_g<>0 OR loc.qty_units<>0)
+ GROUP BY m.id,w.code,w.name,m.name,m.unit
+ UNION ALL SELECT 'finished_product',f.product_id,f.bom_spec_id,f.bom_variant_id,f.spec_g,w.code,w.name,p.name,
+ COALESCE(NULLIF(sp.name,''),CASE WHEN f.spec_g>0 THEN f.spec_g::text||'g' END,'未记录'),COALESCE(sp.inventory_unit,CASE WHEN f.spec_g>0 OR f.onhand_units>0 THEN '件' ELSE 'kg' END),
+ CASE WHEN lower(sp.inventory_unit) IN ('g','克') THEN (f.onhand_units*f.spec_g+f.onhand_loose_g)::numeric
+ WHEN lower(sp.inventory_unit) IN('kg','公斤','千克') OR (sp.id IS NULL AND f.spec_g=0 AND f.onhand_units=0) THEN (f.onhand_units*f.spec_g+f.onhand_loose_g)/1000.0 ELSE f.onhand_units END
+ FROM @.finished_inventory f JOIN @.warehouses w ON w.code=f.warehouse AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual)) AND w.active JOIN @.products p ON p.id=f.product_id
+ LEFT JOIN @.production_bom_specs sp ON sp.id=f.bom_spec_id WHERE f.owner_customer_id=$1 AND (f.onhand_units<>0 OR f.onhand_loose_g<>0))
+ SELECT COALESCE(NULLIF($3,'')::date,NULLIF($2,'')::date,(now() AT TIME ZONE 'Asia/Shanghai')::date) AS day,
+ concat_ws('/',item_type,item_id,bom_spec_id,bom_variant_id,spec_g,warehouse,unit) AS key,product,$5::text AS document,$6::text AS status,0::bigint AS bill_id,
+ jsonb_build_array(product,spec,warehouse_name,unit,opening,income,outgoing,opening+income-outgoing,'库存流水') AS cells FROM balances
+ WHERE ($5='' AND $6='') OR matches_movement
+ UNION ALL SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date,concat_ws('/','legacy',p.item_type,p.item_id,p.bom_spec_id,p.bom_variant_id,p.spec_g,p.warehouse),p.product,'','',0::bigint,
+ jsonb_build_array(p.product,p.spec,p.warehouse_name,p.unit,NULL,NULL,NULL,p.actual,'当前实存，历史流水未记录') FROM physical p
+ WHERE (NULLIF($3,'') IS NULL OR NULLIF($3,'')::date>=(now() AT TIME ZONE 'Asia/Shanghai')::date) AND $5='' AND $6=''
+ AND NOT EXISTS(SELECT 1 FROM balances b WHERE (b.item_type,b.item_id,b.bom_spec_id,b.bom_variant_id,b.spec_g,b.warehouse)=(p.item_type,p.item_id,p.bom_spec_id,p.bom_variant_id,p.spec_g,p.warehouse))`
+
+const productionHistorySQL = `
+WITH requests AS (
+ SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,r.id AS rid,i.id AS iid,r.request_no,wo.work_order_no,
+ COALESCE(NULLIF(i.product_name,''),p.name,'未记录') AS product, i.spec_name,COALESCE(i.target_qty,r.target_qty) AS qty,i.inventory_unit,
+ CASE WHEN wo.id IS NOT NULL THEN COALESCE(receipt.actual,0) END AS actual,CASE WHEN wo.status IN ('running','paused') AND NOT EXISTS(SELECT 1 FROM @.job_cards jc WHERE jc.work_order_id=wo.id AND jc.started_at IS NOT NULL) THEN 'released'
+ WHEN wo.id IS NOT NULL THEN wo.status WHEN i.status='cancelled' OR r.status='cancelled' THEN 'cancelled' WHEN i.production_plan_item_id>0 THEN 'planned' ELSE COALESCE(NULLIF(i.status,'submitted'),'awaiting_schedule') END AS status
+ FROM @.processing_job_requests r LEFT JOIN @.processing_job_request_items i ON i.request_id=r.id
+ LEFT JOIN @.products p ON p.id=r.target_product_id LEFT JOIN @.work_orders wo ON wo.id=COALESCE(NULLIF(i.linked_work_order_id,0),r.linked_work_order_id) AND wo.customer_id=$1
+ LEFT JOIN LATERAL (
+ SELECT sum(CASE WHEN lower(i.inventory_unit) IN ('kg','公斤','千克') THEN si.qty_g/1000.0 WHEN lower(i.inventory_unit) IN ('g','克') THEN si.qty_g::numeric WHEN si.qty_units<>0 THEN si.qty_units::numeric WHEN si.spec_g>0 THEN si.qty_g::numeric/si.spec_g ELSE 0 END) AS actual
+ FROM @.stock_entries se JOIN @.stock_entry_items si ON si.stock_entry_id=se.id
+ WHERE se.work_order_id=wo.id AND se.status='submitted' AND NOT COALESCE(se.is_return,false)
+ AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND se.source_type IN ('work_order_complete','operation_completion','operation_correction')))
+ AND si.owner_customer_id=$1 AND si.item_type='finished_product' AND si.product_id=i.product_id
+ AND (i.target_warehouse='' OR si.to_warehouse=i.target_warehouse) AND ((i.bom_spec_id>0 AND si.bom_spec_id=i.bom_spec_id) OR (i.bom_spec_id=0 AND si.spec_g=i.spec_g))
+ AND EXISTS(SELECT 1 FROM @.stock_batches sb WHERE sb.owner_customer_id=$1 AND sb.item_type='finished_product' AND sb.item_id=si.product_id AND sb.batch_code=si.batch_code AND sb.quality_status NOT IN('hold','reject'))
+ ) receipt ON true WHERE r.customer_id=$1)
+ SELECT day,concat('r/',rid,'/',iid) AS key,product,concat_ws(' ',request_no,work_order_no) AS document,status,0::bigint AS bill_id,
+ jsonb_build_array(day,request_no,work_order_no,'生产申请',product,spec_name,qty,inventory_unit,actual,status) AS cells FROM requests
+ UNION ALL SELECT (w.created_at AT TIME ZONE 'Asia/Shanghai')::date,'intermediate/'||w.id,COALESCE(NULLIF(w.output_name,''),m.name,'未记录'),concat_ws(' ',r.request_no,w.work_order_no),w.status,0::bigint,
+ jsonb_build_array((w.created_at AT TIME ZONE 'Asia/Shanghai')::date,r.request_no,w.work_order_no,'中间加工工单',COALESCE(NULLIF(w.output_name,''),m.name),NULL,w.output_qty,w.output_unit,
+ COALESCE((SELECT SUM(CASE WHEN lower(w.output_unit) IN('kg','公斤','千克') THEN rec.finished_g/1000.0 WHEN lower(w.output_unit) IN('g','克') THEN rec.finished_g::numeric ELSE rec.finished_units::numeric END) FROM @.production_material_receipts rec JOIN @.stock_entries e ON e.id=rec.stock_entry_id AND e.status='submitted' WHERE rec.work_order_id=w.id),0),w.status)
+ FROM @.work_orders w JOIN @.processing_job_request_items i ON i.id::text=w.sales_spec_snapshot_json->>'processing_consumer_request_item_id'
+ JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 LEFT JOIN @.materials m ON m.id=w.output_material_id
+ WHERE w.customer_id=$1 AND w.id<>COALESCE(i.linked_work_order_id,0) AND w.output_type='material'
+ UNION ALL SELECT COALESCE(c.order_date,(c.created_at AT TIME ZONE 'Asia/Shanghai')::date),'h/'||c.id,c.product_name,c.work_order_no,c.status,0::bigint,
+ jsonb_build_array(COALESCE(c.order_date,(c.created_at AT TIME ZONE 'Asia/Shanghai')::date),NULL,c.work_order_no,'托管工单',c.product_name,NULL,c.planned_output_units,NULL,NULL,c.status)
+ FROM @.customer_processing_work_orders c WHERE c.customer_id=$1
+ AND NOT EXISTS(SELECT 1 FROM requests r WHERE NULLIF(r.work_order_no,'')=c.work_order_no)`
+
+const operationHistorySQL = `
+ SELECT (COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,j.id::text AS key,i.product_name AS product,concat_ws(' ',r.request_no,w.work_order_no) AS document,j.status,0::bigint AS bill_id,
+ jsonb_build_array((COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date,r.request_no,w.work_order_no,i.product_name,j.sequence_no,j.operation,j.status,j.planned_input_qty,
+ CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_input_qty END,CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_output_qty END,
+ CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_loss_qty END, NULLIF(j.batch_size_unit,'')) AS cells
+ FROM @.processing_job_request_items i JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
+ JOIN @.work_orders w ON (w.id=i.linked_work_order_id OR w.sales_spec_snapshot_json->>'processing_consumer_request_item_id'=i.id::text) AND w.customer_id=$1 JOIN @.job_cards j ON j.work_order_id=w.id`
+
+const expectedHistorySQL = `
+ SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat(v.id,'/',n.unit) AS key,COALESCE(m.name,p.name,si.product_name) AS product,concat_ws(' ',sr.request_no,r.request_no) AS document,v.status,0::bigint AS bill_id,
+ jsonb_build_array((r.created_at AT TIME ZONE 'Asia/Shanghai')::date,COALESCE(sr.request_no,NULLIF(v.source_warehouse,'')),r.request_no,COALESCE(m.name,p.name,si.product_name),n.unit,n.required,n.converted,n.shortfall,v.status) AS cells
+ FROM @.customer_processing_supply_reservations v
+ LEFT JOIN @.processing_job_request_items si ON si.id=v.supplier_request_item_id LEFT JOIN @.processing_job_requests sr ON sr.id=si.request_id AND sr.customer_id=$1
+ JOIN @.processing_job_request_items i ON i.id=v.consumer_request_item_id JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
+ LEFT JOIN @.materials m ON m.id=v.component_id AND v.component_type='material' LEFT JOIN @.products p ON p.id=v.component_id AND v.component_type<>'material'
+ LEFT JOIN @.production_bom_specs s ON s.id=v.component_bom_spec_id
+ CROSS JOIN LATERAL (VALUES('kg',v.required_g/1000.0,v.converted_g/1000.0,v.shortfall_g/1000.0),(COALESCE(s.inventory_unit,m.unit,'件'),v.required_units::numeric,v.converted_units::numeric,v.shortfall_units::numeric)) n(unit,required,converted,shortfall)
+ WHERE v.customer_id=$1 AND n.required>0 AND (v.supplier_request_item_id IS NULL OR sr.id IS NOT NULL)`
+
+const shippingHistorySQL = `
+WITH orders AS (
+ SELECT o.id,o.order_no,o.customer_id,o.order_date,o.ship_tracking_no,r.request_no,
+ COALESCE(NULLIF(ss.name,''),r.status,'未记录') AS status,COALESCE(NULLIF(ro.warehouse_code,''),NULLIF(o.source_warehouse,''),o.delivery_warehouse_code,'') AS warehouse
+ FROM @.orders o LEFT JOIN @.customer_direct_ship_request_orders ro ON ro.order_id=o.id
+ LEFT JOIN @.customer_direct_ship_requests r ON r.id=ro.request_id AND r.customer_id=$1 LEFT JOIN @.ship_statuses ss ON ss.id=o.ship_status_id
+ WHERE o.customer_id=$1 AND NOT COALESCE(o.is_void,false) AND (r.id IS NOT NULL OR o.portal_service_code IN('direct_ship','processing_ship') OR o.fulfillment_mode IN('stock','on_demand') OR EXISTS(SELECT 1 FROM @.customer_direct_ship_import_orders h WHERE h.order_id=o.id AND h.customer_id=$1))
+ AND NOT EXISTS(SELECT 1 FROM @.app_config h WHERE h.key='customer_portal.hidden_order.'||o.customer_id::text||'.'||o.id::text AND h.value='hidden')
+), recorded AS (
+ SELECT o.id, p.tracking_no,p.created_at,o.request_no,o.order_no,CASE WHEN p.complete THEN '已发货' ELSE '部分发货' END AS status,i.product_name,i.spec,i.unit,i.warehouse,sum(i.shipped_qty) AS quantity
+ FROM orders o JOIN @.customer_processing_parcels p ON p.order_id=o.id AND p.customer_id=$1 JOIN @.customer_processing_parcel_items i ON i.parcel_id=p.id
+ GROUP BY o.id,p.id,p.tracking_no,p.created_at,o.request_no,o.order_no,o.status,i.product_id,i.bom_spec_id,i.product_name,i.spec,i.unit,i.warehouse
+), old_orders AS (SELECT * FROM orders o WHERE NOT EXISTS(SELECT 1 FROM recorded r WHERE r.id=o.id)),
+ tracking AS (
+ SELECT id,tracking,max(at) AS at FROM (
+ SELECT o.id,btrim(n) AS tracking,so.shipped_at AS at FROM old_orders o JOIN @.order_shipment_orders so ON so.order_id=o.id CROSS JOIN LATERAL regexp_split_to_table(so.tracking_no,'[[:space:],;，；、]+') n
+ UNION ALL SELECT o.id,t.tracking_no,NULL::timestamptz FROM old_orders o JOIN @.order_shipping_trackings t ON t.order_id=o.id
+ UNION ALL SELECT o.id,n,NULL::timestamptz FROM old_orders o CROSS JOIN LATERAL regexp_split_to_table(COALESCE(o.ship_tracking_no,''),'[[:space:],;，；、]+') n
+ ) t WHERE tracking<>'' GROUP BY id,tracking
+), deducted AS (
+ SELECT d.order_id,d.product_id,d.bom_spec_id,d.spec_g,COALESCE(NULLIF(max(oi.name),''),max(pr.name),'未记录') AS product,
+ COALESCE(NULLIF(max(oi.spec),''),max(bs.name),CASE WHEN d.spec_g>0 THEN d.spec_g::text||'g' END) AS spec,
+ CASE WHEN sum(d.deducted_units)>0 THEN COALESCE(NULLIF(max(bs.inventory_unit),''),NULLIF(max(oi.unit),''),'件') WHEN d.spec_g>0 THEN COALESCE(NULLIF(max(oi.unit),''),'件') ELSE 'kg' END AS unit,
+ CASE WHEN sum(d.deducted_units)>0 THEN sum(d.deducted_units)::numeric WHEN d.spec_g>0 THEN sum(d.deducted_g)::numeric/d.spec_g ELSE sum(d.deducted_g)/1000.0 END AS qty,min(d.created_at) AS at
+ FROM @.order_stock_deductions d JOIN old_orders o ON o.id=d.order_id LEFT JOIN @.products pr ON pr.id=d.product_id LEFT JOIN @.production_bom_specs bs ON bs.id=d.bom_spec_id
+ LEFT JOIN LATERAL(SELECT min(i.item_name) AS name,min(i.spec) AS spec,min(i.unit) AS unit FROM @.order_items i WHERE i.order_id=d.order_id AND i.product_id=d.product_id AND i.bom_spec_id=d.bom_spec_id) oi ON true
+ WHERE d.deducted_units>0 OR d.deducted_g>0 GROUP BY d.order_id,d.product_id,d.bom_spec_id,d.spec_g
+), records AS(
+ SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat('p/',r.id,'/',r.tracking_no,'/',r.product_name,'/',r.spec) AS key,r.request_no,r.order_no,r.product_name AS product,r.spec,r.unit,r.quantity AS order_qty,r.quantity AS parcel_qty,r.warehouse,r.status,r.tracking_no AS tracking,to_char(r.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS shipped FROM recorded r
+ UNION ALL SELECT (d.at AT TIME ZONE 'Asia/Shanghai')::date,concat('d/',o.id,'/',d.product_id,'/',d.bom_spec_id,'/',d.spec_g),o.request_no,o.order_no,d.product,d.spec,d.unit,d.qty,NULL,o.warehouse,o.status,NULL,to_char(d.at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') FROM old_orders o JOIN deducted d ON d.order_id=o.id
+ UNION ALL SELECT COALESCE((t.at AT TIME ZONE 'Asia/Shanghai')::date,o.order_date),concat('t/',o.id,'/',t.tracking,'/',d.product_id,'/',d.bom_spec_id,'/',d.spec_g),o.request_no,o.order_no,COALESCE(d.product,i.products,'未记录'),d.spec,d.unit,NULL,
+ CASE WHEN t.tracking IS NOT NULL AND (t.at IS NOT NULL OR o.status IN('已发货','已签收','已出库','已完成','已收货')) AND (SELECT count(*) FROM tracking t2 WHERE t2.id=o.id)=1 THEN d.qty END,
+ o.warehouse,o.status,t.tracking,to_char(t.at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI')
+ FROM old_orders o LEFT JOIN tracking t ON t.id=o.id LEFT JOIN deducted d ON d.order_id=o.id
+ LEFT JOIN LATERAL(SELECT string_agg(DISTINCT i.item_name,'、') AS products FROM @.order_items i WHERE i.order_id=o.id)i ON true
+ WHERE t.tracking IS NOT NULL OR d.order_id IS NULL
+ UNION ALL SELECT COALESCE(h.order_date,(h.created_at AT TIME ZONE 'Asia/Shanghai')::date),'import/'||h.id,NULL,h.external_order_no,items.product,NULL,NULL,NULL,NULL,NULL,h.status,NULL,NULL
+ FROM @.customer_direct_ship_import_orders h LEFT JOIN LATERAL(SELECT string_agg(DISTINCT i.product_title,'、') AS product FROM @.customer_direct_ship_import_order_items i WHERE i.import_order_id=h.id AND i.customer_id=$1) items ON true WHERE h.customer_id=$1 AND h.order_id=0)
+ SELECT day,key,product,concat_ws(' ',request_no,order_no,tracking) AS document,status,0::bigint AS bill_id,
+ jsonb_build_array(day,request_no,order_no,product,spec,unit,order_qty,parcel_qty,warehouse,status,tracking,shipped) AS cells FROM records`
+
+const feeHistorySQL = `
+ SELECT (COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,'p/'||l.id AS key,w.product_name AS product,concat_ws(' ',s.settlement_no,w.work_order_no,w.request_no) AS document,s.status, s.id AS bill_id,
+ jsonb_build_array((COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date,s.settlement_no,w.work_order_no,w.product_name,concat_ws(' · ',NULLIF(l.calculation_json->>'operation_name',''),l.fee_name),l.calculation_json->>'billing_unit',
+ l.base_quantity,l.calculation_json->'tier_min_quantity',l.unit_price,l.amount,s.status) AS cells
+ FROM @.customer_settlement_batches s JOIN @.processing_billing_runs b ON b.id=s.processing_billing_run_id AND b.customer_id=$1
+ JOIN @.processing_billing_line_snapshots l ON l.billing_run_id=b.id LEFT JOIN @.processing_billing_work_orders w ON w.billing_run_id=b.id AND w.work_order_id=l.work_order_id
+ WHERE s.customer_id=$1 AND s.status IN('confirmed','paid','settled','reversed') AND b.status IN('confirmed','paid','reversed')
+ UNION ALL SELECT (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date,'f/'||f.id,COALESCE(items.product,''),concat_ws(' ',s.settlement_no,o.order_no,fs.tracking_no),COALESCE(s.status,f.status),0::bigint,
+ jsonb_build_array((f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date,s.settlement_no,COALESCE(NULLIF(o.order_no,''),fs.tracking_no),items.product,
+ CASE f.fee_type WHEN 'shipping' THEN '实际运费' WHEN 'direct_ship_service' THEN '代发服务费' ELSE COALESCE(NULLIF(f.note,''),'历史加工费用') END,
+ NULL,NULL,NULL,NULL,COALESCE(line.amount_cents/100.0,f.amount-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::numeric,0)/100.0),COALESCE(s.status,f.status))
+ FROM @.customer_fee_items f LEFT JOIN @.customer_settlement_batches s ON s.id=f.settlement_batch_id AND s.customer_id=$1 AND s.status<>'draft'
+ LEFT JOIN @.customer_settlement_lines line ON line.settlement_batch_id=s.id AND line.customer_id=$1 AND line.source_type='customer_fee_item' AND line.source_id=f.id AND line.reversed_at IS NULL
+ LEFT JOIN @.freight_actual_entries fe ON f.source_type='freight_actual' AND fe.id=f.source_id LEFT JOIN @.freight_actual_shipments fs ON fs.id=fe.shipment_id AND fs.customer_id=$1
+ LEFT JOIN @.orders o ON o.id=CASE WHEN f.source_type='order' THEN f.source_id ELSE fs.order_id END AND o.customer_id=$1
+ LEFT JOIN LATERAL(SELECT string_agg(DISTINCT oi.item_name,'、') AS product FROM @.order_items oi WHERE oi.order_id=o.id) items ON true
+ WHERE f.customer_id=$1 AND COALESCE(f.processing_billing_run_id,0)=0 AND (f.fee_type IN('direct_ship_service','processing','roasting','labor','packaging','storage','adjustment') OR (f.fee_type='shipping' AND f.source_type='freight_actual'))`
+
+const billHistorySQL = `
+ SELECT (COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,s.id::text AS key,
+ COALESCE(w.product,'') AS product,concat_ws(' ',s.settlement_no,w.document) AS document,s.status,s.id AS bill_id,
+ jsonb_build_array((COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date,s.settlement_no,w.document,w.product,s.status,s.total_amount) AS cells
+ FROM @.customer_settlement_batches s JOIN @.processing_billing_runs b ON b.id=s.processing_billing_run_id AND b.customer_id=s.customer_id
+ LEFT JOIN LATERAL(SELECT string_agg(DISTINCT product_name,'、') AS product,string_agg(DISTINCT work_order_no,'、') AS document FROM @.processing_billing_work_orders WHERE billing_run_id=b.id) w ON true
+ WHERE s.customer_id=$1 AND s.status IN('confirmed','settled','paid','reversed') AND b.status IN('confirmed','paid','reversed')`
+
+func (r Repository) ProcessingHistory(ctx context.Context, id int64, q app.ProcessingHistoryQuery) (app.ProcessingHistoryPage, error) {
+	return r.readProcessingHistory(ctx, r.pool, id, q, false)
+}
+func (r Repository) ProcessingHistoryExport(ctx context.Context, id int64, q app.ProcessingHistoryQuery, sections []string) ([]app.ProcessingHistoryPage, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	sheets := make([]app.ProcessingHistoryPage, 0, len(sections))
+	for _, key := range sections {
+		q.Section = key
+		sheet, err := r.readProcessingHistory(ctx, tx, id, q, true)
+		if err != nil {
+			return nil, err
+		}
+		sheets = append(sheets, sheet)
+	}
+	return sheets, tx.Commit(ctx)
+}
+func (r Repository) readProcessingHistory(ctx context.Context, db txQuerier, id int64, q app.ProcessingHistoryQuery, all bool) (app.ProcessingHistoryPage, error) {
+	def, ok := historySheets[q.Section]
+	if !ok {
+		return app.ProcessingHistoryPage{}, fmt.Errorf("未知报表类别")
+	}
+	page := app.ProcessingHistoryPage{Key: q.Section, Title: def.title, Columns: def.columns, Rows: []app.ProcessingHistoryRow{}, Page: q.Page, Limit: q.Limit}
+	sql := "WITH records AS (" + strings.ReplaceAll(def.sql, "@.", r.schema+".") + `), filtered AS(
+ SELECT * FROM records WHERE (NULLIF($2,'') IS NULL OR day>=NULLIF($2,'')::date)
+ AND (NULLIF($3,'') IS NULL OR day<=NULLIF($3,'')::date)
+ AND ($4='' OR strpos(lower(product),lower($4))>0) AND ($5='' OR strpos(lower(document),lower($5))>0)
+ AND ($6='' OR strpos(lower(status),lower($6))>0 OR status=ANY($7::text[]))) `
+	args := []any{id, q.DateFrom, q.DateTo, q.Product, q.Document, q.Status, app.HistoryStatusCriteria(q.Status)}
+	// The total is returned even for an out-of-range page.
+	stmt := sql + `SELECT t.total,x.bill_id,x.cells FROM (SELECT count(*)::int AS total FROM filtered) t LEFT JOIN LATERAL (SELECT bill_id,cells FROM filtered ORDER BY day DESC NULLS LAST,key`
+	if !all {
+		stmt += " LIMIT $8 OFFSET $9"
+		args = append(args, q.Limit, int64(q.Page-1)*int64(q.Limit))
+	}
+	rows, err := db.Query(ctx, stmt+") x ON true", args...)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bill *int64
+		var cells []byte
+		if err = rows.Scan(&page.Total, &bill, &cells); err != nil {
+			return page, err
+		}
+		if cells == nil {
+			continue
+		}
+		var row app.ProcessingHistoryRow
+		if err = json.Unmarshal(cells, &row.Cells); err != nil {
+			return page, err
+		}
+		if bill != nil {
+			row.BillID = *bill
+		}
+		for index, col := range def.columns {
+			if col == "状态" || col == "发货状态" {
+				if status, ok := row.Cells[index].(string); ok {
+					row.Cells[index] = app.HistoryStatusLabel(status)
+				}
+			}
+		}
+		page.Rows = append(page.Rows, row)
+	}
+	return page, rows.Err()
+}

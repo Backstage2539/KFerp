@@ -184,6 +184,7 @@ func miniProcessingCatalogResponse(
 		"current_customer_id":      currentCustomerID,
 		"product_families":         families,
 		"product_bom_spec_options": visibleCanonicalOptions,
+		"targets":                  targets,
 	})
 }
 

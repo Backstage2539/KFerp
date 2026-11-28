@@ -413,8 +413,8 @@ func (r Repository) copyProcessingBillingReversalLinesTx(ctx context.Context, tx
 			INSERT INTO %s.processing_billing_line_snapshots(
 				billing_run_id,work_order_id,rule_id,line_kind,source_line_id,fee_item_id,fee_type,fee_name,
 				basis,base_quantity,unit_price,amount,reason,calculation_json
-			) VALUES($1,$2,NULLIF($3,0),'reversal',$4,$5,$6,$7,'reversal',$8,$9,$10,$11,$12::jsonb)
-		`, r.schema), reversal.BillingRunID, line.WorkOrderID, line.RuleID, line.ID, feeItemID,
+			) VALUES($1,$2,NULLIF($3,0),'reversal',$4,$5,$6,$7,'reversal',$8,$9,$10,$11,(SELECT calculation_json FROM %s.processing_billing_line_snapshots WHERE id=$4) || $12::jsonb)
+		`, r.schema, r.schema), reversal.BillingRunID, line.WorkOrderID, line.RuleID, line.ID, feeItemID,
 			line.FeeType, "冲销："+line.FeeName, line.BaseQuantity, line.UnitPrice, amount, cmd.Reason, calculationJSON); err != nil {
 			return err
 		}

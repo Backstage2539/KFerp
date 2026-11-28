@@ -84,6 +84,13 @@
               </select>
             </label>
           </div>
+          <label>
+            <span>代加工价目模板</span>
+            <select v-model.number="row.form.processing_price_template_id">
+              <option :value="0">未绑定</option>
+              <option v-for="template in row.processingPriceTemplates" :key="template.id" :value="template.id">{{ template.name }} · V{{ template.version }}</option>
+            </select>
+          </label>
           <label class="check">
             <input v-model="row.form.enabled" type="checkbox" />
             <span>{{ row.form.enabled ? '门户启用' : '门户停用' }}</span>
@@ -337,9 +344,11 @@ function createPortalRow(customer) {
       default_sender_id: Number(customer.default_sender_id || 0),
       enabled: customer.portal_enabled !== false,
       capability_template_key: trimTemplateKey(customer.capability_template_key),
+      processing_price_template_id: Number(customer.processing_price_template_id || 0),
     },
     capabilities: [],
     bindings: [],
+    processingPriceTemplates: [],
     externalUsers: [],
     externalUserForm: {
       name: '',
@@ -406,6 +415,8 @@ function assignRowDetail(row, data) {
   row.form.default_sender_id = Number(row.customer.default_sender_id || 0)
   row.form.enabled = row.customer.portal_enabled !== false
   row.form.capability_template_key = trimTemplateKey(row.customer.capability_template_key)
+  row.form.processing_price_template_id = Number(row.customer.processing_price_template_id || 0)
+  row.processingPriceTemplates = data?.processing_price_templates || []
   row.bindings = data?.bindings || []
   row.capabilities = (data?.capabilities || []).map((item) => ({
     code: item.code,
@@ -443,6 +454,7 @@ async function saveVisibility(row) {
         default_sender_id: Number(row.form.default_sender_id || 0),
         enabled: !!row.form.enabled,
         capability_template_key: trimTemplateKey(row.form.capability_template_key),
+        processing_price_template_id: row.form.processing_price_template_id,
         capabilities: row.capabilities,
       },
     })

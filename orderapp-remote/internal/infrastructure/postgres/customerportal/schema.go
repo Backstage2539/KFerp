@@ -71,7 +71,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS customer_service_capabilities_customer_code_uq
 	ON %s.customer_service_capabilities(customer_id, capability_code);
 
 ALTER TABLE %s.customer_portal_profiles
-	ADD COLUMN IF NOT EXISTS theme_key TEXT NOT NULL DEFAULT 'coffee_factory';
+	ADD COLUMN IF NOT EXISTS processing_price_template_id BIGINT NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS theme_key TEXT NOT NULL DEFAULT 'coffee_factory';
 ALTER TABLE %s.customer_portal_profiles
 	ADD COLUMN IF NOT EXISTS miniapp_entry_mode TEXT NOT NULL DEFAULT 'services';
 ALTER TABLE %s.customer_portal_profiles
@@ -91,6 +92,9 @@ ALTER TABLE %s.customer_portal_profiles
 		return err
 	}
 	if err := ensureBusinessSchema(ctx, pool, schema); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.processing_job_requests ADD COLUMN IF NOT EXISTS pricing_quote JSONB", schema)); err != nil {
 		return err
 	}
 	if err := ensureSettlementSourceLineSchema(ctx, pool, schema); err != nil {
@@ -502,6 +506,35 @@ CREATE TABLE IF NOT EXISTS %[1]s.processing_job_request_items (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	UNIQUE(request_id, line_no)
 );
+ALTER TABLE %[1]s.processing_job_request_items ADD COLUMN IF NOT EXISTS operation_selection JSONB NOT NULL DEFAULT '[]';
+CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_supply_reservations (
+ id BIGSERIAL PRIMARY KEY, customer_id bigint NOT NULL,
+ supplier_request_item_id bigint NOT NULL REFERENCES %[1]s.processing_job_request_items(id),
+ consumer_request_item_id bigint NOT NULL REFERENCES %[1]s.processing_job_request_items(id),
+ component_type text NOT NULL,component_id bigint NOT NULL,component_bom_spec_id bigint NOT NULL DEFAULT 0,
+ supplier_product_id bigint NOT NULL,supplier_bom_spec_id bigint NOT NULL, supplier_unit_factor numeric NOT NULL CHECK(supplier_unit_factor>0),
+ required_g bigint NOT NULL DEFAULT 0,required_units bigint NOT NULL DEFAULT 0,
+ converted_g bigint NOT NULL DEFAULT 0,converted_units bigint NOT NULL DEFAULT 0,
+ shortfall_g bigint NOT NULL DEFAULT 0,shortfall_units bigint NOT NULL DEFAULT 0,
+ status text NOT NULL DEFAULT 'reserved',created_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(supplier_request_item_id<>consumer_request_item_id),
+ CHECK(required_g>=0 AND required_units>=0 AND converted_g>=0 AND converted_g<=required_g AND converted_units>=0 AND converted_units<=required_units)
+);
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS reported_shortfall_g bigint NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS reported_shortfall_units bigint NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_received_qty numeric NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_warehouse text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.customer_processing_supply_reservations ALTER COLUMN supplier_request_item_id DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_supply_batch_holds (
+ reservation_id bigint NOT NULL REFERENCES %[1]s.customer_processing_supply_reservations(id),
+ stock_batch_id bigint NOT NULL, warehouse text NOT NULL, source_g bigint NOT NULL DEFAULT 0,source_units bigint NOT NULL DEFAULT 0,
+ PRIMARY KEY(reservation_id,stock_batch_id));
+CREATE INDEX IF NOT EXISTS customer_processing_supply_supplier_idx ON %[1]s.customer_processing_supply_reservations(supplier_request_item_id,status);
+CREATE INDEX IF NOT EXISTS customer_processing_supply_consumer_idx ON %[1]s.customer_processing_supply_reservations(consumer_request_item_id,status);
+CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_increases (
+ customer_id bigint NOT NULL,item_id bigint NOT NULL,request_key text NOT NULL,old_qty bigint NOT NULL,new_qty bigint NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(customer_id,item_id,request_key)
+);
 CREATE INDEX IF NOT EXISTS processing_job_request_items_request_idx
 	ON %[1]s.processing_job_request_items(request_id, line_no, id);
 CREATE INDEX IF NOT EXISTS processing_job_request_items_work_order_idx
@@ -613,6 +646,7 @@ ALTER TABLE %[1]s.customer_processing_material_reservations
 	ADD COLUMN IF NOT EXISTS returned_g BIGINT NOT NULL DEFAULT 0,
 	ADD COLUMN IF NOT EXISTS returned_units BIGINT NOT NULL DEFAULT 0,
 	ADD COLUMN IF NOT EXISTS finished_stock_batch_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN IF NOT EXISTS component_bom_spec_id bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS customer_processing_material_reservations_available_idx
 	ON %[1]s.customer_processing_material_reservations(material_id,component_type,source_warehouse_code,status);
 CREATE INDEX IF NOT EXISTS customer_processing_material_reservations_request_idx

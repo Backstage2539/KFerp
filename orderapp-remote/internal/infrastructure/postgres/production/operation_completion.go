@@ -1015,6 +1015,12 @@ func (r Repository) finishOperationWorkOrderTx(ctx context.Context, tx pgx.Tx, w
 	}
 
 	if remaining == 0 {
+		if err = closeCustomerProcessingSupplyTx(ctx, tx, r.schema, wo.ID, actor); err != nil {
+			return err
+		}
+		if err = markCustomerProcessingOutputShortfallsTx(ctx, tx, r.schema, wo.RunningItemID, actor); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.produce_running_items SET status='done',finished_at=COALESCE(finished_at,now()),finished_by=CASE WHEN COALESCE(finished_by,'')='' THEN $2 ELSE finished_by END WHERE id=$1`, r.schema), wo.RunningItemID, actor); err != nil {
 			return err
 		}

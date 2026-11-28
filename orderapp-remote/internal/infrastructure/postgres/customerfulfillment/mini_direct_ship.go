@@ -505,17 +505,29 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 	if lock {
 		lockClause = " FOR UPDATE OF i"
 	}
+	processingClaims := "0"
+	hasVirtualInput := ""
+	activeWO := ""
+	if relationExists(ctx, q, fmt.Sprintf("%s.customer_processing_supply_reservations", r.schema)) {
+		hasVirtualInput = fmt.Sprintf(` OR EXISTS(SELECT 1 FROM %s.customer_processing_supply_reservations v WHERE v.consumer_request_item_id=i.id AND v.customer_id=$1 AND v.status NOT IN ('released','shortfall'))`, r.schema)
+		activeWO = fmt.Sprintf(`AND NOT EXISTS(SELECT 1 FROM %s.work_orders wo WHERE wo.id=i.linked_work_order_id AND wo.status IN ('completed','cancelled','stopped'))`, r.schema)
+		processingClaims = fmt.Sprintf(`(SELECT COALESCE(SUM(GREATEST(0,required_g/supplier_unit_factor+required_units-source_received_qty)),0) FROM %s.customer_processing_supply_reservations v WHERE v.supplier_request_item_id=i.id AND v.status IN ('reserved','partially_converted'))`, r.schema)
+	}
 	rows, err := q.Query(ctx, fmt.Sprintf(`
 		WITH receipts AS (
 			SELECT i.id AS request_item_id,
 			       COALESCE(SUM(CASE WHEN si.qty_units>0 THEN si.qty_units
-			                         WHEN si.spec_g>0 THEN si.qty_g/si.spec_g ELSE 0 END),0)::bigint AS received_qty
+			                         WHEN lower(to_jsonb(i)->>'inventory_unit') IN ('kg','千克','公斤') THEN si.qty_g/1000.0
+                                   WHEN lower(to_jsonb(i)->>'inventory_unit') IN ('g','克') THEN si.qty_g
+                                   WHEN si.spec_g>0 THEN si.qty_g::numeric/si.spec_g ELSE 0 END),0) AS received_qty
 			FROM %s.processing_job_request_items i
 			LEFT JOIN %s.stock_entries se ON se.work_order_id=i.linked_work_order_id
 			  AND se.status='submitted'
-			  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND se.source_type='work_order_complete'))
+			  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND (se.source_type='work_order_complete' OR se.source_type IN ('operation_completion','operation_correction'))))
 			  AND COALESCE(se.is_return,false)=false
-			LEFT JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product'
+			LEFT JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product' AND coalesce((to_jsonb(si)->>'product_id')::bigint,i.product_id)=i.product_id
+                         AND coalesce((to_jsonb(si)->>'bom_spec_id')::bigint,i.bom_spec_id)=i.bom_spec_id
+                         AND coalesce((to_jsonb(si)->>'owner_customer_id')::bigint,$1)=$1
 			GROUP BY i.id
 		), promised AS (
 			SELECT processing_request_item_id,
@@ -525,17 +537,17 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 			GROUP BY processing_request_item_id
 		)
 		SELECT r.id,i.id,i.product_id,COALESCE(i.bom_spec_id,0),COALESCE(i.bom_variant_id,0),i.spec_g,
-		       GREATEST(0,i.target_qty-COALESCE(receipts.received_qty,0)-COALESCE(promised.promised_qty,0))::bigint
+		       FLOOR(GREATEST(0,i.target_qty-COALESCE(receipts.received_qty,0)-COALESCE(promised.promised_qty,0)-%s))::bigint
 		FROM %s.processing_job_request_items i
 		JOIN %s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
 		LEFT JOIN receipts ON receipts.request_item_id=i.id
 		LEFT JOIN promised ON promised.processing_request_item_id=i.id
 		WHERE r.status NOT IN ('cancelled','completed') AND i.status NOT IN ('cancelled','completed')
-		  AND COALESCE(r.material_reservation_validated,false)=true
+		  %s AND COALESCE(r.material_reservation_validated,false)=true
 		  AND i.target_qty>COALESCE(receipts.received_qty,0)+COALESCE(promised.promised_qty,0)
 		  AND (
 			jsonb_array_length(CASE WHEN jsonb_typeof(i.material_snapshot_json)='array' THEN i.material_snapshot_json ELSE '[]'::jsonb END)=0
-			OR EXISTS (
+			%s OR EXISTS (
 				SELECT 1 FROM %s.customer_processing_material_reservations mr
 				WHERE mr.request_item_id=i.id AND mr.customer_id=$1
 				  AND mr.status IN ('reserved','consumed','partially_consumed','completed')
@@ -546,7 +558,7 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 			WHERE mr.request_item_id=i.id AND (mr.reserved_g<mr.required_g OR mr.reserved_units<mr.required_units)
 		  )
 		ORDER BY r.created_at,r.id,i.line_no,i.id%s
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID)
+	`, r.schema, r.schema, r.schema, r.schema, processingClaims, r.schema, r.schema, activeWO, hasVirtualInput, r.schema, r.schema, lockClause), customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +624,7 @@ func planMiniDirectShipAllocations(items []app.MiniDirectShipItemCommand, candid
 				take = remaining
 			}
 			allocations = append(allocations, miniPlannedAllocation{
-				ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: candidate.BomVariantID, SpecG: item.SpecG, Warehouse: candidate.Warehouse,
+				ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, SpecG: item.SpecG, Warehouse: candidate.Warehouse,
 				BatchID: candidate.BatchID, BatchCode: candidate.BatchCode, Qty: take,
 			})
 			candidate.AvailableQty -= take
@@ -1054,7 +1066,34 @@ func (r *Repository) loadMiniStockReservations(ctx context.Context, q miniDirect
 			legacy[key] += qty
 		}
 	}
-	return all, legacy, byBatch, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if relationExists(ctx, q, r.schema+".customer_processing_supply_batch_holds") {
+		held, err := q.Query(ctx, `SELECT product_id,bom_spec_id,0::bigint,warehouse,stock_batch_id,held_units FROM (`+customerstock.OpenProcessingBatchHoldsSQL(r.schema)+`)h WHERE held_units>0
+  UNION ALL `+fmt.Sprintf(`SELECT component_product_id,component_bom_spec_id,component_spec_g,source_warehouse_code,finished_stock_batch_id,greatest(0,reserved_units-consumed_units-returned_units) FROM %[1]s.customer_processing_material_reservations WHERE source_customer_id=$1 AND component_type='finished_product' AND status='reserved'
+ UNION ALL SELECT component_id,component_bom_spec_id,component_spec_g,warehouse,stock_batch_id,greatest(0,reserved_units-consumed_units-returned_units) FROM %[1]s.work_order_material_reservation_batches WHERE owner_customer_id=$1 AND component_type='product' AND status='reserved'`, r.schema), customerID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		defer held.Close()
+		for held.Next() {
+			var id, spec, g, batch, qty int64
+			var warehouse string
+			if err = held.Scan(&id, &spec, &g, &warehouse, &batch, &qty); err != nil {
+				return nil, nil, nil, err
+			}
+			key := miniWarehouseStockKey(id, spec, g, warehouse)
+			all[key] += qty
+			if batch > 0 {
+				byBatch[batch] += qty
+			}
+		}
+		if err = held.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return all, legacy, byBatch, nil
 }
 
 func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectShipQuerier, customerID int64, reservations map[int64]int64, lock bool) ([]miniFinishedBatchRow, error) {
@@ -2285,8 +2324,19 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 	for i := range out.Packages {
 		out.Packages[i].FulfillmentProgress = progress[out.Packages[i].OrderID]
 	}
+	orderCounts := map[int64]int{}
+	for _, p := range out.Packages {
+		orderCounts[p.OrderID]++
+	}
+	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
+	hasDeductions := relationExists(ctx, q, r.schema+".order_stock_deductions") && relationExists(ctx, q, r.schema+".order_shipment_orders")
 	for idx := range out.Packages {
-		out.Packages[idx].Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, out.Packages[idx].OrderID)
+		p := &out.Packages[idx]
+		if p.Status == "shipped" || p.Status == "delivered" {
+			p.ShippedItems, err = r.parcelActuals(ctx, q, customerID, *p, orderCounts[p.OrderID] == 1, hasParcels, hasDeductions)
+		} else {
+			p.Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, p.OrderID)
+		}
 		if err != nil {
 			return app.MiniDirectShipRequest{}, err
 		}
@@ -2342,7 +2392,7 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		}
 		tableRows.Close()
 	}
-	if out.Status != "cancelled" && len(out.Packages) > 0 {
+	if out.Status != "cancelled" && out.Status != "partially_shipped" && len(out.Packages) > 0 {
 		shipped := 0
 		delivered := 0
 		for _, pkg := range out.Packages {

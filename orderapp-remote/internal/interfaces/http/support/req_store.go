@@ -203,7 +203,7 @@ func seedReqRow(ctx context.Context, pool *pgxpool.Pool, schema string, row reqS
 	}
 	// Delivery and Van's review happen after startup. Preserve their actual
 	// progress when subsequent restarts re-run the built-in requirement seeds.
-	if row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
+	if row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
 		_, err := pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s.%s(code,title,status,assignee,evidence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(code) DO NOTHING", schema, row.table), row.code, row.title, row.status, row.assignee, row.evidence)
 		return err
 	}
@@ -304,6 +304,11 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PRICE-LIST-SPEC-IDENTITY-20261111", title: "保留成本异常商品规格信息并修复勾选警告", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PRICE-LIST-COST-VERIFY-20261111", title: "验证价格表成本与规格并更新手册", status: "done", assignee: "Codex"},
 		{table: "req_product", code: "PR-767-FINANCE-DAILY-LEDGER", title: "财务每日经营流水与利润曲线", status: "review", assignee: "Van"},
+		{table: "req_product", code: "PR-777-CUSTOMER-PROCESSING", title: "客户寄存来料、选工序加工、虚拟库存、按工单阶梯收费及双端历史报表", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-STOCK", title: "客户来料、货权与实物批次", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-PROCESS", title: "工序选择、虚拟供给、修改工单及分批履约", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-FEES", title: "客户绑定阶梯费率与工单实绩出账", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-REPORTS", title: "客户历史、综合 Excel 与单张账单", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
 		{table: "req_product", code: "PR-776-MINI-HOME-ORDER-SEARCH", title: "员工首页快速选客户与优先续填录单草稿", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HOME", title: "首页即时搜索、草稿优先与取消重试", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HANDOFF", title: "授权会话内一次性交接客户、草稿和目录请求", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},

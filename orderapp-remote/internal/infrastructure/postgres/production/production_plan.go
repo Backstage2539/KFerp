@@ -700,6 +700,11 @@ func createProductionPlanItemForGroupTx(ctx context.Context, tx pgx.Tx, schema s
 	processSnapshot.YieldRate = 1
 	processSnapshot.RouteID = bomRoute.ProcessRouteID
 	processSnapshot.RouteName = bomRoute.ProcessRouteName
+	if group.ProcessingRequestItemID > 0 {
+		if err = applyCustomerProcessingRouteTx(ctx, tx, schema, []int64{group.ProcessingRequestItemID}, processSnapshot, "product", group.ProductID, group.BomSpecID); err != nil {
+			return productionapp.ProductionPlanItem{}, err
+		}
+	}
 	processSnapshotJSON, err = json.Marshal(processSnapshot)
 	if err != nil {
 		return productionapp.ProductionPlanItem{}, err

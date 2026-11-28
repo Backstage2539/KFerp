@@ -50,6 +50,7 @@ func isSupportedProcessingBillingFeeType(value string) bool {
 }
 
 type OutsourceTemplateRuleInput struct {
+	ProcessingRulePricing
 	FeeType   string  `json:"fee_type"`
 	Name      string  `json:"name"`
 	Basis     string  `json:"basis"`
@@ -58,6 +59,7 @@ type OutsourceTemplateRuleInput struct {
 }
 
 type OutsourceTemplateRule struct {
+	ProcessingRulePricing
 	ID        int64   `json:"id"`
 	VersionID int64   `json:"version_id"`
 	FeeType   string  `json:"fee_type"`
@@ -68,18 +70,20 @@ type OutsourceTemplateRule struct {
 }
 
 type ProcessingBillingCandidate struct {
-	WorkOrderID   int64  `json:"work_order_id"`
-	WorkOrderNo   string `json:"work_order_no"`
-	CustomerID    int64  `json:"customer_id"`
-	CustomerName  string `json:"customer_name"`
-	RequestNo     string `json:"request_no"`
-	ProductID     int64  `json:"product_id"`
-	ProductName   string `json:"product_name"`
-	SpecG         int64  `json:"spec_g"`
-	Status        string `json:"status"`
-	CompletedAt   string `json:"completed_at"`
-	AlreadyBilled bool   `json:"already_billed"`
-	BillingRunID  int64  `json:"billing_run_id"`
+	LockedTemplateVersionID int64  `json:"locked_template_version_id,omitempty"`
+	LockedTemplateLabel     string `json:"locked_template_label,omitempty"`
+	WorkOrderID             int64  `json:"work_order_id"`
+	WorkOrderNo             string `json:"work_order_no"`
+	CustomerID              int64  `json:"customer_id"`
+	CustomerName            string `json:"customer_name"`
+	RequestNo               string `json:"request_no"`
+	ProductID               int64  `json:"product_id"`
+	ProductName             string `json:"product_name"`
+	SpecG                   int64  `json:"spec_g"`
+	Status                  string `json:"status"`
+	CompletedAt             string `json:"completed_at"`
+	AlreadyBilled           bool   `json:"already_billed"`
+	BillingRunID            int64  `json:"billing_run_id"`
 }
 
 type ProcessingBillingCustomerOption struct {
@@ -93,27 +97,36 @@ type ProcessingBillingOptions struct {
 }
 
 type ProcessingBillingMetrics struct {
-	WorkOrderID               int64   `json:"work_order_id"`
-	WorkOrderNo               string  `json:"work_order_no"`
-	ProductName               string  `json:"product_name"`
-	CompletedAt               string  `json:"completed_at"`
-	ActualInputKG             float64 `json:"actual_input_kg"`
-	ActualOutputKG            float64 `json:"actual_output_kg"`
-	ActualMinutes             float64 `json:"actual_minutes"`
-	ActualUnits               float64 `json:"actual_units"`
-	FactoryMaterialActualCost float64 `json:"factory_material_actual_cost"`
+	Operations                map[int64]ProcessingOperationMeasure `json:"-"`
+	BagsPerBox                float64                              `json:"-"`
+	GramsPerUnit              float64                              `json:"-"`
+	InventoryUnit             string                               `json:"-"`
+	WorkOrderID               int64                                `json:"work_order_id"`
+	WorkOrderNo               string                               `json:"work_order_no"`
+	ProductName               string                               `json:"product_name"`
+	CompletedAt               string                               `json:"completed_at"`
+	ActualInputKG             float64                              `json:"actual_input_kg"`
+	ActualOutputKG            float64                              `json:"actual_output_kg"`
+	ActualMinutes             float64                              `json:"actual_minutes"`
+	ActualUnits               float64                              `json:"actual_units"`
+	FactoryMaterialActualCost float64                              `json:"factory_material_actual_cost"`
 }
 
 type ProcessingBillingLine struct {
-	WorkOrderID  int64   `json:"work_order_id"`
-	WorkOrderNo  string  `json:"work_order_no"`
-	RuleID       int64   `json:"rule_id"`
-	FeeType      string  `json:"fee_type"`
-	FeeName      string  `json:"fee_name"`
-	Basis        string  `json:"basis"`
-	BaseQuantity float64 `json:"base_quantity"`
-	UnitPrice    float64 `json:"unit_price"`
-	Amount       float64 `json:"amount"`
+	LineNo          int     `json:"line_no,omitempty"`
+	OperationID     int64   `json:"operation_id,omitempty"`
+	OperationName   string  `json:"operation_name,omitempty"`
+	BillingUnit     string  `json:"billing_unit,omitempty"`
+	TierMinQuantity float64 `json:"tier_min_quantity"`
+	WorkOrderID     int64   `json:"work_order_id"`
+	WorkOrderNo     string  `json:"work_order_no"`
+	RuleID          int64   `json:"rule_id"`
+	FeeType         string  `json:"fee_type"`
+	FeeName         string  `json:"fee_name"`
+	Basis           string  `json:"basis"`
+	BaseQuantity    float64 `json:"base_quantity"`
+	UnitPrice       float64 `json:"unit_price"`
+	Amount          float64 `json:"amount"`
 }
 
 type PreviewProcessingBillingCommand struct {
@@ -225,6 +238,21 @@ func (s *Service) ListProcessingBillingCandidates(ctx context.Context, customerI
 // GetProcessingBillingOptions returns only the small, finance-safe directory
 // needed to create customer processing bills. Template maintenance continues to
 // use the settings.write endpoint.
+type ProcessingOperationOption struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+type processingOperationDirectory interface {
+	ListProcessingOperationOptions(context.Context) ([]ProcessingOperationOption, error)
+}
+
+func (s *Service) ListProcessingOperationOptions(ctx context.Context) ([]ProcessingOperationOption, error) {
+	r, ok := s.repo.(processingOperationDirectory)
+	if !ok {
+		return nil, nil
+	}
+	return r.ListProcessingOperationOptions(ctx)
+}
 func (s *Service) GetProcessingBillingOptions(ctx context.Context) (ProcessingBillingOptions, error) {
 	templates, err := s.repo.ListOutsourceTemplates(ctx)
 	if err != nil {
@@ -383,6 +411,10 @@ func CalculateProcessingBillingLines(metrics ProcessingBillingMetrics, rules []O
 	lines := make([]ProcessingBillingLine, 0, len(rules))
 	total := 0.0
 	for _, rule := range rules {
+		measure, matches := metrics.Operations[rule.OperationID]
+		if rule.OperationID > 0 && !matches {
+			continue
+		}
 		var basis float64
 		switch rule.Basis {
 		case BillingBasisActualInputKG:
@@ -400,8 +432,17 @@ func CalculateProcessingBillingLines(metrics ProcessingBillingMetrics, rules []O
 		default:
 			return nil, 0, fmt.Errorf("unsupported processing billing basis: %s", rule.Basis)
 		}
+		if rule.OperationID > 0 || rule.BillingUnit != "" {
+			var err error
+			basis, err = rule.billingQuantity(metrics, measure, basis)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
 		basis = roundProcessingBillingQuantity(basis)
-		amount := roundProcessingMoney(basis * rule.UnitPrice)
+		tier := rule.priceFor(basis)
+
+		amount := roundProcessingMoney(basis * tier.UnitPrice)
 		lines = append(lines, ProcessingBillingLine{
 			WorkOrderID:  metrics.WorkOrderID,
 			WorkOrderNo:  metrics.WorkOrderNo,
@@ -410,8 +451,8 @@ func CalculateProcessingBillingLines(metrics ProcessingBillingMetrics, rules []O
 			FeeName:      rule.Name,
 			Basis:        rule.Basis,
 			BaseQuantity: basis,
-			UnitPrice:    rule.UnitPrice,
-			Amount:       amount,
+			UnitPrice:    tier.UnitPrice, TierMinQuantity: tier.MinQuantity, OperationID: rule.OperationID, OperationName: rule.OperationName, BillingUnit: rule.EffectiveUnit(),
+			Amount: amount,
 		})
 		total = roundProcessingMoney(total + amount)
 	}

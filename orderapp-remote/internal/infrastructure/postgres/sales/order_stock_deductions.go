@@ -15,15 +15,16 @@ import (
 const salesOrderShipmentStockSource = inventorydomain.ShipmentStockDeductionSource
 
 type orderStockDeductionAllocation struct {
-	ProductID      int64
-	BomSpecID      int64
-	BomVariantID   int64
-	ProductName    string
-	SpecG          int64
-	BatchID        int64
-	BatchCode      string
-	AllocatedG     int64
-	AllocatedUnits int64
+	OwnerCustomerID, ParcelID int64
+	ProductID                 int64
+	BomSpecID                 int64
+	BomVariantID              int64
+	ProductName               string
+	SpecG                     int64
+	BatchID                   int64
+	BatchCode                 string
+	AllocatedG                int64
+	AllocatedUnits            int64
 }
 
 type finishedInventoryIdentity struct {
@@ -170,6 +171,15 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 	}
 	if alreadyDeducted {
 		return nil
+	}
+	if relationExistsTx(ctx, tx, r.schema+".customer_processing_parcels") {
+		var open bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.customer_processing_parcels WHERE order_id=$1)", r.schema), orderID).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			return fmt.Errorf("本单已分批出库，请在客户履约的分批发货入口登记剩余实发数量")
+		}
 	}
 	warehouse, err := orderSourceWarehouseTx(ctx, tx, r.schema, orderID)
 	if err != nil {
@@ -675,6 +685,11 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 }
 
 func (r Repository) recordOrderStockDeductionTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, itemName, warehouse string, beforeG, changeG, afterG, beforeUnits, changeUnits, afterUnits int64, actor string) error {
+	if alloc.ParcelID > 0 {
+		_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.stock_ledger_entries(item_type,item_id,item_name,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,warehouse,source_doc_type,source_doc_id,source_batch_code,qty_before_g,qty_change_g,qty_after_g,qty_before_units,qty_change_units,qty_after_units,operator)
+  VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,'customer_processing_parcel',$8,$9,$10,$11,$12,$13,$14,$15,$16)`, r.schema), alloc.ProductID, itemName, alloc.OwnerCustomerID, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse, alloc.ParcelID, alloc.BatchCode, beforeG, changeG, afterG, beforeUnits, changeUnits, afterUnits, actor)
+		return err
+	}
 	warehouse = strings.TrimSpace(warehouse)
 	if warehouse == "" {
 		warehouse = "finished_goods"

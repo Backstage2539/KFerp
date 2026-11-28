@@ -788,6 +788,28 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
 	})
 
+	e.POST("/api/mini/processing-requests/:id/increase", func(c echo.Context) error {
+		service, ok := svc.(interface {
+			IncreaseProcessingRequest(context.Context, string, customerportalapp.ProcessingIncreaseCommand) (customerportalapp.ProcessingRequest, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		token := miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization))
+		if token == "" {
+			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "mini token required"})
+		}
+		var cmd customerportalapp.ProcessingIncreaseCommand
+		if err := c.Bind(&cmd); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		}
+		cmd.RequestID, _ = strconv.ParseInt(c.Param("id"), 10, 64)
+		row, err := service.IncreaseProcessingRequest(c.Request().Context(), token, cmd)
+		if err != nil {
+			return miniBusinessError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"request": row})
+	})
 	e.GET("/api/mini/processing-requests/:id", func(c echo.Context) error {
 		processingSvc, ok := svc.(miniProcessingRequestService)
 		if !ok {

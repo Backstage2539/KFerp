@@ -680,7 +680,7 @@ func isBeanListPublicationPDFRequest(path string) bool {
 
 func isInternalCustomerStockRequest(path string) bool {
 	path = strings.TrimPrefix(path, "/app")
-	return strings.HasPrefix(path, "/api/orders/shipping-return-") ||
+	return path == "/api/stock/customer-material-receipts" || strings.HasPrefix(path, "/api/orders/shipping-return-") ||
 		strings.HasPrefix(path, "/api/orders/") && strings.HasSuffix(path, "/shipping-return-selection") ||
 		path == "/api/orders/shipping-tracking-excel" ||
 		strings.HasPrefix(path, "/api/stock/virtual-warehouses") ||

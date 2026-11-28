@@ -41,6 +41,20 @@ func registerStockPages(e *echo.Echo) {
 
 func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	registerVirtualWarehouseAPI(e, stockSvc)
+	e.POST("/api/stock/customer-material-receipts", func(c echo.Context) error {
+		if err := support.RequireEmployeeBound(c); err != nil {
+			return c.JSON(http.StatusForbidden, errorResponse{Error: "仅限有库存权限的员工收货"})
+		}
+		var input stockapp.CustomerMaterialReceipt
+		if err := c.Bind(&input); err != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "来料入库参数无效"})
+		}
+		receipt, err := stockSvc.ReceiveCustomerMaterial(c.Request().Context(), input, support.ActorOf(c))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, receipt)
+	})
 	e.GET("/api/stock/ledger", func(c echo.Context) error {
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)

@@ -74,6 +74,8 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	registerEmployeeDirectShipCancelAPI(e, deps.CustomerFulfillment)
 	registerPortalDirectShipAPI(e, deps)
 	api := api{svc: deps.CustomerFulfillment, customers: deps.Customers, messages: deps.MessageCenter, sales: deps.Sales, sharedProcessing: deps.SharedProcessing, assetDir: deps.AssetDir}
+	api.registerProcessingHistory(e)
+	api.registerProcessingParcels(e)
 	e.GET("/api/customer-fulfillment/customers", api.listCustomers)
 	e.GET("/api/customer-fulfillment/:customer_id/overview", api.overview)
 	e.GET("/api/customer-fulfillment/:customer_id/options", api.options)
@@ -111,9 +113,11 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	e.GET("/api/customer-processing/portal/processing-requests", api.listSharedProcessingRequests)
 	e.POST("/api/customer-processing/portal/processing-requests/preview", api.previewSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/processing-requests", api.submitSharedProcessingRequest)
+	e.POST("/api/customer-processing/portal/processing-requests/:id/increase", api.increaseSharedProcessingRequest)
 	e.GET("/api/customer-processing/internal/:customer_id/processing-catalog", api.sharedProcessingCatalog)
 	e.GET("/api/customer-processing/internal/:customer_id/processing-requests", api.listSharedProcessingRequests)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/preview", api.previewSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests", api.submitSharedProcessingRequest)
+	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/:id/increase", api.increaseSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/direct-ship-orders", api.submitCustomerDirectShipOrder)
 }

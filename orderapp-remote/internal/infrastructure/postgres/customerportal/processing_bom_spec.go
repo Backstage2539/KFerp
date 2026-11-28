@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	customerportalapp "orderapp/internal/application/customerportal"
+	"orderapp/internal/infrastructure/postgres/orderweight"
 	postgresproduction "orderapp/internal/infrastructure/postgres/production"
 
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,8 @@ type portalProcessingOutputIdentity struct {
 	ProductName   string
 	SpecName      string
 	InventoryUnit string
+	OutputGrams   float64
+	BOMLoss       float64
 	IsDefault     bool
 	SortOrder     int
 }
@@ -37,6 +40,7 @@ type portalProcessingMaterialSnapshotRow struct {
 	RatioPct                  float64 `json:"ratio_pct,omitempty"`
 	MaterialLossRate          float64 `json:"material_loss_rate,omitempty"`
 	LossCalculationMode       string  `json:"loss_calculation_mode,omitempty"`
+	OutputGrams               float64 `json:"output_grams,omitempty"`
 	InputIncludesMaterialLoss bool    `json:"input_includes_material_loss,omitempty"`
 	Source                    string  `json:"source"`
 	ComponentType             string  `json:"component_type,omitempty"`
@@ -62,7 +66,7 @@ func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pg
 		       spec.id,variant.id,COALESCE(p.name,''),
 		       COALESCE(NULLIF(variant.spec_name_snapshot,''),spec.name),
 		       COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit),
-		       variant.is_default,variant.sort_order
+		       variant.is_default,variant.sort_order,COALESCE(NULLIF(variant.material_loss_rate,0),version.material_loss_rate,0)::float8
 		FROM %[1]s.production_bom_output_bindings binding
 		JOIN %[1]s.production_boms bom ON bom.id=binding.bom_id AND bom.status='active'
 		JOIN %[1]s.production_bom_versions version
@@ -78,12 +82,24 @@ func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pg
 	`, r.schema), item.ProductID, item.BomSpecID, item.BomVariantID).Scan(
 		&identity.ProductID, &identity.BomID, &identity.BomVersionID, &identity.BomVersionNo,
 		&identity.BomSpecID, &identity.BomVariantID, &identity.ProductName,
-		&identity.SpecName, &identity.InventoryUnit, &identity.IsDefault, &identity.SortOrder,
+		&identity.SpecName, &identity.InventoryUnit, &identity.IsDefault, &identity.SortOrder, &identity.BOMLoss,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return portalProcessingOutputIdentity{}, fmt.Errorf("BOM spec is not published for product")
 	}
-	return identity, err
+	if err != nil {
+		return identity, err
+	}
+	if portalProcessingWeightUnitGrams(identity.InventoryUnit) == 0 {
+		weight, e := orderweight.Resolve(ctx, tx, r.schema, orderweight.Item{ProductID: identity.ProductID, BomSpecID: identity.BomSpecID, BomVariantID: identity.BomVariantID, Unit: identity.InventoryUnit, Qty: 1})
+		if e != nil {
+			return identity, e
+		}
+		if weight.MaterialUnitWeightG != nil {
+			identity.OutputGrams = *weight.MaterialUnitWeightG
+		}
+	}
+	return identity, nil
 }
 
 func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx.Tx, identity portalProcessingOutputIdentity, qty int64) (postgresproduction.CustomerProcessingResolvedItem, error) {
@@ -91,16 +107,18 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("invalid BOM spec processing target")
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT item.material_id,COALESCE(material.name,''),COALESCE(NULLIF(material.unit,''),'g'),
+		SELECT item.material_id,COALESCE(component.name,material.name,''),COALESCE(spec.inventory_unit,NULLIF(material.unit,''),'g'),
 		       COALESCE(NULLIF(item.component_type,''),'material'),COALESCE(item.component_product_id,0),
 		       COALESCE(item.component_bom_spec_id,0),COALESCE(item.component_spec_g,0),
 		       COALESCE(NULLIF(item.consume_unit,''),'ratio_pct'),COALESCE(item.qty_per_unit,0)::float8,
 		       COALESCE(item.ratio_pct,0)::float8,COALESCE(item.material_loss_rate,0)::float8
 		FROM %s.production_bom_version_items item
 		LEFT JOIN %s.materials material ON material.id=item.material_id
+        LEFT JOIN %s.products component ON component.id=item.component_product_id AND item.component_type IN ('product','finished_product')
+        LEFT JOIN %s.production_bom_specs spec ON spec.id=item.component_bom_spec_id
 		WHERE item.version_id=$1 AND item.variant_id=$2
 		ORDER BY item.id
-	`, r.schema, r.schema), identity.BomVersionID, identity.BomVariantID)
+	`, r.schema, r.schema, r.schema, r.schema), identity.BomVersionID, identity.BomVariantID)
 	if err != nil {
 		return postgresproduction.CustomerProcessingResolvedItem{}, err
 	}
@@ -122,10 +140,17 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		row.Source = "bom"
 		row.OutputQty = 1
 		row.OutputUnit = identity.InventoryUnit
+		row.OutputGrams = identity.OutputGrams
+		if row.ConsumeUnit == "ratio_pct" && row.MaterialLossRate == 0 {
+			row.MaterialLossRate = identity.BOMLoss
+		}
 		row.LossCalculationMode = "yield_denominator"
 		row.InputIncludesMaterialLoss = row.MaterialLossRate > 0 && row.ConsumeUnit == "ratio_pct"
-		if row.ComponentType != "material" {
-			return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("BOM spec customer processing product component awaits canonical component identity")
+		if row.ComponentType == "finished_product" {
+			if row.ComponentProductID <= 0 || row.ComponentBomSpecID <= 0 {
+				return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("请为半成品组件配置商品和 BOM 规格")
+			}
+			row.MaterialID = row.ComponentProductID
 		}
 		if row.MaterialID <= 0 || strings.TrimSpace(row.MaterialName) == "" {
 			return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("production BOM version has invalid material line: %s", identity.ProductName)
@@ -139,7 +164,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		}
 		needs = append(needs, postgresproduction.CustomerProcessingNeed{
 			MaterialID: row.MaterialID, MaterialName: strings.TrimSpace(row.MaterialName), Unit: strings.TrimSpace(row.Unit),
-			RequiredG: requiredG, RequiredUnits: requiredUnits, ComponentType: "material",
+			RequiredG: requiredG, RequiredUnits: requiredUnits, ComponentType: row.ComponentType, ComponentProductID: row.ComponentProductID, ComponentBOMSpecID: row.ComponentBomSpecID, ComponentSpecG: row.ComponentSpecG,
 		})
 		snapshot = append(snapshot, row)
 	}
@@ -157,14 +182,25 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 	return postgresproduction.CustomerProcessingResolvedItem{
 		ProductID: identity.ProductID, ParentProductID: identity.ProductID, ProductName: identity.ProductName,
 		Qty: qty, BomVersionID: identity.BomVersionID, BomVersionNo: identity.BomVersionNo,
-		BomSourceProductID: identity.ProductID, MaterialSnapshot: string(raw), Materials: needs,
+		BomSourceProductID: identity.ProductID, MaterialSnapshot: string(raw), Materials: needs, NeedG: int64(math.Ceil(float64(qty) * portalProcessingWeightUnitGrams(identity.InventoryUnit))),
 	}, nil
 }
 
 func portalProcessingFixedMaterialNeed(row portalProcessingMaterialSnapshotRow, outputQty int64) (int64, int64, error) {
 	consumeUnit := strings.ToLower(strings.TrimSpace(row.ConsumeUnit))
 	if consumeUnit == "ratio_pct" {
-		return 0, 0, fmt.Errorf("ratio BOM spec processing requires production quantity basis")
+		factor := portalProcessingWeightUnitGrams(row.OutputUnit)
+		if factor == 0 {
+			factor = row.OutputGrams
+		}
+		if factor <= 0 || row.MaterialLossRate < 0 || row.MaterialLossRate >= 1 || row.RatioPct <= 0 || row.RatioPct > 100 {
+			return 0, 0, fmt.Errorf("比例配方缺少有效的产出重量或损耗配置")
+		}
+		grams := math.Ceil(float64(outputQty)*factor*row.RatioPct/100/(1-row.MaterialLossRate) - 1e-9)
+		if grams >= math.MaxInt64 {
+			return 0, 0, fmt.Errorf("加工数量超出范围")
+		}
+		return int64(grams), 0, nil
 	}
 	if row.QtyPerUnit <= 0 || outputQty <= 0 {
 		return 0, 0, nil
@@ -172,13 +208,23 @@ func portalProcessingFixedMaterialNeed(row portalProcessingMaterialSnapshotRow, 
 	materialFactor := portalProcessingWeightUnitGrams(row.Unit)
 	if materialFactor > 0 {
 		consumeFactor := portalProcessingWeightUnitGrams(consumeUnit)
+		if consumeUnit == "g_per_bag" {
+			consumeFactor = 1
+		}
 		if consumeFactor <= 0 {
 			consumeFactor = materialFactor
 		}
 		grams := row.QtyPerUnit * float64(outputQty) * consumeFactor
-		return int64(math.Ceil(grams)), 0, nil
+		if grams >= math.MaxInt64 {
+			return 0, 0, fmt.Errorf("加工数量超出范围")
+		}
+		return int64(math.Ceil(grams - 1e-8)), 0, nil
 	}
-	return 0, int64(math.Ceil(row.QtyPerUnit * float64(outputQty))), nil
+	count := row.QtyPerUnit * float64(outputQty)
+	if count >= math.MaxInt64 {
+		return 0, 0, fmt.Errorf("加工数量超出范围")
+	}
+	return 0, int64(math.Ceil(count - 1e-8)), nil
 }
 
 func portalProcessingWeightUnitGrams(unit string) float64 {
@@ -258,6 +304,19 @@ func (r Repository) ListProcessingCatalogTargets(ctx context.Context, customerID
 			}
 			rows.Close()
 			continue
+		}
+	}
+	enabled, err := r.customerHasProcessingTemplateTx(ctx, tx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	if enabled {
+		for i := range out {
+			target := &out[i]
+			target.Operations, err = postgresproduction.OrderOperationOptionsTx(ctx, tx, r.schema, target.ProductID, target.BomSpecID, target.BomVariantID)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -143,32 +144,30 @@ type sharedProcessingRequestPayload struct {
 	ExpectedCompletionDate string                                           `json:"expected_completion_date"`
 }
 
-func (a api) sharedProcessingCustomerID(c echo.Context) (int64, error) {
+func (a api) sharedProcessingScope(c echo.Context) (app.CustomerPortalOverview, error) {
 	if raw := strings.TrimSpace(c.Param("customer_id")); raw != "" {
-		return parseID(raw, "customer")
+		id, err := parseID(raw, "customer")
+		if err != nil {
+			return app.CustomerPortalOverview{}, echo.NewHTTPError(http.StatusBadRequest, "invalid customer")
+		}
+		overview, err := a.svc.InternalCustomerPortalOverview(c.Request().Context(), id)
+		if err != nil || overview.CustomerID != id {
+			return app.CustomerPortalOverview{}, echo.NewHTTPError(http.StatusNotFound, "customer not found")
+		}
+		return overview, nil
 	}
-	employeeID := support.CurrentEmployeeID(c)
-	if employeeID <= 0 {
-		return 0, fmt.Errorf("employee required")
-	}
-	overview, err := a.svc.CustomerPortalOverview(c.Request().Context(), employeeID)
-	if err != nil {
-		return 0, err
-	}
-	if overview.CustomerID <= 0 {
-		return 0, fmt.Errorf("customer required")
-	}
-	return overview.CustomerID, nil
+	return a.portalWorkbenchScope(c, customerportalapp.CapabilityProcessing)
 }
 
 func (a api) sharedProcessingCatalog(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	customerID, err := a.sharedProcessingCustomerID(c)
+	scope, err := a.sharedProcessingScope(c)
 	if err != nil {
-		return customerPortalError(c, err)
+		return err
 	}
+	customerID := scope.CustomerID
 	var options app.CustomerFulfillmentOptions
 	if strings.TrimSpace(c.Param("customer_id")) == "" {
 		options, err = a.svc.CustomerPortalOptions(c.Request().Context(), support.CurrentEmployeeID(c))
@@ -197,18 +196,48 @@ func (a api) sharedProcessingCatalog(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"current_customer_id": customerID, "products": options.CustomerSKUs, "targets": targets})
 }
 
+func (a api) increaseSharedProcessingRequest(c echo.Context) error {
+	service, ok := a.sharedProcessing.(interface {
+		IncreaseProcessingRequestForCustomer(context.Context, customerportalapp.ProcessingIncreaseCommand) (customerportalapp.ProcessingRequest, error)
+	})
+	if !ok {
+		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
+	}
+	scope, err := a.sharedProcessingScope(c)
+	if err != nil {
+		return err
+	}
+	customerID := scope.CustomerID
+	var cmd customerportalapp.ProcessingIncreaseCommand
+	if err := c.Bind(&cmd); err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
+	}
+	cmd.CustomerID = customerID
+	cmd.RequestID, _ = strconv.ParseInt(c.Param("id"), 10, 64)
+	cmd.Operator = currentCustomerFulfillmentActor(c)
+	row, err := service.IncreaseProcessingRequestForCustomer(c.Request().Context(), cmd)
+	if err != nil {
+		return customerPortalError(c, customerportalapp.ProcessingResultError(err, portalHasCapability(scope, customerportalapp.CapabilitySettlement)))
+	}
+	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+}
+
 func (a api) listSharedProcessingRequests(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	customerID, err := a.sharedProcessingCustomerID(c)
+	scope, err := a.sharedProcessingScope(c)
 	if err != nil {
-		return customerPortalError(c, err)
+		return err
 	}
+	customerID := scope.CustomerID
 	limit, _ := strconv.Atoi(strings.TrimSpace(c.QueryParam("limit")))
 	rows, err := a.sharedProcessing.ListProcessingRequestsForCustomer(c.Request().Context(), customerID, limit)
 	if err != nil {
 		return customerPortalError(c, err)
+	}
+	for i := range rows {
+		rows[i] = rows[i].WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))
 	}
 	return c.JSON(http.StatusOK, map[string]any{"rows": rows})
 }
@@ -217,10 +246,11 @@ func (a api) previewSharedProcessingRequest(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	customerID, err := a.sharedProcessingCustomerID(c)
+	scope, err := a.sharedProcessingScope(c)
 	if err != nil {
-		return customerPortalError(c, err)
+		return err
 	}
+	customerID := scope.CustomerID
 	var req sharedProcessingRequestPayload
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
@@ -229,17 +259,18 @@ func (a api) previewSharedProcessingRequest(c echo.Context) error {
 	if err != nil {
 		return customerPortalError(c, err)
 	}
-	return c.JSON(http.StatusOK, preview)
+	return c.JSON(http.StatusOK, preview.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)))
 }
 
 func (a api) submitSharedProcessingRequest(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	customerID, err := a.sharedProcessingCustomerID(c)
+	scope, err := a.sharedProcessingScope(c)
 	if err != nil {
-		return customerPortalError(c, err)
+		return err
 	}
+	customerID := scope.CustomerID
 	var req sharedProcessingRequestPayload
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
@@ -251,11 +282,11 @@ func (a api) submitSharedProcessingRequest(c echo.Context) error {
 	if err != nil {
 		var unavailable *customerportalapp.ProcessingMaterialsUnavailableError
 		if errors.As(err, &unavailable) {
-			return c.JSON(http.StatusConflict, map[string]any{"error": "原料或包材可用量已变化，请按最新预览调整", "preview": unavailable.Preview})
+			return c.JSON(http.StatusConflict, map[string]any{"error": "原料或包材可用量已变化，请按最新预览调整", "preview": unavailable.Preview.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
 		}
 		return customerPortalError(c, err)
 	}
-	return c.JSON(http.StatusOK, row)
+	return c.JSON(http.StatusOK, row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)))
 }
 
 func (a api) submitCustomerProcessingWorkOrder(c echo.Context) error {

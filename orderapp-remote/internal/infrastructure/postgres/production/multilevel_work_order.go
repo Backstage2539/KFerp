@@ -203,7 +203,7 @@ func createWorkOrderDependenciesForProductionPlanTx(ctx context.Context, tx pgx.
 		workOrderID := workOrderByPlanItem[row.itemID]
 		upstreamWorkOrderID := workOrderByPlanItem[row.upstreamItemID]
 		if upstreamWorkOrderID == 0 {
-			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT supplier_work_order_id FROM %s.production_supply_allocations WHERE production_plan_id=$1 AND production_plan_item_id=$2 AND supplier_plan_item_id=$3 AND material_id=$4 AND status='proposed'`, schema), planID, row.itemID, row.upstreamItemID, row.materialID).Scan(&upstreamWorkOrderID); err != nil {
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT supplier_work_order_id FROM %s.production_supply_allocations WHERE production_plan_id=$1 AND production_plan_item_id=$2 AND supplier_plan_item_id=$3 AND material_id=$4 AND status='proposed'`, schema), planID, row.itemID, row.upstreamItemID, row.componentID).Scan(&upstreamWorkOrderID); err != nil {
 				return 0, err
 			}
 		}
@@ -414,9 +414,22 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 	if err != nil {
 		return err
 	}
+	if err = RecordCustomerProcessingSupplyBatchTx(ctx, tx, schema, upstreamWorkOrderID, stockBatchID, ownerCustomerID, warehouse); err != nil {
+		return err
+	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "order_stock_batch_allocations", "allocated_units"); e != nil {
+		return e
+	} else if has {
+		var soldG, soldN int64
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(sum(allocated_g),0)::bigint,coalesce(sum(allocated_units),0)::bigint FROM %s.order_stock_batch_allocations WHERE batch_id=$1`, schema), stockBatchID).Scan(&soldG, &soldN); e != nil {
+			return e
+		}
+		producedG = nonnegativeQuantity(producedG - soldG)
+		producedUnits = nonnegativeQuantity(producedUnits - soldN)
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT reservation.id,reservation.work_order_id,
-		       reservation.required_g,reservation.required_units,reservation.reserved_g,reservation.reserved_units
+		       reservation.required_g,reservation.required_units,reservation.reserved_g,reservation.reserved_units,dependency.id,greatest(0,dependency.required_g-dependency.delivered_g),greatest(0,dependency.required_units-dependency.delivered_units)
 		FROM %s.work_order_dependencies dependency
 		JOIN %s.work_order_material_reservations reservation
 		  ON reservation.work_order_id=dependency.work_order_id
@@ -435,12 +448,12 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 		return err
 	}
 	type reservationGap struct {
-		id, workOrderID, requiredG, requiredUnits, reservedG, reservedUnits int64
+		id, workOrderID, requiredG, requiredUnits, reservedG, reservedUnits, dependencyID, undeliveredG, undeliveredUnits int64
 	}
 	reservations := make([]reservationGap, 0)
 	for rows.Next() {
 		var row reservationGap
-		if err := rows.Scan(&row.id, &row.workOrderID, &row.requiredG, &row.requiredUnits, &row.reservedG, &row.reservedUnits); err != nil {
+		if err := rows.Scan(&row.id, &row.workOrderID, &row.requiredG, &row.requiredUnits, &row.reservedG, &row.reservedUnits, &row.dependencyID, &row.undeliveredG, &row.undeliveredUnits); err != nil {
 			rows.Close()
 			return err
 		}
@@ -453,8 +466,8 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 	rows.Close()
 	remainingG, remainingUnits := producedG, producedUnits
 	for _, row := range reservations {
-		addG := minInt64(nonnegativeQuantity(row.requiredG-row.reservedG), remainingG)
-		addUnits := minInt64(nonnegativeQuantity(row.requiredUnits-row.reservedUnits), remainingUnits)
+		addG := minInt64(minInt64(nonnegativeQuantity(row.requiredG-row.reservedG), row.undeliveredG), remainingG)
+		addUnits := minInt64(minInt64(nonnegativeQuantity(row.requiredUnits-row.reservedUnits), row.undeliveredUnits), remainingUnits)
 		batchUnits := addUnits
 		if specG > 0 && addG > 0 {
 			batchUnits = addG / specG
@@ -483,6 +496,9 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 				status='reserved',updated_at=now()
 		`, schema), row.id, row.workOrderID, productID, bomSpecID, bomVariantID, specG,
 			stockBatchID, batchCode, warehouse, ownerCustomerID, addG, batchUnits); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.work_order_dependencies SET delivered_g=delivered_g+$2,delivered_units=delivered_units+$3 WHERE id=$1`, schema), row.dependencyID, addG, addUnits); err != nil {
 			return err
 		}
 		remainingG -= addG

@@ -15,9 +15,12 @@
     <template v-else>
       <div v-if="loading && !overview.customer_id" class="workspace-empty" role="status">正在加载客户工作台…</div>
       <FulfillmentOperationsOverview v-else-if="activeTab === 'overview'" :totals="overview.operations || {}" @navigate="openTodo" />
+      <ProcessingHistory v-if="workbenchSections.processing && ['overview','fees'].includes(activeTab)" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : 'inventory'" />
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
+        <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
+        <button v-if="activeTab === 'orders' && canInternal('stock.write') && workbenchSections.processing" class="primary" type="button" @click="openProcessingWorkflow">代加工申请与进度</button>
         <button v-if="activeTab === 'inventory' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'inventory' ? '' : 'inventory'" :disabled="!workbenchSections.inventory" :title="!workbenchSections.inventory ? '未开通库存托管，仍可查看历史库存' : ''">调整库存</button>
-        <button v-if="activeTab === 'orders' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'processing' ? '' : 'processing'" :disabled="!workbenchSections.processing">提交加工工单</button>
+        <button v-if="activeTab === 'orders' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'processing' ? '' : 'processing'" :disabled="!workbenchSections.processing">按托管原料建单</button>
         <template v-if="activeTab === 'dispatch' && (customerAccountActor ? canCustomerSubmit : canInternal('stock.write'))"><button v-for="option in dispatchOptions" :key="option.mode" class="primary" type="button" :disabled="!workbenchSections.directShip || !option.enabled" :class="{ selected: activeAction === 'directShip' && dispatchMode === option.mode }" :aria-pressed="activeAction === 'directShip' && dispatchMode === option.mode" @click="openDirectShip(option.mode)">{{ option.label }}</button></template>
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
@@ -31,8 +34,9 @@
     </template>
     <section v-if="activeAction" class="panel control-panel action-panel"><div class="panel-head"><h3>{{ actionTitles[activeAction] }}</h3><button class="secondary" @click="activeAction = ''">收起</button></div>
       <div class="ops-grid">
+        <CustomerMaterialReceipt v-if="activeAction === 'receive' && workbenchSections.inventory && canInternal('stock.write')" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" @received="loadAll" />
         <div v-if="activeAction === 'processing' && workbenchSections.processing" class="ops-panel">
-          <h3>提交加工工单</h3>
+          <h3>按托管原料提交加工工单</h3>
           <div class="ops-form">
             <label>
               <span>成品名称</span>
@@ -239,6 +243,7 @@
         </div>
       </div>
 
+      <ProcessingParcelShipment v-if="parcelOrder && activeTab === 'dispatch' && canInternal('stock.write')" :key="parcelOrder.id" :customer-id="normalizedCustomerId" :order="parcelOrder" @close="parcelOrder=null" @shipped="loadFulfillmentOrders(fulfillmentOrdersPage)" />
       <div class="order-filters"><div class="queue-tabs"><button v-for="filter in orderFilters" :key="filter.key" :class="{active: orderQueue === filter.key}" @click="setOrderQueue(filter.key)">{{ filter.label }}</button></div><form class="order-search" @submit.prevent="loadFulfillmentOrders(1)"><input v-model="orderSearch" placeholder="订单号、客户或运单" aria-label="搜索履约订单" /><button class="secondary" type="submit">搜索</button></form></div>
       <div class="table-wrap">
         <table class="fulfillment-orders-table">
@@ -250,8 +255,8 @@
               <td><div v-if="isCustomerStockOrder(row)" class="cell-meta">留厂库存 · 无需发货</div><div v-else class="stacked-text receiver-cell"><strong>{{ row.receiver_name || '待补收件人' }} <span>{{ row.receiver_phone || '' }}</span></strong><span class="receiver-address" :title="row.receiver_address">{{ row.ship_tracking_no || row.receiver_address || '待补收件信息' }}</span></div></td>
               <td class="amount-column"><strong>¥ {{ row.grand_total || '0.00' }}</strong></td>
               <td><span class="order-status-label" :class="{'status-unpaid': !isOrderFullyPaid(row)}">{{ row.pay_status || '待核对' }}</span></td>
-              <td><span class="order-status-label" :class="{'status-complete': isCustomerStockOrder(row) ? row.delivery_status === 'received' : isShipped(row)}">{{ orderProgressLabel(row) }}</span><div class="cell-meta">{{ row.confirmation_status && row.confirmation_status !== 'accepted' ? orderConfirmationLabel(row.confirmation_status) : '' }}</div></td>
-              <td><div class="actions-inline compact-order-actions"><button class="link-button" type="button" @click="openFulfillmentOrderDetail(row)">详情</button><button class="link-button" type="button" @click="openSalesOrderDrawer(row)">销售单</button><button v-if="!customerAccountActor && !isCustomerStockOrder(row)" class="link-button" type="button" @click="openDeliveryNoteDrawer(row)" :disabled="!isShipped(row)">出库单</button></div></td>
+              <td><span class="order-status-label" :class="{'status-complete': isCustomerStockOrder(row) ? row.delivery_status === 'received' : isShipped(row)}">{{ row.ship_status === '部分发货' ? row.ship_status : orderProgressLabel(row) }}</span><div class="cell-meta">{{ row.confirmation_status && row.confirmation_status !== 'accepted' ? orderConfirmationLabel(row.confirmation_status) : '' }}</div></td>
+              <td><div class="actions-inline compact-order-actions"><button class="link-button" type="button" @click="openFulfillmentOrderDetail(row)">详情</button><button class="link-button" type="button" @click="openSalesOrderDrawer(row)">销售单</button><button v-if="activeTab === 'dispatch' && canInternal('stock.write') && !row.is_void && (row.fulfillment_mode === 'stock' || row.portal_service_code === 'direct_ship')" class="link-button" type="button" @click="parcelOrder=row">登记包裹实发</button><button v-if="!customerAccountActor && !isCustomerStockOrder(row)" class="link-button" type="button" @click="openDeliveryNoteDrawer(row)" :disabled="!isShipped(row)">出库单</button></div></td>
             </tr>
             <tr v-if="!fulfillmentOrders.length"><td colspan="6" class="muted empty-row">{{ fulfillmentOrdersLoading ? '加载中...' : '暂无履约订单' }}</td></tr>
           </tbody>
@@ -413,6 +418,8 @@
 </template>
 
 <script setup>
+import ProcessingParcelShipment from '../components/ProcessingParcelShipment.vue'
+import ProcessingHistory from '../components/ProcessingHistory.vue'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
 import FulfillmentOperationsOverview from '../components/FulfillmentOperationsOverview.vue'
 import FulfillmentInventory from '../components/FulfillmentInventory.vue'
@@ -473,6 +480,7 @@ import {
   customerFulfillmentWorkbenchSections,
 } from '../lib/customer-fulfillment'
 import { isCustomerStockOrder, customerStockProgressLabel, orderProgressLabel } from '../lib/customer-stock-entry'
+import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { orderReceiptMethodOptions, toNumber } from '../lib/order-entry'
 import { normalizePageSize } from '../lib/pagination'
@@ -496,7 +504,8 @@ const settingsDrawerOpen = ref(false), editingDefaults = ref(false), effectiveSe
 const settingsDrawerElement=ref(null)
 useDialogFocus(settingsDrawerOpen,settingsDrawerElement,()=>{settingsDrawerOpen.value=false})
 const activeModule = computed(() => moduleTabs.find(tab => tab.key === activeTab.value) || moduleTabs[0])
-const actionTitles = { inventory: '调整托管库存', processing: '提交加工工单', directShip: '代发订单' }
+const actionTitles = { receive: '客户来料入库', inventory: '调整托管库存', processing: '按托管原料建单', directShip: '代发订单' }
+const parcelOrder=ref(null)
 const dispatchMode = ref('')
 const dispatchOptions = computed(() => [{ mode: 'stock', label: '库存代发' }, { mode: 'on_demand', label: '无库存代发' }].map(option => ({ ...option, enabled: Boolean(effectiveSettings.value?.modes?.some(row => row.mode === option.mode && row.enabled)) })))
 function openDirectShip(mode) { dispatchMode.value = mode; activeAction.value = 'directShip' }
@@ -515,6 +524,13 @@ function openTodo(item) { activeTab.value=item.tab; activeAction.value=''; order
 function setOrderQueue(queue) { orderQueue.value=queue; loadFulfillmentOrders(1) }
 function handleSettingsChanged(data) { if (Number(data.customerId) !== normalizedCustomerId.value) return; effectiveSettings.value = {...effectiveSettings.value, modes: data.modes}; if(data.saved) loadAll() }
 function handleDefaultsSaved() { loadAll() }
+function openProcessingWorkflow() {
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view',{detail:{
+    key:'customerProcessing', params:{customer_id:normalizedCustomerId.value},
+    customerContext:{customerID:normalizedCustomerId.value,customerName:selectedCustomerLabel.value},
+    returnNavigation:{key:'customerFulfillment',label:'返回履约运营台',params:{customer_id:normalizedCustomerId.value,tab:'orders'}}
+  }}))
+}
 function openCapabilitySettings() { window.dispatchEvent(new CustomEvent('kferp:navigate-view',{detail:{key:'customerPortalSettings',params:{customer_id:normalizedCustomerId.value},customerContext:{customerID:normalizedCustomerId.value,customerName:overview.value.customer_name || selectedCustomerLabel.value},returnNavigation:{key:'customerFulfillment',label:'返回履约运营台',params:{customer_id:normalizedCustomerId.value}}}})) }
 const customerId = ref(0)
 const customerOptions = ref([])
@@ -583,6 +599,7 @@ const adjustment = reactive({
   note: '',
 })
 const normalizedCustomerId = computed(() => Number(customerId.value || 0))
+watch(() => [normalizedCustomerId.value,activeTab.value],()=>{parcelOrder.value=null})
 const selectedCustomer = computed(() => customerOptions.value.find((row) => Number(row.id) === normalizedCustomerId.value) || null)
 const selectedCustomerLabel = computed(() => selectedCustomer.value ? customerFulfillmentCustomerOptionLabel(selectedCustomer.value) : '')
 const enabledCapabilities = computed(() => Array.isArray(overview.value?.capabilities) ? overview.value.capabilities : [])

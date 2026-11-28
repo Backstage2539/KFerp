@@ -6829,3 +6829,10 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### DEV-PR776-INLINE
 
 分支 `codex/mini-inline-order-form`，开发基线 `711f2dfc4`，正式对照包 `c04b55e65`。员工首页选客后在当前页录单，由同一表单处理首页新建和订单详情入口。首页和录单组件均已记录 RED，首页 23 项、表单相关 64 项定向用例通过。开发者工具对照、手机返回及业务验收待核实。[验收记录](orderapp-remote/docs/acceptance/2026-11-28-mini-inline-order-form.md)
+
+### PR-777-CUSTOMER-PROCESSING
+
+- Branch: codex/customer-processing-workflow
+- Status: doing
+- DEV: DEV-PR777-STOCK / PROCESS / FEES / REPORTS
+- Verifier: Go、PostgreSQL、HTTP、Vue、小程序和开发环境端到端。

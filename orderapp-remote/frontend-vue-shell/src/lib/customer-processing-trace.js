@@ -23,7 +23,7 @@ export function customerProcessingProgress(item = {}) {
     requestedQty,
     inboundQty,
     orderOccupiedQty,
-    remainingReservableQty: Math.max(0, requestedQty - inboundQty - orderOccupiedQty),
+    remainingReservableQty: ['completed', 'cancelled'].includes(item.status) ? 0 : Math.max(0, requestedQty - inboundQty - orderOccupiedQty - Number(item.supply_reserved_qty || 0)),
   }
 }
 

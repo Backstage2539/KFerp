@@ -498,7 +498,7 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		remainingG -= addG
 		remainingUnits -= addUnits
 	}
-	return nil
+	return refreshCustomerProcessingMaterialSupplyTx(ctx, tx, schema, upstreamWorkOrderID, false)
 }
 
 // Each receipt owns only its incremental cost; earlier batches remain immutable.

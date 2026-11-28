@@ -299,4 +299,5 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT status,paid_at IS NOT NULL FROM %s.processing_billing_runs WHERE id=$1`, schema), confirmed.BillingRunID).Scan(&originalStatus, &paidAtPresent); err != nil || originalStatus != salesapp.ProcessingBillingStatusReversed || !paidAtPresent {
 		t.Fatalf("original lifecycle status=%s paid_at=%v err=%v", originalStatus, paidAtPresent, err)
 	}
+	t.Run("locked service pricing", func(t *testing.T) { verifyLockedServicePrice(t, pool, schema) })
 }

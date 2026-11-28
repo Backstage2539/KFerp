@@ -24,7 +24,9 @@ type CustomerProcessingNeed struct {
 	RequiredG          int64
 	RequiredUnits      int64
 	ComponentType      string
-	ComponentProductID int64
+	ComponentBOMSpecID int64
+ ComponentBOMVariantID int64
+ ComponentProductID int64
 	ComponentSpecG     int64
 }
 
