@@ -3,11 +3,13 @@ import { createSSRApp, effectScope, ssrContextKey, type Ref } from 'vue'
 import { createPinia } from 'pinia'
 import Form from '../pages/employee-order-entry/employee-order-entry.vue'
 import { useSessionStore } from '../stores/session'
+import { MiniRequestError } from '../api/client'
 import { acceptRecipientConsent, revokeRecipientConsent, consentScope } from './recipientConsent'
-import type { EmployeeOrderDraftPayload, EmployeeOrderForm } from '../api/customerPortal'
+import type { EmployeeOrderCustomer, EmployeeOrderDraftPayload, EmployeeOrderForm } from '../api/customerPortal'
+import type { PriceTableGroup, PriceTableOption } from './priceTables'
 
 const api = vi.hoisted(() => ({
-  take: vi.fn(), base: vi.fn(), draft: vi.fn(), catalog: vi.fn(), warehouses: vi.fn(),
+  take: vi.fn(), base: vi.fn(), draft: vi.fn(), catalog: vi.fn(), warehouses: vi.fn(), priceTables: vi.fn(), peek: vi.fn(),
   detail: vi.fn(), customers: vi.fn(),
 }))
 const hooks = vi.hoisted(() => ({ load: (_query: Record<string, string>) => {} }))
@@ -16,6 +18,7 @@ vi.mock('./homeOrderHandoff', async original => ({
 }))
 vi.mock('../api/employeeEntry', () => ({
   fetchEntryBase: api.base, fetchEntryCatalog: api.catalog, fetchEntryWarehouses: api.warehouses,
+  fetchEntryPriceTables: api.priceTables, peekEntryCatalog: api.peek,
 }))
 vi.mock('../api/customerPortal', async original => ({
   ...await original<typeof import('../api/customerPortal')>(),
@@ -26,7 +29,12 @@ vi.mock('@dcloudio/uni-app', () => ({
   onShow: vi.fn(), onHide: vi.fn(), onUnload: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
 }))
 const base = { revision: 'base-1', customers: [{ id: 42, name: '测试客户', receiver_name: '测试收件人', default_source_id: 7, default_order_type_id: 8 }] }
-const catalog = { revision: 'catalog-1', selected_price_table_ids: [13], product_families: [] }
+const priceTables = [
+  { id: 13, list_type: 'green', table_name: '标准批发', version_no: '1' },
+  { id: 14, list_type: 'green', table_name: '合同批发', version_no: '2' },
+]
+const catalog = { revision: 'catalog-1', selected_price_table_ids: [13], price_table_options: priceTables, product_families: [] }
+const metadata = { revision: 'metadata-1', selected_price_table_ids: [13], price_table_options: priceTables }
 const warehouses = { revision: 'warehouse-1', delivery_warehouses: [{ code: 'C', name: '客户仓' }] }
 let identity = 10
 const scopes: ReturnType<typeof effectScope>[] = []
@@ -43,6 +51,11 @@ function setup(consented = true, permissions: string[] = []) {
   const component = Form as unknown as { setup: (props: object, ctx: object) => {
     form: Ref<EmployeeOrderDraftPayload>, formData: Ref<EmployeeOrderForm | undefined>,
     customerEditorOpen: Ref<boolean>, loadError: Ref<string>, productCatalogLoading: Ref<boolean>,
+    priceTablePickerDisabled: Ref<boolean>,
+    namedPriceTableGroups: Ref<PriceTableGroup[]>,
+    selectedNamedPriceTable(group: PriceTableGroup): PriceTableOption | undefined,
+    changeNamedPriceTable(group: PriceTableGroup, event: { detail: { value: number } }): Promise<void>,
+    chooseCustomer(customer: EmployeeOrderCustomer): Promise<void>,
     refreshCurrentProductCatalog(): Promise<boolean>,
   } }
   const page = app.runWithContext(() => scope.run(() => component.setup({}, { expose: vi.fn() })))!
@@ -51,6 +64,12 @@ function setup(consented = true, permissions: string[] = []) {
 async function settle() {
   for (let step = 0; step < 12; step++) await Promise.resolve()
 }
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+  return { promise, resolve, reject }
+}
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('VITE_KFERP_ENVIRONMENT', 'development')
@@ -58,6 +77,7 @@ beforeEach(() => {
   vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), showToast: vi.fn(), setNavigationBarTitle: vi.fn() })
   api.base.mockResolvedValue(base)
   api.catalog.mockResolvedValue(catalog)
+  api.priceTables.mockResolvedValue({ revision: 'empty', selected_price_table_ids: [], price_table_options: [] })
   api.warehouses.mockResolvedValue(warehouses)
   api.draft.mockResolvedValue({ draft: null })
   api.customers.mockResolvedValue({ customers: [] })
@@ -80,6 +100,272 @@ it('applies the selected home customer, defaults and preloaded data without dupl
   for (const read of [api.base, api.draft, api.catalog, api.warehouses]) expect(read).not.toHaveBeenCalled()
 })
 
+it('displays and switches verified price tables while the selected customer’s warehouse request is pending', async () => {
+  const { page } = setup()
+  const pendingWarehouse = deferred<typeof warehouses>()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
+  hooks.load({ home_entry: 'entry' })
+  await settle()
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.form.value.selected_price_table_ids).toEqual([13])
+  expect(page.productCatalogLoading.value).toBe(false)
+
+  api.catalog.mockResolvedValueOnce({ ...catalog, revision: 'catalog-2', selected_price_table_ids: [14] })
+  const switching = page.changeNamedPriceTable(page.namedPriceTableGroups.value[0], { detail: { value: 1 } })
+  await settle()
+  expect(api.catalog).toHaveBeenCalledWith('employee', 42, [14])
+  expect(api.warehouses).not.toHaveBeenCalled()
+  expect(page.productCatalogLoading.value).toBe(false)
+  pendingWarehouse.resolve(warehouses)
+  await switching
+  await settle()
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+  expect(page.formData.value?.delivery_warehouses).toEqual(warehouses.delivery_warehouses)
+})
+
+it('keeps verified prices available after an ordinary warehouse timeout', async () => {
+  const { page } = setup()
+  const pendingWarehouse = deferred<typeof warehouses>()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
+  hooks.load({ home_entry: 'entry' })
+  await settle()
+  pendingWarehouse.reject(new Error('客户仓读取超时'))
+  await settle()
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.form.value.selected_price_table_ids).toEqual([13])
+  expect(page.productCatalogLoading.value).toBe(false)
+})
+
+it('shows a cold customer’s price tables before the catalog and keeps an explicit switch when the original catalog arrives late', async () => {
+  const { page } = setup()
+  const defaultCatalog = deferred<typeof catalog>()
+  const initialPrices = deferred<typeof metadata>()
+  const pendingWarehouse = deferred<typeof warehouses>()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: defaultCatalog.promise, warehouses: pendingWarehouse.promise, priceTables: initialPrices.promise } })
+  hooks.load({ home_entry: 'entry' })
+  await settle()
+  expect(page.priceTablePickerDisabled.value).toBe(true)
+  initialPrices.resolve(metadata)
+  await settle()
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.form.value.selected_price_table_ids).toEqual([13])
+  expect(page.priceTablePickerDisabled.value).toBe(false)
+  expect(page.productCatalogLoading.value).toBe(true)
+
+  const explicitGoods = [{ parent_product_id: 32, name: '合同豆', specs: [{ product_id: 32, unit_price: 85 }] }]
+  api.catalog.mockResolvedValueOnce({ ...catalog, revision: 'explicit', selected_price_table_ids: [14], product_families: explicitGoods })
+  await page.changeNamedPriceTable(page.namedPriceTableGroups.value[0], { detail: { value: 1 } })
+  expect(api.catalog).toHaveBeenCalledWith('employee', 42, [14])
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+  defaultCatalog.resolve(catalog)
+  pendingWarehouse.resolve(warehouses)
+  await settle()
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.formData.value?.product_families).toEqual(explicitGoods)
+  expect(api.priceTables).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('requests lightweight price tables on a direct customer choice only on a default catalog cache miss (cache hit: %s)', async cached => {
+  const { page } = setup()
+  api.peek.mockImplementation((token: string, id: number, selected: number[] = []) =>
+    cached && token === 'employee' && id === 42 && !selected.length ? catalog : undefined)
+  hooks.load({})
+  await settle()
+  expect(api.priceTables).not.toHaveBeenCalled()
+  await page.chooseCustomer(base.customers[0])
+  expect(api.priceTables).toHaveBeenCalledTimes(cached ? 0 : 1)
+  if (!cached) expect(api.priceTables).toHaveBeenCalledWith('employee', 42)
+  expect(page.form.value.selected_price_table_ids).toEqual([13])
+})
+
+it.each([
+  ['form', 'verified'], ['home', 'verified'], ['form', 'timeout'],
+] as const)('previews the cached default choice read-only until %s entry receives a %s catalog result', async (entry, outcome) => {
+  const { page } = setup()
+  const verifying = deferred<typeof catalog>()
+  api.peek.mockImplementation((token: string, id: number, ids: number[] = []) =>
+    token === 'employee' && id === 42 && !ids.length ? { ...catalog, selected_price_table_ids: [14] } : undefined)
+  let selection: Promise<void> | undefined
+  if (entry === 'home') {
+    api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+      selection: { catalog: verifying.promise, warehouses: Promise.resolve(warehouses) } })
+    hooks.load({ home_entry: 'entry' })
+  } else {
+    hooks.load({})
+    await settle()
+    api.catalog.mockReturnValueOnce(verifying.promise)
+    selection = page.chooseCustomer(base.customers[0])
+  }
+  await settle()
+  const group = page.namedPriceTableGroups.value[0]
+  expect(group?.options).toEqual(priceTables)
+  expect(page.selectedNamedPriceTable(group)).toEqual(priceTables[1])
+  expect(page.form.value.selected_price_table_ids).toEqual([])
+  expect(page.priceTablePickerDisabled.value).toBe(true)
+  void page.changeNamedPriceTable(group, { detail: { value: 0 } })
+  await settle()
+  expect(api.priceTables).not.toHaveBeenCalled()
+  expect(api.catalog).toHaveBeenCalledTimes(entry === 'form' ? 1 : 0)
+  if (entry === 'form') expect(api.catalog).toHaveBeenCalledWith('employee', 42, [])
+  expect(page.form.value.selected_price_table_ids).toEqual([])
+
+  const updated = { ...priceTables[0], table_name: '更新后的默认价', version_no: '3' }
+  if (outcome === 'timeout') verifying.reject(new Error('目录核验超时'))
+  else verifying.resolve({ ...catalog, revision: 'verified', selected_price_table_ids: [13], price_table_options: [updated] })
+  await selection
+  await settle()
+  if (outcome === 'timeout') {
+    expect(page.namedPriceTableGroups.value).toEqual([])
+    expect(page.form.value.selected_price_table_ids).toEqual([])
+  } else {
+    expect(page.form.value.selected_price_table_ids).toEqual([13])
+    expect(page.selectedNamedPriceTable(page.namedPriceTableGroups.value[0])).toEqual(updated)
+    expect(page.priceTablePickerDisabled.value).toBe(false)
+  }
+})
+
+it.each(['resolve after', 'reject after', 'reject before'] as const)('keeps the complete catalog authoritative when lightweight prices %s the catalog', async outcome => {
+  const { page } = setup()
+  const pendingPrices = deferred<typeof metadata>()
+  const complete = deferred<typeof catalog>()
+  api.priceTables.mockReturnValueOnce(pendingPrices.promise)
+  api.catalog.mockReturnValueOnce(complete.promise)
+  hooks.load({})
+  await settle()
+  const selected = page.chooseCustomer(base.customers[0])
+  await settle()
+  expect(api.priceTables).toHaveBeenCalledWith('employee', 42)
+  const timeout = new Error('价格表元数据请求超时')
+  if (outcome === 'reject before') {
+    pendingPrices.reject(timeout)
+    await settle()
+  }
+  complete.resolve({ ...catalog, revision: 'newer', selected_price_table_ids: [14], price_table_options: [priceTables[1]] })
+  await settle()
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual([priceTables[1]])
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+  if (outcome === 'resolve after') pendingPrices.resolve(metadata)
+  if (outcome === 'reject after') pendingPrices.reject(timeout)
+  await selected
+  await settle()
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual([priceTables[1]])
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+})
+
+it.each(['catalog', 'warehouses'] as const)('ignores late lightweight price tables after %s denies access to the newly chosen customer', async denied => {
+  const { page } = setup()
+  const pendingPrices = deferred<typeof metadata>()
+  const pendingCatalog = deferred<typeof catalog>()
+  const pendingWarehouse = deferred<typeof warehouses>()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: pendingCatalog.promise, warehouses: pendingWarehouse.promise, priceTables: pendingPrices.promise } })
+  hooks.load({ home_entry: 'entry' })
+  await settle()
+  const forbidden = new MiniRequestError('客户访问权限已失效', 403)
+  if (denied === 'catalog') pendingCatalog.reject(forbidden)
+  else pendingWarehouse.reject(forbidden)
+  await settle()
+  pendingPrices.resolve(metadata)
+  if (denied === 'catalog') pendingWarehouse.resolve(warehouses)
+  else pendingCatalog.resolve(catalog)
+  await settle()
+  expect(page.namedPriceTableGroups.value).toEqual([])
+  expect(page.form.value.selected_price_table_ids).toEqual([])
+  expect(page.formData.value?.delivery_warehouses).toEqual([])
+})
+
+it.each([
+  ['catalog', 403], ['warehouses', 403],
+  ['catalog', 404], ['warehouses', 404],
+] as const)('discards both reads if %s returns %i before the other response arrives', async (denied, status) => {
+  const { page, session } = setup()
+  hooks.load({})
+  await settle()
+  await page.chooseCustomer(base.customers[0])
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.formData.value?.delivery_warehouses).toEqual(warehouses.delivery_warehouses)
+
+  const nextCatalog = deferred<typeof catalog>()
+  const nextWarehouses = deferred<typeof warehouses>()
+  api.catalog.mockReturnValueOnce(nextCatalog.promise)
+  api.warehouses.mockReturnValueOnce(nextWarehouses.promise)
+  const refreshing = page.refreshCurrentProductCatalog()
+  const readError = new MiniRequestError(status === 403 ? '客户访问权限已失效' : '客户不存在', status)
+  if (denied === 'catalog') nextCatalog.reject(readError)
+  else nextWarehouses.reject(readError)
+  await settle()
+  expect(uni.showToast).toHaveBeenCalledWith({ title: readError.message, icon: 'none' })
+  expect(page.namedPriceTableGroups.value).toEqual([])
+  expect(page.formData.value?.delivery_warehouses).toEqual([])
+
+  if (denied === 'catalog') nextWarehouses.resolve(warehouses)
+  else nextCatalog.resolve({ ...catalog, revision: 'catalog-after-denial' })
+  await refreshing
+  await settle()
+  expect(session.token).toBe('employee')
+  expect(page.form.value.selected_price_table_ids).toEqual([])
+  expect(page.namedPriceTableGroups.value).toEqual([])
+  expect(page.formData.value?.delivery_warehouses).toEqual([])
+})
+
+it('clears the expired session when a pending warehouse read returns 401 after the same customer’s price table changed', async () => {
+  const { page, session } = setup()
+  const pendingWarehouse = deferred<typeof warehouses>()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
+  hooks.load({ home_entry: 'entry' })
+  await settle()
+  api.catalog.mockResolvedValueOnce({ ...catalog, revision: 'catalog-2', selected_price_table_ids: [14] })
+  await page.changeNamedPriceTable(page.namedPriceTableGroups.value[0], { detail: { value: 1 } })
+  expect(page.form.value.selected_price_table_ids).toEqual([14])
+
+  pendingWarehouse.reject(new MiniRequestError('登录已失效', 401))
+  await settle()
+  expect(session.token).toBe('')
+  expect(page.formData.value).toBeUndefined()
+  expect(page.namedPriceTableGroups.value).toEqual([])
+})
+
+it('removes the previous customer’s prices immediately and ignores a late warehouse response after switching back', async () => {
+  const { page } = setup()
+  const otherCustomer = { id: 77, name: '另一客户' }
+  const pendingCatalog = deferred<typeof catalog>()
+  const otherWarehouse = deferred<typeof warehouses>()
+  const otherPrices = deferred<typeof metadata>()
+  api.base.mockResolvedValueOnce({ ...base, customers: [...base.customers, otherCustomer] })
+  hooks.load({})
+  await settle()
+  await page.chooseCustomer(base.customers[0])
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+
+  api.catalog.mockReturnValueOnce(pendingCatalog.promise)
+  api.warehouses.mockReturnValueOnce(otherWarehouse.promise)
+  api.priceTables.mockReturnValueOnce(otherPrices.promise)
+  const selectingOther = page.chooseCustomer(otherCustomer)
+  await settle()
+  expect(page.form.value.customer_id).toBe(77)
+  expect(page.namedPriceTableGroups.value).toEqual([])
+  pendingCatalog.resolve({ ...catalog, revision: 'other-catalog', selected_price_table_ids: [25],
+    price_table_options: [{ id: 25, list_type: 'green', table_name: '另一客户专价', version_no: '1' }] })
+  await settle()
+  expect(page.form.value.selected_price_table_ids).toEqual([25])
+
+  await page.chooseCustomer(base.customers[0])
+  otherPrices.resolve({ revision: 'other-prices', selected_price_table_ids: [25],
+    price_table_options: [{ id: 25, list_type: 'green', table_name: '另一客户专价', version_no: '1' }] })
+  otherWarehouse.resolve({ revision: 'other-warehouse', delivery_warehouses: [{ code: 'X', name: '另一客户仓' }] })
+  await selectingOther
+  await settle()
+  expect(page.form.value.customer_id).toBe(42)
+  expect(page.form.value.selected_price_table_ids).toEqual([13])
+  expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
+  expect(page.formData.value?.delivery_warehouses).toEqual(warehouses.delivery_warehouses)
+})
+
 it('restores the selected draft and re-reads the server draft on a later direct visit', async () => {
   const { page } = setup()
   const draft = { id: 11, payload: { customer_id: 42, notes: '手工草稿', selected_price_table_ids: [3], items: [] } }
@@ -90,6 +376,7 @@ it('restores the selected draft and re-reads the server draft on a later direct 
   expect(api.catalog).toHaveBeenCalledWith('employee', 42, [3])
   expect(api.base).not.toHaveBeenCalled()
   expect(api.draft).not.toHaveBeenCalled()
+  expect(api.priceTables).not.toHaveBeenCalled()
   const later = setup()
   api.draft.mockResolvedValueOnce({ draft: { ...draft, payload: { ...draft.payload, notes: '已修改草稿' } } })
   hooks.load({ home_entry: 'used-entry' })

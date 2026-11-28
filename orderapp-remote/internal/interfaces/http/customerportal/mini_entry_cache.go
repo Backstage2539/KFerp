@@ -102,10 +102,13 @@ func registerEmployeeEntry(e *echo.Echo, portal Service, sales EmployeeSales, wa
 		q := entrySelection{}
 		switch part {
 		case "base":
-		case "catalog", "warehouses":
+		case "catalog", "price-tables", "warehouses":
 			q.customer, err = strconv.ParseInt(c.QueryParam("customer_id"), 10, 64)
 			if err != nil || q.customer <= 0 {
 				return c.JSON(400, map[string]string{"error": "客户编号不正确"})
+			}
+			if part == "price-tables" && (c.QueryParam("selected_price_table_ids") != "" || c.QueryParam("preferred_price_table_ids") != "") {
+				return c.JSON(400, map[string]string{"error": "价表预览仅显示客户的默认价格表"})
 			}
 			if part == "catalog" {
 				q.selected, err = miniSelectedPriceTableIDs(c.QueryParam("selected_price_table_ids"))
@@ -119,13 +122,17 @@ func registerEmployeeEntry(e *echo.Echo, portal Service, sales EmployeeSales, wa
 		default:
 			return echo.ErrNotFound
 		}
+		revisionPart := part
+		if part == "price-tables" {
+			revisionPart = "catalog"
+		}
 		key := q.key(part, employee)
 		if part == "base" {
 			// Recipient details belong to the employee's current login.
 			key += "/" + entryRevision("session", c.Request().Header.Get(echo.HeaderAuthorization))
 		}
 		for attempt := 0; attempt < 3; attempt++ {
-			version, err := reader.EmployeeEntryRevision(ctx, part, q.customer)
+			version, err := reader.EmployeeEntryRevision(ctx, revisionPart, q.customer)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return c.JSON(404, map[string]string{"error": "客户不存在"})
 			}
@@ -147,7 +154,7 @@ func registerEmployeeEntry(e *echo.Echo, portal Service, sales EmployeeSales, wa
 				if err != nil {
 					return nil, err
 				}
-				after, err := reader.EmployeeEntryRevision(ctx, part, q.customer)
+				after, err := reader.EmployeeEntryRevision(ctx, revisionPart, q.customer)
 				if err != nil {
 					return nil, err
 				}
@@ -200,26 +207,40 @@ func (cache *employeeEntryCache) buildEmployeeEntry(ctx context.Context, reader 
 		}
 		return entryResponse{"customers": employeeEntryCustomers(employee, form), "sources": form.Sources, "pay_statuses": form.PayStatuses, "ship_statuses": form.ShipStatuses, "order_types": form.OrderTypes}, nil
 	}
-	scope := fmt.Sprintf("catalog-source/%d/%s", q.customer, version)
-	source, err := cache.load(scope, func() (entryResponse, error) {
-		form, err := reader.EmployeeEntryData(ctx, part, q.customer)
-		return entryResponse{"form": form}, err
+	// Both endpoints use the same committed table options. A lightweight reader
+	// can finish as soon as these are available, even during a cold catalog build.
+	tableKey := fmt.Sprintf("catalog-tables/%d/%s", q.customer, version)
+	tables, err := cache.load(tableKey, func() (entryResponse, error) {
+		form, err := reader.EmployeeEntryData(ctx, "price-tables", q.customer)
+		return entryResponse{"options": form.BeanListVersionOptions}, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	form := source["form"].(salesapp.OrderFormData)
+	options := tables["options"].([]salesapp.BeanListVersionOption)
 	ids := q.selected
 	if len(ids) == 0 && len(q.preferred) > 0 {
-		ids = preferredCurrentOrderTables(salesapp.CurrentOrderPriceTableOptions(form.BeanListVersionOptions, q.customer), q.preferred)
+		ids = preferredCurrentOrderTables(salesapp.CurrentOrderPriceTableOptions(options, q.customer), q.preferred)
 	}
-	resolved, err := salesapp.ResolveOrderCatalogTables(form.BeanListVersionOptions, q.customer, ids, true)
+	resolved, err := salesapp.ResolveOrderCatalogTables(options, q.customer, ids, true)
 	if err != nil {
 		return nil, echo.NewHTTPError(400, err.Error())
+	}
+	if part == "price-tables" {
+		return entryResponse{"selected_price_table_ids": resolved.SelectedPriceTableIDs, "price_table_options": resolved.PriceTableOptions}, nil
 	}
 	selection := entrySelection{customer: q.customer, selected: resolved.SelectedPriceTableIDs}
 	key := "catalog-rows/" + entryRevision(selection.key(part, employee), version)
 	rows, err := cache.load(key, func() (entryResponse, error) {
+		sourceKey := fmt.Sprintf("catalog-source/%d/%s", q.customer, version)
+		source, err := cache.load(sourceKey, func() (entryResponse, error) {
+			form, err := reader.EmployeeEntryData(ctx, "catalog-details", q.customer)
+			return entryResponse{"form": form}, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		form := source["form"].(salesapp.OrderFormData)
 		catalog := salesapp.BuildSelectedOrderCatalog(form, q.customer, resolved.SelectedTables)
 		return entryResponse{"product_families": catalog.Families, "product_bom_spec_options": catalog.BOMSpecOptions, "selected_price_table_ids": resolved.SelectedPriceTableIDs, "price_table_options": resolved.PriceTableOptions}, nil
 	})

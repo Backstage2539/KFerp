@@ -307,6 +307,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-776-MINI-HOME-ORDER-SEARCH", title: "员工首页快速选客户与优先续填录单草稿", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HOME", title: "首页即时搜索、草稿优先与取消重试", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HANDOFF", title: "授权会话内一次性交接客户、草稿和目录请求", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
+		{table: "req_dev", code: "DEV-PR776-PRICES", title: "选客户后优先显示可用价格表，仓库与商品目录独立加载", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-order-price-tables.md"},
 		{table: "req_product", code: "PR-775-MINI-ENTRY-CACHE", title: "员工录单首屏与选商品按配置版本提速", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-26-mini-entry-cache.md"},
 		{table: "req_dev", code: "DEV-PR775-READ", title: "轻量首屏与客户目录版本查询", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PR775-MINI", title: "选择器即时打开与价格核对", status: "done", assignee: "Codex"},

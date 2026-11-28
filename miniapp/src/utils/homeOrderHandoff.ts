@@ -1,4 +1,4 @@
-import { fetchEntryCatalog, fetchEntryWarehouses, type fetchEntryBase } from '../api/employeeEntry'
+import { fetchEntryCatalog, fetchEntryPriceTables, fetchEntryWarehouses, peekEntryCatalog, type fetchEntryBase } from '../api/employeeEntry'
 import type { EmployeeOrderDraft } from '../api/customerPortal'
 
 export type HomeOrderBase = Awaited<ReturnType<typeof fetchEntryBase>>
@@ -8,6 +8,7 @@ export type HomeOrderIntent =
   | { kind: 'create' }
 
 type Selection = {
+  priceTables?: ReturnType<typeof fetchEntryPriceTables>
   catalog: ReturnType<typeof fetchEntryCatalog>
   warehouses: ReturnType<typeof fetchEntryWarehouses>
 }
@@ -36,11 +37,12 @@ export function passHomeOrderEntry(token: string, scope: string, base: HomeOrder
     if (!base.customers?.some(customer => customer.id === intent.customerId)) {
       throw new Error('客户不在当前可选范围，请重新搜索')
     }
+    const priceTables = peekEntryCatalog(token, intent.customerId) ? undefined : fetchEntryPriceTables(token, intent.customerId)
     const catalog = fetchEntryCatalog(token, intent.customerId, [])
     const warehouses = fetchEntryWarehouses(token, intent.customerId)
     // Navigation may finish after either request rejects. The form receives the original promises.
-    void Promise.all([catalog, warehouses]).catch(() => {})
-    entry.selection = { catalog, warehouses }
+    void Promise.all([priceTables, catalog, warehouses]).catch(() => {})
+    entry.selection = { priceTables, catalog, warehouses }
   }
   const id = Date.now().toString(36) + '-' + (++sequence).toString(36)
   pending = { id, token, scope, expires: Date.now() + lifetime, entry }
