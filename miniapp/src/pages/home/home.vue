@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { canUseEmployeePriceCenter } from '../../utils/priceCenterAccess'
+import { isUnauthorizedRequestError } from '../../api/client'
 import { fetchStaffNotifications } from '../../api/samples'
-import { onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+import { onHide, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import {
   defaultMiniappShare,
   defaultMiniappTimelineShare,
@@ -16,6 +17,7 @@ import {
 } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import MainTabBar from '../../components/MainTabBar.vue'
+import EmployeeOrderForm from '../../components/EmployeeOrderForm.vue'
 import RecipientConsent from '../../components/RecipientConsent.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { employeeOrderEntryPath, useHomeOrderEntry } from '../../composables/useHomeOrderEntry'
@@ -27,7 +29,7 @@ import { miniappThemeClass, miniappThemeMeta } from '../../utils/themes'
 
 const session = useSessionStore()
 const {
-  stage: orderStage, customers: orderCustomers, canCreate: canCreateOrderCustomer, query: orderQuery,
+  stage: orderStage, handoffID: orderHandoffID, customers: orderCustomers, canCreate: canCreateOrderCustomer, query: orderQuery,
   error: orderError, open: openOrder, dismiss: closeOrder, load: loadOrder, navigate: continueOrder,
 } = useHomeOrderEntry()
 const {
@@ -37,6 +39,20 @@ const {
   handlePullUpBrandTouchEnd,
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
+const orderResumeVersion = ref(0)
+const showingOrderForm = computed(() => orderStage.value === 'form')
+const orderFormOptions = computed(() => ({ home_entry: orderHandoffID.value }))
+let homeVisible = true
+let orderTitle = false
+function syncOrderTitle() {
+  if (!homeVisible || orderTitle === showingOrderForm.value) return
+  orderTitle = showingOrderForm.value
+  uni.setNavigationBarTitle({ title: orderTitle ? '录单' : '客户中心' })
+}
+watch(showingOrderForm, syncOrderTitle)
+function closeInlineOrder() {
+  if (showingOrderForm.value) closeOrder()
+}
 const staffUnread = ref(0)
 const loading = ref(false)
 const errorMessage = ref('')
@@ -115,6 +131,7 @@ async function loadContext() {
     if(canUseEmployeePriceCenter(session)){try{staffUnread.value=(await fetchStaffNotifications(session.token,true)).unread_count||0}catch{staffUnread.value=0}}
   } catch (error) {
     if (version !== contextVersion || session.token !== requestToken) return
+    if (showingOrderForm.value && !isUnauthorizedRequestError(error)) return
     errorMessage.value = error instanceof Error ? error.message : '客户信息加载失败'
     session.clearSession()
     uni.reLaunch({ url: '/pages/index/index' })
@@ -123,7 +140,11 @@ async function loadContext() {
   }
 }
 
+onHide(() => { homeVisible = false })
 onShow(() => {
+  homeVisible = true
+  syncOrderTitle()
+  if (showingOrderForm.value) ++orderResumeVersion.value
   void loadContext()
 })
 
@@ -186,7 +207,7 @@ onShow(() => { void refreshMiniappShareMenu() })
       />
     </view>
     <MainTabBar v-if="session.accountType !== 'employee'" current="home" />
-    <view v-if="orderStage !== 'closed'" class="order-overlay" @tap.self="closeOrder">
+    <view v-if="orderStage !== 'closed' && !showingOrderForm" class="order-overlay" @tap.self="closeOrder">
       <view class="order-sheet" @tap.stop>
         <RecipientConsent v-if="orderStage === 'consent'" employee-entry @accepted="loadOrder" @declined="closeOrder" />
         <template v-else>
@@ -216,9 +237,27 @@ onShow(() => { void refreshMiniappShareMenu() })
       </view>
     </view>
   </view>
+  <page-container v-if="session.accountType === 'employee'" :show="showingOrderForm" :duration="0"
+    :overlay="false" custom-style="height:100%; background:#f4f7f5" @beforeleave="closeInlineOrder">
+    <view v-if="showingOrderForm" class="inline-order">
+      <view class="inline-order-toolbar">
+        <button class="inline-order-back" @tap="closeInlineOrder">返回工作台</button>
+      </view>
+      <scroll-view scroll-y class="inline-order-scroll">
+        <EmployeeOrderForm :key="orderHandoffID" embedded :options="orderFormOptions"
+          :resume-version="orderResumeVersion" @exit="closeInlineOrder" @submitted="closeInlineOrder" />
+      </scroll-view>
+    </view>
+  </page-container>
 </template>
 
 <style scoped>
+.inline-order { display: flex; flex-direction: column; height: 100%; }
+.inline-order-toolbar { flex: none; padding: 6rpx 26rpx; background: #fff; border-bottom: 1rpx solid #dce5df; }
+.inline-order-back { margin: 0; padding: 10rpx 4rpx; width: fit-content; color: #28624a; background: transparent; font-size: 26rpx; line-height: 1.6; }
+.inline-order-back::after { border: 0; }
+.inline-order-scroll { flex: 1; min-height: 0; height: 0; }
+
 .order-overlay { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-end; background: rgba(16, 28, 22, .48); }
 .order-sheet { width: 100%; max-height: 78vh; overflow-y: auto; padding: 28rpx 28rpx calc(24rpx + env(safe-area-inset-bottom)); box-sizing: border-box; border-radius: 24rpx 24rpx 0 0; background: #fff; }
 .sheet-head, .sheet-actions { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; }

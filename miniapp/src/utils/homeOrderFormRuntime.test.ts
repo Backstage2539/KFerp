@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createSSRApp, effectScope, ssrContextKey, type Ref } from 'vue'
+import { createSSRApp, effectScope, reactive, ssrContextKey, type Ref } from 'vue'
 import { createPinia } from 'pinia'
-import Form from '../pages/employee-order-entry/employee-order-entry.vue'
+import Form from '../components/EmployeeOrderForm.vue'
+import OrderPage from '../pages/employee-order-entry/employee-order-entry.vue'
+import { onLoad, onShow } from '@dcloudio/uni-app'
 import { useSessionStore } from '../stores/session'
 import { MiniRequestError } from '../api/client'
 import { acceptRecipientConsent, revokeRecipientConsent, consentScope } from './recipientConsent'
@@ -10,9 +12,8 @@ import type { PriceTableGroup, PriceTableOption } from './priceTables'
 
 const api = vi.hoisted(() => ({
   take: vi.fn(), base: vi.fn(), draft: vi.fn(), catalog: vi.fn(), warehouses: vi.fn(), priceTables: vi.fn(), peek: vi.fn(),
-  detail: vi.fn(), customers: vi.fn(),
+  detail: vi.fn(), customers: vi.fn(), createOrder: vi.fn(), saveDraft: vi.fn(), deleteDraft: vi.fn(),
 }))
-const hooks = vi.hoisted(() => ({ load: (_query: Record<string, string>) => {} }))
 vi.mock('./homeOrderHandoff', async original => ({
   ...await original<typeof import('./homeOrderHandoff')>(), takeHomeOrderEntry: api.take,
 }))
@@ -23,10 +24,11 @@ vi.mock('../api/employeeEntry', () => ({
 vi.mock('../api/customerPortal', async original => ({
   ...await original<typeof import('../api/customerPortal')>(),
   fetchEmployeeOrderDraft: api.draft, fetchEmployeeOrderDetail: api.detail, fetchEmployeeCustomers: api.customers,
+  createEmployeeOrder: api.createOrder,
+  saveEmployeeOrderDraft: api.saveDraft, deleteEmployeeOrderDraft: api.deleteDraft,
 }))
 vi.mock('@dcloudio/uni-app', () => ({
-  onLoad: (callback: typeof hooks.load) => { hooks.load = callback },
-  onShow: vi.fn(), onHide: vi.fn(), onUnload: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
+  onLoad: vi.fn(), onShow: vi.fn(), onHide: vi.fn(), onUnload: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
 }))
 const base = { revision: 'base-1', customers: [{ id: 42, name: '测试客户', receiver_name: '测试收件人', default_source_id: 7, default_order_type_id: 8 }] }
 const priceTables = [
@@ -38,7 +40,7 @@ const metadata = { revision: 'metadata-1', selected_price_table_ids: [13], price
 const warehouses = { revision: 'warehouse-1', delivery_warehouses: [{ code: 'C', name: '客户仓' }] }
 let identity = 10
 const scopes: ReturnType<typeof effectScope>[] = []
-function setup(consented = true, permissions: string[] = []) {
+function setup(consented = true, permissions: string[] = [], initialProps: { options?: Record<string, string>; embedded?: boolean; resumeVersion?: number } = {}) {
   const app = createSSRApp({})
   const pinia = createPinia()
   app.use(pinia)
@@ -57,9 +59,15 @@ function setup(consented = true, permissions: string[] = []) {
     changeNamedPriceTable(group: PriceTableGroup, event: { detail: { value: number } }): Promise<void>,
     chooseCustomer(customer: EmployeeOrderCustomer): Promise<void>,
     refreshCurrentProductCatalog(): Promise<boolean>,
+    submit(): Promise<void>,
+    clearDraft(): void, saveDraft(): Promise<void>,
+    freightEstimator: Ref<{ preview(): Promise<unknown>; payload(): Record<string, unknown> }>,
   } }
-  const page = app.runWithContext(() => scope.run(() => component.setup({}, { expose: vi.fn() })))!
-  return { page, session }
+  const props = reactive({ options: initialProps.options, embedded: initialProps.embedded, resumeVersion: initialProps.resumeVersion ?? 0 })
+  const emit = vi.fn()
+  const page = app.runWithContext(() => scope.run(() => component.setup(props, { expose: vi.fn(), emit })))!
+  function load(options: Record<string, string>) { props.options = options }
+  return { page, session, props, emit, load, dispose: () => scope.stop() }
 }
 async function settle() {
   for (let step = 0; step < 12; step++) await Promise.resolve()
@@ -74,7 +82,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('VITE_KFERP_ENVIRONMENT', 'development')
   vi.stubEnv('VITE_KFERP_API_BASE', 'https://dev.qacoohee.com/app')
-  vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), showToast: vi.fn(), setNavigationBarTitle: vi.fn() })
+  vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), showToast: vi.fn(),
+    setNavigationBarTitle: vi.fn(), showModal: vi.fn(), navigateTo: vi.fn() })
   api.base.mockResolvedValue(base)
   api.catalog.mockResolvedValue(catalog)
   api.priceTables.mockResolvedValue({ revision: 'empty', selected_price_table_ids: [], price_table_options: [] })
@@ -88,11 +97,106 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-it('applies the selected home customer, defaults and preloaded data without duplicate requests', async () => {
-  const { page, session } = setup()
+it('mounts the embedded order directly from the home handoff without a native order-page load', async () => {
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(warehouses) } })
-  hooks.load({ home_entry: 'entry' })
+  const { page, props, emit, session } = setup(true, [], { options: { home_entry: 'embedded' }, embedded: true, resumeVersion: 0 })
+  await settle()
+  expect(page.form.value.customer_id).toBe(42)
+  expect(api.take).toHaveBeenCalledTimes(1)
+  expect(api.base).not.toHaveBeenCalled()
+  expect(api.draft).not.toHaveBeenCalled()
+  page.form.value.notes = '未保存备注'
+  props.options = { home_entry: 'embedded' }
+  props.resumeVersion++
+  await settle()
+  expect(api.catalog).toHaveBeenCalledTimes(1)
+  expect(api.take).toHaveBeenCalledTimes(1)
+  expect(page.form.value.notes).toBe('未保存备注')
+  revokeRecipientConsent(session)
+  expect(emit).toHaveBeenCalledWith('exit')
+  expect(page.formData.value).toBeUndefined()
+})
+
+it.each([['edit_id', '编辑销售订单'], ['copy_id', '复制销售订单']])('forwards the native %s route and resumes only after returning', (key, title) => {
+  const route = OrderPage as unknown as { setup(props: object, context: object): {
+    options: Ref<Record<string, string>>, resumeVersion: Ref<number>,
+  } }
+  const app = createSSRApp({})
+  app.provide(ssrContextKey, { modules: new Set() })
+  const page = app.runWithContext(() => route.setup({}, { expose: vi.fn() }))
+  const load = vi.mocked(onLoad).mock.calls[0][0]
+  const show = vi.mocked(onShow).mock.calls[0][0]
+  load({ [key]: '19' })
+  expect(page.options.value[key]).toBe('19')
+  expect(uni.setNavigationBarTitle).toHaveBeenCalledWith({ title })
+  show()
+  expect(page.resumeVersion.value).toBe(0)
+  show()
+  expect(page.resumeVersion.value).toBe(1)
+})
+
+it('returns the inline host to the dashboard only after a saved order opens the order list', async () => {
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(warehouses) } })
+  const { page, emit } = setup(true, [], { options: { home_entry: 'embedded' }, embedded: true })
+  await settle()
+  Object.assign(page.form.value, { delivery_mode: 'customer_stock', delivery_warehouse_code: 'C' })
+  Object.assign(page.form.value.items[0], { product_id: 7, product_name: '测试豆', spec_label: '1kg', qty: 1, unit_price: 80 })
+  api.createOrder.mockResolvedValueOnce({ order_no: 'TEST-1' })
+  await page.submit()
+  expect(api.createOrder).toHaveBeenCalledTimes(1)
+  expect(emit).not.toHaveBeenCalledWith('submitted')
+  const modal = vi.mocked(uni.showModal).mock.calls[0][0]!
+  modal.success!({ confirm: true, cancel: false, errMsg: 'showModal:ok' })
+  const navigation = vi.mocked(uni.navigateTo).mock.calls[0][0]
+  expect(navigation.url).toBe('/pages/employee-orders/employee-orders')
+  expect(emit).not.toHaveBeenCalledWith('submitted')
+  navigation.success!({ errMsg: 'navigateTo:ok', eventChannel: { on: vi.fn(), once: vi.fn(), emit: vi.fn(), off: vi.fn() } })
+  expect(emit).toHaveBeenCalledWith('submitted')
+})
+
+it.each([
+  ['clear', 'switch employee'], ['freight', 'switch employee'], ['freight', 'dispose'], ['save', 'dispose'],
+])('discards the old form’s %s callback after %s', async (action, transition) => {
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(warehouses) } })
+  const { page, session, dispose, emit } = setup(true, [], { options: { home_entry: 'embedded' }, embedded: true })
+  await settle()
+  const result = deferred<object>()
+  const preview = vi.fn(() => result.promise)
+  let operation: Promise<void> | undefined
+  if (action === 'clear') page.clearDraft()
+  else if (action === 'save') {
+    api.saveDraft.mockReturnValueOnce(result.promise)
+    operation = page.saveDraft()
+    expect(api.saveDraft).toHaveBeenCalledTimes(1)
+  } else {
+    Object.assign(page.form.value.items[0], { product_id: 7, product_name: '测试豆', spec_label: '1kg', qty: 1, unit_price: 80 })
+    page.freightEstimator.value = { preview, payload: () => ({}) }
+    operation = page.submit()
+    expect(preview).toHaveBeenCalledOnce()
+  }
+  if (transition === 'dispose') dispose()
+  else session.$patch({ token: 'another-employee', employeeID: ++identity })
+  if (action === 'clear') {
+    const confirmation = vi.mocked(uni.showModal).mock.calls[0][0]!
+    confirmation.success!({ confirm: true, cancel: false, errMsg: 'showModal:ok' })
+  }
+  result.resolve({ draft: { id: 11 } })
+  await operation
+  await settle()
+  expect(api.deleteDraft).not.toHaveBeenCalled()
+  expect(api.createOrder).not.toHaveBeenCalled()
+  expect(emit).not.toHaveBeenCalledWith('submitted')
+  expect(uni.showToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: '草稿已保存' }))
+})
+
+it('applies the selected home customer, defaults and preloaded data without duplicate requests', async () => {
+  const { page, session, load } = setup()
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(warehouses) } })
+  load({ home_entry: 'entry' })
   await settle()
   expect(api.take).toHaveBeenCalledWith('entry', 'employee', consentScope(session))
   expect(page.form.value).toMatchObject({ customer_id: 42, receiver_name: '测试收件人', source_id: 7, order_type_id: 8, selected_price_table_ids: [13] })
@@ -101,11 +205,11 @@ it('applies the selected home customer, defaults and preloaded data without dupl
 })
 
 it('displays and switches verified price tables while the selected customer’s warehouse request is pending', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   const pendingWarehouse = deferred<typeof warehouses>()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
   expect(page.form.value.selected_price_table_ids).toEqual([13])
@@ -125,11 +229,11 @@ it('displays and switches verified price tables while the selected customer’s 
 })
 
 it('keeps verified prices available after an ordinary warehouse timeout', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   const pendingWarehouse = deferred<typeof warehouses>()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   pendingWarehouse.reject(new Error('客户仓读取超时'))
   await settle()
@@ -139,13 +243,13 @@ it('keeps verified prices available after an ordinary warehouse timeout', async 
 })
 
 it('shows a cold customer’s price tables before the catalog and keeps an explicit switch when the original catalog arrives late', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   const defaultCatalog = deferred<typeof catalog>()
   const initialPrices = deferred<typeof metadata>()
   const pendingWarehouse = deferred<typeof warehouses>()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: defaultCatalog.promise, warehouses: pendingWarehouse.promise, priceTables: initialPrices.promise } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(page.priceTablePickerDisabled.value).toBe(true)
   initialPrices.resolve(metadata)
@@ -170,10 +274,10 @@ it('shows a cold customer’s price tables before the catalog and keeps an expli
 })
 
 it.each([false, true])('requests lightweight price tables on a direct customer choice only on a default catalog cache miss (cache hit: %s)', async cached => {
-  const { page } = setup()
+  const { page, load } = setup()
   api.peek.mockImplementation((token: string, id: number, selected: number[] = []) =>
     cached && token === 'employee' && id === 42 && !selected.length ? catalog : undefined)
-  hooks.load({})
+  load({})
   await settle()
   expect(api.priceTables).not.toHaveBeenCalled()
   await page.chooseCustomer(base.customers[0])
@@ -185,7 +289,7 @@ it.each([false, true])('requests lightweight price tables on a direct customer c
 it.each([
   ['form', 'verified'], ['home', 'verified'], ['form', 'timeout'],
 ] as const)('previews the cached default choice read-only until %s entry receives a %s catalog result', async (entry, outcome) => {
-  const { page } = setup()
+  const { page, load } = setup()
   const verifying = deferred<typeof catalog>()
   api.peek.mockImplementation((token: string, id: number, ids: number[] = []) =>
     token === 'employee' && id === 42 && !ids.length ? { ...catalog, selected_price_table_ids: [14] } : undefined)
@@ -193,9 +297,9 @@ it.each([
   if (entry === 'home') {
     api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
       selection: { catalog: verifying.promise, warehouses: Promise.resolve(warehouses) } })
-    hooks.load({ home_entry: 'entry' })
+    load({ home_entry: 'entry' })
   } else {
-    hooks.load({})
+    load({})
     await settle()
     api.catalog.mockReturnValueOnce(verifying.promise)
     selection = page.chooseCustomer(base.customers[0])
@@ -229,12 +333,12 @@ it.each([
 })
 
 it.each(['resolve after', 'reject after', 'reject before'] as const)('keeps the complete catalog authoritative when lightweight prices %s the catalog', async outcome => {
-  const { page } = setup()
+  const { page, load } = setup()
   const pendingPrices = deferred<typeof metadata>()
   const complete = deferred<typeof catalog>()
   api.priceTables.mockReturnValueOnce(pendingPrices.promise)
   api.catalog.mockReturnValueOnce(complete.promise)
-  hooks.load({})
+  load({})
   await settle()
   const selected = page.chooseCustomer(base.customers[0])
   await settle()
@@ -257,13 +361,13 @@ it.each(['resolve after', 'reject after', 'reject before'] as const)('keeps the 
 })
 
 it.each(['catalog', 'warehouses'] as const)('ignores late lightweight price tables after %s denies access to the newly chosen customer', async denied => {
-  const { page } = setup()
+  const { page, load } = setup()
   const pendingPrices = deferred<typeof metadata>()
   const pendingCatalog = deferred<typeof catalog>()
   const pendingWarehouse = deferred<typeof warehouses>()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: pendingCatalog.promise, warehouses: pendingWarehouse.promise, priceTables: pendingPrices.promise } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   const forbidden = new MiniRequestError('客户访问权限已失效', 403)
   if (denied === 'catalog') pendingCatalog.reject(forbidden)
@@ -282,8 +386,8 @@ it.each([
   ['catalog', 403], ['warehouses', 403],
   ['catalog', 404], ['warehouses', 404],
 ] as const)('discards both reads if %s returns %i before the other response arrives', async (denied, status) => {
-  const { page, session } = setup()
-  hooks.load({})
+  const { page, session, load } = setup()
+  load({})
   await settle()
   await page.chooseCustomer(base.customers[0])
   expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
@@ -313,11 +417,11 @@ it.each([
 })
 
 it('clears the expired session when a pending warehouse read returns 401 after the same customer’s price table changed', async () => {
-  const { page, session } = setup()
+  const { page, session, load } = setup()
   const pendingWarehouse = deferred<typeof warehouses>()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.resolve(catalog), warehouses: pendingWarehouse.promise } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   api.catalog.mockResolvedValueOnce({ ...catalog, revision: 'catalog-2', selected_price_table_ids: [14] })
   await page.changeNamedPriceTable(page.namedPriceTableGroups.value[0], { detail: { value: 1 } })
@@ -331,13 +435,13 @@ it('clears the expired session when a pending warehouse read returns 401 after t
 })
 
 it('removes the previous customer’s prices immediately and ignores a late warehouse response after switching back', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   const otherCustomer = { id: 77, name: '另一客户' }
   const pendingCatalog = deferred<typeof catalog>()
   const otherWarehouse = deferred<typeof warehouses>()
   const otherPrices = deferred<typeof metadata>()
   api.base.mockResolvedValueOnce({ ...base, customers: [...base.customers, otherCustomer] })
-  hooks.load({})
+  load({})
   await settle()
   await page.chooseCustomer(base.customers[0])
   expect(page.namedPriceTableGroups.value[0]?.options).toEqual(priceTables)
@@ -367,10 +471,10 @@ it('removes the previous customer’s prices immediately and ignores a late ware
 })
 
 it('restores the selected draft and re-reads the server draft on a later direct visit', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   const draft = { id: 11, payload: { customer_id: 42, notes: '手工草稿', selected_price_table_ids: [3], items: [] } }
   api.take.mockReturnValueOnce({ base, intent: { kind: 'draft', draft } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(page.form.value.notes).toBe('手工草稿')
   expect(api.catalog).toHaveBeenCalledWith('employee', 42, [3])
@@ -379,16 +483,16 @@ it('restores the selected draft and re-reads the server draft on a later direct 
   expect(api.priceTables).not.toHaveBeenCalled()
   const later = setup()
   api.draft.mockResolvedValueOnce({ draft: { ...draft, payload: { ...draft.payload, notes: '已修改草稿' } } })
-  hooks.load({ home_entry: 'used-entry' })
+  later.load({ home_entry: 'used-entry' })
   await settle()
   expect(later.page.form.value.notes).toBe('已修改草稿')
   expect(api.draft).toHaveBeenCalledTimes(1)
 })
 
 it.each([[[], false], [['customers.read', 'customers.write'], true]] as const)('checks current permissions before opening the create-customer editor', async (p, allowed) => {
-  const { page } = setup(true, [...p])
+  const { page, load } = setup(true, [...p])
   api.take.mockReturnValueOnce({ base, intent: { kind: 'create' } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(page.customerEditorOpen.value).toBe(allowed)
   expect(api.customers).toHaveBeenCalledTimes(allowed ? 1 : 0)
@@ -397,12 +501,12 @@ it.each([[[], false], [['customers.read', 'customers.write'], true]] as const)('
 })
 
 it('waits for the route before loading when permission is granted during startup, and discards revoked data', async () => {
-  const { page, session } = setup(false)
+  const { page, session, load } = setup(false)
   acceptRecipientConsent(session)
   let complete!: (rows: typeof catalog) => void
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: new Promise(resolve => { complete = resolve }), warehouses: Promise.resolve(warehouses) } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(api.base).not.toHaveBeenCalled()
   expect(page.form.value.customer_id).toBe(42)
@@ -414,9 +518,9 @@ it('waits for the route before loading when permission is granted during startup
 })
 
 it('falls back to a fresh base and draft when the chosen customer is missing', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 77 } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(api.base).toHaveBeenCalledTimes(1)
   expect(api.draft).toHaveBeenCalledTimes(1)
@@ -425,10 +529,10 @@ it('falls back to a fresh base and draft when the chosen customer is missing', a
 })
 
 it('shows catalog preload failures and retries from the normal form without replaying the handoff', async () => {
-  const { page } = setup()
+  const { page, load } = setup()
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.reject(new Error('网络超时')), warehouses: Promise.resolve(warehouses) } })
-  hooks.load({ home_entry: 'entry' })
+  load({ home_entry: 'entry' })
   await settle()
   expect(uni.showToast).toHaveBeenCalledWith({ title: '网络超时', icon: 'none' })
   expect(page.productCatalogLoading.value).toBe(false)
@@ -439,9 +543,9 @@ it('shows catalog preload failures and retries from the normal form without repl
 })
 
 it.each(['edit_id', 'copy_id'])('ignores home_entry on an explicit %s route', async key => {
-  const { page } = setup()
+  const { page, load } = setup()
   api.detail.mockRejectedValueOnce(new Error('指定订单不存在'))
-  hooks.load({ home_entry: 'entry', [key]: '25' })
+  load({ home_entry: 'entry', [key]: '25' })
   await settle()
   expect(api.take).not.toHaveBeenCalled()
   expect(api.detail).toHaveBeenCalledWith('employee', 25)
