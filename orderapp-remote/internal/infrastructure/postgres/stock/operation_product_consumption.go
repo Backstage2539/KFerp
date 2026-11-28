@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/stock"
+	"orderapp/internal/domain/inventory"
 )
 
 func (r Repository) consumeOperationProductTx(ctx context.Context, tx pgx.Tx, detail app.StockDocumentDetail, item *app.StockDocumentItemRow, actor string) error {
@@ -17,15 +18,22 @@ func (r Repository) consumeOperationProductTx(ctx context.Context, tx pgx.Tx, de
 		return err
 	}
 	needG, needN := pickingTransferQuantities(*item)
+	bulkSpec := item.BomSpecID > 0 && inventory.BulkWeightUnitGrams(item.InventoryUnit) > 0 && item.QtyG > 0 && item.QtyUnits == 0
 	weightOnly := item.BomSpecID == 0 && item.QtyUnits == 0 && item.QtyG > 0
-	if weightOnly {
+	if weightOnly || bulkSpec {
 		needN = 0
 	}
-	if item.BomSpecID > 0 {
+	if item.BomSpecID > 0 && !bulkSpec {
 		needG = 0
 	}
 	beforeG := beforeN*item.SpecG + beforeL
-	if (item.BomSpecID > 0 && beforeN < needN) || (item.BomSpecID == 0 && beforeG < needG) {
+	if bulkSpec {
+		beforeG = beforeL
+	}
+	if needG == 0 && needN == 0 {
+		return fmt.Errorf("商品组件耗用数量与库存单位不一致")
+	}
+	if (needG > 0 && beforeG < needG) || (item.BomSpecID > 0 && beforeN < needN) {
 		return fmt.Errorf("商品组件在指定来源仓的库存不足")
 	}
 	var policy string
@@ -140,7 +148,9 @@ func (r Repository) consumeOperationProductTx(ctx context.Context, tx pgx.Tx, de
 		return fmt.Errorf("商品组件合格库存不足，其他工单预留不会被占用")
 	}
 	afterN, afterL := beforeN, beforeL
-	if item.BomSpecID == 0 {
+	if bulkSpec {
+		afterL = beforeG
+	} else if item.BomSpecID == 0 {
 		afterN, afterL, _, err = normalizeFinishedQty(item.SpecG, 0, beforeG)
 		if err != nil {
 			return err
