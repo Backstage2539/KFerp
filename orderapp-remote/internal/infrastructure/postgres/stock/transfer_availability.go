@@ -135,7 +135,13 @@ func transferBatchRetainedTx(ctx context.Context, tx pgx.Tx, schema string, batc
 	return retained, err
 }
 
-func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeight int64) (int64, int64, string) {
+func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeight int64, bulk bool) (int64, int64, string) {
+	if bulk {
+		if n != 0 || reservedN != 0 {
+			return 0, 0, "散装规格存在件数，请先核对"
+		}
+		return nonnegativeStockQty(g - reservedG), 0, ""
+	}
 	if specG <= 0 {
 		if reservedG > 0 {
 			return 0, 0, "批次按重量预留，规格换算待核对"
@@ -229,7 +235,7 @@ FROM %s.customer_processing_material_reservations cr WHERE ($6::bigint=0 OR COAL
 	return total + salesWeight, nil
 }
 
-func finishedTransferBalancesMatchTx(ctx context.Context, tx pgx.Tx, schema string, productID, specID, specG, owner int64, warehouse string) (bool, error) {
+func finishedTransferBalancesMatchTx(ctx context.Context, tx pgx.Tx, schema string, productID, specID, specG, owner int64, warehouse string, bulk bool) (bool, error) {
 	var units, loose int64
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT onhand_units,onhand_loose_g FROM %s.finished_inventory WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=$3 AND owner_customer_id=$4 AND warehouse=$5`, schema), productID, specID, specG, owner, warehouse).Scan(&units, &loose)
 	if err != nil && err != pgx.ErrNoRows {
@@ -243,7 +249,7 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if err != nil {
 		return false, err
 	}
-	if specID > 0 {
+	if specID > 0 && !bulk {
 		return units == batchN, nil
 	}
 	return units == batchN && units*specG+loose == batchG, nil
@@ -298,14 +304,15 @@ func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema stri
 	if err != nil {
 		return err
 	}
-	matched, err := finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, item.OwnerCustomerID, item.FromWarehouse)
+	bulk := item.BomSpecID > 0 && stockWeightUnitGrams(item.InventoryUnit) > 0
+	matched, err := finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, item.OwnerCustomerID, item.FromWarehouse, bulk)
 	if err != nil {
 		return err
 	}
 	if !matched {
 		return fmt.Errorf("来源仓成品库存与批次汇总不一致，请先核对")
 	}
-	matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse)
+	matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse, bulk)
 	if err != nil {
 		return err
 	}
@@ -354,11 +361,11 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if err != nil {
 		return err
 	}
-	availableG, availableN, reason := finishedTransferAvailable(g, n, item.SpecG, rg, rn, protected)
+	availableG, availableN, reason := finishedTransferAvailable(g, n, item.SpecG, rg, rn, protected, bulk)
 	if reason != "" {
 		return fmt.Errorf("%s", reason)
 	}
-	if item.BomSpecID > 0 {
+	if item.BomSpecID > 0 && !bulk {
 		if item.QtyG != 0 || item.QtyUnits > availableN {
 			return fmt.Errorf("来源批次可转库存不足，请刷新")
 		}

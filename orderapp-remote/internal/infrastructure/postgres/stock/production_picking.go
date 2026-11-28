@@ -215,9 +215,17 @@ func movePickingReservationTx(ctx context.Context, tx pgx.Tx, schema string, wor
 
 // Finished-product components already use split stock batches for transfers.
 // Preserve that model, including the source/target batch link and frozen cost.
-func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx, detail app.StockDocumentDetail, item app.StockDocumentItemRow, actor string, direction int64) error {
+func (r Repository) postSelectedProductTransferTx(ctx context.Context, tx pgx.Tx, detail app.StockDocumentDetail, item *app.StockDocumentItemRow, actor string, direction int64) error {
 	totalG, units := item.QtyG+item.QtyUnits*item.SpecG, item.QtyUnits
-	if item.BomSpecID > 0 {
+	bulk := item.BomSpecID > 0 && stockWeightUnitGrams(item.InventoryUnit) > 0
+	if bulk {
+		if item.QtyG <= 0 || units != 0 {
+			return fmt.Errorf("散装规格须按库存重量填写")
+		}
+	} else if item.BomSpecID > 0 {
+		if item.QtyG != 0 || units <= 0 {
+			return fmt.Errorf("计件规格须按库存件数填写")
+		}
 		totalG = 0
 	} else if item.SpecG > 0 {
 		units = totalG / item.SpecG
@@ -232,7 +240,7 @@ func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx,
 		if err != nil {
 			return fmt.Errorf("商品组件批次已变化或数量不足，请刷新领料建议：%w", err)
 		}
-		if !detail.IsReturn {
+		if detail.Purpose != app.PurposeMaterialTransfer && !detail.IsReturn {
 			var availableG, availableN int64
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT b.remaining_g-COALESCE(r.g,0),b.remaining_units-COALESCE(r.n,0)
  FROM %[1]s.stock_batches b LEFT JOIN LATERAL(
@@ -241,6 +249,17 @@ func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx,
  WHERE rb.stock_batch_id=b.id AND rb.warehouse=$2 AND rb.owner_customer_id=$3 AND rb.work_order_id<>$4 AND rb.status='reserved' AND r.status='reserved') r ON true
  WHERE b.id=$1`, r.schema), sourceID, item.FromWarehouse, item.OwnerCustomerID, detail.WorkOrderID).Scan(&availableG, &availableN); err != nil {
 				return err
+			}
+			if bulk {
+				processingG, _, err := operationOtherProcessingReservedTx(ctx, tx, r.schema, detail.WorkOrderID, sourceID, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true)
+				if err != nil {
+					return err
+				}
+				salesG, _, _, err := transferSalesReservedTx(ctx, tx, r.schema, sourceID)
+				if err != nil {
+					return err
+				}
+				availableG -= processingG + salesG
 			}
 			if totalG > availableG || units > availableN {
 				return fmt.Errorf("商品组件来源库存不足，部分库存已被其他工单预留")
@@ -251,7 +270,7 @@ func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx,
 			return err
 		}
 		targetCode = fmt.Sprintf("FP-MOVE-%010d", moveID)
-		if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,source_doc_type,source_doc_id,source_batch_id,qty_g,qty_units,remaining_g,remaining_units,unit_cost,quality_status,operator) VALUES($1,'finished_product',$2,$3,$4,$5,$6,$7,'stock_entry_transfer',$8,$9,$10,$11,$10,$11,$12,$13,$14) RETURNING id`, r.schema), targetCode, item.ProductID, item.ItemName, item.OwnerCustomerID, item.BomSpecID, item.BomVariantID, item.SpecG, moveID, sourceCode, totalG, units, cost, quality, actor).Scan(&targetID); err != nil {
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,source_doc_type,source_doc_id,source_batch_id,qty_g,qty_units,remaining_g,remaining_units,unit_cost,quality_status,operator) VALUES($1,'finished_product',$2,$3,$4,$5,$6,$7,'stock_entry_transfer',$8,$9,$10,$11,$10,$11,$12,$13,$14) RETURNING id`, r.schema), targetCode, item.ProductID, item.ItemName, effectiveTransferOwner(*item), item.BomSpecID, item.BomVariantID, item.SpecG, moveID, sourceCode, totalG, units, cost, quality, actor).Scan(&targetID); err != nil {
 			return err
 		}
 		if err = r.copyStockBatchCostAvailabilityTx(ctx, tx, sourceID, targetID); err != nil {
@@ -276,15 +295,18 @@ func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx,
 	}
 	for _, location := range []struct {
 		warehouse, code string
-		delta           int64
-	}{{item.FromWarehouse, sourceCode, -direction}, {item.ToWarehouse, targetCode, direction}} {
-		beforeU, beforeL, err := finishedInventoryQtyIdentityOwnedStockTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.SpecG, location.warehouse, item.OwnerCustomerID)
+		delta, owner    int64
+	}{{item.FromWarehouse, sourceCode, -direction, item.OwnerCustomerID}, {item.ToWarehouse, targetCode, direction, effectiveTransferOwner(*item)}} {
+		beforeU, beforeL, err := finishedInventoryQtyIdentityOwnedStockTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.SpecG, location.warehouse, location.owner)
 		if err != nil {
 			return err
 		}
 		afterU, afterL := beforeU+location.delta*units, int64(0)
 		beforeG := int64(0)
-		if item.BomSpecID == 0 {
+		if bulk {
+			beforeG = beforeL
+			afterL = beforeL + location.delta*totalG
+		} else if item.BomSpecID == 0 {
 			beforeG = beforeU*item.SpecG + beforeL
 			afterU, afterL, _, err = normalizeFinishedQty(item.SpecG, 0, beforeG+location.delta*totalG)
 			if err != nil {
@@ -294,19 +316,22 @@ func (r Repository) postPickingProductTransferTx(ctx context.Context, tx pgx.Tx,
 		if afterU < 0 || afterL < 0 {
 			return fmt.Errorf("商品组件来源库存不足")
 		}
-		if err = upsertFinishedInventoryIdentityOwnedStockTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.BomVariantID, item.SpecG, location.warehouse, afterU, afterL, item.OwnerCustomerID); err != nil {
+		if err = upsertFinishedInventoryIdentityOwnedStockTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.BomVariantID, item.SpecG, location.warehouse, afterU, afterL, location.owner); err != nil {
 			return err
 		}
 		docType := "stock_entry"
 		if direction < 0 {
 			docType = "stock_entry_cancel"
 		}
-		if err = insertLedgerTx(ctx, tx, r.schema, ledgerEntry{ItemType: itemTypeFinishedProduct, ItemID: item.ProductID, ItemName: item.ItemName, OwnerCustomerID: item.OwnerCustomerID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, SpecG: item.SpecG, Warehouse: location.warehouse, SourceDocType: docType, SourceDocID: detail.ID, SourceBatchCode: location.code, SourceBatchID: detail.EntryNo, BeforeG: beforeG, ChangeG: location.delta * totalG, AfterG: beforeG + location.delta*totalG, BeforeUnits: beforeU, ChangeUnits: afterU - beforeU, AfterUnits: afterU, Operator: actor}); err != nil {
+		if err = insertLedgerTx(ctx, tx, r.schema, ledgerEntry{ItemType: itemTypeFinishedProduct, ItemID: item.ProductID, ItemName: item.ItemName, OwnerCustomerID: location.owner, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, SpecG: item.SpecG, Warehouse: location.warehouse, SourceDocType: docType, SourceDocID: detail.ID, SourceBatchCode: location.code, SourceBatchID: detail.EntryNo, BeforeG: beforeG, ChangeG: location.delta * totalG, AfterG: beforeG + location.delta*totalG, BeforeUnits: beforeU, ChangeUnits: afterU - beforeU, AfterUnits: afterU, Operator: actor}); err != nil {
 			return err
 		}
 	}
 	if direction > 0 {
-		_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.stock_entry_items SET unit_cost=$2,total_cost=$3 WHERE id=$1`, r.schema), item.ID, cost, stockItemTotalCost(totalG, units, cost))
+		if detail.Purpose == app.PurposeMaterialTransfer {
+			item.BatchCode = targetCode
+		}
+		_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.stock_entry_items SET unit_cost=$2,total_cost=$3,batch_code=$4 WHERE id=$1`, r.schema), item.ID, cost, stockItemTotalCost(totalG, units, cost), item.BatchCode)
 		return err
 	}
 	return nil

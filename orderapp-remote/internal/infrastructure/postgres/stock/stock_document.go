@@ -2494,7 +2494,7 @@ func (r Repository) postFinishedItemTx(ctx context.Context, tx pgx.Tx, detail st
 			return err
 		}
 		if modern {
-			return r.postPickingProductTransferTx(ctx, tx, detail, *item, actor, 1)
+			return r.postSelectedProductTransferTx(ctx, tx, detail, item, actor, 1)
 		}
 	}
 	ownerCustomerID := item.OwnerCustomerID
@@ -2532,6 +2532,9 @@ func (r Repository) postFinishedItemTx(ctx context.Context, tx pgx.Tx, detail st
 			return err
 		}
 		defer func() { _, _ = tx.Exec(ctx, "SELECT set_config('kferp.stock_transfer_item_id', '', true)") }()
+	}
+	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
+		return r.postSelectedProductTransferTx(ctx, tx, detail, item, actor, 1)
 	}
 	totalG, units, looseG := int64(0), item.QtyUnits, item.QtyG
 	if !canonical {
@@ -3403,7 +3406,7 @@ func (r Repository) reverseFinishedStockDocumentItemTx(ctx context.Context, tx p
 			return err
 		}
 		if modern {
-			return r.postPickingProductTransferTx(ctx, tx, detail, item, actor, -1)
+			return r.postSelectedProductTransferTx(ctx, tx, detail, &item, actor, -1)
 		}
 	}
 	canonical := item.BomSpecID > 0
@@ -3415,6 +3418,9 @@ func (r Repository) reverseFinishedStockDocumentItemTx(ctx context.Context, tx p
 	}
 	if err := postgresinfra.LockFinishedInventoryIdentityTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.SpecG); err != nil {
 		return err
+	}
+	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
+		return r.postSelectedProductTransferTx(ctx, tx, detail, &item, actor, -1)
 	}
 	var hasBatchMoves bool
 	if detail.Purpose != stockapp.PurposeManufacture {
