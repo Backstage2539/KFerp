@@ -638,19 +638,30 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
 		return result, err
 	}
-	for _, bom := range boms {
-		consumerOwner := result.Owners[bom.Output.Key()]
-		if root, ok := result.Roots[bom.Output.Key()]; ok {
-			consumerOwner = root.CustomerID
+	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
+	if err != nil {
+		return result, err
+	}
+	return result, validateManufacturingPlanOwners(result)
+}
+
+// Only scheduled supply edges move material. Other published recipes may belong
+// to another owner or describe an upstream order whose output was already booked.
+func validateManufacturingPlanOwners(result manufacturingExpansion) error {
+	names := make(map[string]string, len(result.Plan.Nodes))
+	for _, node := range result.Plan.Nodes {
+		names[node.Item.Key()] = node.Item.Name
+	}
+	for _, edge := range result.Plan.Edges {
+		consumer := result.Owners[edge.ConsumerKey]
+		if root, ok := result.Roots[edge.ConsumerKey]; ok {
+			consumer = root.CustomerID
 		}
-		for _, component := range bom.Components {
-			if owner := result.Owners[component.Item.Key()]; owner > 0 && owner != consumerOwner {
-				return result, fmt.Errorf("组件「%s」属于其他货主，不能用于本生产任务", component.Item.Name)
-			}
+		if owner := result.Owners[edge.SupplierKey]; owner > 0 && owner != consumer {
+			return fmt.Errorf("组件「%s」属于其他货主，不能用于本生产任务", names[edge.SupplierKey])
 		}
 	}
-	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
-	return result, err
+	return nil
 }
 
 // Walk only new-production edges: stock-covered and unrelated orders do not
