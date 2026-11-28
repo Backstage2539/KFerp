@@ -1,5 +1,6 @@
 <template>
   <div class="page customer-processing-portal">
+    <ProductionReturnLink v-if="!customerAccountActor" :source="viewParams.return_navigation" />
     <header class="portal-head">
       <select
         v-if="!customerAccountActor && !customerContextId && !viewParams.customer_id"
@@ -13,6 +14,7 @@
         <h2>{{ title }}</h2>
         <p>{{ data.customer_name || customerContextLabel }}</p>
       </div>
+      <button v-if="!customerAccountActor" type="button" @click="navigate('customerFulfillmentManual')">客户履约手册</button>
       <button type="button" @click="load" :disabled="loading">刷新</button>
     </header>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
@@ -249,6 +251,12 @@
             ><label
               >申请数量<input v-model.number="item.qty" type="number" min="1" step="1" required @input="processingPreview = null"
             /></label>
+            <fieldset v-if="lineTarget(item)?.operations?.length"><legend>加工工序</legend>
+              <label v-for="op in lineTarget(item).operations" :key="op.step_id">
+                <input type="checkbox" :value="op.step_id" v-model="item.operation_step_ids" @change="processingPreview=null" />
+                {{ op.operation_name }} · {{ op.output_name }}
+              </label>
+            </fieldset>
             <button v-if="processing.items.length > 1" type="button" @click="removeProcessingLine(index)">删除</button>
           </div>
           <div class="links">
@@ -269,11 +277,12 @@
             <tbody>
               <tr v-for="(row, index) in processingPreview.items || []" :key="row.id || index">
                 <td>{{ row.product_name }} {{ row.spec_name }}</td><td>{{ row.qty }}</td><td>{{ row.max_producible_qty }}</td>
-                <td>{{ (row.materials || []).map((material) => `${material.material_name}：需 ${material.required_g || material.required_units}，缺 ${material.shortage_g || material.shortage_units}`).join('；') || '无需领料' }}</td>
+                <td>{{ (row.materials || []).map((material) => `${material.material_name}：需 ${material.required_g || material.required_units}，实物可用 ${(material.available_g || material.available_units || 0) - (material.virtual_available_g || material.virtual_available_units || 0)}，预计可用 ${material.virtual_available_g || material.virtual_available_units || 0}，实物已占用 ${material.reserved_g || material.reserved_units || 0}，缺 ${material.shortage_g || material.shortage_units || 0}`).join('；') || '无需领料' }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <ProcessingQuote v-if="processingPreview" :quote="processingPreview.pricing_quote" />
         <h3>代加工申请进度</h3>
         <table>
           <thead>
@@ -333,12 +342,23 @@
     <div v-if="selectedProcessingRequest" class="drawer-mask" @click.self="selectedProcessingRequest = null">
       <aside class="drawer processing-detail-drawer">
         <div class="portal-head"><div><small>客户工单详情</small><h3>{{ selectedProcessingRequest.request_no }}</h3><p>{{ selectedProcessingRequest.customer_name || data.customer_name }} · {{ processingStatusLabel(selectedProcessingRequest.status) }}</p></div><button @click="selectedProcessingRequest = null">关闭</button></div>
+        <ProcessingQuote :quote="selectedProcessingRequest.pricing_quote" />
         <section class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
         <section class="metrics processing-detail-metrics"><article><span>申请数量</span><strong>{{ customerProcessingRequestProgress.requestedQty }}</strong></article><article><span>累计入库</span><strong>{{ customerProcessingRequestProgress.inboundQty }}</strong></article><article><span>订单占用</span><strong>{{ customerProcessingRequestProgress.orderOccupiedQty }}</strong></article><article><span>剩余可预订</span><strong>{{ customerProcessingRequestProgress.remainingReservableQty }}</strong></article></section>
         <article v-for="item in selectedProcessingRequest.items || []" :key="item.id" class="processing-detail-item">
+          <p v-if="item.operations?.length">{{ item.operations.map(op => op.operation_name).join(' → ') }}</p>
+          <form v-if="item.can_increase" class="links" @submit.prevent="increaseProcessing(item)">
+            <label>加单后的总量（{{ item.inventory_unit || '件' }}）<input v-model.number="increaseTotals[item.id]" type="number" :min="Number(item.qty)+1" step="1" required /></label>
+            <button :disabled="saving">保存加量</button>
+          </form>
+          <p v-else-if="selectedProcessingRequest.started_at || item.started_at">工序已开工，工单数量已锁定。</p>
           <div class="portal-head"><div><strong>{{ item.product_name }}</strong><small>{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '-' }}</small></div><span>{{ processingStatusLabel(item.status) }}</span></div>
           <div class="processing-detail-grid"><span>目标仓库 <strong>{{ item.target_warehouse || '-' }}</strong></span><span>物料预订 <strong>{{ item.material_reserved_g || item.material_reserved_units || 0 }}</strong></span><span>生产计划 <strong>{{ item.production_plan_id || '-' }}</strong></span><span>生产工单 <strong>{{ item.work_order_no || '-' }}</strong></span></div>
           <button v-if="item.work_order_id" @click="navigateWorkOrder(item.work_order_id)">查看生产工单</button>
+          <div v-for="link in item.supply_links || []" :key="link.id" class="related-order">
+            <span>{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</span>
+            <span>预订 {{ link.required }} {{ link.unit }} · 实际交付 {{ link.converted }} {{ link.unit }}<strong v-if="link.shortfall"> · 缺 {{ link.shortfall }} {{ link.unit }}，待工厂处理</strong></span>
+          </div>
           <div v-for="order in item.related_orders || []" :key="order.order_id" class="related-order"><span>{{ order.order_no }}</span><span>预订 {{ order.reserved_qty }} · 已转库存 {{ order.converted_qty }} · 缺口 {{ order.shortfall_qty }}</span></div>
         </article>
       </aside>
@@ -407,6 +427,9 @@ import DeliveryNoteView from './DeliveryNoteView.vue'
 import { fetchCustomerFulfillmentOrders, fetchCustomerFulfillmentOrderDetail } from '../api/customer-fulfillment'
 import CustomerMallView from './CustomerMallView.vue'
 import { customerWorkspaceMenu, customerWorkspaceCapability, customerWorkspacePages } from '../lib/customer-workspace'
+import ProcessingQuote from '../components/ProcessingQuote.vue'
+import ProductionReturnLink from '../components/ProductionReturnLink.vue'
+import { processingDraftKey, processingSteps, increasedQuantity } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 const props = defineProps({
   portalPage: { type: String, default: 'customerProcessingPortal' },
@@ -442,14 +465,14 @@ const recipient = reactive({ receiver_name: '', receiver_phone: '', receiver_add
 let processingRowID = 0
 function newProcessingLine() {
   processingRowID += 1
-  return { row_id: processingRowID, target_key: '', product_id: 0, bom_spec_id: 0, bom_variant_id: 0, spec_g: 0, qty: 1 }
+  return { row_id: processingRowID, operation_step_ids: [], target_key: '', product_id: 0, bom_spec_id: 0, bom_variant_id: 0, spec_g: 0, qty: 1 }
 }
 const processing = reactive({ items: [newProcessingLine()], expected_completion_date: '', note: '' })
 const processingTargets = computed(() => processingCatalog.value.targets || [])
 const customerProcessingRequestProgress = computed(() => {
   const rows = selectedProcessingRequest.value?.items || []
   return rows.reduce((total, item) => {
-    const progress = customerProcessingProgress({ target_qty: item.qty, actual_inbound_qty: item.actual_inbound_qty, output_reserved_qty: item.output_reserved_qty, output_converted_qty: item.output_converted_qty })
+    const progress = customerProcessingProgress(item)
     for (const key of Object.keys(total)) total[key] += progress[key]
     return total
   }, { requestedQty: 0, inboundQty: 0, orderOccupiedQty: 0, remainingReservableQty: 0 })
@@ -457,12 +480,13 @@ const customerProcessingRequestProgress = computed(() => {
 const processingPayloadItems = computed(() =>
   processing.items
     .filter((item) => item.product_id > 0 && Number(item.qty) > 0)
-    .map(({ product_id, bom_spec_id, bom_variant_id, spec_g, qty }) => ({
-      product_id,
-      bom_spec_id,
-      bom_variant_id,
-      spec_g,
-      qty: Number(qty)
+    .map(item => ({
+      operation_step_ids: processingSteps(lineTarget(item), item.operation_step_ids),
+      product_id: item.product_id,
+      bom_spec_id: item.bom_spec_id,
+      bom_variant_id: item.bom_variant_id,
+      spec_g: item.spec_g,
+      qty: Number(item.qty)
     }))
 )
 const capability = computed(() => customerWorkspaceCapability(props.portalPage))
@@ -531,7 +555,11 @@ function processingTargetLabel(target) {
   const name = product?.customer_product_display_name || product?.product_name || `商品 ${target.product_id}`
   return `${name} · ${target.spec_name || (target.spec_g ? `${target.spec_g}g` : target.inventory_unit || '默认规格')}`
 }
+function lineTarget(item) {
+  return processingTargets.value.find(row => targetKey(row) === item.target_key)
+}
 function applyProcessingTarget(item) {
+  item.operation_step_ids=[]
   const target = processingTargets.value.find((row) => targetKey(row) === item.target_key)
   Object.assign(item, {
     product_id: Number(target?.product_id || 0),
@@ -683,20 +711,37 @@ async function saveRecipient() {
     saving.value = false
   }
 }
+const increaseTotals=reactive({})
+let lastCreateBody='', createKey=''
+async function increaseProcessing(item) {
+  if(saving.value) return
+  saving.value=true;error.value=''
+  try {
+    const id=selectedProcessingRequest.value.id
+    const key=['increase',id,item.id,item.qty,increaseTotals[item.id]].join('-')
+    const result=await apiSend(`${processingEndpointBase()}/processing-requests/${id}/increase`, {body:increasedQuantity(item,increaseTotals[item.id],key)})
+    await loadProcessingWorkspace()
+    selectedProcessingRequest.value=result.request || result
+    delete increaseTotals[item.id];message.value='原工单已更新'
+  } catch (e) {error.value=e.message} finally {saving.value=false}
+}
 async function submitProcessing() {
   if (saving.value) return
   saving.value = true
   error.value = ''
   try {
     if (!processingPreview.value?.can_submit) throw new Error('请先预览并确认当前可生产量')
+    const signature=processingDraftKey(processingEndpointBase(), processingPayloadItems.value, processing.expected_completion_date, processing.note)
+    if(lastCreateBody!==signature) {lastCreateBody=signature;createKey=crypto.randomUUID()}
     await apiSend(`${processingEndpointBase()}/processing-requests`, {
       body: {
-        idempotency_key: `erp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        idempotency_key: createKey,
         items: processingPayloadItems.value,
         expected_completion_date: processing.expected_completion_date,
         note: processing.note
       }
     })
+    lastCreateBody=''
     message.value = '代加工申请已提交，原料和包材已预订'
     processing.items.splice(0, processing.items.length, newProcessingLine())
     processing.expected_completion_date = ''
@@ -735,11 +780,16 @@ function openRequestedProcessingRequest() {
   ) || null
 }
 async function previewProcessingRequest() {
-  if (!processingPayloadItems.value.length) throw new Error('请先选择成品规格和申请数量')
+  if (processing.items.some(item=>lineTarget(item)?.operations?.length && !item.operation_step_ids.length)) {
+    error.value='请选择要加工的工序'; processingPreview.value=null;return
+  }
+  if (!processingPayloadItems.value.length) {error.value='请先选择成品规格和申请数量'; return}
   error.value = ''
-  processingPreview.value = await apiSend(`${processingEndpointBase()}/processing-requests/preview`, {
-    body: { items: processingPayloadItems.value }
-  })
+  const snapshot = processingDraftKey(processingEndpointBase(), processingPayloadItems.value)
+  try {
+    const result=await apiSend(`${processingEndpointBase()}/processing-requests/preview`,{body:{items:processingPayloadItems.value}})
+    if (snapshot === processingDraftKey(processingEndpointBase(), processingPayloadItems.value)) processingPreview.value=result
+  } catch(e) { error.value=e.message;processingPreview.value=null }
   return processingPreview.value
 }
 watch(() => [props.portalPage, props.customerContextId, props.viewParams.customer_id], load, { immediate: true })

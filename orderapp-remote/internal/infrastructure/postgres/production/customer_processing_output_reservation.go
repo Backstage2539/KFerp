@@ -194,6 +194,19 @@ func markCustomerProcessingOutputShortfallsTx(ctx context.Context, tx pgx.Tx, sc
 	if err != nil || !hasReservations {
 		return err
 	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "source_received_qty"); e != nil {
+		return e
+	} else if has {
+		var workID int64
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(MAX(id),0) FROM %s.work_orders WHERE running_item_id=$1`, schema), runningItemID).Scan(&workID); e != nil {
+			return e
+		}
+		if workID > 0 {
+			if e = closeCustomerProcessingSupplyTx(ctx, tx, schema, workID, operator); e != nil {
+				return e
+			}
+		}
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_output_reservations r
 		SET shortfall_qty=GREATEST(0,r.reserved_qty-r.converted_qty-r.released_qty),
@@ -245,6 +258,17 @@ func guardCustomerProcessingPromisedOutputTx(ctx context.Context, tx pgx.Tx, sch
 	hasReservations, err := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_output_reservations", "id")
 	if err != nil || !hasReservations {
 		return err
+	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "id"); e != nil {
+		return e
+	} else if has {
+		var active bool
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.customer_processing_supply_reservations s JOIN %[1]s.processing_job_request_items i ON i.id=s.supplier_request_item_id WHERE i.linked_work_order_id=$1 AND s.status IN ('reserved','partially_converted'))`, schema), workOrderID).Scan(&active); e != nil {
+			return e
+		}
+		if active {
+			return fmt.Errorf("该工单的预计产出已被下游加工工单预订")
+		}
 	}
 	var promised bool
 	err = tx.QueryRow(ctx, fmt.Sprintf(`

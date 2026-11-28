@@ -137,6 +137,7 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 		renderer = pdfinfra.BeanListRenderer{}
 	}
 	registerMiniAPIWithFees(e, deps.CustomerPortal, deps.MessageCenter, renderer, deps.SalesDocuments, deps.CustomerFulfillment, deps.CustomerFulfillment != nil, deps.DisableMiniPasswordLogin)
+	registerProcessingHistory(e, deps.CustomerPortal)
 	registerMiniProcessingCatalogAPI(e, deps.CustomerPortal, deps.EmployeeSales)
 	registerRecipientParseAPI(e, deps.CustomerPortal, deps.Authz)
 	registerRecipientAddressAPI(e, deps.CustomerPortal, deps.Authz)

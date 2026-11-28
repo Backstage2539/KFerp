@@ -159,8 +159,17 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 				s.Options = nil
 				s.AdjustmentMessage = "物料已停用，请检查物料档案"
 			}
-		} else if status == "draft" {
-			s.SourceOwnerCustomerID = 0
+		} else if status == "draft" && planID > 0 {
+			var owner int64
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN processing_request_item_id>0 OR sales_spec_snapshot_json?'processing_graph_key' THEN customer_id ELSE 0 END FROM %s.production_plan_items WHERE id=$1`, schema), s.ProductionPlanItemID).Scan(&owner); err != nil {
+				return err
+			}
+			s.SourceOwnerCustomerID = owner
+			if owner > 0 {
+				if err := restrictProcessingPickedSourceTx(ctx, tx, schema, s); err != nil {
+					return err
+				}
+			}
 		}
 		allowed := []app.ProductionPlanComponentSourceOption{}
 		for _, o := range s.Options {

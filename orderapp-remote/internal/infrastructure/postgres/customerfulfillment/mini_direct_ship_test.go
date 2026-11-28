@@ -15,6 +15,7 @@ import (
 	postgresinventory "orderapp/internal/infrastructure/postgres/inventory"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 	postgresproduction "orderapp/internal/infrastructure/postgres/production"
+	"orderapp/internal/infrastructure/postgres/productspecmigration"
 	postgressales "orderapp/internal/infrastructure/postgres/sales"
 	postgresstock "orderapp/internal/infrastructure/postgres/stock"
 
@@ -1085,6 +1086,12 @@ func newMiniDirectShipTestDB(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	if err := postgresproduction.EnsureSchema(ctx, pool, schema); err != nil {
 		t.Fatalf("production.EnsureSchema: %v", err)
+	}
+	if err := productspecmigration.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := productspecmigration.EnsureAuthorityView(ctx, pool, schema); err != nil {
+		t.Fatal(err)
 	}
 	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
 		t.Fatalf("sales.EnsureSchema: %v", err)

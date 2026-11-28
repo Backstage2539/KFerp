@@ -91,3 +91,8 @@ test('customer processing receipt result separates this receipt, occupied stock 
     convertedOrders: [{ order_id: 31, order_no: 'SO-0000000031', status: 'reserved', reserved_qty: 20, converted_qty: 20 }],
   })
 })
+
+test('closed jobs and production commitments reduce the remaining reservable quantity', () => {
+ assert.equal(customerProcessingProgress({qty:10,supply_reserved_qty:5}).remainingReservableQty,5)
+ assert.equal(customerProcessingProgress({qty:980,actual_inbound_qty:960,status:'completed'}).remainingReservableQty,0)
+})

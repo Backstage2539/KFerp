@@ -417,7 +417,12 @@ export type InventoryItem = {
   updated_at: string
 }
 
+export type ProcessingQuote = {
+ template_name:string; version_no:number; total_amount:number; pending?:string[];
+ lines:Array<{fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
+}
 export type ProcessingRequest = {
+  pricing_quote?:ProcessingQuote
   id: number
   request_no: string
   input_material_id: number
@@ -463,6 +468,8 @@ export type ProcessingRequest = {
     output_converted_qty?: number
     output_released_qty?: number
     output_shortfall_qty?: number
+    supply_reserved_qty?: number
+    supply_links?: Array<{ id: number; source_request_no: string; source_warehouse: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
     related_orders?: Array<{
       order_id: number
       order_no: string
@@ -546,7 +553,11 @@ export type CreateDirectShipBatchPayload = {
   note?: string
 }
 
+export type ProcessingOperation = { step_id: number; operation_id: number; operation_name: string; output_name: string }
 export type ProcessingTargetItem = OrderWeightSnapshot & {
+  operation_step_ids?: number[]
+  operations?: ProcessingOperation[]
+  can_increase?: boolean
   product_id: number
   bom_spec_id?: number
   bom_variant_id?: number
@@ -576,6 +587,8 @@ export type CreateProcessingRequestPayload = {
 }
 
 export type ProcessingMaterialPreview = {
+  virtual_available_g?: number
+  virtual_available_units?: number
   material_id: number
   material_name: string
   unit: string
@@ -614,6 +627,7 @@ export type ProcessingTargetPreview = ProcessingTargetItem & {
 }
 
 export type ProcessingRequestPreview = {
+  pricing_quote?:ProcessingQuote
   configuration_valid: boolean
   materials_ready: boolean
   can_submit: boolean
@@ -643,6 +657,7 @@ export type DirectShipRequestPayload = {
 }
 
 export type DirectShipCatalog = {
+  targets?: Array<{product_id:number; bom_spec_id?:number; bom_variant_id?:number; spec_g?:number; operations?:ProcessingOperation[]}>
   current_customer_id: number
   categories?: Array<{ key: string; label: string }>
   product_families: EmployeeOrderProductFamily[]
@@ -705,6 +720,7 @@ export type OrderPriceTablePreview = {
 }
 
 export type DirectShipPackage = {
+  shipped_items?: Array<{ name: string; spec: string; unit: string; qty: number }>
  fulfillment_progress?: FulfillmentProgress
   id: number
   order_id: number
@@ -954,6 +970,9 @@ export type CustomerBillDetail = CustomerBillSummary & {
     fee_type: string
     fee_name: string
     basis: string
+    operation_name?: string
+    tier_min_quantity?: string
+    billing_unit?: string
     base_quantity: string | number
     unit_price: string
     amount: string
@@ -2220,6 +2239,11 @@ export function createDirectShipBatch(
     token,
     data: payload,
   })
+}
+
+export function increaseProcessingRequest(token:string, id:number, itemId:number, expected:number, quantity:number) {
+  return miniRequest<ProcessingRequest>(`${buildProcessingRequestDetailPath(id)}/increase`, {method:'POST',token,
+    data:{item_id:itemId, expected_qty:expected, qty:quantity, idempotency_key:`increase-${id}-${itemId}-${expected}-${quantity}`}})
 }
 
 export function createProcessingRequest(

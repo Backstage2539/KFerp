@@ -17,6 +17,7 @@ import (
 
 type pendingMaterialSupply struct {
 	ID, PlanItemID, OwnerID int64
+	ProcessingSupplier      int64
 	No, Warehouse           string
 	G, Units                int64
 }
@@ -111,7 +112,7 @@ func productionPlanSupplyChangesTx(ctx context.Context, tx pgx.Tx, schema string
 	}
 	roots := make([]app.ProductionPlanItem, 0, len(items))
 	for _, item := range items {
-		if !children[item.ID] {
+		if !children[item.ID] || item.ProcessingRequestItemID > 0 {
 			roots = append(roots, item)
 		}
 	}
@@ -176,11 +177,7 @@ func productionPlanInflightAllocationsChangedTx(ctx context.Context, tx pgx.Tx, 
 		if _, root := expansion.Roots[fmt.Sprintf("%s::root:%d", manufacturingItemIdentityKey(item.OutputType, item.OutputProductID, item.BomSpecID), item.ID)]; root {
 			continue
 		}
-		typ, id := item.OutputType, item.OutputProductID
-		if typ == "material" {
-			id = item.OutputMaterialID
-		}
-		itemIDs[manufacturingItemIdentityKey(typ, id, item.BomSpecID)] = item.ID
+		itemIDs[processingScopedItemKey(item)] = item.ID
 	}
 	refs := map[string]domain.ManufacturingItemRef{}
 	for _, node := range expansion.Plan.Nodes {
@@ -205,6 +202,9 @@ func productionPlanInflightAllocationsChangedTx(ctx context.Context, tx pgx.Tx, 
 			s.G -= g
 			s.Units -= n
 			remaining -= q
+			if s.ID == 0 {
+				continue
+			} // same-plan supplier is already a plan dependency
 			key := supplyIdentity{consumer, s.ID, ref.ID, s.OwnerID, s.Warehouse}
 			amount := want[key]
 			amount.G += g
@@ -366,7 +366,7 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 		var frozenNeeds []materialConsumptionNeed
 		liveFrozenKeys := map[string]bool{}
 		for _, item := range storedItems {
-			if !childIDs[item.ID] {
+			if !childIDs[item.ID] || item.ProcessingRequestItemID > 0 {
 				continue
 			}
 			needs, e := productionPlanItemConsumptionNeeds(item)
@@ -627,6 +627,14 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			}
 		}
 	}
+	claims, err := loadProcessingPlanClaimsTx(ctx, tx, schema, roots)
+	if err != nil {
+		return result, err
+	}
+	boms, err = applyProcessingPlanClaims(&result, boms, claims, available, inflight)
+	if err != nil {
+		return result, err
+	}
 	for _, bom := range boms {
 		consumerOwner := result.Owners[bom.Output.Key()]
 		if root, ok := result.Roots[bom.Output.Key()]; ok {
@@ -733,7 +741,16 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 		}
 		item.CustomerID = expansion.Owners[node.Item.Key()]
 		if planID > 0 {
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2 WHERE id=$1`, schema), item.ID, item.CustomerID); err != nil {
+			var processingConsumer int64
+			if node.Item.Scope != "" {
+				for _, r := range manufacturingUpstreamDemandRoots(expansion, node.Item.Key()) {
+					if r.ProcessingRequestItemID > 0 {
+						processingConsumer = r.ProcessingRequestItemID
+						break
+					}
+				}
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer); err != nil {
 				return result, err
 			}
 		}
@@ -784,7 +801,10 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				if err := insertProductionPlanItemDependencyTx(ctx, tx, schema, planID, consumer.ID, s.PlanItemID, ref.Type, ref.ID, ref.BomSpecID, ref.BomVariantID, sg, g, n); err != nil {
 					return result, err
 				}
-				if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_supply_allocations(production_plan_id,production_plan_item_id,supplier_work_order_id,supplier_plan_item_id,material_id,warehouse,owner_customer_id,required_g,required_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, schema), planID, consumer.ID, s.ID, s.PlanItemID, ref.ID, s.Warehouse, s.OwnerID, g, n).Scan(&allocation.ID); err != nil {
+				if s.ID == 0 {
+					continue
+				}
+				if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_supply_allocations(production_plan_id,production_plan_item_id,supplier_work_order_id,supplier_plan_item_id,material_id,warehouse,owner_customer_id,required_g,required_units,processing_supplier_request_item_id,component_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, schema), planID, consumer.ID, s.ID, s.PlanItemID, ref.ID, s.Warehouse, s.OwnerID, g, n, s.ProcessingSupplier, ref.Type).Scan(&allocation.ID); err != nil {
 					return result, err
 				}
 			}
@@ -835,6 +855,9 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				}
 				source.RequiredG = nonnegativeQuantity(g - source.UpstreamG)
 				source.RequiredUnits = nonnegativeQuantity(n - source.UpstreamUnits)
+				if typ == "product" && (item.ProcessingRequestItemID > 0 || item.CustomerID > 0 && strings.Contains(key, "::processing:")) {
+					source.SourceOwnerCustomerID = item.CustomerID
+				}
 				source.Options, err = componentSourceOptionsTx(ctx, tx, schema, source, item.CustomerID)
 				if err != nil {
 					return result, err
@@ -1034,15 +1057,15 @@ func (r Repository) createStockProductionPlan(ctx context.Context, cmd app.Creat
 
 // Supplier rows serialize submission with receipts and cancellation. Draft proposals do not reserve supply.
 func validateInflightSupplyAtSubmitTx(ctx context.Context, tx pgx.Tx, schema string, planID int64) error {
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT supplier_work_order_id,SUM(required_g)::bigint,SUM(required_units)::bigint FROM %s.production_supply_allocations WHERE production_plan_id=$1 AND status='proposed' GROUP BY supplier_work_order_id ORDER BY supplier_work_order_id`, schema), planID)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT supplier_work_order_id,SUM(required_g)::bigint,SUM(required_units)::bigint,processing_supplier_request_item_id,owner_customer_id FROM %s.production_supply_allocations WHERE production_plan_id=$1 AND status='proposed' GROUP BY supplier_work_order_id,processing_supplier_request_item_id,owner_customer_id ORDER BY supplier_work_order_id`, schema), planID)
 	if err != nil {
 		return err
 	}
-	type demand struct{ id, g, n int64 }
+	type demand struct{ id, g, n, supplierRequest, owner int64 }
 	var needs []demand
 	for rows.Next() {
 		var d demand
-		if err = rows.Scan(&d.id, &d.g, &d.n); err != nil {
+		if err = rows.Scan(&d.id, &d.g, &d.n, &d.supplierRequest, &d.owner); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1054,6 +1077,15 @@ func validateInflightSupplyAtSubmitTx(ctx context.Context, tx pgx.Tx, schema str
 		return err
 	}
 	for _, d := range needs {
+		if d.supplierRequest > 0 {
+			// These quantities are already exclusively booked to the downstream request.
+			// Check that the frozen supplier still owns the same unfinished work order.
+			var locked int64
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT w.id FROM %[1]s.work_orders w JOIN %[1]s.processing_job_request_items i ON i.id=w.processing_request_item_id AND i.linked_work_order_id=w.id WHERE w.id=$1 AND i.id=$2 AND w.customer_id=$3 AND w.status IN ('released','running') FOR UPDATE OF w`, schema), d.id, d.supplierRequest, d.owner).Scan(&locked); err != nil {
+				return fmt.Errorf("预约的客户上游工单已变化，请刷新生产计划: %w", err)
+			}
+			continue
+		}
 		var b manufacturingOutputBOMPlanBasis
 		var wh, status string
 		var owner int64
@@ -1206,15 +1238,11 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 	roots := []app.ProductionPlanItem{}
 	reuse := map[string]app.ProductionPlanItem{}
 	for _, item := range items {
-		if !children[item.ID] {
+		if !children[item.ID] || item.ProcessingRequestItemID > 0 {
 			roots = append(roots, item)
 			continue
 		}
-		typ, outputID := item.OutputType, item.OutputProductID
-		if typ == "material" {
-			outputID = item.OutputMaterialID
-		}
-		key := manufacturingItemIdentityKey(typ, outputID, item.BomSpecID)
+		key := processingScopedItemKey(item)
 		if _, exists := reuse[key]; exists {
 			return result, fmt.Errorf("存在多个相同产出任务，请先核对生产安排")
 		}

@@ -182,7 +182,15 @@ type MiniDirectShipPreview struct {
 	ProductionAllocations []MiniDirectShipProductionAllocation `json:"production_allocations,omitempty"`
 }
 
+type ParcelActual struct {
+	Name string  `json:"name"`
+	Spec string  `json:"spec"`
+	Unit string  `json:"unit"`
+	Qty  float64 `json:"qty"`
+}
+
 type MiniDirectShipPackage struct {
+	ShippedItems        []ParcelActual                `json:"shipped_items,omitempty"`
 	FulfillmentProgress *progressdomain.Progress      `json:"fulfillment_progress,omitempty"`
 	ID                  int64                         `json:"id"`
 	OrderID             int64                         `json:"order_id"`

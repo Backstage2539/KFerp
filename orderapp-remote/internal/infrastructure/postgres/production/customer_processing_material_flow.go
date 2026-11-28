@@ -25,6 +25,7 @@ type customerProcessingMaterialReservation struct {
 	ComponentType        string
 	ComponentProductID   int64
 	ComponentSpecG       int64
+	ComponentBOMSpecID   int64
 	RequiredG            int64
 	RequiredUnits        int64
 	ReservedG            int64
@@ -173,11 +174,11 @@ func loadCustomerProcessingReservationsForWorkOrderTx(ctx context.Context, tx pg
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id,request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
-		       component_spec_g,required_g,required_units,reserved_g,reserved_units,
+		       component_spec_g,COALESCE((to_jsonb(r)->>'component_bom_spec_id')::bigint,0),required_g,required_units,reserved_g,reserved_units,
 		       consumed_g,consumed_units,returned_g,returned_units,
 		       source_owner_type,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,
 		       production_plan_id,production_plan_item_id,work_order_id
-		FROM %s.customer_processing_material_reservations
+		FROM %s.customer_processing_material_reservations r
 		WHERE work_order_id=$1 AND status='reserved'
 		ORDER BY id
 		FOR UPDATE
@@ -191,7 +192,7 @@ func loadCustomerProcessingReservationsForWorkOrderTx(ctx context.Context, tx pg
 		var row customerProcessingMaterialReservation
 		if err := rows.Scan(
 			&row.ID, &row.RequestID, &row.RequestItemID, &row.CustomerID, &row.MaterialID,
-			&row.ComponentType, &row.ComponentProductID, &row.ComponentSpecG,
+			&row.ComponentType, &row.ComponentProductID, &row.ComponentSpecG, &row.ComponentBOMSpecID,
 			&row.RequiredG, &row.RequiredUnits, &row.ReservedG, &row.ReservedUnits,
 			&row.ConsumedG, &row.ConsumedUnits, &row.ReturnedG, &row.ReturnedUnits,
 			&row.SourceOwnerType, &row.SourceCustomerID, &row.SourceWarehouseCode, &row.MaterialBatchID, &row.FinishedStockBatchID,
@@ -225,7 +226,7 @@ func availableCustomerProcessingMaterialBatchesTx(ctx context.Context, tx pgx.Tx
 		WHERE l.material_id=$1 AND l.warehouse=$2
 		  AND (l.qty_g>0 OR l.qty_units>0)
 		  AND b.status='active' AND (b.remaining_g>0 OR b.remaining_units>0)
-		  AND (COALESCE($5,'factory') <> 'customer' OR COALESCE(b.owner_customer_id,0)=$6)
+		  AND COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=CASE WHEN $5='customer' THEN $6 ELSE 0 END
 		  AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
 		ORDER BY b.received_at,b.id
 		FOR UPDATE OF l,b
@@ -263,7 +264,8 @@ func availableCustomerProcessingFinishedBatchesTx(ctx context.Context, tx pgx.Tx
 			SELECT l.warehouse
 			FROM %s.stock_ledger_entries l
 			WHERE l.item_type='finished_product' AND l.item_id=b.item_id AND l.spec_g=b.spec_g
-			  AND (l.source_batch_code=b.batch_code OR l.source_batch_id=b.batch_code)
+			  AND COALESCE((to_jsonb(l)->>'bom_spec_id')::bigint,0)=$7 AND COALESCE((to_jsonb(l)->>'owner_customer_id')::bigint,$8)=$8
+              AND (l.source_batch_code=b.batch_code OR l.source_batch_id=b.batch_code)
 			ORDER BY l.id DESC LIMIT 1
 		) location ON true
 		LEFT JOIN LATERAL (
@@ -273,13 +275,14 @@ func availableCustomerProcessingFinishedBatchesTx(ctx context.Context, tx pgx.Tx
 			WHERE r.finished_stock_batch_id=b.id AND r.status='reserved' AND r.id<>$4
 		) bound ON true
 		WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.spec_g=$2
-		  AND (b.remaining_g>0 OR b.remaining_units>0)
+		  AND COALESCE((to_jsonb(b)->>'bom_spec_id')::bigint,0)=$7 AND COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,$8)=$8
+          AND (b.remaining_g>0 OR b.remaining_units>0)
 		  AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
 		  AND COALESCE(location.warehouse,$3)=$5
 		ORDER BY b.created_at,b.id
 		FOR UPDATE OF b
 	`, schema, schema, schema), productID, reservation.ComponentSpecG, stockdomain.WarehouseFinishedGoods,
-		reservation.ID, reservation.SourceWarehouseCode, stockdomain.WarehouseFinishedGoods)
+		reservation.ID, reservation.SourceWarehouseCode, stockdomain.WarehouseFinishedGoods, reservation.ComponentBOMSpecID, reservation.SourceCustomerID)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +395,13 @@ func moveCustomerProcessingFinishedBatchTx(ctx context.Context, tx pgx.Tx, schem
 	if strings.EqualFold(strings.TrimSpace(reservation.SourceOwnerType), "customer") {
 		ownerCustomerID = reservation.SourceCustomerID
 	}
-	fromUnits, fromLooseG, err := finishedInventoryQtyIdentityOwnedTx(ctx, tx, schema, productID, 0, specG, fromWarehouse, ownerCustomerID)
+	variantID := int64(0)
+	if reservation.ComponentBOMSpecID > 0 {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT bom_variant_id FROM %s.stock_batches WHERE id=$1 AND bom_spec_id=$2 AND owner_customer_id=$3`, schema), allocation.StockBatchID, reservation.ComponentBOMSpecID, ownerCustomerID).Scan(&variantID); err != nil {
+			return err
+		}
+	}
+	fromUnits, fromLooseG, err := finishedInventoryQtyIdentityOwnedTx(ctx, tx, schema, productID, reservation.ComponentBOMSpecID, specG, fromWarehouse, ownerCustomerID)
 	from := InvQty{Units: fromUnits, LooseG: fromLooseG}
 	if err != nil {
 		return err
@@ -401,38 +410,51 @@ func moveCustomerProcessingFinishedBatchTx(ctx context.Context, tx pgx.Tx, schem
 	if beforeFromG < moveG {
 		return fmt.Errorf("finished product stock insufficient in %s", fromWarehouse)
 	}
-	afterFromUnits, afterFromLoose, err := deductFinishedComponentQty(specG, from.Units, from.LooseG, moveG)
+	var afterFromUnits, afterFromLoose int64
+	if specG == 0 && reservation.ComponentBOMSpecID > 0 {
+		if from.Units < allocation.QtyUnits || from.LooseG < moveG {
+			return fmt.Errorf("客户半成品库存不足")
+		}
+		afterFromUnits, afterFromLoose = from.Units-allocation.QtyUnits, from.LooseG-moveG
+	} else {
+		afterFromUnits, afterFromLoose, err = deductFinishedComponentQty(specG, from.Units, from.LooseG, moveG)
+	}
 	if err != nil {
 		return err
 	}
-	toUnits, toLooseG, err := finishedInventoryQtyIdentityOwnedTx(ctx, tx, schema, productID, 0, specG, toWarehouse, ownerCustomerID)
+	toUnits, toLooseG, err := finishedInventoryQtyIdentityOwnedTx(ctx, tx, schema, productID, reservation.ComponentBOMSpecID, specG, toWarehouse, ownerCustomerID)
 	to := InvQty{Units: toUnits, LooseG: toLooseG}
 	if err != nil {
 		return err
 	}
 	toAdded := plannedFinishedInventoryAddition(specG, moveG)
-	afterTo, err := invNormalize(specG, InvQty{Units: to.Units + toAdded.Units, LooseG: to.LooseG + toAdded.LooseG})
+	var afterTo InvQty
+	if specG == 0 && reservation.ComponentBOMSpecID > 0 {
+		afterTo = InvQty{Units: to.Units + allocation.QtyUnits, LooseG: to.LooseG + moveG}
+	} else {
+		afterTo, err = invNormalize(specG, InvQty{Units: to.Units + toAdded.Units, LooseG: to.LooseG + toAdded.LooseG})
+	}
 	if err != nil {
 		return err
 	}
-	if err := upsertFinishedInventoryIdentityOwnedTx(ctx, tx, schema, productID, 0, 0, specG, fromWarehouse, afterFromUnits, afterFromLoose, ownerCustomerID); err != nil {
+	if err := upsertFinishedInventoryIdentityOwnedTx(ctx, tx, schema, productID, reservation.ComponentBOMSpecID, variantID, specG, fromWarehouse, afterFromUnits, afterFromLoose, ownerCustomerID); err != nil {
 		return err
 	}
-	if err := upsertFinishedInventoryIdentityOwnedTx(ctx, tx, schema, productID, 0, 0, specG, toWarehouse, afterTo.Units, afterTo.LooseG, ownerCustomerID); err != nil {
+	if err := upsertFinishedInventoryIdentityOwnedTx(ctx, tx, schema, productID, reservation.ComponentBOMSpecID, variantID, specG, toWarehouse, afterTo.Units, afterTo.LooseG, ownerCustomerID); err != nil {
 		return err
 	}
 	itemName := ""
 	_ = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(name,'') FROM %s.products WHERE id=$1`, schema), productID).Scan(&itemName)
 	beforeToG := finishedComponentTotalG(specG, to.Units, to.LooseG)
 	sourceBatchID := fmt.Sprintf("CP-WO-%d", sourceID)
-	if err := insertStockLedgerEntryOwnedTx(ctx, tx, schema, stockItemTypeFinishedProduct, productID, itemName, ownerCustomerID, specG, fromWarehouse,
+	if err := insertStockLedgerEntryWithBomSpecOwnedTx(ctx, tx, schema, stockItemTypeFinishedProduct, productID, itemName, reservation.ComponentBOMSpecID, variantID, ownerCustomerID, specG, fromWarehouse,
 		sourceType, sourceID, allocation.BatchCode, sourceBatchID, stockLedgerQty{
 			BeforeG: beforeFromG, ChangeG: -moveG, AfterG: beforeFromG - moveG,
 			BeforeUnits: from.Units, ChangeUnits: afterFromUnits - from.Units, AfterUnits: afterFromUnits,
 		}, operator); err != nil {
 		return err
 	}
-	return insertStockLedgerEntryOwnedTx(ctx, tx, schema, stockItemTypeFinishedProduct, productID, itemName, ownerCustomerID, specG, toWarehouse,
+	return insertStockLedgerEntryWithBomSpecOwnedTx(ctx, tx, schema, stockItemTypeFinishedProduct, productID, itemName, reservation.ComponentBOMSpecID, variantID, ownerCustomerID, specG, toWarehouse,
 		sourceType, sourceID, allocation.BatchCode, sourceBatchID, stockLedgerQty{
 			BeforeG: beforeToG, ChangeG: moveG, AfterG: beforeToG + moveG,
 			BeforeUnits: to.Units, ChangeUnits: afterTo.Units - to.Units, AfterUnits: afterTo.Units,
@@ -636,16 +658,16 @@ func bindCustomerProcessingFinishedAllocationsTx(ctx context.Context, tx pgx.Tx,
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.customer_processing_material_reservations(
 				request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
-				component_spec_g,required_g,required_units,reserved_g,reserved_units,
+				component_bom_spec_id,component_spec_g,required_g,required_units,reserved_g,reserved_units,
 				consumed_g,consumed_units,returned_g,returned_units,
 				source_owner_type,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,
 				production_plan_id,production_plan_item_id,work_order_id,status,created_at,updated_at
-			) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9,0,0,0,0,$10,$11,$12,0,$13,$14,$15,$16,'reserved',now(),now())
+			) VALUES($1,$2,$3,$4,$5,$6,$17,$7,$8,$9,$8,$9,0,0,0,0,$10,$11,$12,0,$13,$14,$15,$16,'reserved',now(),now())
 		`, schema), reservation.RequestID, reservation.RequestItemID, reservation.CustomerID,
 			reservation.MaterialID, reservation.ComponentType, reservation.ComponentProductID,
 			reservation.ComponentSpecG, allocation.QtyG, allocation.QtyUnits,
 			reservation.SourceOwnerType, reservation.SourceCustomerID, reservation.SourceWarehouseCode,
-			allocation.StockBatchID, reservation.ProductionPlanID, reservation.ProductionPlanItemID, reservation.WorkOrderID); err != nil {
+			allocation.StockBatchID, reservation.ProductionPlanID, reservation.ProductionPlanItemID, reservation.WorkOrderID, reservation.ComponentBOMSpecID); err != nil {
 			return err
 		}
 	}

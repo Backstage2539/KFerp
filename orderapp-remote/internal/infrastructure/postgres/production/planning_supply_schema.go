@@ -37,6 +37,8 @@ func ensurePlanningSupplyTables(ctx context.Context, pool *pgxpool.Pool, schema 
   status TEXT NOT NULL DEFAULT 'proposed',created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(production_plan_item_id,supplier_work_order_id,material_id)
  );
+ ALTER TABLE %[1]s.production_supply_allocations ADD COLUMN IF NOT EXISTS processing_supplier_request_item_id bigint NOT NULL DEFAULT 0;
+ ALTER TABLE %[1]s.production_supply_allocations ADD COLUMN IF NOT EXISTS component_type text NOT NULL DEFAULT 'material';
  CREATE INDEX IF NOT EXISTS production_supply_allocations_plan_idx ON %[1]s.production_supply_allocations(production_plan_id);
  CREATE TABLE IF NOT EXISTS %[1]s.production_request_keys (
   action TEXT NOT NULL,actor TEXT NOT NULL,request_id TEXT NOT NULL,payload_hash TEXT NOT NULL,

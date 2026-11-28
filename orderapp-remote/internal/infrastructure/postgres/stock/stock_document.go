@@ -479,10 +479,25 @@ func (r Repository) GetStockDocument(ctx context.Context, id int64) (stockapp.St
 
 func (r Repository) createStockDocumentDraftTx(ctx context.Context, tx pgx.Tx, cmd stockapp.StockDocumentCommand) (stockapp.StockDocumentDetail, error) {
 	if cmd.IdempotencyKey != "" {
+		if cmd.SourceType == "customer_material_delivery" {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", cmd.IdempotencyKey); err != nil {
+				return stockapp.StockDocumentDetail{}, err
+			}
+		}
 		var id int64
 		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.stock_entries WHERE idempotency_key=$1 FOR UPDATE`, r.schema), cmd.IdempotencyKey).Scan(&id)
 		if err == nil {
-			return r.loadStockDocumentDetailTx(ctx, tx, id)
+			existing, err := r.loadStockDocumentDetailTx(ctx, tx, id)
+			if err == nil && cmd.SourceType == "customer_material_delivery" {
+				if len(existing.Items) != 1 || len(cmd.Items) != 1 {
+					return stockapp.StockDocumentDetail{}, fmt.Errorf("来料收货凭证不一致")
+				}
+				old, next := existing.Items[0], cmd.Items[0]
+				if existing.SourceType != cmd.SourceType || existing.Note != cmd.Note || old.OwnerCustomerID != cmd.CustomerID || old.MaterialID != next.MaterialID || old.ToWarehouse != next.ToWarehouse || old.QtyG != next.QtyG || old.QtyUnits != next.QtyUnits || old.InventoryUnit != next.InventoryUnit {
+					return stockapp.StockDocumentDetail{}, fmt.Errorf("该来料收货请求已使用，原数量、批号或仓库已变化")
+				}
+			}
+			return existing, err
 		}
 		if err != pgx.ErrNoRows {
 			return stockapp.StockDocumentDetail{}, err

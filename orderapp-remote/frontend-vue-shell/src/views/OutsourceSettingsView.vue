@@ -54,14 +54,20 @@
           </label>
           <label>
             <span>计费来源</span>
-            <select v-model="rule.basis">
+            <select v-model="rule.basis" @change="rule.billing_unit = unitsFor(rule.basis)[0]">
               <option v-for="option in basisOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
             </select>
           </label>
-          <label>
-            <span>单价/倍率</span>
-            <input v-model.number="rule.unit_price" type="number" min="0" step="0.01" />
-          </label>
+          <label><span>适用工序</span><select v-model.number="rule.operation_id"><option :value="0">整工单通用</option><option v-for="op in operations" :key="op.id" :value="op.id">{{ op.name }}</option></select></label>
+          <label><span>计价单位</span><select v-model="rule.billing_unit"><option v-for="unit in unitsFor(rule.basis)" :key="unit">{{ unit }}</option></select></label>
+          <div class="price-tiers">
+            <div v-for="(tier, j) in rule.tiers" :key="j" class="tier-inputs">
+              <label><span>满 {{ rule.billing_unit }}</span><input v-model.number="tier.min_quantity" :disabled="j === 0" type="number" min="0" step="any"></label>
+              <label><span>单价/倍率</span><input v-model.number="tier.unit_price" type="number" min="0" step="0.0001"></label>
+              <button v-if="j > 0" class="secondary" type="button" @click="rule.tiers.splice(j, 1)">删除该档</button>
+            </div>
+            <button class="secondary" type="button" @click="rule.tiers.push({min_quantity: Number(rule.tiers.at(-1).min_quantity) + 1, unit_price: rule.tiers.at(-1).unit_price})">增加阶梯</button>
+          </div>
           <button class="danger compact" type="button" @click="removeRule(index)">删除</button>
         </div>
         <div v-if="!form.rules.length" class="empty">请至少增加一条费用规则。</div>
@@ -86,12 +92,12 @@
           <thead><tr><th>模板</th><th>默认</th><th>当前发布版本</th><th>规则</th></tr></thead>
           <tbody>
             <tr v-for="row in templates" :key="row.id">
-              <td>{{ row.name }}</td>
+              <td><button class="secondary compact-action" type="button" @click="editTemplate(row)">{{ row.name }}</button></td>
               <td>{{ row.is_default ? '是' : '否' }}</td>
               <td>{{ row.current_version_no ? `V${row.current_version_no}` : '历史模板' }}</td>
               <td>
                 <div v-if="row.rules?.length" class="rule-tags">
-                  <span v-for="rule in row.rules" :key="rule.id">{{ rule.name }} · {{ basisLabel(rule.basis) }} · {{ money(rule.unit_price) }}</span>
+                  <span v-for="rule in row.rules" :key="rule.id">{{ rule.name }} · {{ basisLabel(rule.basis) }} · {{ rule.operation_name || '整工单' }} · {{ rule.tiers?.length ? rule.tiers.map(t => t.min_quantity + (rule.billing_unit || '') + '起 ¥' + t.unit_price).join(' / ') : money(rule.unit_price) }}</span>
                 </div>
                 <span v-else class="muted">暂无可计费规则</span>
               </td>
@@ -121,8 +127,9 @@
           </select>
         </label>
         <label>
-          <span>选择费用模板</span>
-          <select v-model.number="billing.template_id" @change="clearPreview">
+          <span>费用模板</span>
+          <strong v-if="lockedSelection">{{ lockedSelection.locked_template_label }}（提交时已锁定）</strong>
+          <select v-else v-model.number="billing.template_id" @change="clearPreview">
             <option :value="0">请选择模板</option>
             <option v-for="row in billableTemplates" :key="row.id" :value="Number(row.id)">{{ row.name }} / V{{ row.current_version_no }}</option>
           </select>
@@ -135,12 +142,13 @@
           <input v-model="billing.work_order_ids" type="checkbox" :value="Number(row.work_order_id)" :disabled="row.already_billed" @change="clearPreview" />
           <span>
             <strong>{{ row.work_order_no }}</strong>
-            <small>{{ row.product_name }}<template v-if="row.spec_g"> · {{ row.spec_g }}g</template> · {{ row.completed_at }}</small>
+            <small>{{ row.product_name }}<template v-if="row.spec_g"> · {{ row.spec_g }}g</template> · {{ row.completed_at }} <template v-if="row.locked_template_label">· {{ row.locked_template_label }}</template></small>
           </span>
           <em>{{ row.already_billed ? '已计费' : '可计费' }}</em>
         </label>
         <div v-if="billing.customer_id && !candidates.length" class="empty">该客户暂无已完工生产工单。</div>
       </div>
+      <p v-if="mixedVersions" class="error">请按锁定的价目版本分别出账。</p>
       <div class="action-row">
         <button class="secondary" type="button" @click="previewBill" :disabled="billingLoading || !canPreview">预览账单</button>
         <button class="primary" type="button" @click="confirmBill" :disabled="billingLoading || !preview">确认生成并推送账单</button>
@@ -157,7 +165,7 @@
             <tbody>
               <tr v-for="(line, index) in preview.lines || []" :key="`${line.work_order_id}-${line.rule_id}-${index}`">
                 <td>{{ line.work_order_no }}</td><td>{{ line.fee_name }}</td><td>{{ basisLabel(line.basis) }}</td>
-                <td>{{ quantity(line.base_quantity) }}</td><td>{{ money(line.unit_price) }}</td><td>¥{{ money(line.amount) }}</td>
+                <td>{{ quantity(line.base_quantity) }} {{ line.billing_unit }}</td><td>{{ line.unit_price }} <small>（{{ line.tier_min_quantity || 0 }} 起）</small></td><td>¥{{ money(line.amount) }}</td>
               </tr>
             </tbody>
           </table>
@@ -244,6 +252,7 @@ const saving = ref(false)
 const templateError = ref('')
 const templateOK = ref(false)
 const templates = ref([])
+const operations = ref([])
 const templateAccessDenied = ref(false)
 let nextRuleID = 1
 const form = reactive({
@@ -265,7 +274,10 @@ const billingRuns = ref([])
 const lifecycleLoading = ref(false)
 const adjustment = reactive({ billing_run_id: 0, reason: '', work_order_id: 0, fee_type: 'labor', fee_name: '', amount: 0 })
 const billableTemplates = computed(() => billingTemplates.value.filter((row) => Number(row.current_version_id) > 0 && row.rules?.length))
-const canPreview = computed(() => Number(billing.customer_id) > 0 && Number(billing.template_id) > 0 && billing.work_order_ids.length > 0)
+const selectedCandidates = computed(() => candidates.value.filter(row => billing.work_order_ids.includes(Number(row.work_order_id))))
+const lockedSelection = computed(() => selectedCandidates.value.find(row => row.locked_template_version_id > 0))
+const mixedVersions = computed(() => new Set(selectedCandidates.value.map(row => Number(row.locked_template_version_id || 0))).size > 1)
+const canPreview = computed(() => Number(billing.customer_id) > 0 && (lockedSelection.value || Number(billing.template_id) > 0) && !mixedVersions.value && billing.work_order_ids.length > 0)
 
 function money(value) { return Number(value || 0).toFixed(2) }
 function quantity(value) { return Number(value || 0).toFixed(4).replace(/\.?(0+)$/, '') || '0' }
@@ -273,8 +285,15 @@ function basisLabel(value) { return basisOptions.find((row) => row.value === val
 function runKindLabel(value) { return ({ standard: '正式账单', adjustment: '调整单', reversal: '冲销单' })[value] || value || '-' }
 function runStatusLabel(value) { return ({ confirmed: '已确认', paid: '已付款', reversed: '已冲销' })[value] || value || '-' }
 function canCorrectBill(row) { return ['confirmed', 'paid'].includes(row.status) && row.run_kind !== 'reversal' }
+function unitsFor(basis) {
+  return ({ actual_input_kg: ['kg'], actual_output_kg: ['kg'], actual_units: ['袋','盒','件'], actual_minutes: ['分钟'], fixed_per_work_order: ['工单'], factory_material_actual_cost: ['元'] })[basis] || []
+}
+function editTemplate(row) {
+  Object.assign(form, {name:row.name, is_default:row.is_default, roast_unit_price:row.roast_unit_price, bean_pack_unit_price:row.bean_pack_unit_price, drip_pack_unit_price:row.drip_pack_unit_price, sc_unit_price:row.sc_unit_price})
+  form.rules = (row.rules || []).map(rule => ({...rule, local_id:nextRuleID++, operation_id:rule.operation_id || 0, billing_unit:rule.billing_unit || (rule.basis === 'actual_units' ? '件' : unitsFor(rule.basis)[0]), tiers:rule.tiers?.map(tier=>({...tier})) || [{min_quantity:0, unit_price:rule.unit_price}] }))
+}
 function addRule() {
-  form.rules.push({ local_id: nextRuleID++, fee_type: 'processing', name: '', basis: 'actual_output_kg', unit_price: 0, sort_order: form.rules.length * 10 + 10 })
+  form.rules.push({ local_id: nextRuleID++, fee_type: 'processing', name: '', basis: 'actual_output_kg', operation_id: 0, billing_unit: 'kg', tiers: [{min_quantity: 0, unit_price: 0}], unit_price: 0, sort_order: form.rules.length * 10 + 10 })
 }
 function removeRule(index) { form.rules.splice(index, 1) }
 function resetForm() {
@@ -290,6 +309,7 @@ async function loadTemplates() {
   try {
     const data = await apiGet('/api/outsource/templates')
     templates.value = data.rows || []
+    operations.value = data.operations || []
   } catch (err) {
     templateAccessDenied.value = err.status === 403
     templates.value = []
@@ -325,7 +345,7 @@ async function saveTemplate() {
       name: form.name, is_default: Boolean(form.is_default),
       roast_unit_price: Number(form.roast_unit_price || 0), bean_pack_unit_price: Number(form.bean_pack_unit_price || 0),
       drip_pack_unit_price: Number(form.drip_pack_unit_price || 0), sc_unit_price: Number(form.sc_unit_price || 0),
-      rules: form.rules.map((rule, index) => ({ fee_type: rule.fee_type, name: rule.name, basis: rule.basis, unit_price: Number(rule.unit_price || 0), sort_order: (index + 1) * 10 })),
+      rules: form.rules.map((rule, index) => ({ fee_type: rule.fee_type, name: rule.name, basis: rule.basis, unit_price: Number(rule.tiers[0].unit_price), operation_id: rule.operation_id, billing_unit: rule.billing_unit, tiers: rule.tiers.map(tier => ({min_quantity: tier.min_quantity, unit_price: tier.unit_price})), sort_order: (index + 1) * 10 })),
     } })
     templateOK.value = true; resetForm(); await loadTemplates()
     if (!billingAccessDenied.value) await loadBillingOptions()
@@ -351,7 +371,7 @@ async function previewBill() {
   billingLoading.value = true; billingError.value = ''; billingOK.value = ''
   try {
     const data = await apiSend('/api/finance/customer-processing-billing/preview', { body: {
-      customer_id: Number(billing.customer_id), template_id: Number(billing.template_id), work_order_ids: billing.work_order_ids.map(Number),
+      customer_id: Number(billing.customer_id), template_id: Number(billing.template_id), template_version_id: Number(lockedSelection.value?.locked_template_version_id || 0), work_order_ids: billing.work_order_ids.map(Number),
     } })
     preview.value = data.preview
   } catch (err) { billingError.value = err.message || '预览账单失败'; preview.value = null }
@@ -442,6 +462,7 @@ button { min-height: 38px; border-radius: 6px; border: 1px solid #1f1f1f; paddin
 button:disabled { cursor: not-allowed; opacity: .55; }.primary { background: #1f1f1f; color: #fff; }.secondary { background: #fff; color: #1f1f1f; }.danger { background: #fff; color: #9b2525; border-color: #d7aaaa; }.compact { align-self: end; }
 .rule-head { margin: 8px 0; }.rule-head div { display: flex; align-items: baseline; gap: 10px; }
 .rules { display: grid; gap: 8px; margin-bottom: 12px; }.rule-row { display: grid; grid-template-columns: 1.3fr 1fr 1.4fr .8fr auto; gap: 8px; padding: 10px; border: 1px solid #eee8df; border-radius: 7px; background: #fbfaf8; }
+.price-tiers { grid-column: 1/-1; display: grid; justify-items: start; gap: 6px; }.tier-inputs { display:flex;align-items:end;gap:8px;flex-wrap:wrap; }
 .legacy-fields { margin: 10px 0 12px; }.legacy-fields summary { cursor: pointer; color: #666; }.legacy-grid { margin-top: 10px; }
 .section-title { font-weight: 700; margin-bottom: 10px; }.table-wrap { overflow: auto; } table { width: 100%; border-collapse: collapse; min-width: 760px; } th, td { border-bottom: 1px solid #eee8df; padding: 9px 8px; text-align: left; font-size: 14px; vertical-align: top; } th { background: #fbfaf8; }
 .rule-tags { display: flex; flex-wrap: wrap; gap: 5px; }.rule-tags span { padding: 3px 7px; border-radius: 999px; background: #f2eee8; font-size: 12px; }

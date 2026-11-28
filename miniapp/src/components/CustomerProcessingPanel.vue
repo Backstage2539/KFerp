@@ -24,6 +24,7 @@ import {
   type ProcessingPrefillItem,
 } from '../utils/customerInventory'
 import { productSpecLabel, productSpecWeightG } from '../utils/employeeOrder'
+import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
 import CustomerProductSelector from './CustomerProductSelector.vue'
 
 const props = withDefaults(defineProps<{
@@ -153,6 +154,14 @@ function changeLineQty(index: number, delta: number) {
   schedulePreview()
 }
 
+function lineOperations(line:DraftLine) {
+  return catalog.value.targets?.find(t=>t.product_id===line.product_id && (t.bom_spec_id||0)===(line.bom_spec_id||0) &&
+    (t.bom_variant_id||0)===(line.bom_variant_id||0) && (t.spec_g||0)===(line.spec_g||0))?.operations || []
+}
+function chooseSteps(line:DraftLine,event:{detail:{value:string[]}}) {
+  line.operation_step_ids=event.detail.value.map(Number)
+  schedulePreview()
+}
 function previewForLine(line: DraftLine) {
   return (preview.value?.items || []).find((item) => (
     Number(item.product_id || 0) === Number(line.product_id || 0)
@@ -180,8 +189,10 @@ function payload() {
       bom_variant_id,
       inventory_unit,
       spec_g,
+      operation_step_ids,
       qty,
     }) => ({
+      operation_step_ids,
       product_id,
       bom_spec_id,
       bom_variant_id,
@@ -215,7 +226,8 @@ function targetQtyLabel(item: { qty?: number; inventory_unit?: string; bom_spec_
 
 async function runPreview() {
   const requestVersion = ++previewVersion
-  const validationError = processingPreviewValidationError(lines.value, expectedCompletionDate.value)
+  const missingStep=lines.value.some(line=>lineOperations(line).length && !line.operation_step_ids?.length)
+  const validationError = missingStep ? '请选择要加工的工序' : processingPreviewValidationError(lines.value, expectedCompletionDate.value)
   if (validationError) { errorMessage.value = validationError; return }
   errorMessage.value = ''
   try {
@@ -289,6 +301,9 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
           <button class="qty-button" @tap="changeLineQty(index, 1)">+</button>
         </view>
         <button class="remove" @tap="removeLine(index)">删除</button>
+        <checkbox-group v-if="lineOperations(line).length" class="process-steps" @change="chooseSteps(line,$event)">
+          <label v-for="op in lineOperations(line)" :key="op.step_id"><checkbox :value="String(op.step_id)" :checked="line.operation_step_ids?.includes(op.step_id)" />{{ op.operation_name }} · {{ op.output_name }}</label>
+        </checkbox-group>
         <text v-if="previewForLine(line)" class="max-production">最大可生产 {{ previewForLine(line)?.max_producible_qty }} {{ line.inventory_unit || '件' }}</text>
       </view>
       <textarea v-model="note" class="textarea" placeholder="生产要求（可选）" />
@@ -302,10 +317,11 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
           <text>{{ item.product_name }} · {{ targetSpecLabel(item) }} · {{ targetQtyLabel(item) }}</text>
           <text class="hint">BOM {{ item.bom_version_no || '未配置' }}{{ item.bom_inherited ? '（继承父商品）' : '' }} · 最大可生产 {{ item.max_producible_qty }} {{ item.inventory_unit || '件' }}</text>
         </view>
+        <CustomerProcessingQuote :quote="preview.pricing_quote" />
         <text class="subtitle">汇总物料</text>
         <view v-for="item in preview.materials" :key="`${item.material_id}:${item.component_type}`" class="preview-row" :class="{ shortage: item.shortage_g > 0 || item.shortage_units > 0 }">
           <text>{{ item.material_name }} · 需求 {{ item.required_g || item.required_units }}{{ item.required_g ? 'g' : item.unit }}</text>
-          <text class="hint">客户库存 {{ item.customer_inventory_g || item.customer_inventory_units }}；客户在制品 {{ item.customer_wip_g || item.customer_wip_units }}</text>
+          <text class="hint">客户库存 {{ item.customer_inventory_g || item.customer_inventory_units }}；客户在制品 {{ item.customer_wip_g || item.customer_wip_units }} · 虚拟可用 {{ item.virtual_available_g || item.virtual_available_units || 0 }}</text>
           <text class="hint">工厂库存 {{ item.factory_inventory_g || item.factory_inventory_units }}；工厂在制品 {{ item.factory_wip_g || item.factory_wip_units }}；已有预留 {{ item.reserved_g || item.reserved_units }}</text>
           <text v-if="item.shortage_g > 0 || item.shortage_units > 0" class="danger">缺口 {{ item.shortage_g || item.shortage_units }}</text>
         </view>
@@ -333,5 +349,6 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
 </template>
 
 <style scoped>
+.process-steps{display:flex;flex-direction:column;gap:12rpx;width:100%;font-size:25rpx}
 .workspace,.panel,.preview,.request,.preview-row,.line-copy{display:flex;flex-direction:column;gap:15rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:8rpx;background:#fff}.title{font-size:30rpx;font-weight:900}.subtitle,.line-name{font-size:27rpx;font-weight:800}.hint{color:#707070;font-size:23rpx;line-height:1.5}.warning{display:block;padding:14rpx 16rpx;border-radius:8rpx;background:#fff4e5;color:#8a4b08;font-size:23rpx;line-height:1.5}.ready{color:#28624a;font-weight:800}.line,.request-head,.field-row{display:flex;align-items:center;gap:12rpx}.line{padding:14rpx 0;border-top:1rpx solid #eee;flex-wrap:wrap}.line-copy{flex:1;min-width:220rpx;gap:4rpx}.qty-stepper{display:flex;align-items:center;gap:6rpx}.qty{width:104rpx;min-height:72rpx;padding:0 10rpx;border:1rpx solid #ddd;border-radius:8rpx;box-sizing:border-box;text-align:center}.qty-button{width:66rpx;min-height:66rpx;margin:0;padding:0;border:1rpx solid #d9c8b5;border-radius:12rpx;background:#fff8ef;color:#70491f;font-size:32rpx}.max-production{flex-basis:100%;padding:14rpx 18rpx;border-radius:12rpx;background:#fff1d8;color:#8b571f;font-size:27rpx;font-weight:900}.date-input{flex:1;min-height:72rpx;padding:0 16rpx;border:1rpx solid #ddd;border-radius:8rpx;box-sizing:border-box}.remove{margin:0;color:#a22;background:#fff;border:1rpx solid #e5caca}.textarea{min-height:112rpx;padding:16rpx;border:1rpx solid #ddd;border-radius:8rpx;background:#fafafa;box-sizing:border-box}.primary,.secondary{min-height:76rpx;margin:0;border-radius:8rpx;font-size:25rpx}.primary{background:#2b2118;color:#fff}.primary.compact{min-height:64rpx;padding:0 24rpx}.secondary{background:#fff;border:1rpx solid #d8d8d8}.preview,.request{padding:16rpx;border:1rpx solid #eee;border-radius:8rpx}.preview-row{gap:6rpx;padding:12rpx 0;border-top:1rpx solid #eee}.preview-row.shortage{background:#fff6f4}.request-head{justify-content:space-between;flex-direction:row}.status{color:#28624a;font-weight:800}.submission-block{display:block;padding:14rpx 16rpx;border-radius:10rpx;background:#f3eee8;color:#77685b;font-size:22rpx}.danger,.error{color:#b42318}.error{display:block;padding:18rpx}
 </style>
