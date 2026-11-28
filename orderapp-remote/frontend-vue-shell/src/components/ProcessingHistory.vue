@@ -25,6 +25,10 @@ async function load() {
  } catch(e) { if (seq===version) {data.value=null;error.value=e.message} }
  finally {if(seq===version) loading.value=false}
 }
+function cellText(column, value) {
+ if (value == null) return '未记录'
+ return typeof value === 'number' && column.endsWith('（元）') ? value.toFixed(2) : value
+}
 function toggle() {open.value=!open.value;if(open.value) load();else version++}
 function search() {applied.value={...filters.value};page.value=1;load()}
 function select(key) {section.value=key;page.value=1;load()}
@@ -46,7 +50,7 @@ watch(()=>[props.customerId,props.initialSection],()=>{version++;data.value=null
    <form class="filters" @submit.prevent="search"><label>起始日期<input v-model="filters.date_from" type="date"></label><label>截止日期<input v-model="filters.date_to" type="date" :min="filters.date_from"></label><label>商品或物料<input v-model.trim="filters.product" type="search"></label><label>单号或运单号<input v-model.trim="filters.document" type="search"></label><label>状态<input v-model.trim="filters.status" type="search"></label><button type="submit">查询</button></form>
    <div class="sections"><button v-for="key in matching" :key="key" type="button" :aria-pressed="section===key" @click="select(key)">{{titles[key]}}</button><button :disabled="downloading || loading || !data" @click="download('report.xlsx')">下载综合 Excel</button></div>
    <p v-if="error" role="alert">{{error}}</p><p v-if="loading" role="status">正在读取历史记录…</p>
-   <template v-else-if="data"><div class="scroll"><table><thead><tr><th v-for="c in data.columns" :key="c">{{c}}</th><th v-if="section==='bills'">账单</th></tr></thead><tbody><tr v-for="(row,i) in data.rows" :key="i"><td v-for="(v,k) in row.cells" :key="k">{{v??'未记录'}}</td><td v-if="section==='bills'"><button @click="detail(row.bill_id)">明细</button><button :disabled="downloading" @click="download('bill/'+row.bill_id+'.pdf')">PDF</button><button :disabled="downloading" @click="download('bill/'+row.bill_id+'.xlsx')">Excel</button></td></tr><tr v-if="!data.rows.length"><td :colspan="data.columns.length+1">当前条件暂无记录</td></tr></tbody></table></div>
+   <template v-else-if="data"><div class="scroll"><table><thead><tr><th v-for="c in data.columns" :key="c">{{c}}</th><th v-if="section==='bills'">账单</th></tr></thead><tbody><tr v-for="(row,i) in data.rows" :key="i"><td v-for="(v,k) in row.cells" :key="k">{{cellText(data.columns[k], v)}}</td><td v-if="section==='bills'"><button @click="detail(row.bill_id)">明细</button><button :disabled="downloading" @click="download('bill/'+row.bill_id+'.pdf')">PDF</button><button :disabled="downloading" @click="download('bill/'+row.bill_id+'.xlsx')">Excel</button></td></tr><tr v-if="!data.rows.length"><td :colspan="data.columns.length+1">当前条件暂无记录</td></tr></tbody></table></div>
    <PaginationControls :page="page" :page-size="limit" :page-size-options="[10,20,50,100]" :total="data.total" @change="paginate"/>
    </template>
    <section v-if="bill" class="bill"><h4>{{bill.settlement_no}} · {{bill.total_amount}} {{bill.currency}}</h4><p v-for="(line,i) in bill.lines" :key="i">{{bill.work_orders.find(w=>w.work_order_id===line.work_order_id)?.work_order_no || '历史工单未记录'}} · {{line.operation_name||line.fee_name}} · {{line.base_quantity}} {{line.billing_unit||'单位未记录'}} × {{line.unit_price}} = {{line.amount}} 元 · 阶梯起点 {{line.tier_min_quantity||'未记录'}}</p></section>

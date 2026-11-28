@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/customerportal"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +22,7 @@ var historySheets = map[string]historySheet{
 	"production": {"工单", []string{"申请日期", "申请单号", "工单号", "来源", "商品", "规格", "计划数量", "单位", "实际入库", "状态"}, productionHistorySQL},
 	"operations": {"工序", []string{"业务日期", "申请单号", "工单号", "商品", "顺序", "工序", "状态", "计划投入", "实际投入", "实际产出", "实际损耗", "单位"}, operationHistorySQL},
 	"expected":   {"预计占用", []string{"申请日期", "来源申请", "使用申请", "物料或商品", "单位", "预计占用", "已转实物", "缺口", "状态"}, expectedHistorySQL},
-	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间"}, shippingHistorySQL},
+	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间"}, shippingHistorySQL + " AS cells FROM records"},
 	"fees":       {"费用明细", []string{"业务日期", "账单号", "工单号或来源单号", "商品", "服务项目", "单位", "数量", "阶梯起点", "单价", "金额（元）", "状态"}, feeHistorySQL},
 	"bills":      {"加工账单", []string{"出账日期", "账单号", "工单号", "商品", "状态", "账单金额（元）"}, billHistorySQL},
 }
@@ -170,7 +171,14 @@ WITH orders AS (
  UNION ALL SELECT COALESCE(h.order_date,(h.created_at AT TIME ZONE 'Asia/Shanghai')::date),'import/'||h.id,NULL,h.external_order_no,items.product,NULL,NULL,NULL,NULL,NULL,h.status,NULL,NULL
  FROM @.customer_direct_ship_import_orders h LEFT JOIN LATERAL(SELECT string_agg(DISTINCT i.product_title,'、') AS product FROM @.customer_direct_ship_import_order_items i WHERE i.import_order_id=h.id AND i.customer_id=$1) items ON true WHERE h.customer_id=$1 AND h.order_id=0)
  SELECT day,key,product,concat_ws(' ',request_no,order_no,tracking) AS document,status,0::bigint AS bill_id,
- jsonb_build_array(day,request_no,order_no,product,spec,unit,order_qty,parcel_qty,warehouse,status,tracking,shipped) AS cells FROM records`
+ jsonb_build_array(day,request_no,order_no,product,spec,unit,order_qty,parcel_qty,warehouse,status,tracking,shipped)`
+
+// Customer charge and carrier cost can differ under free shipping or surcharges.
+// Emit one carrier cost per order/waybill, including zero only for a posted bill.
+const parcelCarrierActualColumn = ` || jsonb_build_array(CASE WHEN tracking IS NOT NULL AND row_number() OVER(PARTITION BY order_no,tracking ORDER BY key)=1 THEN (
+ SELECT SUM(f.actual_cents)/100.0 FROM @.freight_actual_shipments f JOIN orders o ON o.id=f.order_id AND o.order_no=records.order_no
+ WHERE f.customer_id=$1 AND f.tracking_no=records.tracking AND f.revision>0
+ ) END) AS cells FROM records`
 
 const feeHistorySQL = `
  SELECT (COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,'p/'||l.id AS key,w.product_name AS product,concat_ws(' ',s.settlement_no,w.work_order_no,w.request_no) AS document,s.status, s.id AS bill_id,
@@ -181,7 +189,7 @@ const feeHistorySQL = `
  WHERE s.customer_id=$1 AND s.status IN('confirmed','paid','settled','reversed') AND b.status IN('confirmed','paid','reversed')
  UNION ALL SELECT (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date,'f/'||f.id,COALESCE(items.product,''),concat_ws(' ',s.settlement_no,o.order_no,fs.tracking_no),COALESCE(s.status,f.status),0::bigint,
  jsonb_build_array((f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date,s.settlement_no,COALESCE(NULLIF(o.order_no,''),fs.tracking_no),items.product,
- CASE f.fee_type WHEN 'shipping' THEN '实际运费' WHEN 'direct_ship_service' THEN '代发服务费' ELSE COALESCE(NULLIF(f.note,''),'历史加工费用') END,
+ CASE f.fee_type WHEN 'shipping' THEN '客户应收运费' WHEN 'direct_ship_service' THEN '代发服务费' ELSE COALESCE(NULLIF(f.note,''),'历史加工费用') END,
  NULL,NULL,NULL,NULL,COALESCE(line.amount_cents/100.0,f.amount-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::numeric,0)/100.0),COALESCE(s.status,f.status))
  FROM @.customer_fee_items f LEFT JOIN @.customer_settlement_batches s ON s.id=f.settlement_batch_id AND s.customer_id=$1 AND s.status<>'draft'
  LEFT JOIN @.customer_settlement_lines line ON line.settlement_batch_id=s.id AND line.customer_id=$1 AND line.source_type='customer_fee_item' AND line.source_id=f.id AND line.reversed_at IS NULL
@@ -207,6 +215,7 @@ func (r Repository) ProcessingHistoryExport(ctx context.Context, id int64, q app
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	q.IncludeFreight = slices.Contains(sections, "fees")
 	sheets := make([]app.ProcessingHistoryPage, 0, len(sections))
 	for _, key := range sections {
 		q.Section = key
@@ -222,6 +231,10 @@ func (r Repository) readProcessingHistory(ctx context.Context, db txQuerier, id 
 	def, ok := historySheets[q.Section]
 	if !ok {
 		return app.ProcessingHistoryPage{}, fmt.Errorf("未知报表类别")
+	}
+	if q.Section == "shipping" && q.IncludeFreight {
+		def.columns = append(slices.Clone(def.columns), "承运商实际运费（元）")
+		def.sql = shippingHistorySQL + parcelCarrierActualColumn
 	}
 	page := app.ProcessingHistoryPage{Key: q.Section, Title: def.title, Columns: def.columns, Rows: []app.ProcessingHistoryRow{}, Page: q.Page, Limit: q.Limit}
 	sql := "WITH records AS (" + strings.ReplaceAll(def.sql, "@.", r.schema+".") + `), filtered AS(

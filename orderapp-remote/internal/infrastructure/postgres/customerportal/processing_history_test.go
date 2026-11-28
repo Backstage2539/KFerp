@@ -246,6 +246,42 @@ func TestProcessingParcelShips300Then200Atomically(t *testing.T) {
 	}
 }
 
+func TestParcelHistoryDistinguishesCarrierActualFromCustomerReceivable(t *testing.T) {
+	pool, schema := newParcelTestDB(t)
+	ctx := context.Background()
+	if err := freight.NewRepository(pool, schema).EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.order_shipping_trackings(order_id,tracking_no) VALUES(7430,'ACTUAL-ONLY');
+ INSERT INTO %[1]s.freight_actual_shipments(carrier_id,tracking_no,order_id,customer_id,actual_cents,billed_cents,revision) VALUES(1,'ACTUAL-ONLY',7430,7430,1234,0,1);`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewRepository(pool, schema)
+	for _, sections := range [][]string{{"shipping", "fees"}, {"shipping"}} {
+		pages, err := repo.ProcessingHistoryExport(ctx, 7430, app.ProcessingHistoryQuery{Document: "ACTUAL-ONLY"}, sections)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := pages[0]
+		col := -1
+		for i, v := range got.Columns {
+			if v == "承运商实际运费（元）" {
+				col = i
+			}
+		}
+		if len(sections) == 1 {
+			if col != -1 {
+				t.Fatal("shipping-only customer could see settlement data")
+			}
+			continue
+		}
+		if col < 0 || len(got.Rows) != 1 || got.Rows[0].Cells[col] != 12.34 {
+			t.Fatalf("free shipping must retain actual carrier cost: %+v", got)
+		}
+	}
+}
+
 func TestProcessingParcelSplitsTenKgAsRealGrams(t *testing.T) {
 	pool, schema := newParcelTestDB(t)
 	ctx := context.Background()

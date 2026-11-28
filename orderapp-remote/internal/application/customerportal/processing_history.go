@@ -12,6 +12,7 @@ import (
 type ProcessingHistoryQuery struct {
 	Section, DateFrom, DateTo, Product, Document, Status string
 	Page, Limit                                          int
+	IncludeFreight                                       bool
 }
 
 func (q *ProcessingHistoryQuery) Normalize() error {

@@ -7,6 +7,10 @@ import {openMiniappFileOutput} from '../utils/fileOutput'
 const props=defineProps<{token:string;initialSection:string}>()
 const open=ref(false),section=ref(props.initialSection),filters=ref<HistoryFilters>({}),applied=ref<HistoryFilters>({}),page=ref(1)
 const result=ref<HistoryPage|null>(null),bill=ref<CustomerBillDetail|null>(null),loading=ref(false),error=ref(''),busy=ref(false)
+function cellText(column:string,value:string|number|null) {
+ if(value==null) return '未记录'
+ return typeof value==='number' && column.endsWith('（元）') ? value.toFixed(2) : value
+}
 let generation=0
 async function load(){const seq=++generation;loading.value=true;error.value='';bill.value=null
  try{const data=await getProcessingHistory(props.token,section.value,applied.value,page.value);if(seq===generation)result.value=data}
@@ -30,7 +34,7 @@ async function file(part:string,kind:'xlsx'|'pdf'){if(busy.value)return;busy.val
   <view class="filter"><button v-for="s in result?.sections || [section]" :key="s" :class="{selected:s===section}" @tap="select(s)">{{historyNames[s]}}</button></view>
   <button :disabled="busy||loading||!result" @tap="file('report.xlsx','xlsx')">下载综合 Excel</button><text v-if="error" class="error">{{error}}</text><text v-if="loading">正在读取…</text>
   <view v-else-if="result">
-   <view v-for="(row,i) in result.rows" :key="i" class="record"><text v-for="(c,k) in result.columns" :key="c">{{c}}　{{row.cells[k]??'未记录'}}</text>
+   <view v-for="(row,i) in result.rows" :key="i" class="record"><text v-for="(c,k) in result.columns" :key="c">{{c}}　{{cellText(c,row.cells[k])}}</text>
     <view v-if="row.bill_id && section==='bills'" class="filter"><button @tap="details(row.bill_id)">明细</button><button :disabled="busy" @tap="file('bill/'+row.bill_id+'.pdf','pdf')">PDF</button><button :disabled="busy" @tap="file('bill/'+row.bill_id+'.xlsx','xlsx')">Excel</button></view>
    </view>
    <text v-if="!result.total">当前条件暂无记录</text><view class="filter"><button :disabled="page<=1" @tap="changePage(page-1)">上一页</button><text>{{page}} / {{Math.max(1,Math.ceil(result.total/20))}}</text><button :disabled="page*20>=result.total" @tap="changePage(page+1)">下一页</button></view>
