@@ -487,9 +487,11 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			UPDATE %s.work_order_material_reservations
-			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,updated_at=now()
+			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,
+			    source_owner_customer_id=CASE WHEN source_owner_customer_id=0 THEN $4 ELSE source_owner_customer_id END,
+			    source_warehouse=COALESCE(NULLIF(source_warehouse,''),$5),updated_at=now()
 			WHERE id=$1
-		`, schema), row.id, addG, addUnits); err != nil {
+		`, schema), row.id, addG, addUnits, ownerCustomerID, warehouse); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
