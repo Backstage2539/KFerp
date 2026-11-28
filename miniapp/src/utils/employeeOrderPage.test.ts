@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-const pageSource = readFileSync(resolve('src/pages/employee-order-entry/employee-order-entry.vue'), 'utf8')
+const routeSource = readFileSync(resolve('src/pages/employee-order-entry/employee-order-entry.vue'), 'utf8')
+const pageSource = readFileSync(resolve('src/components/EmployeeOrderForm.vue'), 'utf8')
 const productPickerSource = readFileSync(resolve('src/components/ProductFamilyPickerSheet.vue'), 'utf8')
 const customerEditorSource = readFileSync(resolve('src/components/EmployeeCustomerEditor.vue'), 'utf8')
 const customerPageSource = readFileSync(resolve('src/pages/employee-customers/employee-customers.vue'), 'utf8')
@@ -164,8 +165,10 @@ describe('employee mini order entry page contract', () => {
     expect(restoreDraftSource).toContain('await loadCustomerProductCatalog')
     expect(restoreDraftSource).toContain('preserveManualPrice: true')
     expect(restoreDraftSource).not.toContain('preserveUnitPrice: true')
-    expect(pageSource).toMatch(/import \{[^}]*onLoad[^}]*onShow[^}]*\} from '@dcloudio\/uni-app'/)
-    expect(pageSource).toContain('onShow(() =>')
+    expect(routeSource).toMatch(/import \{[^}]*onLoad[^}]*onShow[^}]*\} from '@dcloudio\/uni-app'/)
+    expect(routeSource).toContain('onShow(() =>')
+    expect(routeSource).toContain('<EmployeeOrderForm v-if="options" :options="options" :resume-version="resumeVersion"')
+    expect(pageSource).toContain('watch(() => props.resumeVersion')
     expect(pageSource).toContain('void refreshCurrentProductCatalog()')
     const openProductSource = pageSource.slice(
       pageSource.indexOf('async function openProductSelector'),
@@ -175,12 +178,12 @@ describe('employee mini order entry page contract', () => {
   })
 
   it('reuses the entry page for pre-production editing without touching the create-order draft', () => {
-    expect(pageSource).toContain("editOrderID.value = Number(options?.edit_id || 0)")
-    expect(pageSource).toContain("uni.setNavigationBarTitle({ title: '编辑销售订单' })")
+    expect(pageSource).toContain("editOrderID.value = Number(options.edit_id || 0)")
+    expect(routeSource).toContain("uni.setNavigationBarTitle({ title: '编辑销售订单' })")
     expect(pageSource).toContain('fetchEmployeeOrderDetail(session.token, isEditMode.value ? editOrderID.value : copyOrderID.value)')
     expect(pageSource).toContain('hydrateEmployeeOrderEditItems')
     expect(pageSource).toContain('employeeOrderEditableOrderDiscount')
-    expect(pageSource).toContain('updateEmployeeOrder(session.token, editOrderID.value')
+    expect(pageSource).toContain('updateEmployeeOrder(token, editOrderID.value')
     expect(pageSource).toContain('v-if="!isEditMode"')
     expect(pageSource).toContain('{{ isEditMode ? \'保存修改\' : \'提交订单\' }}')
     expect(pageSource).toContain('if (draftResponse?.draft) await restoreDraft(draftResponse.draft)')
@@ -230,8 +233,8 @@ describe('employee mini order entry page contract', () => {
   })
 
   it('reuses the entry page for copying an order while preserving its commercial details', () => {
-    expect(pageSource).toContain("copyOrderID.value = Number(options?.copy_id || 0)")
-    expect(pageSource).toContain("uni.setNavigationBarTitle({ title: '复制销售订单' })")
+    expect(pageSource).toContain("copyOrderID.value = Number(options.copy_id || 0)")
+    expect(routeSource).toContain("uni.setNavigationBarTitle({ title: '复制销售订单' })")
     expect(pageSource).toContain('isCopyMode')
     expect(pageSource).toContain('copyEmployeeOrderItems')
     expect(pageSource).toContain('employeeOrderCopyPayload')
@@ -244,7 +247,7 @@ describe('employee mini order entry page contract', () => {
 
     const submitSource = pageSource.slice(
       pageSource.indexOf('async function submit()'),
-      pageSource.indexOf('onLoad((options)'),
+      pageSource.indexOf('watch(() => recipientAllowed.value', pageSource.indexOf('async function submit()')),
     )
     const basePayloadSource = submitSource.slice(
       submitSource.indexOf('const payload = {'),

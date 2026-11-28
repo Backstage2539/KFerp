@@ -9,7 +9,7 @@ import { cancelHomeOrderEntry, passHomeOrderEntry, type HomeOrderBase, type Home
 import { consentScope, hasRecipientConsent } from '../utils/recipientConsent'
 
 export const employeeOrderEntryPath = '/pages/employee-order-entry/employee-order-entry'
-type Stage = 'closed' | 'consent' | 'loading' | 'ready' | 'opening' | 'error'
+type Stage = 'closed' | 'consent' | 'loading' | 'ready' | 'opening' | 'form' | 'error'
 
 export function useHomeOrderEntry() {
   const session = useSessionStore()
@@ -20,13 +20,13 @@ export function useHomeOrderEntry() {
   const customers = computed(() => filterEmployeeOrderCustomers(base.value?.customers, query.value))
   const canCreate = computed(() => session.permissions.includes('customers.read') && session.permissions.includes('customers.write'))
   let generation = 0
-  let handoffID = ''
+  const handoffID = ref('')
   let retryIntent: HomeOrderIntent | undefined
 
   function close() {
     ++generation
-    if (handoffID) cancelHomeOrderEntry(handoffID)
-    handoffID = ''
+    if (handoffID.value) cancelHomeOrderEntry(handoffID.value)
+    handoffID.value = ''
     retryIntent = undefined
     base.value = undefined
     query.value = ''
@@ -46,18 +46,22 @@ export function useHomeOrderEntry() {
     retryIntent = intent
     function failed() {
       if (generation !== attempt || stage.value !== 'opening') return
-      if (handoffID) cancelHomeOrderEntry(handoffID)
-      handoffID = ''
+      if (handoffID.value) cancelHomeOrderEntry(handoffID.value)
+      handoffID.value = ''
       error.value = '录单页打开失败，请重试。'
       stage.value = 'error'
     }
     try {
-      handoffID = passHomeOrderEntry(session.token, consentScope(session), base.value, intent)
+      handoffID.value = passHomeOrderEntry(session.token, consentScope(session), base.value, intent)
+      if (uni.canIUse?.('page-container')) {
+        stage.value = 'form'
+        return
+      }
       uni.navigateTo({
-        url: employeeOrderEntryPath + '?home_entry=' + encodeURIComponent(handoffID),
+        url: employeeOrderEntryPath + '?home_entry=' + encodeURIComponent(handoffID.value),
         success() {
           if (generation !== attempt || stage.value !== 'opening') return
-          handoffID = '' // The order page owns the one-time handoff after navigation.
+          handoffID.value = '' // The order page owns the one-time handoff after navigation.
           close()
         },
         fail: failed,
@@ -108,9 +112,9 @@ export function useHomeOrderEntry() {
     if (previous && !granted && stage.value !== 'closed') close()
   }, { flush: 'sync' })
   onHide(() => {
-    // A consent link opens a legal document; preserve the prompt when the employee returns.
-    if (stage.value !== 'opening' && stage.value !== 'consent') close()
+    // Documentary links and the order form can leave the foreground during normal use.
+    if (stage.value !== 'opening' && stage.value !== 'consent' && stage.value !== 'form') close()
   })
   onBeforeUnmount(close)
-  return { stage, customers, canCreate, query, error, open, dismiss, load, navigate }
+  return { stage, handoffID, customers, canCreate, query, error, open, dismiss, load, navigate }
 }

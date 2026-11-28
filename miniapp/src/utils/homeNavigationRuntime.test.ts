@@ -15,6 +15,7 @@ import PullUpBrandFooter from '../components/PullUpBrandFooter.vue'
 import RegistrationProfile from '../components/RegistrationProfile.vue'
 import RecipientConsent from '../components/RecipientConsent.vue'
 import { acceptRecipientConsent, revokeRecipientConsent } from './recipientConsent'
+import { MiniRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 
 const lifecycle = vi.hoisted(() => ({ show: [] as Array<() => unknown>, hide: [] as Array<() => unknown> }))
@@ -35,6 +36,12 @@ vi.mock('../api/customerPortal', () => ({
   logoutEmployee: api.employeeLogout,
   fetchEmployeeOrderDraft: api.draft,
   saveEmployeeShareSettings: vi.fn(), saveEmployeeShareScope: vi.fn(),
+}))
+vi.mock('../components/EmployeeOrderForm.vue', () => ({
+  default: Vue.defineComponent({
+    props: ['options', 'resumeVersion', 'embedded'],
+    setup(props) { return () => h('view', { class: 'mounted-order-form', handoff: props.options.home_entry }) },
+  }),
 }))
 vi.mock('../api/samples', () => ({ fetchStaffNotifications: api.staff }))
 vi.mock('../api/employeeEntry', () => ({ fetchEntryBase: api.base }))
@@ -70,7 +77,7 @@ function clientRender(component: any, relative: string) {
   const template = compileTemplate({ id: relative, filename: filename.pathname, source: descriptor.template!.content, compilerOptions: {
     bindingMetadata: script.bindings,
     hoistStatic: false,
-    isCustomElement: tag => ['view', 'text', 'image', 'picker', 'radio-group', 'radio', 'switch'].includes(tag),
+    isCustomElement: tag => ['view', 'text', 'image', 'picker', 'radio-group', 'radio', 'switch', 'scroll-view', 'page-container'].includes(tag),
   } })
   expect(template.errors).toEqual([])
   const javascript = ts.transpileModule(template.code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
@@ -116,6 +123,7 @@ beforeEach(() => {
   const storage = new Map<string, unknown>()
   vi.stubGlobal('uni', {
     getStorageSync: vi.fn(key => storage.get(key)), setStorageSync: vi.fn((key, value) => storage.set(key, value)),
+    canIUse: vi.fn(() => true), setNavigationBarTitle: vi.fn(),
     removeStorageSync: vi.fn(key => storage.delete(key)), reLaunch: vi.fn(), navigateTo: vi.fn(), showToast: vi.fn(),
   })
   api.account.mockResolvedValue({ settlements: [], summary: { due_cents: 0 } })
@@ -222,7 +230,7 @@ async function staffOrderHome(granted = true, permissions = ['customers.read', '
   return { ...view, elements, click }
 }
 
-it('opens an editable customer search on the first employee tap, gates selection on the fresh draft and navigates once', async () => {
+it('opens an editable customer search on the first employee tap, gates selection on the fresh draft and mounts the order form in place once', async () => {
   const view = await staffOrderHome()
   const base = pending<typeof customerBase>(), draft = pending<{ draft: null }>()
   api.base.mockReturnValue(base.result); api.draft.mockReturnValue(draft.result)
@@ -241,16 +249,22 @@ it('opens an editable customer search on the first employee tap, gates selection
     const row = view.elements('option-row')[0]
     row.props.onTap(); row.props.onTap(); await settle()
     expect(api.pass).toHaveBeenCalledWith('isolated-session', expect.any(String), customerBase, { kind: 'customer', customerId: 42 })
-    expect(uni.navigateTo).toHaveBeenCalledTimes(1)
-    const backdrop = view.elements('order-overlay')[0]
-    backdrop.props.onTap({ target: backdrop, currentTarget: backdrop })
-    for (const hide of lifecycle.hide) hide()
-    await settle(); expect(api.cancel).not.toHaveBeenCalled()
-    const navigation = vi.mocked(uni.navigateTo).mock.calls[0][0]!
-    expect(navigation.url).toBe('/pages/employee-order-entry/employee-order-entry?home_entry=handoff-1')
-    navigation.success!({ errMsg: 'navigateTo:ok' } as never); await settle()
+    expect(api.pass).toHaveBeenCalledTimes(1)
+    expect(uni.navigateTo).not.toHaveBeenCalled()
     expect(view.elements('search-input')).toHaveLength(0)
+    const container = find(view.root, node => node.type === 'page-container' && node.props.show)[0]
+    expect(container).toBeTruthy()
+    expect(view.elements('mounted-order-form').map(node => node.props.handoff)).toEqual(['handoff-1'])
+    for (const hide of lifecycle.hide) hide()
+    await settle()
+    expect(container.props.show).toBe(true)
     expect(api.cancel).not.toHaveBeenCalled()
+    await view.click('返回工作台')
+    expect(container.props.show).toBe(false)
+    expect(api.cancel).toHaveBeenCalledWith('handoff-1')
+    expect(uni.setNavigationBarTitle).toHaveBeenLastCalledWith({title:'录单'})
+    await view.show()
+    expect(uni.setNavigationBarTitle).toHaveBeenLastCalledWith({title:'客户中心'})
   } finally { view.app.unmount() }
 })
 
@@ -274,7 +288,50 @@ it('gives an existing server draft priority and discards cancelled or revoked re
   } finally { view.app.unmount() }
 })
 
-it('asks for recipient consent in place, fetches only after acceptance and retries a failed navigation', async () => {
+it('closes the inline form on native back, consent withdrawal and employee changes', async () => {
+  const view = await staffOrderHome()
+  api.base.mockResolvedValue(customerBase)
+  api.draft.mockResolvedValue({draft: null})
+  try {
+    for (const reason of ['back', 'consent', 'account']) {
+      await view.click('录单')
+      await view.click('昆明咖啡')
+      const container = find(view.root, node => node.type === 'page-container' && node.props.show)[0]
+      expect(container).toBeTruthy()
+      if (reason === 'back') container.props.onBeforeleave()
+      if (reason === 'consent') revokeRecipientConsent(view.session)
+      if (reason === 'account') view.session.setToken('another-employee')
+      await settle()
+      expect(container.props.show).toBe(false)
+      if (reason === 'consent') acceptRecipientConsent(view.session)
+    }
+    expect(uni.navigateTo).not.toHaveBeenCalled()
+  } finally { view.app.unmount() }
+})
+
+it('preserves the active form on transient foreground failures and closes it on revoked access', async () => {
+  const view = await staffOrderHome()
+  api.base.mockResolvedValue(customerBase)
+  api.draft.mockResolvedValue({draft:null})
+  try {
+    await view.click('录单')
+    await view.click('昆明咖啡')
+    const original = view.elements('mounted-order-form')[0]
+    for (const hide of lifecycle.hide) hide()
+    api.me.mockRejectedValueOnce(new Error('network timeout'))
+    await view.show()
+    expect(view.session.token).toBe('isolated-session')
+    expect(view.elements('mounted-order-form')[0]).toBe(original)
+    for (const hide of lifecycle.hide) hide()
+    api.me.mockRejectedValueOnce(new MiniRequestError('无权访问', 403))
+    await view.show()
+    expect(view.session.token).toBe('')
+    expect(view.elements('mounted-order-form')).toHaveLength(0)
+  } finally { view.app.unmount() }
+})
+
+it('asks for recipient consent in place, fetches only after acceptance and retries a failed navigation on clients without page-container', async () => {
+  vi.mocked(uni.canIUse).mockReturnValue(false)
   const view = await staffOrderHome(false)
   api.base.mockResolvedValue(customerBase); api.draft.mockResolvedValue({draft:null})
   try {

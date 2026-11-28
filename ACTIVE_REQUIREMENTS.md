@@ -6816,3 +6816,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### DEV-PR776-PRICES
 
 分支 `codex/mini-order-price-table-speed`。员工选客户后先显示并允许切换当前价格表，按 Van 要求单独发布至生产。验收记录见 `orderapp-remote/docs/acceptance/2026-11-28-mini-order-price-tables.md`。
+
+### DEV-PR776-INLINE
+
+分支 `codex/mini-inline-order-form`，开发基线 `711f2dfc4`，正式对照包 `c04b55e65`。员工首页选客后在当前页录单，由同一表单处理首页新建和订单详情入口。首页和录单组件均已记录 RED，首页 23 项、表单相关 64 项定向用例通过。开发者工具对照、手机返回及业务验收待核实。[验收记录](orderapp-remote/docs/acceptance/2026-11-28-mini-inline-order-form.md)

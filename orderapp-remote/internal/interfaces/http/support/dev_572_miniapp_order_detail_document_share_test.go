@@ -53,7 +53,8 @@ func TestDev572MiniappOrderDetailDocumentShareContract(t *testing.T) {
 		t.Error("employee order detail does not use the shared WeChat file output helper")
 	}
 
-	entryPage := assertSourceMarkers("miniapp/src/pages/employee-order-entry/employee-order-entry.vue", "@tap=\"addItem\"", "class=\"order-total\"")
+	assertSourceMarkers("miniapp/src/pages/employee-order-entry/employee-order-entry.vue", "<EmployeeOrderForm")
+	entryPage := assertSourceMarkers("miniapp/src/components/EmployeeOrderForm.vue", "@tap=\"addItem\"", "class=\"order-total\"")
 	addIndex := strings.Index(entryPage, "@tap=\"addItem\"")
 	itemIndex := strings.Index(entryPage, "v-for=\"(item, index) in form.items\"")
 	totalIndex := strings.Index(entryPage, "class=\"order-total\"")

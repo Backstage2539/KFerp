@@ -123,7 +123,7 @@ func TestDev566MiniappOrderEntryClosureContracts(t *testing.T) {
 	if _, err := os.Stat(miniappRoot); os.IsNotExist(err) {
 		miniappRoot = filepath.Join(findAncestorForTest(t, "go.mod"), "miniapp")
 	}
-	miniPage, err := os.ReadFile(filepath.Join(miniappRoot, "src", "pages", "employee-order-entry", "employee-order-entry.vue"))
+	miniPage, err := os.ReadFile(filepath.Join(miniappRoot, "src", "components", "EmployeeOrderForm.vue"))
 	if err != nil {
 		t.Fatal(err)
 	}

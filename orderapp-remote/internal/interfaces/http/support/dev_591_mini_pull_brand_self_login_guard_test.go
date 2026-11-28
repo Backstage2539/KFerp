@@ -94,21 +94,21 @@ func TestDev591MiniPullBrandSelfLoginGuardContracts(t *testing.T) {
 	}
 
 	for _, page := range []string{
-		"login/login.vue",
-		"home/home.vue",
-		"mall/mall.vue",
-		"service/service.vue",
-		"customer-inventory-detail/customer-inventory-detail.vue",
-		"factory-products/factory-products.vue",
-		"customer-products/customer-products.vue",
-		"price-table-settings/price-table-settings.vue",
-		"profile/profile.vue",
-		"employee-order-entry/employee-order-entry.vue",
-		"employee-orders/employee-orders.vue",
-		"employee-order-detail/employee-order-detail.vue",
-		"employee-customers/employee-customers.vue",
+		"pages/login/login.vue",
+		"pages/home/home.vue",
+		"pages/mall/mall.vue",
+		"pages/service/service.vue",
+		"pages/customer-inventory-detail/customer-inventory-detail.vue",
+		"pages/factory-products/factory-products.vue",
+		"pages/customer-products/customer-products.vue",
+		"pages/price-table-settings/price-table-settings.vue",
+		"pages/profile/profile.vue",
+		"components/EmployeeOrderForm.vue",
+		"pages/employee-orders/employee-orders.vue",
+		"pages/employee-order-detail/employee-order-detail.vue",
+		"pages/employee-customers/employee-customers.vue",
 	} {
-		src, err := os.ReadFile(filepath.Join(miniappRoot, "pages", page))
+		src, err := os.ReadFile(filepath.Join(miniappRoot, page))
 		if err != nil {
 			t.Fatalf("read miniapp page %s: %v", page, err)
 		}

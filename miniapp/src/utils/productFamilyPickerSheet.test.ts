@@ -19,7 +19,7 @@ describe('shared product-family picker sheet', () => {
   })
 
   it('is reused by employee order entry and direct shipment without changing the production selector', () => {
-    const employeeOrder = source('src/pages/employee-order-entry/employee-order-entry.vue')
+    const employeeOrder = source('src/components/EmployeeOrderForm.vue')
     const directShip = source('src/components/CustomerDirectShipPanel.vue')
     const processing = source('src/components/CustomerProcessingPanel.vue')
 
