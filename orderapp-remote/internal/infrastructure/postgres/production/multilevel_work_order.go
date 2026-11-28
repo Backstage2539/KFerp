@@ -420,12 +420,16 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 	if has, e := schemaColumnExistsTx(ctx, tx, schema, "order_stock_batch_allocations", "allocated_units"); e != nil {
 		return e
 	} else if has {
-		var soldG, soldN int64
-		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(sum(allocated_g),0)::bigint,coalesce(sum(allocated_units),0)::bigint FROM %s.order_stock_batch_allocations WHERE batch_id=$1`, schema), stockBatchID).Scan(&soldG, &soldN); e != nil {
+		var freeG, freeN int64
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT GREATEST(0,b.qty_g-coalesce(s.g,0)-coalesce(w.g,0))::bigint,GREATEST(0,b.qty_units-coalesce(s.n,0)-coalesce(w.n,0))::bigint
+          FROM %[1]s.stock_batches b
+          LEFT JOIN LATERAL (SELECT SUM(allocated_g)g,SUM(allocated_units)n FROM %[1]s.order_stock_batch_allocations WHERE batch_id=b.id)s ON true
+          LEFT JOIN LATERAL (SELECT SUM(reserved_g-returned_g)g,SUM(reserved_units-returned_units)n FROM %[1]s.work_order_material_reservation_batches WHERE stock_batch_id=b.id AND status<>'released')w ON true
+          WHERE b.id=$1`, schema), stockBatchID).Scan(&freeG, &freeN); e != nil {
 			return e
 		}
-		producedG = nonnegativeQuantity(producedG - soldG)
-		producedUnits = nonnegativeQuantity(producedUnits - soldN)
+		producedG = min(producedG, freeG)
+		producedUnits = min(producedUnits, freeN)
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT reservation.id,reservation.work_order_id,

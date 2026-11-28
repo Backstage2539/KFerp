@@ -79,6 +79,7 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback(ctx)
 	for workOrderID, wantInputKG := range map[int64]float64{91: 8, 93: 10, 94: 7.5, 95: 5} {
 		metrics, metricsErr := repo.processingBillingMetricsTx(ctx, tx, 19, workOrderID)
 		if metricsErr != nil || metrics.ActualInputKG != wantInputKG {
@@ -89,6 +90,19 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 	if cost, costErr := repo.factoryMaterialActualCostTx(ctx, tx, 96, 76); costErr != nil || cost != 0 {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("missing actual consumption must not guess reservation amount: cost=%v err=%v", cost, costErr)
+	}
+	if _, err = tx.Exec(ctx, fmt.Sprintf(`ALTER TABLE %[1]s.work_orders ADD COLUMN material_consumption_policy text DEFAULT 'legacy';
+ UPDATE %[1]s.work_orders SET material_consumption_policy='bom_start_v1' WHERE id=93;
+ INSERT INTO %[1]s.material_batches VALUES(41,3),(42,5);
+ INSERT INTO %[1]s.customer_processing_material_reservations(work_order_id,material_id,material_batch_id,consumed_g,consumed_units,source_owner_type,source_customer_id,status) VALUES
+ (93,301,41,0,4,'factory',0,'consumed'),(93,301,42,0,3,'customer',19,'consumed');
+ INSERT INTO %[1]s.customer_processing_material_reservations(work_order_id,material_id,component_type,component_product_id,finished_stock_batch_id,consumed_g,consumed_units,source_owner_type,source_customer_id,status) VALUES
+ (93,601,'finished_product',601,11,200,0,'factory',0,'consumed');
+ INSERT INTO %[1]s.material_consumption_logs(running_item_id,material_id,material_batch_id,deduct_g,deduct_units) VALUES(73,301,41,0,6),(73,301,42,0,3);`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if cost, e := repo.factoryMaterialActualCostTx(ctx, tx, 93, 73); e != nil || cost != 22 {
+		t.Fatalf("factory actual batches: cost=%v expected 4 × 3 + 0.2 × 50 = 22: %v", cost, e)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

@@ -120,7 +120,7 @@ func (r Repository) PlanMaterialTransferOptions(ctx context.Context, planID, sou
 	for _, location := range selected {
 		query := stockapp.TransferOptionsQuery{Warehouse: location, ItemType: kind, ItemID: out.Source.ComponentID, BomSpecID: out.Source.ComponentBOMSpecID, SpecG: out.Source.ComponentSpecG, Limit: 500}
 		for {
-			page, err := stockRepo.ListTransferOptionsTx(ctx, tx, query)
+			page, err := stockRepo.ListPlanTransferOptionsTx(ctx, tx, query, out.Source.ProcessingRequestItemID)
 			if err != nil {
 				return out, err
 			}

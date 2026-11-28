@@ -383,6 +383,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_output_reservations (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	UNIQUE(order_item_id, processing_request_item_id)
 );
+ALTER TABLE %[1]s.customer_processing_output_reservations ADD COLUMN IF NOT EXISTS converted_native_qty numeric NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS customer_processing_output_reservations_order_idx
 	ON %[1]s.customer_processing_output_reservations(customer_id,order_id,order_item_id,status);
 CREATE INDEX IF NOT EXISTS customer_processing_output_reservations_request_idx

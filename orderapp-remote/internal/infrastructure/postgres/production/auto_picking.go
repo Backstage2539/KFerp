@@ -26,6 +26,9 @@ func autoPickingWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, id in
 	return enabled, err
 }
 func pickingKey(s app.ProductionPlanComponentSource, warehouse string, owner int64) string {
+	if s.ProcessingReservedSources {
+		return fmt.Sprintf("booking:%d:%s:%d:%d:%d:%d:%s:%d", s.ProcessingRequestItemID, s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentBOMVariantID, s.ComponentSpecG, warehouse, owner)
+	}
 	return fmt.Sprintf("%s:%d:%d:%d:%d:%s:%d", s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentBOMVariantID, s.ComponentSpecG, warehouse, owner)
 }
 
@@ -171,9 +174,27 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 				}
 			}
 		}
+		if status == "draft" {
+			request, owner := s.ProcessingRequestItemID, s.ProcessingCustomerID
+			if planID > 0 {
+				if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT processing_request_item_id,customer_id FROM %s.production_plan_items WHERE id=$1", schema), s.ProductionPlanItemID).Scan(&request, &owner); err != nil {
+					return err
+				}
+			}
+			if options, booked, err := processingPickedOptionsTx(ctx, tx, schema, *s, request, owner); err != nil {
+				return err
+			} else if booked {
+				s.Options = options
+				s.ProcessingReservedSources = true
+				s.ProcessingRequestItemID = request
+				if len(options) > 0 {
+					s.SourceOwnerCustomerID = options[0].OwnerCustomerID
+				}
+			}
+		}
 		allowed := []app.ProductionPlanComponentSourceOption{}
 		for _, o := range s.Options {
-			if o.OwnerCustomerID == s.SourceOwnerCustomerID {
+			if s.ProcessingReservedSources || o.OwnerCustomerID == s.SourceOwnerCustomerID {
 				allowed = append(allowed, o)
 			}
 		}

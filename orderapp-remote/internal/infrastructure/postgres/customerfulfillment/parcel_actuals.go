@@ -23,8 +23,8 @@ func (r *Repository) parcelActuals(ctx context.Context, q miniDirectShipQuerier,
 	if !only || !hasDeductions || strings.TrimSpace(p.TrackingNo) == "" || len(sales.NormalizeTrackingNumbers(p.TrackingNo)) != 1 {
 		return nil, nil
 	}
-	query = fmt.Sprintf(`SELECT COALESCE(NULLIF(max(oi.name),''),max(pr.name),'未记录'),COALESCE(max(oi.spec),''), CASE WHEN SUM(d.deducted_units)>0 OR d.spec_g>0 THEN COALESCE(NULLIF(max(oi.unit),''),'件') ELSE 'kg' END,
-    CASE WHEN SUM(d.deducted_units)>0 THEN SUM(d.deducted_units)::float8 WHEN d.spec_g>0 THEN SUM(d.deducted_g)::float8/d.spec_g ELSE SUM(d.deducted_g)::float8/1000 END
+	query = fmt.Sprintf(`SELECT COALESCE(NULLIF(max(oi.name),''),max(pr.name),'未记录'),COALESCE(max(oi.spec),''), CASE WHEN SUM(d.deducted_units)>0 OR d.spec_g>0 THEN COALESCE(NULLIF(max(oi.unit),''),'件') WHEN lower(max(oi.unit)) IN('g','克') THEN 'g' ELSE 'kg' END,
+    CASE WHEN SUM(d.deducted_units)>0 THEN SUM(d.deducted_units)::float8 WHEN d.spec_g>0 THEN SUM(d.deducted_g)::float8/d.spec_g WHEN lower(max(oi.unit)) IN('g','克') THEN SUM(d.deducted_g)::float8 ELSE SUM(d.deducted_g)::float8/1000 END
     FROM %[1]s.order_stock_deductions d JOIN %[1]s.orders o ON o.id=d.order_id AND o.customer_id=$1 LEFT JOIN %[1]s.products pr ON pr.id=d.product_id
     LEFT JOIN LATERAL(SELECT min(i.item_name)name,min(i.spec)spec,min(i.unit)unit FROM %[1]s.order_items i WHERE i.order_id=d.order_id AND i.product_id=d.product_id AND i.bom_spec_id=d.bom_spec_id)oi ON true
     WHERE d.order_id=$2 AND (d.deducted_units>0 OR d.deducted_g>0)

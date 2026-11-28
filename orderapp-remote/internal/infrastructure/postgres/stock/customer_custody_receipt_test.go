@@ -42,4 +42,22 @@ func TestCustomerCustodyReceiptKeepsOwnerAndRejectsChangedReplay(t *testing.T) {
 	if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT (SELECT sum(remaining_g) FROM %[1]s.material_batches WHERE owner_customer_id=777),(SELECT count(*) FROM %[1]s.stock_ledger_entries WHERE owner_customer_id=777 AND warehouse='client_raw'),(SELECT count(*) FROM %[1]s.audit_logs WHERE actor='库管')`, schema)).Scan(&grams, &ledger, &audit); err != nil || grams != 11765 || ledger != 1 || audit == 0 {
 		t.Fatalf("receipt movements %d %d %d %v", grams, ledger, audit, err)
 	}
+
+	// Two different deliveries of the same material may be posted concurrently.
+	start := make(chan struct{})
+	results := make(chan error, 6)
+	for i := 0; i < cap(results); i++ {
+		go func(index int) {
+			<-start
+			cmd := stockapp.CustomerMaterialReceipt{CustomerID: 777, MaterialID: 91, Warehouse: "client_raw", LotNo: fmt.Sprint(index), Unit: "kg", QtyG: 1, RequestKey: fmt.Sprintf("parallel-%d", index)}
+			_, err := svc.ReceiveCustomerMaterial(ctx, cmd, "库管")
+			results <- err
+		}(i)
+	}
+	close(start)
+	for i := 0; i < cap(results); i++ {
+		if err := <-results; err != nil {
+			t.Errorf("parallel delivery: %v", err)
+		}
+	}
 }

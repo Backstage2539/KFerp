@@ -122,7 +122,7 @@ func returnProcessingConsumptionTx(ctx context.Context, tx pgx.Tx, schema string
 	if sb > 0 {
 		batchColumn, itemColumn, batch = "finished_stock_batch_id", "component_product_id", sb
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,consumed_g,consumed_units FROM %s.customer_processing_material_reservations WHERE work_order_id=$1 AND %s=$2 AND %s=$3 AND source_warehouse_code=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND (consumed_g>0 OR consumed_units>0) ORDER BY id FOR UPDATE`, schema, batchColumn, itemColumn), work, batch, item, warehouse, owner)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,consumed_g,consumed_units FROM %s.customer_processing_material_reservations cr WHERE work_order_id=$1 AND %s=$2 AND %s=$3 AND COALESCE(NULLIF(to_jsonb(cr)->>'consumption_warehouse_code',''),source_warehouse_code)=$4 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$5 AND (consumed_g>0 OR consumed_units>0) ORDER BY id FOR UPDATE`, schema, batchColumn, itemColumn), work, batch, item, warehouse, owner)
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func returnProcessingConsumptionTx(ctx context.Context, tx pgx.Tx, schema string
 		tg, tn := minInt64(g, b.g), minInt64(n, b.n)
 		g -= tg
 		n -= tn
-		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET consumed_g=consumed_g-$2,consumed_units=consumed_units-$3,reserved_g=reserved_g-$2,reserved_units=reserved_units-$3,status='reserved',updated_at=now() WHERE id=$1`, schema), b.id, tg, tn); err != nil {
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations cr SET consumed_g=consumed_g-$2,consumed_units=consumed_units-$3,reserved_g=CASE WHEN COALESCE(to_jsonb(cr)->>'consumption_warehouse_code','')='' THEN reserved_g-$2 ELSE reserved_g END,reserved_units=CASE WHEN COALESCE(to_jsonb(cr)->>'consumption_warehouse_code','')='' THEN reserved_units-$3 ELSE reserved_units END,status='reserved',updated_at=now() WHERE id=$1`, schema), b.id, tg, tn); err != nil {
 			return err
 		}
 	}

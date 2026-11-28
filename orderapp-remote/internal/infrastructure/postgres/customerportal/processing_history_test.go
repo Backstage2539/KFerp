@@ -64,6 +64,17 @@ func TestProcessingHistoryReconcilesPeriodStockAndExportsPastFirstPage(t *testin
 	if len(sheets) != 8 || len(sheets[1].Rows) != 2 {
 		t.Fatalf("full export sheets=%d", len(sheets))
 	}
+	exec(`INSERT INTO %[1]s.stock_ledger_entries(item_type,item_id,item_name,owner_customer_id,warehouse,source_doc_type,source_doc_id,qty_before_g,qty_change_g,created_at)
+SELECT 'material',42,'历史测试生豆',74,'MA','收料',i,i-1,1,'2026-11-03 01:00+08'::timestamptz + i*interval '1 second' FROM generate_series(1,205) i`)
+	q.Section, q.Product, q.Page, q.Limit = "movements", "历史测试生豆", 3, 100
+	last, err := repo.ProcessingHistory(ctx, 74, q)
+	if err != nil || last.Total != 205 || len(last.Rows) != 5 {
+		t.Fatalf("third page: total=%d rows=%d err=%v", last.Total, len(last.Rows), err)
+	}
+	all, err := repo.ProcessingHistoryExport(ctx, 74, q, []string{"movements"})
+	if err != nil || len(all) != 1 || len(all[0].Rows) != 205 {
+		t.Fatalf("volume export: sheets=%d err=%v", len(all), err)
+	}
 }
 
 func TestShippingReportSeparatesOrderDeductionAndWaybills(t *testing.T) {
@@ -115,7 +126,8 @@ func TestShippingReportSeparatesOrderDeductionAndWaybills(t *testing.T) {
 	}
 }
 
-func TestProcessingParcelShips300Then200Atomically(t *testing.T) {
+func newParcelTestDB(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
 	pool, schema := newCustomerPortalTestDB(t)
 	ctx := context.Background()
 	for _, m := range []func(context.Context, *pgxpool.Pool, string) error{company.EnsureSchema, authz.EnsureSchema, stock.EnsureSchema, production.EnsureSchema, sales.EnsureSchema, customerfulfillment.EnsureSchema, productspecmigration.EnsureAuthorityView} {
@@ -141,6 +153,12 @@ func TestProcessingParcelShips300Then200Atomically(t *testing.T) {
 	if _, err := pool.Exec(ctx, fmt.Sprintf(sql, schema)); err != nil {
 		t.Fatal(err)
 	}
+	return pool, schema
+}
+
+func TestProcessingParcelShips300Then200Atomically(t *testing.T) {
+	pool, schema := newParcelTestDB(t)
+	ctx := context.Background()
 	repo := sales.NewRepository(pool, schema)
 	send := func(key string, n int64) (salesapp.ProcessingParcelResult, error) {
 		return repo.ShipProcessingParcel(ctx, salesapp.ProcessingParcelCommand{CustomerID: 7430, OrderID: 7430, TrackingNo: key, Actor: "worker", Items: []salesapp.ProcessingParcelItem{{OrderItemID: 7431, Qty: n}}})
@@ -225,5 +243,45 @@ func TestProcessingParcelShips300Then200Atomically(t *testing.T) {
 	}
 	if seen["TEST-300"] != 300.0 || seen["TEST-200"] != 200.0 {
 		t.Fatalf("reported=%v", seen)
+	}
+}
+
+func TestProcessingParcelSplitsTenKgAsRealGrams(t *testing.T) {
+	pool, schema := newParcelTestDB(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.order_items SET qty=10,unit='kg' WHERE id=7431;
+ UPDATE %[1]s.customer_direct_ship_request_items SET qty=10,inventory_unit='kg' WHERE id=7434;
+ UPDATE %[1]s.stock_batches SET qty_units=0,remaining_units=0,qty_g=750,remaining_g=750 WHERE id=7435;
+ UPDATE %[1]s.stock_ledger_entries SET qty_change_units=0,qty_after_units=0,qty_change_g=750,qty_after_g=750 WHERE item_id=742;
+ UPDATE %[1]s.finished_inventory SET onhand_units=0,onhand_loose_g=10000 WHERE product_id=742;
+ UPDATE %[1]s.customer_direct_ship_request_allocations SET allocated_qty=0,allocated_g=750,allocated_units=0 WHERE order_id=7430;
+ UPDATE %[1]s.order_stock_batch_allocations SET allocated_g=750,allocated_units=0,need_g=750,need_units=0 WHERE order_id=7430;
+ INSERT INTO %[1]s.stock_batches(id,batch_code,item_type,item_id,item_name,bom_spec_id,bom_variant_id,owner_customer_id,qty_g,remaining_g,quality_status) VALUES(7437,'B-KG-2','finished_product',742,'熟豆',78,79,7430,9250,9250,'passed');
+ INSERT INTO %[1]s.stock_ledger_entries(item_type,item_id,item_name,bom_spec_id,bom_variant_id,owner_customer_id,warehouse,source_batch_code,qty_change_g,qty_after_g) VALUES('finished_product',742,'熟豆',78,79,7430,'MA-OUT','B-KG-2',9250,9250);
+ INSERT INTO %[1]s.order_stock_batch_allocations(order_id,order_item_id,product_id,bom_spec_id,bom_variant_id,warehouse,batch_id,batch_code,request_id,allocated_g,need_g) VALUES(7430,7431,742,78,79,'MA-OUT',7437,'B-KG-2',7432,9250,9250);
+ INSERT INTO %[1]s.customer_direct_ship_request_allocations(request_id,request_item_id,request_order_id,order_id,order_item_id,product_id,bom_spec_id,bom_variant_id,warehouse_code,batch_id,batch_code,allocated_qty,allocated_g) VALUES(7432,7434,7433,7430,7431,742,78,79,'MA-OUT',7437,'B-KG-2',10,9250);`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := sales.NewRepository(pool, schema)
+	for _, tc := range []struct{ qty, left int64 }{{4, 6}, {6, 0}} {
+		o, e := r.ProcessingParcelOptions(ctx, 7430, 7430)
+		if e != nil || len(o) != 1 || o[0].Available != tc.qty+tc.left {
+			t.Fatalf("kg availability=%+v err=%v", o, e)
+		}
+		p, e := r.ShipProcessingParcel(ctx, salesapp.ProcessingParcelCommand{CustomerID: 7430, OrderID: 7430, Actor: "员工", TrackingNo: fmt.Sprint("TEST-KG-", tc.qty), Items: []salesapp.ProcessingParcelItem{{OrderItemID: 7431, Qty: tc.qty}}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		var batch, summary, actual, units int64
+		e = pool.QueryRow(ctx, fmt.Sprintf(`SELECT (SELECT SUM(remaining_g) FROM %[1]s.stock_batches WHERE id IN(7435,7437)),(SELECT onhand_loose_g FROM %[1]s.finished_inventory WHERE product_id=742),(SELECT SUM(shipped_g) FROM %[1]s.customer_processing_parcel_items WHERE parcel_id=$1),(SELECT SUM(shipped_units) FROM %[1]s.customer_processing_parcel_items WHERE parcel_id=$1)`, schema), p.ID).Scan(&batch, &summary, &actual, &units)
+		if e != nil || batch != tc.left*1000 || summary != batch || actual != tc.qty*1000 || units != 0 {
+			t.Fatalf("stock=%d aggregate=%d g=%d pieces=%d err=%v", batch, summary, actual, units, e)
+		}
+		var remainingCredits int64
+		if e = pool.QueryRow(ctx, fmt.Sprintf("SELECT sum(allocated_qty) FROM %s.customer_direct_ship_request_allocations WHERE order_id=7430", schema)).Scan(&remainingCredits); e != nil || remainingCredits != tc.left {
+			t.Fatalf("remaining whole units=%d expected=%d err=%v", remainingCredits, tc.left, e)
+		}
+
 	}
 }

@@ -267,6 +267,9 @@ func orderSourceWarehouseTx(ctx context.Context, tx pgx.Tx, schema string, order
 }
 
 func (r Repository) deductFinishedBatchAllocationTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, sourceWarehouse string, actor string) error {
+	if alloc.BomSpecID > 0 && alloc.AllocatedG > 0 && alloc.AllocatedUnits == 0 {
+		return r.deductBulkFinishedAllocationTx(ctx, tx, orderID, alloc, sourceWarehouse, actor)
+	}
 	if orderStockAllocationUsesUnits(alloc) {
 		return r.deductBOMSpecFinishedBatchAllocationTx(ctx, tx, orderID, alloc, sourceWarehouse, actor)
 	}
@@ -464,6 +467,9 @@ func (r Repository) deductTraceableFinishedInventoryAggregateTx(ctx context.Cont
 }
 
 func (r Repository) deductLegacyFinishedInventoryAllocationTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, warehouse string, actor string) error {
+	if alloc.BomSpecID > 0 && alloc.AllocatedG > 0 && alloc.AllocatedUnits == 0 {
+		return r.deductBulkFinishedAllocationTx(ctx, tx, orderID, alloc, warehouse, actor)
+	}
 	if orderStockAllocationUsesUnits(alloc) {
 		return r.deductBOMSpecFinishedInventoryAllocationTx(ctx, tx, orderID, alloc, warehouse, actor)
 	}
@@ -694,21 +700,26 @@ func (r Repository) recordOrderStockDeductionTx(ctx context.Context, tx pgx.Tx, 
 	if warehouse == "" {
 		warehouse = "finished_goods"
 	}
+	args := []any{alloc.ProductID, itemName, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse,
+		salesOrderShipmentStockSource, orderID, alloc.BatchCode,
+		beforeG, changeG, afterG,
+		beforeUnits, changeUnits, afterUnits,
+		actor}
+	ownerColumn, ownerValue := "", ""
+	if alloc.OwnerCustomerID > 0 {
+		ownerColumn = ",owner_customer_id"
+		ownerValue = ",$17"
+		args = append(args, alloc.OwnerCustomerID)
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s.stock_ledger_entries(
 			item_type,item_id,item_name,bom_spec_id,bom_variant_id,spec_g,warehouse,
 			source_doc_type,source_doc_id,source_batch_code,source_batch_id,
 			qty_before_g,qty_change_g,qty_after_g,
 			qty_before_units,qty_change_units,qty_after_units,
-			operator,created_at
-		) VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11,$12,$13,$14,$15,$16,now())
-	`, r.schema),
-		alloc.ProductID, itemName, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse,
-		salesOrderShipmentStockSource, orderID, alloc.BatchCode,
-		beforeG, changeG, afterG,
-		beforeUnits, changeUnits, afterUnits,
-		actor,
-	); err != nil {
+			operator,created_at%s
+		) VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11,$12,$13,$14,$15,$16,now()%s)
+	`, r.schema, ownerColumn, ownerValue), args...); err != nil {
 		return err
 	}
 	deductionSource := salesOrderShipmentStockSource

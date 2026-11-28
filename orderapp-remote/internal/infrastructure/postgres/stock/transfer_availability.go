@@ -82,9 +82,16 @@ func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema stri
 	return unbound, err
 }
 
+func planProcessingItem(ids []int64) int64 {
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return 0
+}
+
 // transferReservedTx returns all active batch reservations, including customer
 // processing reservations that are not already represented in the generic table.
-func transferReservedTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, product bool) (int64, int64, error) {
+func transferReservedTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, product bool, processingItemID ...int64) (int64, int64, error) {
 	var g, n int64
 	has, err := stockSchemaRelationExistsTx(ctx, tx, schema, "work_order_material_reservation_batches")
 	if err != nil {
@@ -103,7 +110,7 @@ WHERE b.%[2]s=$1 AND b.warehouse=$2 AND b.owner_customer_id=$3 AND b.status='res
 			return 0, 0, err
 		}
 	}
-	pg, pn, err := operationOtherProcessingReservedTx(ctx, tx, schema, -1, batchID, itemID, owner, warehouse, product)
+	pg, pn, err := operationOtherProcessingReservedTx(ctx, tx, schema, -1, batchID, itemID, owner, warehouse, product, processingItemID...)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -153,7 +160,7 @@ func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeigh
 // Reserve weight is calculated per work order, so unrelated reservations in
 // grams and pieces cannot mask one another. Processing reservations overlap
 // the generic binding for the same work order and are counted only once.
-func finishedProtectedWeightTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, specG int64) (int64, error) {
+func finishedProtectedWeightTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, specG int64, processingItemID ...int64) (int64, error) {
 	if specG <= 0 {
 		return 0, nil
 	}
@@ -189,7 +196,7 @@ WHERE b.stock_batch_id=$1 AND b.warehouse=$2 AND b.owner_customer_id=$3 AND b.st
 	}
 	if has {
 		rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT work_order_id,COALESCE(SUM(GREATEST(GREATEST(0,reserved_g-consumed_g-returned_g),GREATEST(0,reserved_units-consumed_units-returned_units)*$5)),0)::bigint
-FROM %s.customer_processing_material_reservations WHERE (finished_stock_batch_id=$1 OR finished_stock_batch_id=0) AND component_product_id=$2 AND source_warehouse_code=$3 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$4 AND status='reserved' GROUP BY work_order_id`, schema), batchID, itemID, warehouse, owner, specG)
+FROM %s.customer_processing_material_reservations cr WHERE ($6::bigint=0 OR COALESCE((to_jsonb(cr)->>'request_item_id')::bigint,0)<>$6) AND (finished_stock_batch_id=$1 OR finished_stock_batch_id=0) AND component_product_id=$2 AND COALESCE(NULLIF(to_jsonb(cr)->>'consumption_warehouse_code',''),source_warehouse_code)=$3 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$4 AND status='reserved' GROUP BY work_order_id`, schema), batchID, itemID, warehouse, owner, specG, planProcessingItem(processingItemID))
 		if e != nil {
 			return 0, e
 		}
@@ -286,7 +293,7 @@ func validateTransferOwnersTx(ctx context.Context, tx pgx.Tx, schema string, ite
 	return target, nil
 }
 
-func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow) error {
+func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow, processingItemID ...int64) error {
 	targetOwner, err := validateTransferOwnersTx(ctx, tx, schema, item)
 	if err != nil {
 		return err
@@ -339,11 +346,11 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if retained {
 		return fmt.Errorf("来源批次包含客户寄存库存，不能普通转仓")
 	}
-	rg, rn, err := transferReservedTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true)
+	rg, rn, err := transferReservedTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true, processingItemID...)
 	if err != nil {
 		return err
 	}
-	protected, err := finishedProtectedWeightTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.SpecG)
+	protected, err := finishedProtectedWeightTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.SpecG, processingItemID...)
 	if err != nil {
 		return err
 	}
