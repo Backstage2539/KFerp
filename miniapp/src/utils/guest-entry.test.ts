@@ -19,7 +19,7 @@ describe('guest browsing before login and deposit presets',()=>{
  expect(index).not.toContain('fetchMe')
  })
  it('clears the selected deposit rate after an order is saved',()=>{
- const view=readFileSync(new URL('../pages/employee-order-entry/employee-order-entry.vue',import.meta.url),'utf8')
+ const view=readFileSync(new URL('../components/EmployeeOrderForm.vue',import.meta.url),'utf8')
  expect(view.slice(view.indexOf('function resetAfterSubmit()'),view.indexOf('function returnToOrderDetail()'))).toContain('prepaymentRate.value = 0')
  })
  it('login page provides a way back to public browsing',()=>{
@@ -28,7 +28,7 @@ describe('guest browsing before login and deposit presets',()=>{
 })
 
 it('miniapp preset uses the final receivable total including freight',()=>{
- const source=readFileSync(new URL('../pages/employee-order-entry/employee-order-entry.vue',import.meta.url),'utf8')
+ const source=readFileSync(new URL('../components/EmployeeOrderForm.vue',import.meta.url),'utf8')
  const body=source.match(/function applyPrepaymentPreset\(rate: number\) \{([\s\S]*?)\n\}/)![1]
  const form={value:{prepayment_amount:0}}
  const total={value:100}

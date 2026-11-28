@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 const listSource = readFileSync(resolve('src/pages/employee-orders/employee-orders.vue'), 'utf8')
 const detailSource = readFileSync(resolve('src/pages/employee-order-detail/employee-order-detail.vue'), 'utf8')
-const entrySource = readFileSync(resolve('src/pages/employee-order-entry/employee-order-entry.vue'), 'utf8')
+const entrySource = readFileSync(resolve('src/components/EmployeeOrderForm.vue'), 'utf8')
 const pagesSource = readFileSync(resolve('src/pages.json'), 'utf8')
 
 describe('employee order detail miniapp page contract', () => {

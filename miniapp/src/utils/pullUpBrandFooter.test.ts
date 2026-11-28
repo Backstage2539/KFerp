@@ -18,9 +18,11 @@ describe('pull-up brand footer', () => {
     expect(pages).toContain('pages/admin-customer-preview/admin-customer-preview')
 
     for (const page of pages) {
-      const pageSource = source(`src/${page}.vue`)
-      expect(pageSource, page).toContain("import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'")
-      expect(pageSource, page).toContain("import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'")
+      const routeSource = source(`src/${page}.vue`)
+      const pageSource = page === 'pages/employee-order-entry/employee-order-entry'
+        ? source('src/components/EmployeeOrderForm.vue') : routeSource
+      expect(pageSource, page).toMatch(/import PullUpBrandFooter from '[^']+\/PullUpBrandFooter\.vue'/)
+      expect(pageSource, page).toMatch(/import \{ usePullUpBrandGesture \} from '[^']+\/usePullUpBrandGesture'/)
       expect(pageSource, page).toContain('<PullUpBrandFooter')
       expect(pageSource, page).toContain('pull-up-brand-page')
       expect(pageSource, page).toContain('@touchstart="handlePullUpBrandTouchStart"')
