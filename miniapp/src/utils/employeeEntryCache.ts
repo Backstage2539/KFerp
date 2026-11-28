@@ -7,7 +7,8 @@ export function createEntrySessionCache() {
   const records = new Map<string, Versioned>()
   const pending = new Map<string, Promise<Versioned>>()
 
-  function clear() {
+  function clear(session?: string) {
+    if (session !== undefined && owner !== session) return
     owner = ''
     generation++
     records.clear()

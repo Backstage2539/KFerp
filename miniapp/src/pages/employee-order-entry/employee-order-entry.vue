@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import EmployeeFreightEstimate from '../../components/EmployeeFreightEstimate.vue'
 import {emptyFreightState,freightStateFromOrder} from '../../utils/orderFreight'
 import type {FreightSnapshot} from '../../api/customerPortal'
@@ -75,7 +75,7 @@ import {
 } from '../../utils/employeeOrder'
 import { useSessionStore } from '../../stores/session'
 
-import { fetchEntryBase, fetchEntryCatalog, fetchEntryWarehouses, peekEntryCatalog } from '../../api/employeeEntry'
+import { fetchEntryBase, fetchEntryCatalog, fetchEntryPriceTables, fetchEntryWarehouses, peekEntryCatalog } from '../../api/employeeEntry'
 import { takeOrderForEditor } from '../../utils/employeeOrderHandoff'
 import { takeHomeOrderEntry, type HomeOrderBase } from '../../utils/homeOrderHandoff'
 
@@ -94,6 +94,11 @@ const formData = ref<EmployeeOrderForm>()
 const customerContext = ref<EmployeeCustomersResponse>()
 const loading = ref(false)
 const productCatalogLoading = ref(false)
+const earlyPriceTablesReady = ref(false)
+const cachedPricePreview = shallowRef<Pick<EmployeeOrderForm, 'price_table_options' | 'selected_price_table_ids'>>()
+const priceTablePickerDisabled = computed(() => productCatalogLoading.value && !earlyPriceTablesReady.value)
+const warehouseLoading = ref(false)
+const warehouseError = ref('')
 const pendingEditCatalog = ref<EmployeeOrderDetail>()
 const saving = ref(false)
 const voucherUploading = ref(false)
@@ -128,6 +133,7 @@ let pickerCheck: Promise<boolean> | undefined
 let selectingCustomerCatalog: Promise<boolean> | undefined
 let pickerIntent = 0
 let productCatalogLoadSequence = 0
+let warehouseLoadSequence = 0
 let recipientRevision = 0
 let routeLoaded = false
 let homeEntryID = ''
@@ -218,7 +224,7 @@ const freightEstimator=ref<InstanceType<typeof EmployeeFreightEstimate>|null>(nu
 const freightItems=computed(()=>form.value.items.filter(i=>Number(i.product_id)>0&&Number(i.qty)>0).map(i=>({product_id:Number(i.product_id),bom_spec_id:Number(i.bom_spec_id||0),bom_variant_id:Number(i.bom_variant_id||0),qty:Number(i.qty),name:String(i.product_name||'')})))
 
 
-const namedPriceTableGroups = computed(() => priceTableGroups(formData.value?.price_table_options || []))
+const namedPriceTableGroups = computed(() => priceTableGroups(cachedPricePreview.value?.price_table_options ?? formData.value?.price_table_options ?? []))
 const selectedCustomer = computed(() => formData.value?.customers.find(
   (row) => Number(row.id) === Number(form.value.customer_id),
 ))
@@ -392,31 +398,99 @@ function closeCustomerSelector() {
   customerSelectorOpen.value = false
 }
 
+function clearUnavailableCustomerData(cause: unknown) {
+  if (!(cause instanceof MiniRequestError) || ![401, 403, 404].includes(cause.statusCode)) return false
+  ++productCatalogLoadSequence
+  ++warehouseLoadSequence
+  cachedPricePreview.value = undefined
+  catalogRevision = ''
+  productCatalogLoading.value = false
+  warehouseLoading.value = false
+  if (formData.value) {
+    formData.value.product_families = []
+    formData.value.price_table_options = []
+    formData.value.delivery_warehouses = []
+  }
+  form.value.selected_price_table_ids = []
+  closeProductSelector()
+  if (cause.statusCode === 401) session.clearSession()
+  return true
+}
+
+async function loadCustomerWarehouses(customerID: number, pending?: ReturnType<typeof fetchEntryWarehouses>) {
+  const sequence = ++warehouseLoadSequence
+  const revision = recipientRevision
+  function isCurrent() {
+    return revision === recipientRevision && sequence === warehouseLoadSequence && customerID === Number(form.value.customer_id)
+  }
+  warehouseLoading.value = true
+  warehouseError.value = ''
+  try {
+    const data = await (pending ?? fetchEntryWarehouses(session.token, customerID))
+    if (isCurrent() && formData.value) formData.value.delivery_warehouses = data.delivery_warehouses || []
+  } catch (cause) {
+    if (!isCurrent()) return
+    if (formData.value) formData.value.delivery_warehouses = []
+    const message = cause instanceof Error ? cause.message : '客户成品仓加载失败'
+    warehouseError.value = message
+    if (clearUnavailableCustomerData(cause)) uni.showToast({ title: message, icon: 'none' })
+  } finally {
+    if (isCurrent()) warehouseLoading.value = false
+  }
+}
+
+async function showPriceTablesWhenReady(customerID: number, sequence: number, request: ReturnType<typeof fetchEntryPriceTables>) {
+  try {
+    const prices = await request
+    if (sequence !== productCatalogLoadSequence || Number(form.value.customer_id) !== customerID
+      || !formData.value || !productCatalogLoading.value) return
+    cachedPricePreview.value = undefined
+    formData.value.price_table_options = prices.price_table_options || []
+    form.value.selected_price_table_ids = prices.selected_price_table_ids || []
+    earlyPriceTablesReady.value = true
+  } catch (cause) {
+    if (sequence !== productCatalogLoadSequence || Number(form.value.customer_id) !== customerID) return
+    // A full catalog can still provide prices when the summary request fails.
+    if (cause instanceof MiniRequestError && [401, 403].includes(cause.statusCode)) {
+      clearUnavailableCustomerData(cause)
+      uni.showToast({ title: cause.message, icon: 'none' })
+    }
+  }
+}
+
 async function loadCustomerProductCatalog(
-  targetCustomerID: number, loadWarehouses = true, selection?: HomeSelection,
+  targetCustomerID: number, loadWarehouses = true, selection?: HomeSelection, showDefaultTables = false,
 ): Promise<boolean> {
   if (!recipientAllowed.value) return false
   const sequence = ++productCatalogLoadSequence
   productCatalogLoading.value = true
+  earlyPriceTablesReady.value = false
+  cachedPricePreview.value = undefined
   try {
-    const [data, warehouses] = await Promise.all([
-      selection?.catalog ?? fetchEntryCatalog(session.token, targetCustomerID, form.value.selected_price_table_ids || []),
-      selection?.warehouses ?? (loadWarehouses ? fetchEntryWarehouses(session.token, targetCustomerID) : undefined),
-    ])
+    if (showDefaultTables) {
+      const cached = peekEntryCatalog(session.token, targetCustomerID)
+      let prices = selection?.priceTables
+      if (cached) {
+        cachedPricePreview.value = { price_table_options: cached.price_table_options, selected_price_table_ids: cached.selected_price_table_ids }
+      } else if (!selection) {
+        prices = fetchEntryPriceTables(session.token, targetCustomerID)
+      }
+      if (prices) void showPriceTablesWhenReady(targetCustomerID, sequence, prices)
+    }
+    const catalog = selection?.catalog ?? fetchEntryCatalog(session.token, targetCustomerID, form.value.selected_price_table_ids || [])
+    if (loadWarehouses) void loadCustomerWarehouses(targetCustomerID, selection?.warehouses)
+    const data = await catalog
     if (sequence !== productCatalogLoadSequence || Number(form.value.customer_id) !== targetCustomerID) return false
     if (!formData.value) return false
     const verifiedRevision = data.selected_revision || data.revision
-    if (verifiedRevision === catalogRevision) {
-      if (warehouses) formData.value.delivery_warehouses = warehouses.delivery_warehouses || []
-      return true
-    }
+    if (verifiedRevision === catalogRevision) return true
     catalogRevision = verifiedRevision
     form.value.selected_price_table_ids = data.selected_price_table_ids || []
     if (data.catalog_updated) uni.showToast({ title: '价格表已更新，请核对商品和价格', icon: 'none' })
     formData.value = {
       ...formData.value,
       ...data,
-      delivery_warehouses: warehouses?.delivery_warehouses || formData.value.delivery_warehouses,
+      delivery_warehouses: formData.value.delivery_warehouses,
       customers: data.customers || formData.value.customers || [],
       sources: data.sources || formData.value.sources || [],
       order_types: data.order_types || formData.value.order_types || [],
@@ -429,32 +503,35 @@ async function loadCustomerProductCatalog(
     if (sequence !== productCatalogLoadSequence || Number(form.value.customer_id) !== targetCustomerID) return false
     if (cause instanceof MiniRequestError && cause.statusCode === 400 && form.value.selected_price_table_ids?.length && /价格表/.test(cause.message)) {
       form.value.selected_price_table_ids = []
-      return await loadCustomerProductCatalog(targetCustomerID, loadWarehouses)
+      return await loadCustomerProductCatalog(targetCustomerID, false)
     }
-    if (cause instanceof MiniRequestError && [401,403,404].includes(cause.statusCode)) {
-      catalogRevision = ''
-      if (formData.value) formData.value.product_families = []
-      closeProductSelector()
-      if (cause.statusCode === 401) session.clearSession()
-    }
+    clearUnavailableCustomerData(cause)
     uni.showToast({ title: cause instanceof Error ? cause.message : '客户可售商品加载失败', icon: 'none' })
     return false
   } finally {
-    if (sequence === productCatalogLoadSequence) productCatalogLoading.value = false
+    if (sequence === productCatalogLoadSequence) {
+      cachedPricePreview.value = undefined
+      productCatalogLoading.value = false
+    }
   }
 }
 
 function selectedNamedPriceTable(group: PriceTableGroup) {
-  return group.options.find(table => form.value.selected_price_table_ids?.includes(table.id)) || group.options.find(table => table.is_default) || group.options[0]
+  const ids = cachedPricePreview.value?.selected_price_table_ids ?? form.value.selected_price_table_ids
+  return group.options.find(table => ids?.includes(table.id)) || group.options.find(table => table.is_default) || group.options[0]
 }
 
 async function changeNamedPriceTable(group: PriceTableGroup, event: { detail: { value: string | number } }) {
   const table = group.options[Number(event.detail.value)]
-  if (!table || productCatalogLoading.value) return
+  if (!table || priceTablePickerDisabled.value) return
   catalogRevision = ''
   if (formData.value) formData.value.product_families = []
   form.value.selected_price_table_ids = replaceSelectedPriceTable(form.value.selected_price_table_ids || [], group, table.id)
-  const loaded = await loadCustomerProductCatalog(Number(form.value.customer_id))
+  const catalog = loadCustomerProductCatalog(Number(form.value.customer_id), false)
+  selectingCustomerCatalog = catalog
+  const loaded = await catalog
+  if (selectingCustomerCatalog !== catalog) return
+  selectingCustomerCatalog = undefined
   if (!loaded) return
   form.value.items = revalidateEmployeeOrderItems(form.value.items, formData.value?.product_families || [], Number(form.value.customer_id), { preserveUnavailable: true, clearPriceSelection: true, preserveSampleManualPrice: editingSampleOrder.value })
   quantityInputs.value = {}
@@ -469,7 +546,8 @@ async function chooseCustomer(customer: EmployeeOrderCustomer, selection?: HomeS
   if (customerChanged) {
     catalogRevision = ''
     closeProductSelector()
-    if (formData.value) formData.value.product_families = []
+    formData.value.product_families = []
+    formData.value.price_table_options = []
     form.value.payment_voucher_asset_id = undefined
     form.value.payment_goods_amount = undefined
     form.value.payment_shipping_amount = undefined
@@ -483,7 +561,7 @@ async function chooseCustomer(customer: EmployeeOrderCustomer, selection?: HomeS
   if (Number(customer.default_source_id || 0) > 0) form.value.source_id = Number(customer.default_source_id)
   if (Number(customer.default_order_type_id || 0) > 0) form.value.order_type_id = Number(customer.default_order_type_id)
   closeCustomerSelector()
-  const customerCatalog = loadCustomerProductCatalog(Number(customer.id), true, selection)
+  const customerCatalog = loadCustomerProductCatalog(Number(customer.id), true, selection, customerChanged && !isCopyMode.value)
   selectingCustomerCatalog = customerCatalog
   const catalogLoaded = await customerCatalog
   if (selectingCustomerCatalog !== customerCatalog) return
@@ -1036,7 +1114,7 @@ function validateOrder(): boolean {
     uni.showToast({ title: '请选择客户', icon: 'none' })
     return false
   }
-  if (newRetainedOrder.value && !deliveryWarehouses.value.some(row => row.code === form.value.delivery_warehouse_code)) {
+  if (newRetainedOrder.value && (warehouseLoading.value || !deliveryWarehouses.value.some(row => row.code === form.value.delivery_warehouse_code))) {
     uni.showToast({ title: '请选择客户成品仓', icon: 'none' })
     return false
   }
@@ -1202,6 +1280,7 @@ watch(() => recipientAllowed.value ? consentScope(session) + session.token : '',
   homeEntryID = ''
   productCatalogLoadSequence++
   selectingCustomerCatalog = undefined
+  cachedPricePreview.value = undefined
   catalogRevision = ''
   closeProductSelector()
   customerEditorIntentSequence++
@@ -1214,6 +1293,8 @@ watch(() => recipientAllowed.value ? consentScope(session) + session.token : '',
   customerContext.value = undefined
   draftRecord.value = null
   productCatalogLoading.value = false
+  warehouseLoading.value = false
+  warehouseError.value = ''
   pendingEditCatalog.value = undefined
   orderFreight.value = undefined
   shippingBaseline.value = emptyShippingSnapshot()
@@ -1314,15 +1395,16 @@ onShow(() => { void refreshMiniappShareMenu() })
         </button>
       </view>
 
+      <text v-if="form.customer_id && priceTablePickerDisabled && !namedPriceTableGroups.length && !pendingEditCatalog" class="hint">正在读取下单价格表…</text>
       <view v-if="form.customer_id && namedPriceTableGroups.length" class="card named-price-tables">
       <text class="section-title">下单价格表</text>
       <view v-for="group in namedPriceTableGroups" :key="group.key" class="field">
         <text class="label">{{ group.label }}</text>
-        <picker :range="group.options.map(priceTableLabel)" :value="Math.max(0, group.options.findIndex(table => table.id === selectedNamedPriceTable(group)?.id))" :disabled="productCatalogLoading" @change="changeNamedPriceTable(group, $event)">
+        <picker :range="group.options.map(priceTableLabel)" :value="Math.max(0, group.options.findIndex(table => table.id === selectedNamedPriceTable(group)?.id))" :disabled="priceTablePickerDisabled" @change="changeNamedPriceTable(group, $event)">
           <view class="input">{{ priceTableLabel(selectedNamedPriceTable(group)) }} ▾</view>
         </picker>
       </view>
-      <text class="hint">商品、规格和价格随所选表切换。</text>
+      <text class="hint">{{ cachedPricePreview ? '正在核对价表版本…' : '商品、规格和价格随所选表切换。' }}</text>
     </view>
 
       <text class="label">交付方式</text>
@@ -1333,9 +1415,13 @@ onShow(() => { void refreshMiniappShareMenu() })
       <view v-if="retainedOrder">
         <text class="label">目标客户成品仓</text>
         <view v-if="isEditMode" class="field">{{ deliveryWarehouses[deliveryWarehouseIndex]?.name || form.delivery_warehouse_code || '原订单客户仓' }}</view>
-        <picker v-else :range="deliveryWarehouses.map(row => row.name)" :value="Math.max(0, deliveryWarehouseIndex)" :disabled="productCatalogLoading || !deliveryWarehouses.length" @change="selectDeliveryWarehouse">
-          <view class="field selector-field">{{ deliveryWarehouses[deliveryWarehouseIndex]?.name || '请选择客户成品仓' }}<text>⌄</text></view>
+        <picker v-else :range="deliveryWarehouses.map(row => row.name)" :value="Math.max(0, deliveryWarehouseIndex)" :disabled="warehouseLoading || !deliveryWarehouses.length" @change="selectDeliveryWarehouse">
+          <view class="field selector-field">{{ warehouseLoading ? '正在加载客户成品仓…' : deliveryWarehouses[deliveryWarehouseIndex]?.name || '请选择客户成品仓' }}<text>⌄</text></view>
         </picker>
+        <view v-if="warehouseError && !isEditMode" class="hint">
+          <text>{{ warehouseError }}</text>
+          <button class="compact-action" @tap="loadCustomerWarehouses(form.customer_id)">重试加载客户仓</button>
+        </view>
         <text class="hint">本单留厂，不收运费。新单保存后从订单详情登记实际收款。</text>
       </view>
 
