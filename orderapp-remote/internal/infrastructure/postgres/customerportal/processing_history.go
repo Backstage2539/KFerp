@@ -22,7 +22,7 @@ var historySheets = map[string]historySheet{
 	"production": {"工单", []string{"申请日期", "申请单号", "工单号", "来源", "商品", "规格", "计划数量", "单位", "实际入库", "状态"}, productionHistorySQL},
 	"operations": {"工序", []string{"业务日期", "申请单号", "工单号", "商品", "顺序", "工序", "状态", "计划投入", "实际投入", "实际产出", "实际损耗", "单位"}, operationHistorySQL},
 	"expected":   {"预计占用", []string{"申请日期", "来源申请", "使用申请", "物料或商品", "单位", "预计占用", "已转实物", "缺口", "状态"}, expectedHistorySQL},
-	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间"}, shippingHistorySQL + " AS cells FROM records"},
+	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间", "快递公司"}, shippingHistorySQL + " AS cells FROM records"},
 	"fees":       {"费用明细", []string{"业务日期", "账单号", "工单号或来源单号", "商品", "服务项目", "单位", "数量", "阶梯起点", "单价", "金额（元）", "状态"}, feeHistorySQL},
 	"bills":      {"加工账单", []string{"出账日期", "账单号", "工单号", "商品", "状态", "账单金额（元）"}, billHistorySQL},
 }
@@ -171,7 +171,7 @@ WITH orders AS (
  UNION ALL SELECT COALESCE(h.order_date,(h.created_at AT TIME ZONE 'Asia/Shanghai')::date),'import/'||h.id,NULL,h.external_order_no,items.product,NULL,NULL,NULL,NULL,NULL,h.status,NULL,NULL
  FROM @.customer_direct_ship_import_orders h LEFT JOIN LATERAL(SELECT string_agg(DISTINCT i.product_title,'、') AS product FROM @.customer_direct_ship_import_order_items i WHERE i.import_order_id=h.id AND i.customer_id=$1) items ON true WHERE h.customer_id=$1 AND h.order_id=0)
  SELECT day,key,product,concat_ws(' ',request_no,order_no,tracking) AS document,status,0::bigint AS bill_id,
- jsonb_build_array(day,request_no,order_no,product,spec,unit,order_qty,parcel_qty,warehouse,status,tracking,shipped)`
+ jsonb_build_array(day,request_no,order_no,product,spec,unit,order_qty,parcel_qty,warehouse,status,tracking,shipped,(SELECT NULLIF(to_jsonb(p)->>'carrier_name','') FROM @.customer_processing_parcels p JOIN orders o ON o.id=p.order_id AND o.order_no=records.order_no WHERE p.customer_id=$1 AND p.tracking_no=records.tracking))`
 
 // Customer charge and carrier cost can differ under free shipping or surcharges.
 // Emit one carrier cost per order/waybill, including zero only for a posted bill.

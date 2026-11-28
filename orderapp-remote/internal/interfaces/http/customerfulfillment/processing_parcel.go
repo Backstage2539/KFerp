@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -27,16 +28,26 @@ func (a api) registerProcessingParcels(e *echo.Echo) {
 			if err != nil {
 				return customerFulfillmentError(c, http.StatusBadRequest, err)
 			}
-			return c.JSON(http.StatusOK, map[string]any{"rows": rows})
+			var carriers []app.LogisticsCompany
+			if lister, ok := a.sales.(interface {
+				ListLogisticsCompanies(context.Context, bool) ([]app.LogisticsCompany, error)
+			}); ok {
+				carriers, err = lister.ListLogisticsCompanies(c.Request().Context(), false)
+				if err != nil {
+					return err
+				}
+			}
+			return c.JSON(http.StatusOK, map[string]any{"rows": rows, "carriers": carriers})
 		}
 		var body struct {
+			CarrierID  int64                      `json:"carrier_id"`
 			TrackingNo string                     `json:"tracking_no"`
 			Items      []app.ProcessingParcelItem `json:"items"`
 		}
 		if err := c.Bind(&body); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "运单明细无效")
 		}
-		result, err := svc.ShipProcessingParcel(c.Request().Context(), app.ProcessingParcelCommand{CustomerID: customer, OrderID: order, Actor: currentCustomerFulfillmentActor(c), TrackingNo: body.TrackingNo, Items: body.Items})
+		result, err := svc.ShipProcessingParcel(c.Request().Context(), app.ProcessingParcelCommand{CustomerID: customer, OrderID: order, CarrierID: body.CarrierID, Actor: currentCustomerFulfillmentActor(c), TrackingNo: body.TrackingNo, Items: body.Items})
 		if err != nil {
 			return customerFulfillmentError(c, http.StatusBadRequest, err)
 		}

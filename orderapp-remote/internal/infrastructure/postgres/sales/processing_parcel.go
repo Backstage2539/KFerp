@@ -22,6 +22,7 @@ func ensureProcessingParcels(ctx context.Context, pool *pgxpool.Pool, schema str
  id bigserial PRIMARY KEY,customer_id bigint NOT NULL,order_id bigint NOT NULL REFERENCES %[1]s.orders(id),
  tracking_no text NOT NULL UNIQUE,payload_hash text NOT NULL,shipment_id bigint,complete boolean NOT NULL DEFAULT false,
  actor text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+ ALTER TABLE %[1]s.customer_processing_parcels ADD COLUMN IF NOT EXISTS carrier_id bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS carrier_name text NOT NULL DEFAULT '';
  CREATE INDEX IF NOT EXISTS customer_processing_parcel_order ON %[1]s.customer_processing_parcels(customer_id,order_id,id);
  CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_parcel_items(
  id bigserial PRIMARY KEY,parcel_id bigint NOT NULL REFERENCES %[1]s.customer_processing_parcels(id),
@@ -46,7 +47,7 @@ type parcelAllocation struct {
 
 func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order int64) ([]app.ProcessingParcelOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
- SELECT i.id,i.item_name,i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
+ SELECT COALESCE(o.logistics_company_id,0),i.id,i.item_name,i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
  CASE WHEN rq.status='cancelled' OR o.confirmation_status<>'accepted' OR EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=o.id) THEN 0 ELSE LEAST(GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE(sent.qty,0)),COALESCE(held.qty,0)) END::bigint
  FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
  JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
@@ -70,7 +71,7 @@ func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order
 	result := []app.ProcessingParcelOption{}
 	for rows.Next() {
 		var v app.ProcessingParcelOption
-		if err := rows.Scan(&v.ID, &v.Name, &v.Spec, &v.Unit, &v.Ordered, &v.Shipped, &v.Available); err != nil {
+		if err := rows.Scan(&v.CarrierID, &v.ID, &v.Name, &v.Spec, &v.Unit, &v.Ordered, &v.Shipped, &v.Available); err != nil {
 			return nil, err
 		}
 		result = append(result, v)
@@ -101,11 +102,11 @@ func (r Repository) ShipProcessingParcel(ctx context.Context, cmd app.Processing
 		return out, err
 	}
 	var confirmation, ship, orderNo, recipient, phone, address, requestStatus string
-	var requestID int64
+	var requestID, orderCarrier int64
 	var void bool
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(o.confirmation_status,''),COALESCE(ss.name,''),o.order_no,COALESCE(o.receiver_name,''),COALESCE(o.receiver_phone,''),COALESCE(o.receiver_address,''),COALESCE(o.is_void,false),rq.id,rq.status
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(o.confirmation_status,''),COALESCE(ss.name,''),o.order_no,COALESCE(o.receiver_name,''),COALESCE(o.receiver_phone,''),COALESCE(o.receiver_address,''),COALESCE(o.is_void,false),rq.id,rq.status,COALESCE(o.logistics_company_id,0)
  FROM %[1]s.orders o JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
- LEFT JOIN %[1]s.ship_statuses ss ON ss.id=o.ship_status_id WHERE o.id=$1 AND o.customer_id=$2 FOR UPDATE OF o,rq`, r.schema), cmd.OrderID, cmd.CustomerID).Scan(&confirmation, &ship, &orderNo, &recipient, &phone, &address, &void, &requestID, &requestStatus)
+ LEFT JOIN %[1]s.ship_statuses ss ON ss.id=o.ship_status_id WHERE o.id=$1 AND o.customer_id=$2 FOR UPDATE OF o,rq`, r.schema), cmd.OrderID, cmd.CustomerID).Scan(&confirmation, &ship, &orderNo, &recipient, &phone, &address, &void, &requestID, &requestStatus, &orderCarrier)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, fmt.Errorf("代发订单不存在")
 	}
@@ -113,10 +114,10 @@ func (r Repository) ShipProcessingParcel(ctx context.Context, cmd app.Processing
 		return out, err
 	}
 	var hash string
-	var oldOrder int64
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,order_id,tracking_no,payload_hash,complete FROM %s.customer_processing_parcels WHERE tracking_no=$1`, r.schema), tracking).Scan(&out.ID, &oldOrder, &out.TrackingNo, &hash, &out.Complete)
+	var oldOrder, oldCarrier int64
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,order_id,tracking_no,payload_hash,complete,carrier_id FROM %s.customer_processing_parcels WHERE tracking_no=$1`, r.schema), tracking).Scan(&out.ID, &oldOrder, &out.TrackingNo, &hash, &out.Complete, &oldCarrier)
 	if err == nil {
-		if oldOrder != cmd.OrderID || hash != digest {
+		if oldOrder != cmd.OrderID || hash != digest || (cmd.CarrierID != 0 && cmd.CarrierID != oldCarrier) {
 			return app.ProcessingParcelResult{}, fmt.Errorf("运单已登记，请核对原实发明细")
 		}
 		return out, nil
@@ -141,8 +142,26 @@ func (r Repository) ShipProcessingParcel(ctx context.Context, cmd app.Processing
 	if blocked {
 		return out, fmt.Errorf("已存在发货记录或运单号已占用")
 	}
+	if cmd.CarrierID == 0 {
+		cmd.CarrierID = orderCarrier
+	}
+	var carrierName string
+	if cmd.CarrierID <= 0 {
+		return out, fmt.Errorf("请选择本包裹快递公司")
+	}
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT name FROM %s.logistics_companies WHERE id=$1 AND active=true FOR SHARE`, r.schema), cmd.CarrierID).Scan(&carrierName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return out, fmt.Errorf("所选快递公司不可用")
+		}
+		return out, err
+	}
+	if orderCarrier == 0 {
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.orders SET logistics_company_id=$2 WHERE id=$1`, r.schema), cmd.OrderID, cmd.CarrierID); err != nil {
+			return out, err
+		}
+	}
 	out.TrackingNo = tracking
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.customer_processing_parcels(customer_id,order_id,tracking_no,payload_hash,actor) VALUES($1,$2,$3,$4,$5) RETURNING id`, r.schema), cmd.CustomerID, cmd.OrderID, tracking, digest, cmd.Actor).Scan(&out.ID); err != nil {
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.customer_processing_parcels(customer_id,order_id,tracking_no,payload_hash,actor,carrier_id,carrier_name) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, r.schema), cmd.CustomerID, cmd.OrderID, tracking, digest, cmd.Actor, cmd.CarrierID, carrierName).Scan(&out.ID); err != nil {
 		return out, err
 	}
 	if err = r.lockOrdersFinishedIdentitiesTx(ctx, tx, []int64{cmd.OrderID}); err != nil {
@@ -327,5 +346,5 @@ func (r Repository) finishProcessingParcel(ctx context.Context, tx pgx.Tx, cmd a
 	if err != nil {
 		return err
 	}
-	return postgres.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "customer_processing_parcel", &p.ID, "ship", nil, nil, nil, postgres.AuditMeta{"customer_id": cmd.CustomerID, "order_id": cmd.OrderID, "tracking_no": p.TrackingNo, "items": cmd.Items, "complete": p.Complete})
+	return postgres.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "customer_processing_parcel", &p.ID, "ship", nil, nil, nil, postgres.AuditMeta{"customer_id": cmd.CustomerID, "order_id": cmd.OrderID, "tracking_no": p.TrackingNo, "carrier_id": cmd.CarrierID, "items": cmd.Items, "complete": p.Complete})
 }

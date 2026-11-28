@@ -11,6 +11,7 @@ type ProcessingParcelItem struct {
 }
 type ProcessingParcelCommand struct {
 	CustomerID, OrderID int64
+	CarrierID           int64                  `json:"carrier_id"`
 	TrackingNo          string                 `json:"tracking_no"`
 	Items               []ProcessingParcelItem `json:"items"`
 	Actor               string
@@ -21,6 +22,7 @@ type ProcessingParcelResult struct {
 	Complete   bool   `json:"complete"`
 }
 type ProcessingParcelOption struct {
+	CarrierID int64  `json:"carrier_id"`
 	ID        int64  `json:"order_item_id"`
 	Name      string `json:"name"`
 	Spec      string `json:"spec"`

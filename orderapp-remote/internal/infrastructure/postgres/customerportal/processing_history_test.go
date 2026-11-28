@@ -140,7 +140,9 @@ func newParcelTestDB(t *testing.T) (*pgxpool.Pool, string) {
  INSERT INTO %[1]s.products(id,name) VALUES(742,'挂耳');
  INSERT INTO %[1]s.warehouses(code,name,kind,is_virtual,customer_id) VALUES('MA-OUT','成品仓','finished',true,7430);
  INSERT INTO %[1]s.ship_statuses(name) VALUES('已发货');
+ INSERT INTO %[1]s.logistics_companies(id,name) VALUES(7449,'测试承运商');
  INSERT INTO %[1]s.orders(id,order_no,customer_id,portal_service_code,source_warehouse,confirmation_status,receiver_name,receiver_address,receiver_phone) VALUES (7430,'SO-PART',7430,'direct_ship','MA-OUT','accepted','测试','测试仓','13800000000');
+ UPDATE %[1]s.orders SET logistics_company_id=7449 WHERE id=7430;
  INSERT INTO %[1]s.order_items(id,order_id,line_no,product_id,bom_spec_id,bom_variant_id,item_name,qty,unit,unit_price,line_total) VALUES(7431,7430,1,742,78,79,'挂耳',500,'袋',0,0);
  INSERT INTO %[1]s.customer_direct_ship_requests(id,request_no,customer_id) VALUES(7432,'DS-PART',7430);
  INSERT INTO %[1]s.customer_direct_ship_request_orders(id,request_id,order_id,warehouse_code,order_no) VALUES(7433,7432,7430,'MA-OUT','SO-PART');
@@ -319,5 +321,51 @@ func TestProcessingParcelSplitsTenKgAsRealGrams(t *testing.T) {
 			t.Fatalf("remaining whole units=%d expected=%d err=%v", remainingCredits, tc.left, e)
 		}
 
+	}
+}
+
+func TestProcessingParcelRecordsCarrierForCustomerAndFreightMatch(t *testing.T) {
+	p, s := newParcelTestDB(t)
+	ctx := context.Background()
+	if err := freight.NewRepository(p, s).EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.logistics_companies(id,name,active) VALUES(7450,'测试A',true),(7451,'测试B',true); UPDATE %[1]s.orders SET logistics_company_id=0 WHERE id=7430`, s)); err != nil {
+		t.Fatal(err)
+	}
+	repo := sales.NewRepository(p, s)
+	send := func(tracking string, carrier int64, n int64) error {
+		c := salesapp.ProcessingParcelCommand{CustomerID: 7430, OrderID: 7430, Actor: "warehouse", TrackingNo: tracking, Items: []salesapp.ProcessingParcelItem{{OrderItemID: 7431, Qty: n}}}
+		c.CarrierID = carrier
+		_, err := repo.ShipProcessingParcel(ctx, c)
+		return err
+	}
+	if err := send("CARRIER-300", 7450, 300); err != nil {
+		t.Fatal(err)
+	}
+	view, err := customerfulfillment.NewRepository(p, s).GetMiniDirectShipRequest(ctx, 7430, 7432)
+	if err != nil || len(view.Packages) != 1 || view.Packages[0].CarrierName != "测试A" {
+		t.Fatalf("actual carrier missing: %+v %v", view.Packages, err)
+	}
+	if err = send("CARRIER-300", 7451, 300); err == nil {
+		t.Fatal("carrier conflict on replay accepted")
+	}
+	if err = send("CARRIER-200", 7451, 200); err != nil {
+		t.Fatal(err)
+	}
+	view, err = customerfulfillment.NewRepository(p, s).GetMiniDirectShipRequest(ctx, 7430, 7432)
+	if err != nil || len(view.Packages) != 2 || view.Packages[0].CarrierName != "测试A" || view.Packages[1].CarrierName != "测试B" {
+		t.Fatalf("per parcel carriers: %+v %v", view.Packages, err)
+	}
+	freightRepo := freight.NewRepository(p, s)
+	for _, carrier := range []int64{7450, 7451} {
+		result, e := freightRepo.PreviewImport(ctx, carrier, fmt.Sprint("parcel-test-", carrier), "fixture.xlsx", []freight.ImportRow{{RowNo: 2, TrackingNo: "CARRIER-200", ActualCents: 1234}}, "test")
+		if e != nil || len(result.Rows) != 1 || (result.Rows[0].OrderID == 7430) != (carrier == 7451) {
+			t.Fatalf("freight match for carrier %d: %+v %v", carrier, result, e)
+		}
+	}
+	var id int64
+	if err = p.QueryRow(ctx, fmt.Sprintf(`SELECT logistics_company_id FROM %s.orders WHERE id=7430`, s)).Scan(&id); err != nil || id != 7450 {
+		t.Fatalf("freight matching carrier %d %v", id, err)
 	}
 }
