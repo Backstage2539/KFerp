@@ -52,6 +52,9 @@ func allocateCustomerProcessingOutputReservationsTx(
 	runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty int64,
 	batchCode, warehouse, operator string, producedGrams ...int64,
 ) error {
+	return allocateProcessingBatchTx(ctx, tx, schema, runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty, batchCode, warehouse, operator, nil, producedGrams...)
+}
+func allocateProcessingBatchTx(ctx context.Context, tx pgx.Tx, schema string, runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty int64, batchCode, warehouse, operator string, recoveryCutoff *time.Time, producedGrams ...int64) error {
 	if (producedQty <= 0 && (len(producedGrams) == 0 || producedGrams[0] <= 0)) || runningItemID <= 0 {
 		return nil
 	}
@@ -65,9 +68,9 @@ func allocateCustomerProcessingOutputReservationsTx(
 		FROM %s.customer_processing_production_demands d
 		WHERE d.linked_running_item_id=$1 AND d.product_id=$2
 		  AND COALESCE(d.bom_spec_id,0)=$3 AND d.spec_g=$4
-		  AND d.request_item_id>0
+		  AND COALESCE((to_jsonb(d)->>'bom_variant_id')::bigint,$5)=$5 AND d.request_item_id>0
 		ORDER BY d.id LIMIT 1
-	`, schema), runningItemID, productID, bomSpecID, specG).Scan(&processingRequestItemID, &customerID)
+	`, schema), runningItemID, productID, bomSpecID, specG, bomVariantID).Scan(&processingRequestItemID, &customerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -91,15 +94,19 @@ func allocateCustomerProcessingOutputReservationsTx(
 	var batchID, batchOwnerCustomerID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT id,COALESCE(owner_customer_id,0)
-		FROM %s.stock_batches
+		FROM %s.stock_batches b
 		WHERE batch_code=$1 AND item_type='finished_product' AND item_id=$2
-		  AND COALESCE(bom_spec_id,0)=$3 AND spec_g=$4
+		  AND COALESCE(bom_spec_id,0)=$3 AND spec_g=$4 AND COALESCE((to_jsonb(b)->>'bom_variant_id')::bigint,$5)=$5
 		ORDER BY id DESC LIMIT 1
-	`, schema), batchCode, productID, bomSpecID, specG).Scan(&batchID, &batchOwnerCustomerID); err != nil {
+	`, schema), batchCode, productID, bomSpecID, specG, bomVariantID).Scan(&batchID, &batchOwnerCustomerID); err != nil {
 		return err
 	}
 	if customerID <= 0 || batchOwnerCustomerID != customerID {
 		return fmt.Errorf("customer processing output owner mismatch")
+	}
+	eligibility := ""
+	if recoveryCutoff != nil {
+		eligibility = fmt.Sprintf(` AND EXISTS(SELECT 1 FROM %s.orders o WHERE o.id=r.order_id AND NOT o.is_void AND o.customer_id=r.customer_id) `, schema)
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id,customer_id,request_id,request_item_id,order_id,order_item_id,
@@ -108,11 +115,12 @@ func allocateCustomerProcessingOutputReservationsTx(
 		FROM %s.customer_processing_output_reservations r
 		WHERE processing_request_item_id=$1 AND customer_id=$2
 		  AND product_id=$3 AND bom_spec_id=$4 AND spec_g=$5
-		  AND status IN ('reserved','partially_converted')
+		  AND bom_variant_id=$6 AND (status IN ('reserved','partially_converted') OR ($7::timestamptz IS NOT NULL AND status='shortfall'))
+          AND ($7::timestamptz IS NULL OR created_at<=$7) %s
 		  AND reserved_qty>converted_qty+released_qty
 		ORDER BY created_at,id
 		FOR UPDATE
-	`, schema), processingRequestItemID, customerID, productID, bomSpecID, specG)
+	`, schema, eligibility), processingRequestItemID, customerID, productID, bomSpecID, specG, bomVariantID, recoveryCutoff)
 	if err != nil {
 		return err
 	}
@@ -202,6 +210,11 @@ func allocateCustomerProcessingOutputReservationsTx(
 			WHERE id=$1
 		`, schema), reservation.ID, newConverted, batchID, batchCode, status); err != nil {
 			return err
+		}
+		if recoveryCutoff != nil {
+			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_output_reservations SET shortfall_qty=greatest(0,reserved_qty-converted_qty-released_qty),shortfall_reason=CASE WHEN converted_qty+released_qty>=reserved_qty THEN '' ELSE '完工数量不足承诺' END,status=CASE WHEN converted_qty+released_qty>=reserved_qty THEN 'converted' ELSE 'shortfall' END WHERE id=$1`, schema), reservation.ID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.order_stock_batch_allocations(

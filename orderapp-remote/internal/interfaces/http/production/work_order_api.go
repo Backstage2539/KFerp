@@ -348,6 +348,20 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		}
 		return c.JSON(http.StatusOK, preview)
 	}
+	e.POST("/api/produce/work-orders/:id/reconcile-processing-output", func(c echo.Context) error {
+		if support.CurrentEmployeeID(c) <= 0 {
+			return c.JSON(http.StatusForbidden, ErrorResponse{Error: "请先绑定员工后核对代发预约"})
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id <= 0 {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "工单编号无效"})
+		}
+		result, err := productionSvc.ReconcileProcessingOutput(c.Request().Context(), id, support.ActorOf(c))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, result)
+	})
 	e.GET("/api/produce/work-orders/:id", getWorkOrderDetail)
 	e.POST("/api/work-orders/:id/start", startWorkOrder)
 	e.POST("/api/produce/work-orders/:id/start", startWorkOrder)

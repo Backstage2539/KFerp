@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestProcessingWeightedOutputAggregatesSeparatePhysicalReceipts(t *testing.T) {
@@ -76,6 +77,29 @@ func TestProcessingWeightedOutputReservesPhysicalGramsAndHonorsGrindingHolds(t *
 	if err != nil || one != 750 || two != 1250 || u != 0 || converted != 2 {
 		t.Fatalf("real grams=%d/%d units=%d qty=%d err=%v", one, two, u, converted, err)
 	}
+	t.Run("old piece shortfall rejects void late and wrong-variant promises on replay", func(t *testing.T) {
+		_, e := tx.Exec(ctx, fmt.Sprintf(`
+		  ALTER TABLE %[1]s.orders ADD COLUMN customer_id bigint DEFAULT 8, ADD COLUMN is_void bool DEFAULT false;
+		  ALTER TABLE %[1]s.customer_processing_output_reservations ADD COLUMN shortfall_qty bigint DEFAULT 0, ADD COLUMN shortfall_reason text DEFAULT '';
+		  INSERT INTO %[1]s.orders(id,order_no,is_void) VALUES(15,'',true);
+		  INSERT INTO %[1]s.stock_batches(id,owner_customer_id,batch_code,item_type,item_id,bom_spec_id,spec_g,qty_g,qty_units)VALUES(22,8,'PIECES','finished_product',10,11,0,0,4);
+		  INSERT INTO %[1]s.customer_processing_output_reservations(id,customer_id,request_id,request_item_id,order_id,order_item_id,processing_request_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,reserved_qty,released_qty,status,shortfall_qty,created_at) VALUES
+		  (5,8,4,6,12,13,3,10,11,14,0,5,1,'shortfall',4,'2025-01-01'),(6,8,4,6,15,13,3,10,11,14,0,5,0,'shortfall',5,'2025-01-01'),
+		  (7,8,4,6,12,13,3,10,11,14,0,5,0,'shortfall',5,'2026-01-01'),(8,8,4,6,12,13,3,10,11,99,0,5,0,'shortfall',5,'2025-01-01');`, schema))
+		if e != nil {
+			t.Fatal(e)
+		}
+		cutoff := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+		for range 2 {
+			if e = allocateProcessingBatchTx(ctx, tx, schema, 9, 10, 11, 14, 0, 4, "PIECES", "cust-8", "核对", &cutoff, 0); e != nil {
+				t.Fatal(e)
+			}
+		}
+		var total, entries, short int64
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT sum(allocated_units),count(*),(SELECT shortfall_qty FROM %[1]s.customer_processing_output_reservations WHERE id=5 AND status='converted' AND converted_qty=4 AND released_qty=1) FROM %[1]s.order_stock_batch_allocations WHERE batch_id=22`, schema)).Scan(&total, &entries, &short); e != nil || total != 4 || entries != 1 || short != 0 {
+			t.Fatalf("real piece allocation %d rows=%d short=%d error=%v", total, entries, short, e)
+		}
+	})
 }
 
 func TestProcessingGrindBOMMeasuresBulkFinishedCoffeeByRealGrams(t *testing.T) {

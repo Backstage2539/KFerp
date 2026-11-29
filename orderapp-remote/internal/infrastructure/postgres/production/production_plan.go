@@ -3433,6 +3433,13 @@ func (r Repository) startWorkOrderTx(ctx context.Context, tx pgx.Tx, cmd product
 
 func markProcessingWorkOrderRunningTx(ctx context.Context, tx pgx.Tx, schema string, wo productionapp.WorkOrderRow, batchID string, runningItemID int64) error {
 	if wo.ProcessingRequestItemID <= 0 {
+		var snapshot struct {
+			Consumer int64 `json:"processing_consumer_request_item_id"`
+		}
+		_ = json.Unmarshal([]byte(wo.SalesSpecSnapshotJSON), &snapshot)
+		if snapshot.Consumer > 0 {
+			return nil
+		}
 		return markProcessingDemandsRunningTx(ctx, tx, schema, wo.OrderNos, batchID, runningItemID, wo.ID)
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
