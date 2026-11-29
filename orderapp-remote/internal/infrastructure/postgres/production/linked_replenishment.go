@@ -299,6 +299,9 @@ func (r Repository) CreateLinkedReplenishment(ctx context.Context, cmd app.Linke
 		return app.ProductionPlanDetail{}, err
 	}
 	root.TargetWarehouse, root.CustomerID = preview.Warehouse, preview.OwnerCustomerID
+	if err = freezeReplenishmentProductInputsTx(ctx, tx, r.schema, src, &root); err != nil {
+		return app.ProductionPlanDetail{}, err
+	}
 	expanded, err := createExpandedProductionItemsTx(ctx, tx, r.schema, planID, []app.ProductionPlanItem{root})
 	if err != nil {
 		return app.ProductionPlanDetail{}, err

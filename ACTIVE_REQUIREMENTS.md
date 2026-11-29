@@ -6832,6 +6832,6 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ### PR-777-CUSTOMER-PROCESSING
 
-- 分支 `codex/customer-processing-workflow`，由 [PR #349](https://github.com/Backstage2539/KFerp/pull/349) 和 [PR #350](https://github.com/Backstage2539/KFerp/pull/350) 合入 `develop`。开发环境已更新为 `7928a420c`。
+- 分支 `codex/customer-processing-workflow`，开发集成包括 [PR #349](https://github.com/Backstage2539/KFerp/pull/349)、[PR #350](https://github.com/Backstage2539/KFerp/pull/350)、[PR #351](https://github.com/Backstage2539/KFerp/pull/351) 及后续现场修正。发布目标为开发环境及微信小程序开发包。
 - DEV-PR777-STOCK / PROCESS / FEES / REPORTS，共用[验收记录](orderapp-remote/docs/acceptance/2026-11-28-customer-processing.md)。
-- Go 全套、网页版 2,090 项、小程序 644 项通过。已用浏览器及微信开发者工具登录专用客户。开发环境按实单核验中。
+- 网页版 2,091 项、小程序 645 项及 Go 全包已通过。现场核对客户 310 的加工申请 PJ-0000000007 至 PJ-0000000009、挂耳计划 PP-0000000125 和代发订单 SO-20261129-001642。开发环境单号和两端导出样本随验收交付，产品表保留 Van 的业务验收。

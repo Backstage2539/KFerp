@@ -27,6 +27,9 @@ func RenderProcessingHistory(customer string, q app.ProcessingHistoryQuery, shee
 	if err = f.SetColWidth("报表范围", "A", "F", 22); err != nil {
 		return nil, err
 	}
+	if err = f.SetSheetDimension("报表范围", "A1:F2"); err != nil {
+		return nil, err
+	}
 	for _, s := range sheets {
 		if _, err = f.NewSheet(s.Title); err != nil {
 			return nil, err
@@ -34,7 +37,8 @@ func RenderProcessingHistory(customer string, q app.ProcessingHistoryQuery, shee
 		if err = f.SetSheetRow(s.Title, "A1", &s.Columns); err != nil {
 			return nil, err
 		}
-		last, err := excelize.ColumnNumberToName(len(s.Columns))
+		columnCount := max(1, len(s.Columns))
+		last, err := excelize.ColumnNumberToName(columnCount)
 		if err != nil {
 			return nil, err
 		}
@@ -51,6 +55,7 @@ func RenderProcessingHistory(customer string, q app.ProcessingHistoryQuery, shee
 			if i+2 > excelize.TotalRows {
 				return nil, fmt.Errorf("%s数据量超过 Excel 单表上限，请缩小日期范围", s.Title)
 			}
+			columnCount = max(columnCount, len(row.Cells))
 			cells := append([]any(nil), row.Cells...)
 			for k, v := range cells {
 				if v == nil || v == "" {
@@ -60,6 +65,13 @@ func RenderProcessingHistory(customer string, q app.ProcessingHistoryQuery, shee
 			if err = f.SetSheetRow(s.Title, fmt.Sprintf("A%d", i+2), &cells); err != nil {
 				return nil, err
 			}
+		}
+		end, err := excelize.CoordinatesToCellName(columnCount, len(s.Rows)+1)
+		if err != nil {
+			return nil, err
+		}
+		if err = f.SetSheetDimension(s.Title, "A1:"+end); err != nil {
+			return nil, err
 		}
 	}
 	buf, err := f.WriteToBuffer()
