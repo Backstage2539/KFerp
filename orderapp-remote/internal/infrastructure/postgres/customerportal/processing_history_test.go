@@ -287,7 +287,8 @@ func TestParcelHistoryDistinguishesCarrierActualFromCustomerReceivable(t *testin
 func TestProcessingParcelSplitsTenKgAsRealGrams(t *testing.T) {
 	pool, schema := newParcelTestDB(t)
 	ctx := context.Background()
-	_, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.order_items SET qty=10,unit='kg' WHERE id=7431;
+	_, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.orders SET fulfillment_mode='stock' WHERE id=7430;
+ UPDATE %[1]s.order_items SET qty=10,unit='kg' WHERE id=7431;
  UPDATE %[1]s.customer_direct_ship_request_items SET qty=10,inventory_unit='kg' WHERE id=7434;
  UPDATE %[1]s.stock_batches SET qty_units=0,remaining_units=0,qty_g=750,remaining_g=750 WHERE id=7435;
  UPDATE %[1]s.stock_ledger_entries SET qty_change_units=0,qty_after_units=0,qty_change_g=750,qty_after_g=750 WHERE item_id=742;

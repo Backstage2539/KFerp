@@ -33,7 +33,7 @@ var historySheets = map[string]historySheet{
 const historyStock = `
 WITH ledger AS (
  SELECT l.*, (l.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
- COALESCE(NULLIF(l.item_name,''),m.name,p.name,'未记录') AS product,
+ COALESCE(NULLIF(p.name,''),NULLIF(l.item_name,''),m.name,'未记录') AS product,
  COALESCE(NULLIF(s.name,''),CASE WHEN l.spec_g>0 THEN l.spec_g::text||'g' END,'未记录') AS spec,
  w.name AS warehouse_name, COALESCE(NULLIF(e.entry_no,''),cp.tracking_no,NULLIF(l.source_batch_id,''),NULLIF(l.source_doc_id,0)::text,'未记录') AS document,
  CASE WHEN m.id IS NOT NULL THEN lower(COALESCE(NULLIF(m.unit,''),'kg')) ELSE lower(COALESCE(s.inventory_unit,CASE WHEN l.spec_g>0 THEN '件' WHEN l.qty_change_units<>0 THEN '件' ELSE 'kg' END)) END AS unit
@@ -114,16 +114,18 @@ WITH requests AS (
  FROM @.customer_processing_work_orders c WHERE c.customer_id=$1
  AND NOT EXISTS(SELECT 1 FROM requests r WHERE NULLIF(r.work_order_no,'')=c.work_order_no)`
 
-// Card plans store weights in grams. Posted operation quantities and execution
-// batch plans are expressed in each event or batch's own unit.
+// Batch plans and actual events carry their own units. Under BOM-start, the
+// workstation partitions a piece target among parallel cards using cumulative
+// ceiling boundaries. The raw scheduling weights are not the resulting pieces.
 var operationHistorySQL = `
 WITH cards AS (
  SELECT (COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,j.id,
  r.request_no,w.work_order_no,i.product_name AS product,j.sequence_no,j.operation,j.status,
  j.planned_input_qty,j.actual_input_qty,j.actual_output_qty,j.actual_loss_qty,j.started_at,j.completed_at,
- NULLIF(j.batch_size_unit,'') AS capacity_unit,j.scheduling_mode,ev.start_qty,ev.completed,rem.qty AS remaining, b.plan_qty,b.plan_unit,
- COALESCE(ev.input_unit,NULLIF(j.metrics_json->>'input_unit',''),b.plan_unit,route.prior_unit,route.output_unit,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS input_unit,
- COALESCE(ev.output_unit,NULLIF(j.metrics_json->>'inventory_unit',''),b.output_unit,route.output_unit,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS output_unit,
+ w.material_consumption_policy,COALESCE(NULLIF(w.output_qty,0),w.planned_inventory_qty) AS work_target,
+ shares.prior_weight,shares.total_weight,NULLIF(j.batch_size_unit,'') AS capacity_unit,j.scheduling_mode,ev.start_qty,ev.completed,rem.qty AS remaining, b.plan_qty,b.plan_unit,
+ COALESCE(ev.input_unit,NULLIF(j.metrics_json->>'input_unit',''),b.plan_unit,route.prior_unit,route.output_unit,CASE WHEN w.material_consumption_policy='bom_start_v1' THEN COALESCE(NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) END,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS input_unit,
+ COALESCE(ev.output_unit,NULLIF(j.metrics_json->>'inventory_unit',''),b.output_unit,route.output_unit,CASE WHEN w.material_consumption_policy='bom_start_v1' THEN COALESCE(NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) END,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS output_unit,
  (w.running_item_id>0 AND w.output_type<>'material' AND ev.input_unit IS NULL AND NULLIF(j.metrics_json->>'quantity_basis','') IS NULL) AS legacy_grams
  FROM @.processing_job_request_items i JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
  JOIN @.work_orders w ON (w.id=i.linked_work_order_id OR w.sales_spec_snapshot_json->>'processing_consumer_request_item_id'=i.id::text) AND w.customer_id=$1 JOIN @.job_cards j ON j.work_order_id=w.id
@@ -151,22 +153,34 @@ WITH cards AS (
   FROM (SELECT (op->>'seq')::int seq, substring(op->>'execution_json' FROM '"output_unit"[[:space:]]*:[[:space:]]*"([^"]+)"') AS output_unit
    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.process_snapshot_json->'operations')='array' THEN w.process_snapshot_json->'operations' ELSE '[]'::jsonb END) op) ops
  ) route ON true
+ LEFT JOIN LATERAL (
+  SELECT COALESCE(sum(peer.planned_input_qty) FILTER(WHERE peer.id<j.id),0) AS prior_weight,
+         sum(peer.planned_input_qty) AS total_weight
+  FROM @.job_cards peer WHERE peer.work_order_id=w.id AND peer.sequence_no=j.sequence_no AND peer.status<>'cancelled'
+ ) shares ON w.material_consumption_policy='bom_start_v1'
 ), quantities AS (
  SELECT c.*, ` + operationHistoryWeightFactor("input_unit") + ` AS input_factor, ` + operationHistoryWeightFactor("capacity_unit") + ` AS capacity_factor, ` + operationHistoryWeightFactor("output_unit") + ` AS output_factor,
  (completed IS NOT NULL OR completed_at IS NOT NULL OR actual_output_qty<>0) AS has_output
  FROM cards c
+), plans AS (
+ SELECT q.*,CASE WHEN material_consumption_policy='bom_start_v1' AND status<>'cancelled'
+  AND input_factor IS NULL AND input_unit=output_unit AND work_target>0 THEN
+   CASE WHEN total_weight>0 THEN ceil(round(work_target)*(prior_weight+planned_input_qty)/total_weight)
+                           -ceil(round(work_target)*prior_weight/total_weight)
+        ELSE round(work_target) END END AS planned_pieces
+ FROM quantities q
 )
 SELECT day,id::text AS key,product,concat_ws(' ',request_no,work_order_no) AS document,status,0::bigint AS bill_id,
  jsonb_build_array(day,request_no,work_order_no,product,sequence_no,operation,status,
- CASE WHEN plan_unit IS NOT NULL THEN plan_qty WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN planned_input_qty
+ CASE WHEN plan_unit IS NOT NULL THEN plan_qty WHEN planned_pieces IS NOT NULL THEN planned_pieces WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN planned_input_qty
       WHEN input_factor IS NOT NULL THEN planned_input_qty/input_factor ELSE planned_input_qty END,
- CASE WHEN plan_unit IS NOT NULL THEN plan_unit WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN capacity_unit
-      WHEN input_factor IS NOT NULL THEN input_unit ELSE 'g' END,
+ CASE WHEN plan_unit IS NOT NULL THEN plan_unit WHEN planned_pieces IS NOT NULL THEN input_unit WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN capacity_unit
+      WHEN input_factor IS NOT NULL THEN input_unit WHEN legacy_grams OR capacity_factor IS NOT NULL THEN 'g' END,
  CASE WHEN completed_at IS NOT NULL OR status='completed' THEN CASE WHEN legacy_grams THEN actual_input_qty/COALESCE(input_factor,1) ELSE actual_input_qty END
       WHEN remaining IS NOT NULL THEN actual_input_qty+remaining WHEN start_qty IS NOT NULL THEN start_qty
       WHEN started_at IS NOT NULL AND actual_input_qty<>0 THEN CASE WHEN legacy_grams THEN actual_input_qty/COALESCE(input_factor,1) ELSE actual_input_qty END END,CASE WHEN legacy_grams AND input_factor IS NULL THEN 'g' ELSE input_unit END,
  CASE WHEN has_output AND legacy_grams THEN actual_output_qty/COALESCE(output_factor,1) WHEN has_output THEN actual_output_qty END,CASE WHEN legacy_grams AND output_factor IS NULL THEN 'g' ELSE output_unit END,
- CASE WHEN has_output AND (actual_loss_qty<>0 OR input_unit=output_unit) THEN CASE WHEN legacy_grams THEN actual_loss_qty/COALESCE(input_factor,1) ELSE actual_loss_qty END END,CASE WHEN legacy_grams AND input_factor IS NULL THEN 'g' ELSE input_unit END) AS cells FROM quantities`
+ CASE WHEN has_output AND (actual_loss_qty<>0 OR input_unit=output_unit) THEN CASE WHEN legacy_grams THEN actual_loss_qty/COALESCE(input_factor,1) ELSE actual_loss_qty END END,CASE WHEN legacy_grams AND input_factor IS NULL THEN 'g' ELSE input_unit END) AS cells FROM plans`
 
 func operationHistoryWeightFactor(unit string) string {
 	return "CASE WHEN lower(" + unit + ") IN('g','gram','grams','克') THEN 1 WHEN lower(" + unit + ") IN('kg','kilogram','kilograms','千克','公斤') THEN 1000 WHEN lower(" + unit + ") IN('lb','lbs','pound','pounds','磅') THEN 453.59237 WHEN lower(" + unit + ") IN('oz','ounce','ounces','盎司') THEN 28.349523125 END"

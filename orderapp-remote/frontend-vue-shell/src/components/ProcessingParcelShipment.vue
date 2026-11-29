@@ -10,7 +10,7 @@
       </label>
       <label>本次运单号 <input v-model.trim="tracking" maxlength="96" required :disabled="busy" /></label>
       <div v-for="line in rows" :key="line.order_item_id" class="parcel-line">
-        <label>{{ line.name }} {{ line.spec }} · 本次实发（{{ line.unit }}）
+        <label>{{ line.name }}<span v-if="line.spec"> · 规格 {{ line.spec }}</span> · 本次实发（{{ line.unit }}）
           <input v-model.number="qty[line.order_item_id]" type="number" min="0" :max="line.available" step="1" :disabled="busy || !line.available" />
         </label>
         <small>订单 {{ line.ordered }} · 已发 {{ line.shipped }} · 实物可发 {{ line.available }}</small>

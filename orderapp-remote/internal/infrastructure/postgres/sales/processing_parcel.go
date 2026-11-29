@@ -47,9 +47,10 @@ type parcelAllocation struct {
 
 func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order int64) ([]app.ProcessingParcelOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
- SELECT COALESCE(o.logistics_company_id,0),i.id,i.item_name,i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
+ SELECT COALESCE(o.logistics_company_id,0),i.id,COALESCE(NULLIF(p.name,''),i.item_name),i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
  CASE WHEN rq.status='cancelled' OR o.confirmation_status<>'accepted' OR EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=o.id) THEN 0 ELSE LEAST(GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE(sent.qty,0)),COALESCE(held.qty,0)) END::bigint
  FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
+ LEFT JOIN %[1]s.products p ON p.id=i.product_id
  JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
  LEFT JOIN LATERAL(SELECT sum(x.shipped_qty) qty FROM %[1]s.customer_processing_parcel_items x WHERE x.order_item_id=i.id)sent ON true
  LEFT JOIN LATERAL(SELECT floor(SUM(CASE WHEN a.bom_spec_id>0 AND a.allocated_g>0 AND factor.g>0 THEN
@@ -58,7 +59,7 @@ func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order
    CASE WHEN a.bom_spec_id>0 OR a.spec_g=0 THEN b.remaining_units ELSE b.remaining_g/NULLIF(a.spec_g,0) END
    ELSE CASE WHEN a.bom_spec_id>0 OR a.spec_g=0 THEN f.onhand_units ELSE (f.onhand_units*f.spec_g+f.onhand_loose_g)/NULLIF(a.spec_g,0) END END) END)) qty
    FROM %[1]s.customer_direct_ship_request_allocations a JOIN %[1]s.warehouses wh ON wh.code=a.warehouse_code AND wh.active AND (wh.customer_id=o.customer_id OR (wh.customer_id=0 AND NOT wh.is_virtual))
-   LEFT JOIN %[1]s.stock_batches b ON b.id=a.batch_id AND b.owner_customer_id=o.customer_id AND lower(trim(b.quality_status)) NOT IN('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')
+   LEFT JOIN %[1]s.stock_batches b ON b.id=a.batch_id AND b.owner_customer_id=o.customer_id AND (a.bom_variant_id=0 OR b.bom_variant_id=0 OR a.bom_variant_id=b.bom_variant_id) AND lower(trim(b.quality_status)) NOT IN('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')
    LEFT JOIN %[1]s.finished_inventory f ON a.batch_id=0 AND f.product_id=a.product_id AND f.bom_spec_id=a.bom_spec_id AND f.spec_g=a.spec_g AND f.warehouse=a.warehouse_code AND f.owner_customer_id=o.customer_id
    JOIN %[1]s.customer_direct_ship_request_items ri ON ri.id=a.request_item_id
    CROSS JOIN LATERAL(SELECT CASE lower(COALESCE(NULLIF(ri.inventory_unit,''),i.unit)) WHEN 'kg' THEN 1000 WHEN '公斤' THEN 1000 WHEN '千克' THEN 1000 WHEN 'g' THEN 1 WHEN '克' THEN 1 ELSE 0 END g)factor
@@ -187,8 +188,9 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 	if err != nil || line.Qty > left {
 		return fmt.Errorf("本次实发超过该行剩余待发量或订单行无效")
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,a.allocated_g,a.allocated_units,i.item_name,i.spec,COALESCE(NULLIF(ri.inventory_unit,''),i.unit)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,a.allocated_g,a.allocated_units,COALESCE(NULLIF(p.name,''),i.item_name),i.spec,COALESCE(NULLIF(ri.inventory_unit,''),i.unit)
  FROM %[1]s.customer_direct_ship_request_allocations a JOIN %[1]s.order_items i ON i.id=a.order_item_id AND i.order_id=a.order_id
+ LEFT JOIN %[1]s.products p ON p.id=a.product_id
  JOIN %[1]s.customer_direct_ship_request_items ri ON ri.id=a.request_item_id
  JOIN %[1]s.warehouses w ON w.code=a.warehouse_code AND (w.customer_id=$3 OR (w.customer_id=0 AND NOT w.is_virtual)) AND w.active
  WHERE a.order_id=$1 AND a.order_item_id=$2 AND a.status='reserved' AND (a.allocated_qty>0 OR a.allocated_g>0)
@@ -248,7 +250,11 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 
 		var owner int64
 		if a.BatchID > 0 {
-			err = tx.QueryRow(ctx, fmt.Sprintf("SELECT owner_customer_id FROM %s.stock_batches WHERE id=$1 AND lower(trim(COALESCE(quality_status,''))) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收') FOR UPDATE", r.schema), a.BatchID).Scan(&owner)
+			var batchVariant int64
+			err = tx.QueryRow(ctx, fmt.Sprintf("SELECT owner_customer_id,COALESCE(bom_variant_id,0) FROM %s.stock_batches WHERE id=$1 AND lower(trim(COALESCE(quality_status,''))) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收') FOR UPDATE", r.schema), a.BatchID).Scan(&owner, &batchVariant)
+			if a.BomVariantID == 0 {
+				a.BomVariantID = batchVariant
+			}
 		} else {
 			err = tx.QueryRow(ctx, fmt.Sprintf("SELECT owner_customer_id FROM %s.finished_inventory WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=$3 AND warehouse=$4 FOR UPDATE", r.schema), a.ProductID, a.BomSpecID, a.SpecG, a.Warehouse).Scan(&owner)
 		}
@@ -264,7 +270,7 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 		if err != nil {
 			return err
 		}
-		res, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.order_stock_batch_allocations SET allocated_g=allocated_g-$1,allocated_units=allocated_units-$2 WHERE id=(SELECT id FROM %[1]s.order_stock_batch_allocations WHERE order_item_id=$3 AND request_id=$4 AND product_id=$5 AND bom_spec_id=$6 AND batch_id=$7 AND batch_code=$8 AND warehouse=$9 AND allocated_g>=$1 AND allocated_units>=$2 ORDER BY id LIMIT 1 FOR UPDATE)`, r.schema), a.AllocatedG, a.AllocatedUnits, a.OrderLineID, a.RequestID, a.ProductID, a.BomSpecID, a.BatchID, a.BatchCode, a.Warehouse)
+		res, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.order_stock_batch_allocations SET allocated_g=allocated_g-$1,allocated_units=allocated_units-$2 WHERE id=(SELECT id FROM %[1]s.order_stock_batch_allocations WHERE order_item_id=$3 AND request_id=$4 AND product_id=$5 AND bom_spec_id=$6 AND batch_id=$7 AND batch_code=$8 AND warehouse=$9 AND (bom_variant_id=0 OR $10::bigint=0 OR bom_variant_id=$10) AND spec_g=$11 AND allocated_g>=$1 AND allocated_units>=$2 ORDER BY id LIMIT 1 FOR UPDATE)`, r.schema), a.AllocatedG, a.AllocatedUnits, a.OrderLineID, a.RequestID, a.ProductID, a.BomSpecID, a.BatchID, a.BatchCode, a.Warehouse, a.BomVariantID, a.SpecG)
 		if err != nil {
 			return err
 		}
