@@ -54,6 +54,13 @@ func TestPlanPostedCoffeeIsHeldInWIPBeforeAndAfterWorkBinding(t *testing.T) {
 	}
 	check("wip", 0, map[int64]int64{})
 	check("raw", 0, map[int64]int64{})
+	if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.work_order_material_reservation_batches SET reserved_g=0 WHERE material_batch_id=65", s)); err != nil {
+		t.Fatal(err)
+	}
+	check("wip", 0, map[int64]int64{65: 10000})
+	if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.work_order_material_reservation_batches SET reserved_g=10000 WHERE material_batch_id=65", s)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.stock_entries SET status='cancelled';", s)); err != nil {
 		t.Fatal(err)
 	}
@@ -95,4 +102,21 @@ func TestPlanPostedCoffeeIsHeldInWIPBeforeAndAfterWorkBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("wip", 0, map[int64]int64{})
+	// Finished-product picking creates a new station batch for only the second WIP lot.
+	_, err = tx.Exec(ctx, fmt.Sprintf(`CREATE TABLE %[1]s.stock_entry_finished_batch_moves(stock_entry_item_id bigint,source_batch_id bigint,target_batch_id bigint,qty_g bigint,qty_units bigint);
+ ALTER TABLE %[1]s.stock_entries ADD COLUMN purpose text,ADD COLUMN work_order_id bigint;
+ INSERT INTO %[1]s.customer_processing_material_reservations(id,request_item_id,work_order_id,component_type,component_product_id,component_bom_spec_id,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,reserved_g,consumed_g,returned_g) VALUES(5,20,70,'finished_product',250,11,310,'customer_finished',0,0,3000,0,0);
+ INSERT INTO %[1]s.stock_entries VALUES(201,'submitted','production_plan_material_transfer',123,false,'material_transfer',0),(202,'submitted','',0,false,'material_transfer_for_manufacture',70);
+ INSERT INTO %[1]s.stock_entry_items VALUES(110,201,0,250,'finished_product',310,'customer_finished','wip',11),(111,201,0,250,'finished_product',310,'customer_finished','wip',11),(112,202,0,250,'finished_product',310,'wip','station',11);
+ INSERT INTO %[1]s.production_plan_material_transfer_links VALUES(9,123,110,201),(9,123,111,201);
+ INSERT INTO %[1]s.stock_entry_finished_batch_moves VALUES(110,350,362,2000,0),(111,351,363,1000,0),(112,363,501,1000,0);
+ INSERT INTO %[1]s.work_order_material_reservation_batches VALUES(70,250,'product',11,310,0,501,'station',1000,0,0,0,0,0,'reserved');`, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, s, "finished_product", 250, 11, 310, "wip", 0, 0)
+	if err != nil || len(protected) != 1 || protected[0].BatchID != 362 || protected[0].G != 2000 {
+		t.Fatalf("finished pick must release the exact WIP lot: %+v %v", protected, err)
+	}
+
 }

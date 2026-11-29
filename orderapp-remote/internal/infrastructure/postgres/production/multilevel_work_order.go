@@ -445,9 +445,14 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 		WHERE dependency.depends_on_work_order_id=$1
 		  AND dependency.component_type='product' AND dependency.component_id=$2
 		  AND dependency.component_bom_spec_id=$3 AND dependency.component_spec_g=$4
+		  AND (reservation.source_owner_customer_id=$5 OR (
+		    reservation.source_owner_customer_id=0 AND $5>0 AND EXISTS(
+		      SELECT 1 FROM %s.work_orders consumer WHERE consumer.id=dependency.work_order_id AND consumer.customer_id=$5
+		    )
+		  ))
 		ORDER BY dependency.work_order_id,reservation.id
 		FOR UPDATE OF reservation
-	`, schema, schema), upstreamWorkOrderID, productID, bomSpecID, specG)
+	`, schema, schema, schema), upstreamWorkOrderID, productID, bomSpecID, specG, ownerCustomerID)
 	if err != nil {
 		return err
 	}
@@ -481,9 +486,11 @@ func allocateFinishedProductOutputToDownstreamReservationsTx(
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			UPDATE %s.work_order_material_reservations
-			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,updated_at=now()
+			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,
+			    source_owner_customer_id=CASE WHEN source_owner_customer_id=0 THEN $4 ELSE source_owner_customer_id END,
+			    source_warehouse=COALESCE(NULLIF(source_warehouse,''),$5),updated_at=now()
 			WHERE id=$1
-		`, schema), row.id, addG, addUnits); err != nil {
+		`, schema), row.id, addG, addUnits, ownerCustomerID, warehouse); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`

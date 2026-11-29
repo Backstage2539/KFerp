@@ -66,10 +66,10 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 		return boms, nil
 	}
 	result := append([]domain.ManufacturingBOM{}, boms...)
-	recipes := map[string]domain.ManufacturingBOM{}
+	recipeIndex := map[string]int{}
 	sourceRoots := map[int64]app.ProductionPlanItem{}
-	for _, b := range boms {
-		recipes[b.Output.Key()] = b
+	for i, b := range boms {
+		recipeIndex[b.Output.Key()] = i
 	}
 	for _, r := range e.Roots {
 		if r.ProcessingRequestItemID > 0 {
@@ -101,8 +101,16 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 			var ground, inTransit float64
 			var totalG, totalN int64
 			raw := component.Item
+			var recipe domain.ManufacturingBOM
+			scopedIndex, hasFrozenRecipe := recipeIndex[component.Item.Key()]
 			if kind == "material" {
-				recipe, ok := recipes[original]
+				index, ok := recipeIndex[original]
+				if hasFrozenRecipe {
+					index, ok = scopedIndex, true
+				}
+				if ok {
+					recipe = boms[index]
+				}
 				if !ok || len(recipe.Components) != 1 {
 					return nil, fmt.Errorf("预约的%s缺少单一来源的加工配方", component.Item.Name)
 				}
@@ -169,7 +177,6 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 			}
 			projected := manufacturingQtyFromCanonical(totalG, totalN, component.Item.Unit)
 			if kind == "material" {
-				recipe := recipes[original]
 				recipe.Output = component.Item
 				// The booked projection fixes the input required from each source even if a
 				// newer default process changes. The executable child retains its frozen BOM.
@@ -179,8 +186,12 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 				if projected <= 0 || ground+inTransit <= 0 {
 					return nil, fmt.Errorf("预约加工数量无效")
 				}
-				result = append(result, recipe)
-				e.Bases[component.Item.Key()] = e.Bases[original]
+				if hasFrozenRecipe {
+					result[scopedIndex] = recipe
+				} else {
+					result = append(result, recipe)
+					e.Bases[component.Item.Key()] = e.Bases[original]
+				}
 				available[component.Item.Key()] = math.Max(0, component.Qty-projected)
 				available[raw.Key()] = ground
 			} else {

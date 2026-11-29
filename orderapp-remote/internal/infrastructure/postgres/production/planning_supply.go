@@ -363,7 +363,11 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 		if e != nil {
 			return result, e
 		}
-		frozen := []app.ProductionPlanItem{}
+		type frozenOutput struct {
+			key  string
+			item app.ProductionPlanItem
+		}
+		frozen := []frozenOutput{}
 		var frozenNeeds []materialConsumptionNeed
 		liveFrozenKeys := map[string]bool{}
 		for _, item := range storedItems {
@@ -374,13 +378,10 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			if e != nil {
 				return result, e
 			}
-			frozen = append(frozen, item)
+			key := processingScopedItemKey(item)
+			frozen = append(frozen, frozenOutput{key, item})
 			frozenNeeds = append(frozenNeeds, needs...)
-			typ, id := item.OutputType, item.OutputProductID
-			if typ == "material" {
-				id = item.OutputMaterialID
-			}
-			liveFrozenKeys[manufacturingItemIdentityKey(typ, id, item.BomSpecID)] = true
+			liveFrozenKeys[key] = true
 		}
 		if policy == "manual" {
 			archiveRows, e := tx.Query(ctx, fmt.Sprintf(`SELECT item_key,item_snapshot FROM %s.production_plan_frozen_manufacturing_outputs WHERE production_plan_id=$1 ORDER BY item_key`, schema), planID)
@@ -407,7 +408,7 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 					archiveRows.Close()
 					return result, loadErr
 				}
-				frozen = append(frozen, item)
+				frozen = append(frozen, frozenOutput{key, item})
 				frozenNeeds = append(frozenNeeds, needs...)
 			}
 			e = archiveRows.Err()
@@ -443,12 +444,15 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			}
 		}
 		seen := map[string]bool{}
-		for _, item := range frozen {
+		for _, output := range frozen {
+			item := output.item
 			typ, outputID := item.OutputType, item.OutputProductID
 			if typ == "material" {
 				outputID = item.OutputMaterialID
 			}
 			ref := domain.ManufacturingItemRef{Type: typ, ID: outputID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, Name: item.OutputName, Unit: item.OutputUnit}
+			_, scope, _ := strings.Cut(output.key, "::")
+			ref.Scope = scope
 			key := ref.Key()
 			if seen[key] {
 				return result, fmt.Errorf("上游任务身份重复，请先核对生产安排")

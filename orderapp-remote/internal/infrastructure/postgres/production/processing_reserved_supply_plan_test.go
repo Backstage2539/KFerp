@@ -23,6 +23,19 @@ func TestProcessingBookedSupplyGraphKeepsRoastGrindDripAndExactSources(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Reloading a draft restores both the catalog recipe and the scoped frozen recipe.
+	frozen := adjusted[len(adjusted)-1]
+	frozen.VersionID = 303
+	boms = append(boms, frozen)
+	e.Supplies = map[string][]pendingMaterialSupply{}
+	e.Bases[frozen.Output.Key()] = manufacturingOutputBOMPlanBasis{VersionID: 303}
+	adjusted, err = applyProcessingPlanClaims(&e, boms, claims, avail, inflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Bases[frozen.Output.Key()].VersionID; got != 303 {
+		t.Fatalf("frozen grind version %d want 303", got)
+	}
 	plan, err := domain.BuildMultilevelManufacturingPlanWithSupply([]domain.ManufacturingDemand{{Item: drip, Qty: 100}}, adjusted, avail, inflight)
 	if err != nil {
 		t.Fatal(err)
