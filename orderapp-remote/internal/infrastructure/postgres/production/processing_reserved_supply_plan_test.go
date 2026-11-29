@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	app "orderapp/internal/application/production"
 	domain "orderapp/internal/domain/production"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +118,29 @@ func TestProcessingBookedSupplyPublishesAndIncreasesOnlyNamedUpstream(t *testing
 		if err != nil || got != tc.want {
 			t.Errorf("%s => %s want %s %v", tc.sql, got, tc.want, err)
 		}
+	}
+}
+
+func TestStockProcessingGrindKeepsTheArchivedVariantChosenByCustomer(t *testing.T) {
+	roast := domain.ManufacturingItemRef{Type: "product", ID: 7, BomSpecID: 71, BomVariantID: 72, Unit: "kg"}
+	powder := domain.ManufacturingItemRef{Type: "material", ID: 8, Unit: "g"}
+	drip := domain.ManufacturingItemRef{Type: "product", ID: 9, BomSpecID: 90, Unit: "袋", Scope: "root:20"}
+	boms := []domain.ManufacturingBOM{
+		{VersionID: 1, Output: powder, OutputQty: 980, Components: []domain.ManufacturingBOMComponent{{Item: roast, Qty: 1}}},
+		{VersionID: 2, Output: drip, OutputQty: 98, Components: []domain.ManufacturingBOMComponent{{Item: powder, Qty: 980}}},
+	}
+	e := manufacturingExpansion{
+		Bases:  map[string]manufacturingOutputBOMPlanBasis{powder.Key(): {VersionID: 1, Snapshot: `[{"material_id":7,"unit":"kg","component_type":"finished_product","component_product_id":7,"component_bom_spec_id":71,"component_bom_variant_id":72}]`}},
+		Roots:  map[string]app.ProductionPlanItem{drip.Key(): {ID: 20, ProcessingRequestItemID: 99, CustomerID: 42}},
+		Owners: map[string]int64{}, Specs: map[string]int64{}, Supplies: map[string][]pendingMaterialSupply{},
+	}
+	claim := processingPlanClaim{consumer: 99, customer: 42, kind: "material", component: 8, product: 7, spec: 71, variant: 69, unit: "g", factor: 0.98, g: 980, received: 1000}
+	out, err := applyProcessingPlanClaims(&e, boms, []processingPlanClaim{claim}, map[string]float64{}, map[string]float64{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grind := out[len(out)-1]
+	if grind.Components[0].Item.BomVariantID != 69 || !strings.Contains(e.Bases[grind.Output.Key()].Snapshot, `"component_bom_variant_id":69`) {
+		t.Fatalf("planned grind changed the customer's source variant: %+v %+v", grind, e.Bases[grind.Output.Key()])
 	}
 }

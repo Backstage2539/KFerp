@@ -13,9 +13,9 @@ import (
 // Quantities g and n are in the consumer component's units. The source
 // conversion is frozen when the customer books the output.
 type processingPlanClaim struct {
-	id, consumer, customer, component, componentSpec, product, spec, supplier, supplierPlan, supplierWork, g, n int64
-	kind, unit, warehouse, workNo                                                                               string
-	factor, received                                                                                            float64
+	id, consumer, customer, component, componentSpec, product, spec, variant, supplier, supplierPlan, supplierWork, g, n int64
+	kind, unit, warehouse, workNo                                                                                        string
+	factor, received                                                                                                     float64
 }
 
 func loadProcessingPlanClaimsTx(ctx context.Context, tx pgx.Tx, schema string, roots []app.ProductionPlanItem) ([]processingPlanClaim, error) {
@@ -32,7 +32,7 @@ func loadProcessingPlanClaimsTx(ctx context.Context, tx pgx.Tx, schema string, r
 	if err != nil || !present {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT s.id,s.consumer_request_item_id,s.customer_id,s.component_type,s.component_id,s.component_bom_spec_id,s.supplier_product_id,s.supplier_bom_spec_id,COALESCE(s.supplier_request_item_id,0),COALESCE(i.production_plan_item_id,0),COALESCE(w.id,0),COALESCE(w.work_order_no,''),COALESCE(NULLIF(s.source_warehouse,''),i.target_warehouse,''),COALESCE(i.inventory_unit,'g'),s.supplier_unit_factor::float8,GREATEST(0,s.source_received_qty-s.converted_g/s.supplier_unit_factor-s.converted_units)::float8,(s.required_g-s.converted_g),(s.required_units-s.converted_units)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT s.id,s.consumer_request_item_id,s.customer_id,s.component_type,s.component_id,s.component_bom_spec_id,s.supplier_product_id,s.supplier_bom_spec_id,COALESCE((to_jsonb(s)->>'supplier_bom_variant_id')::bigint,0),COALESCE(s.supplier_request_item_id,0),COALESCE(i.production_plan_item_id,0),COALESCE(w.id,0),COALESCE(w.work_order_no,''),COALESCE(NULLIF(s.source_warehouse,''),i.target_warehouse,''),COALESCE(i.inventory_unit,'g'),s.supplier_unit_factor::float8,GREATEST(0,s.source_received_qty-s.converted_g/s.supplier_unit_factor-s.converted_units)::float8,(s.required_g-s.converted_g),(s.required_units-s.converted_units)
  FROM %[1]s.customer_processing_supply_reservations s LEFT JOIN %[1]s.processing_job_request_items i ON i.id=s.supplier_request_item_id AND i.product_id=s.supplier_product_id AND i.bom_spec_id=s.supplier_bom_spec_id AND EXISTS(SELECT 1 FROM %[1]s.processing_job_requests p WHERE p.id=i.request_id AND p.customer_id=s.customer_id)
  LEFT JOIN %[1]s.work_orders w ON w.id=i.linked_work_order_id AND w.processing_request_item_id=i.id AND w.customer_id=s.customer_id AND w.status NOT IN ('cancelled','stopped','completed')
  WHERE s.consumer_request_item_id=ANY($1) AND s.status IN ('reserved','partially_converted','shortfall') ORDER BY s.created_at,s.id`, schema), ids)
@@ -41,7 +41,7 @@ func loadProcessingPlanClaimsTx(ctx context.Context, tx pgx.Tx, schema string, r
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (processingPlanClaim, error) {
 		var c processingPlanClaim
-		err := row.Scan(&c.id, &c.consumer, &c.customer, &c.kind, &c.component, &c.componentSpec, &c.product, &c.spec, &c.supplier, &c.supplierPlan, &c.supplierWork, &c.workNo, &c.warehouse, &c.unit, &c.factor, &c.received, &c.g, &c.n)
+		err := row.Scan(&c.id, &c.consumer, &c.customer, &c.kind, &c.component, &c.componentSpec, &c.product, &c.spec, &c.variant, &c.supplier, &c.supplierPlan, &c.supplierWork, &c.workNo, &c.warehouse, &c.unit, &c.factor, &c.received, &c.g, &c.n)
 		return c, err
 	})
 }
@@ -99,7 +99,7 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 			original := component.Item.Key()
 			component.Item.Scope = fmt.Sprintf("processing:%d:%s:%d", r.ProcessingRequestItemID, kind, component.Item.ID)
 			var ground, inTransit float64
-			var totalG, totalN int64
+			var totalG, totalN, stockVariant int64
 			raw := component.Item
 			var recipe domain.ManufacturingBOM
 			scopedIndex, hasFrozenRecipe := recipeIndex[component.Item.Key()]
@@ -124,6 +124,12 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 			for _, c := range match {
 				if raw.Type != "product" || raw.ID != c.product || raw.BomSpecID != c.spec || c.factor <= 0 {
 					return nil, fmt.Errorf("预约的上游成品规格与冻结配方不一致")
+				}
+				if c.variant > 0 {
+					if stockVariant > 0 && stockVariant != c.variant {
+						return nil, fmt.Errorf("同一道研磨工序的预约熟豆版本不一致")
+					}
+					stockVariant = c.variant
 				}
 				totalG += c.g
 				totalN += c.n
@@ -182,6 +188,9 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 				// newer default process changes. The executable child retains its frozen BOM.
 				recipe.OutputQty = projected
 				recipe.GrossRatioGrams = false
+				if stockVariant > 0 {
+					raw.BomVariantID = stockVariant
+				}
 				recipe.Components = []domain.ManufacturingBOMComponent{{Item: raw, Qty: ground + inTransit}}
 				if projected <= 0 || ground+inTransit <= 0 {
 					return nil, fmt.Errorf("预约加工数量无效")
@@ -191,6 +200,30 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 				} else {
 					result = append(result, recipe)
 					e.Bases[component.Item.Key()] = e.Bases[original]
+				}
+				if stockVariant > 0 {
+					basis := e.Bases[component.Item.Key()]
+					var rows []materialSnapshotRow
+					if err := json.Unmarshal([]byte(basis.Snapshot), &rows); err != nil {
+						return nil, err
+					}
+					found := false
+					for i := range rows {
+						line := &rows[i]
+						if line.ComponentProductID == raw.ID && line.ComponentBomSpecID == raw.BomSpecID {
+							line.ComponentBomVariantID = stockVariant
+							found = true
+						}
+					}
+					if !found {
+						return nil, fmt.Errorf("冻结的研磨配方缺少预约熟豆规格")
+					}
+					snapshot, err := json.Marshal(rows)
+					if err != nil {
+						return nil, err
+					}
+					basis.Snapshot = string(snapshot)
+					e.Bases[component.Item.Key()] = basis
 				}
 				available[component.Item.Key()] = math.Max(0, component.Qty-projected)
 				available[raw.Key()] = ground
