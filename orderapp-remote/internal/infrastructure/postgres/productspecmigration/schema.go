@@ -225,42 +225,42 @@ BEGIN
 		END IF;
 	END IF;
 	-- Production writes the component pair; older integrations write the generic
- -- pair. Normalize both before checking the published identity. Reject two
- -- independently supplied, conflicting pairs.
- IF TG_ARGV[1]='component_bom_spec_id' THEN
-  DECLARE
-   component_pair bigint[] := ARRAY[business_bom_spec_id,business_bom_variant_id];
-   generic_pair bigint[] := ARRAY[COALESCE((to_jsonb(NEW)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(NEW)->>'bom_variant_id')::bigint,0)];
-   old_component bigint[];
-   old_generic bigint[];
-  BEGIN
-   IF TG_OP='UPDATE' THEN
-    old_component:=ARRAY[COALESCE((to_jsonb(OLD)->>TG_ARGV[1])::bigint,0),COALESCE((to_jsonb(OLD)->>TG_ARGV[2])::bigint,0)];
-    old_generic:=ARRAY[COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0)];
-   END IF;
-   IF component_pair IS DISTINCT FROM old_component AND generic_pair=old_generic THEN
-    generic_pair:=component_pair;
-   ELSIF generic_pair IS DISTINCT FROM old_generic AND component_pair=old_component THEN
-    component_pair:=generic_pair;
-   ELSIF component_pair=ARRAY[0,0]::bigint[] THEN
-    component_pair:=generic_pair;
-   ELSIF generic_pair<>ARRAY[0,0]::bigint[] AND generic_pair<>component_pair THEN
-    RAISE EXCEPTION 'conflicting_component_bom_identity: product %%',business_product_id USING ERRCODE='check_violation';
-   END IF;
-   business_bom_spec_id:=component_pair[1];
-   business_bom_variant_id:=component_pair[2];
-   NEW:=jsonb_populate_record(NEW,jsonb_build_object(TG_ARGV[1],business_bom_spec_id,TG_ARGV[2],business_bom_variant_id,'bom_spec_id',business_bom_spec_id,'bom_variant_id',business_bom_variant_id));
-  END;
- END IF;
- IF TG_OP='UPDATE' THEN
+	-- pair. Normalize both before checking the published identity. Reject two
+	-- independently supplied, conflicting pairs.
+	IF TG_ARGV[1]='component_bom_spec_id' THEN
+		DECLARE
+			component_pair bigint[] := ARRAY[business_bom_spec_id,business_bom_variant_id];
+			generic_pair bigint[] := ARRAY[COALESCE((to_jsonb(NEW)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(NEW)->>'bom_variant_id')::bigint,0)];
+			old_component bigint[];
+			old_generic bigint[];
+		BEGIN
+			IF TG_OP='UPDATE' THEN
+				old_component:=ARRAY[COALESCE((to_jsonb(OLD)->>TG_ARGV[1])::bigint,0),COALESCE((to_jsonb(OLD)->>TG_ARGV[2])::bigint,0)];
+				old_generic:=ARRAY[COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0)];
+			END IF;
+			IF component_pair IS DISTINCT FROM old_component AND generic_pair=old_generic THEN
+				generic_pair:=component_pair;
+			ELSIF generic_pair IS DISTINCT FROM old_generic AND component_pair=old_component THEN
+				component_pair:=generic_pair;
+			ELSIF component_pair=ARRAY[0,0]::bigint[] THEN
+				component_pair:=generic_pair;
+			ELSIF generic_pair<>ARRAY[0,0]::bigint[] AND generic_pair<>component_pair THEN
+				RAISE EXCEPTION 'conflicting_component_bom_identity: product %%',business_product_id USING ERRCODE='check_violation';
+			END IF;
+			business_bom_spec_id:=component_pair[1];
+			business_bom_variant_id:=component_pair[2];
+			NEW:=jsonb_populate_record(NEW,jsonb_build_object(TG_ARGV[1],business_bom_spec_id,TG_ARGV[2],business_bom_variant_id,'bom_spec_id',business_bom_spec_id,'bom_variant_id',business_bom_variant_id));
+		END;
+	END IF;
+	IF TG_OP='UPDATE' THEN
 		old_business_product_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[0], '')::bigint, 0);
 		old_business_bom_spec_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[1], '')::bigint, 0);
 		old_business_bom_variant_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[2], '')::bigint, 0);
 		IF TG_ARGV[1]='component_bom_spec_id' AND old_business_bom_spec_id=0 AND old_business_bom_variant_id=0 THEN
-   old_business_bom_spec_id:=COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0);
-   old_business_bom_variant_id:=COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0);
-  END IF;
-  old_business_item_type := lower(COALESCE(to_jsonb(OLD)->>TG_ARGV[3], ''));
+			old_business_bom_spec_id:=COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0);
+			old_business_bom_variant_id:=COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0);
+		END IF;
+		old_business_item_type := lower(COALESCE(to_jsonb(OLD)->>TG_ARGV[3], ''));
 		identity_changed := old_business_product_id IS DISTINCT FROM business_product_id
 			OR old_business_bom_spec_id IS DISTINCT FROM business_bom_spec_id
 			OR old_business_bom_variant_id IS DISTINCT FROM business_bom_variant_id
@@ -301,8 +301,8 @@ BEGIN
 	-- an isolated insert with an arbitrary archived variant still falls through
 	-- to the current-default checks below.
 	-- Component dependencies and bindings use their own typed identity; the
- -- frozen-source exceptions below concern order, output and stock documents.
- IF TG_ARGV[1]<>'component_bom_spec_id' AND business_bom_spec_id > 0 AND business_bom_variant_id > 0
+	-- frozen-source exceptions below concern order, output and stock documents.
+	IF TG_ARGV[1]<>'component_bom_spec_id' AND business_bom_spec_id > 0 AND business_bom_variant_id > 0
 	   AND EXISTS (
 		SELECT 1
 		FROM %[1]s.production_bom_version_variants historical_variant

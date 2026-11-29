@@ -2,6 +2,7 @@ package productspecmigration
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -47,14 +48,15 @@ func TestProductionComponentIdentityTriggerUsesTypedFields(t *testing.T) {
 			if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s.%s WHERE component_bom_spec_id=bom_spec_id AND component_bom_variant_id=bom_variant_id AND component_bom_spec_id=100", schema, table)).Scan(&synced); err != nil || synced != 4 {
 				t.Fatalf("typed/compatible rows=%d error=%v", synced, err)
 			}
-			for _, q := range []string{
-				"INSERT INTO %s(id,component_type,component_id) VALUES(4,'product',42)",
-				"INSERT INTO %s VALUES(5,'product',42,100,999,100,120)",
-				"UPDATE %s SET component_bom_variant_id=110 WHERE id=1",
-				"UPDATE %s SET bom_variant_id=115 WHERE id=2",
+			for _, example := range []struct{ sql, want string }{
+				{"INSERT INTO %s(id,component_type,component_id) VALUES(4,'product',42)", "bom_spec_id_required"},
+				{"INSERT INTO %s VALUES(5,'product',42,100,999,100,120)", "conflicting_component_bom_identity"},
+				{"UPDATE %s SET component_bom_variant_id=110 WHERE id=1", "bom_variant_not_current"},
+				{"UPDATE %s SET bom_variant_id=115 WHERE id=2", "bom_variant_not_current"},
+				{"INSERT INTO %s(id,component_type,component_id,component_bom_spec_id,component_bom_variant_id) VALUES(6,'product',42,101,120)", "bom_spec_not_published"},
 			} {
-				if err := exec(q); err == nil {
-					t.Fatalf("unverified component identity accepted: %s", q)
+				if err := exec(example.sql); err == nil || !strings.Contains(err.Error(), example.want) || !strings.Contains(err.Error(), "23514") {
+					t.Fatalf("expected %s: %s: %v", example.want, example.sql, err)
 				}
 			}
 		})
