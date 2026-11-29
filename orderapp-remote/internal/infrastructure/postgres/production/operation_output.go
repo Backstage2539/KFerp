@@ -8,8 +8,37 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	app "orderapp/internal/application/production"
+	stockdomain "orderapp/internal/domain/stock"
 	"orderapp/internal/infrastructure/postgres/customerstock"
 )
+
+func operationReceiptOwnerTx(ctx context.Context, tx pgx.Tx, schema string, wo app.WorkOrderRow, final bool, warehouse string, inputOwner int64) (int64, error) {
+	warehouseOwner, err := warehouseCustomerID(ctx, tx, schema, warehouse)
+	if err != nil {
+		return 0, err
+	}
+	if final && wo.OutputType == "material" {
+		var materialOwner int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT owner_customer_id FROM %s.materials WHERE id=$1 FOR SHARE`, schema), wo.OutputMaterialID).Scan(&materialOwner); err != nil {
+			return 0, err
+		}
+		if (inputOwner > 0 && inputOwner != materialOwner) || !materialReceiptWarehouseMatches(warehouse, warehouseOwner, materialOwner) {
+			return 0, fmt.Errorf("产出货主与入库仓不匹配")
+		}
+		return materialOwner, nil
+	}
+	if (final || warehouseOwner > 0) && inputOwner > 0 && warehouseOwner != inputOwner {
+		return 0, fmt.Errorf("产出货主与入库仓不匹配")
+	}
+	if final {
+		return warehouseOwner, nil
+	}
+	return inputOwner, nil
+}
+
+func materialReceiptWarehouseMatches(warehouse string, warehouseOwner, materialOwner int64) bool {
+	return warehouseOwner == materialOwner || (warehouse == stockdomain.WarehouseWIP && warehouseOwner == 0)
+}
 
 // The completion event already paid for its inputs. Receipt only moves its
 // output and carried cost; it must never run the legacy whole-order recipe.
@@ -229,7 +258,7 @@ func (r Repository) receiveOperationMaterialTx(ctx context.Context, tx pgx.Tx, w
 	if err != nil {
 		return 0, err
 	}
-	if warehouseOwner != owner && receipt.Warehouse != "wip" {
+	if !materialReceiptWarehouseMatches(receipt.Warehouse, warehouseOwner, owner) {
 		return 0, fmt.Errorf("入库仓与产出物料货主不匹配")
 	}
 	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(l.qty_g),0)::bigint,COALESCE(SUM(l.qty_units),0)::bigint FROM %[1]s.material_batch_locations l JOIN %[1]s.material_batches b ON b.id=l.material_batch_id WHERE l.material_id=$1 AND l.warehouse=$2 AND b.owner_customer_id=$3`, r.schema), wo.OutputMaterialID, receipt.Warehouse, owner).Scan(&beforeG, &beforeUnits)

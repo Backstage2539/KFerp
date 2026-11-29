@@ -156,7 +156,7 @@ func (r Repository) completeMaterialOutputWorkOrder(ctx context.Context, known p
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1`, r.schema), wo.OutputMaterialID).Scan(&materialOwner); err != nil {
 		return productionapp.WorkOrderCompleteResult{}, err
 	}
-	if ownerCustomerID != materialOwner && !(ownerCustomerID == 0 && warehouse == stockdomain.WarehouseWIP) {
+	if !materialReceiptWarehouseMatches(warehouse, ownerCustomerID, materialOwner) {
 		return productionapp.WorkOrderCompleteResult{}, fmt.Errorf("入库仓与产出物料货主不匹配")
 	}
 	ownerCustomerID = materialOwner
