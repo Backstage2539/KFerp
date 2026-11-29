@@ -319,6 +319,10 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	} else if len(newOrderPreview) > 0 && newOrderPreview[0] {
 		policy = "manual"
 	}
+	var replenishmentInputs map[string]replenishmentProductInput
+	if len(roots) == 1 {
+		replenishmentInputs = replenishmentProductInputs(roots[0])
+	}
 	rootNeeds := map[int64][]materialConsumptionNeed{}
 	allNeeds := []materialConsumptionNeed{}
 	for i, root := range roots {
@@ -382,6 +386,36 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			frozen = append(frozen, frozenOutput{key, item})
 			frozenNeeds = append(frozenNeeds, needs...)
 			liveFrozenKeys[key] = true
+		}
+		for key, input := range replenishmentInputs {
+			if input.SupplierItem == 0 || liveFrozenKeys[key] {
+				continue
+			}
+			originalItems, e := loadProductionPlanItemsTx(ctx, tx, schema, input.SupplierPlan)
+			if e != nil {
+				return result, e
+			}
+			found := false
+			for _, original := range originalItems {
+				if original.ID != input.SupplierItem {
+					continue
+				}
+				if original.CustomerID != input.OwnerID || original.OutputProductID != input.ProductID || original.BomSpecID != input.SpecID || original.BomVariantID != input.VariantID {
+					return result, fmt.Errorf("原半成品工单的货主或冻结规格不匹配")
+				}
+				needs, e := productionPlanItemConsumptionNeeds(original)
+				if e != nil {
+					return result, e
+				}
+				frozen = append(frozen, frozenOutput{key, original})
+				frozenNeeds = append(frozenNeeds, needs...)
+				liveFrozenKeys[key] = true
+				found = true
+				break
+			}
+			if !found {
+				return result, fmt.Errorf("找不到原半成品的生产工单")
+			}
 		}
 		if policy == "manual" {
 			archiveRows, e := tx.Query(ctx, fmt.Sprintf(`SELECT item_key,item_snapshot FROM %s.production_plan_frozen_manufacturing_outputs WHERE production_plan_id=$1 ORDER BY item_key`, schema), planID)
@@ -574,20 +608,24 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	inflight := map[string]float64{}
 	for _, key := range keys {
 		ref := refs[key]
-		owner := int64(0)
+		input, frozenInput := replenishmentInputs[key]
+		owner := input.OwnerID
 		if ref.Type == "material" {
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL`, schema), ref.ID).Scan(&owner); err != nil {
 				return result, err
 			}
 		}
 		result.Owners[key] = owner
-		opts, err := componentSourceOptionsTx(ctx, tx, schema, app.ProductionPlanComponentSource{ComponentType: ref.Type, ComponentID: ref.ID, ComponentBOMSpecID: ref.BomSpecID, ComponentSpecG: specs[key]}, owner)
+		opts, err := componentSourceOptionsTx(ctx, tx, schema, app.ProductionPlanComponentSource{ComponentType: ref.Type, ComponentID: ref.ID, ComponentBOMSpecID: ref.BomSpecID, ComponentBOMVariantID: input.VariantID, ComponentSpecG: specs[key]}, owner)
 		if err != nil {
 			return result, err
 		}
 		eligibleWarehouses := map[string]bool{}
 		var g, n int64
 		for _, o := range opts {
+			if frozenInput && o.Warehouse != input.Warehouse {
+				continue
+			}
 			eligibleWarehouses[o.Warehouse] = true
 			if o.OwnerCustomerID == owner {
 				g += o.AvailableG
@@ -715,6 +753,10 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 	for k, v := range expansion.Roots {
 		items[k] = v
 	}
+	var replenishmentInputs map[string]replenishmentProductInput
+	if len(roots) == 1 {
+		replenishmentInputs = replenishmentProductInputs(roots[0])
+	}
 	for _, node := range expansion.Plan.Nodes {
 		if _, root := items[node.Item.Key()]; root {
 			continue
@@ -759,6 +801,10 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 			item.ID = -int64(len(items) + 1)
 		}
 		item.CustomerID = expansion.Owners[node.Item.Key()]
+		input := replenishmentInputs[node.Item.Key()]
+		if input.SupplierWarehouse != "" {
+			item.TargetWarehouse = input.SupplierWarehouse
+		}
 		if planID > 0 {
 			var processingConsumer int64
 			if node.Item.Scope != "" {
@@ -769,7 +815,7 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 					}
 				}
 			}
-			if err := tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer).Scan(&item.SalesSpecSnapshotJSON); err != nil {
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,target_warehouse=COALESCE(NULLIF($6,''),target_warehouse),sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer, input.SupplierWarehouse).Scan(&item.SalesSpecSnapshotJSON); err != nil {
 				return result, err
 			}
 		}
