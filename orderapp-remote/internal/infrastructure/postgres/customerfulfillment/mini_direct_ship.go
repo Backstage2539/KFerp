@@ -396,6 +396,16 @@ func (r *Repository) PreviewMiniDirectShip(ctx context.Context, cmd app.MiniDire
 		}
 		return app.MiniDirectShipPreview{CanSubmit: true, StockReady: false, Items: items, Warehouses: []app.MiniDirectShipPreviewWarehouse{}}, nil
 	}
+	if cmd.PhysicalStockOnly {
+		allocations, available, shortages, err := r.planInventoryDispatch(ctx, r.pool, cmd, false)
+		if err != nil {
+			return app.MiniDirectShipPreview{}, err
+		}
+		preview := miniDirectShipFulfillmentPreview(allocations, nil, shortages)
+		preview.Items = items
+		preview.PhysicalAvailableQty = &available
+		return preview, nil
+	}
 	if cmd.FulfillmentMode == "stock" {
 		a, b, c, e := r.stockModePlan(ctx, r.pool, cmd, false)
 		if e != nil {
@@ -1284,7 +1294,8 @@ func miniDirectShipRequestHash(cmd app.MiniDirectShipCommand) (string, error) {
 		RecipientCompany      string                  `json:"recipient_company"`
 		Items                 []itemHash              `json:"items"`
 		Note                  string                  `json:"note"`
-	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note}
+		PhysicalStockOnly     bool                    `json:"physical_stock_only,omitempty"`
+	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note, cmd.PhysicalStockOnly}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -1449,7 +1460,7 @@ func (r *Repository) PrepareMiniDirectShipOrder(ctx context.Context, cmd app.Min
 		items[idx].SpecLabel = product.SpecLabel
 		items[idx].BomSpecKey = product.BomSpecKey
 		items[idx].InventoryUnit = product.InventoryUnit
-		if strings.TrimSpace(items[idx].SalesUnit) == "" {
+		if cmd.PhysicalStockOnly || strings.TrimSpace(items[idx].SalesUnit) == "" {
 			if product.InventoryUnit != "" {
 				items[idx].SalesUnit = product.InventoryUnit
 			} else {
@@ -1622,7 +1633,17 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 	if usageCode == "" {
 		usageCode = "direct_ship"
 	}
-	if usageCode == "direct_ship" && cmd.FulfillmentMode == "stock" {
+	if cmd.PhysicalStockOnly {
+		var available int64
+		var err error
+		stockAllocations, available, shortages, err = r.planInventoryDispatch(ctx, tx, cmd, true)
+		if err != nil {
+			return app.MiniDirectShipRequest{}, err
+		}
+		if len(shortages) > 0 {
+			return app.MiniDirectShipRequest{}, fmt.Errorf("%w: 当前可发 %d %s，请调整数量", app.ErrPhysicalDispatchStockInsufficient, available, cmd.Items[0].InventoryUnit)
+		}
+	} else if usageCode == "direct_ship" && cmd.FulfillmentMode == "stock" {
 		var e error
 		stockAllocations, outputAllocations, shortages, e = r.stockModePlan(ctx, tx, cmd, true)
 		if e != nil {
@@ -1812,7 +1833,7 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 		"customer_id": cmd.CustomerID, "request_no": requestNo, "order_id": order.OrderID,
 		"order_no": orderNo, "item_count": len(cmd.Items), "idempotency_key": cmd.IdempotencyKey,
 		"price_table_ids": prepared.SelectedPriceTableIDs, "stock_allocation_count": len(stockAllocations),
-		"processing_output_allocation_count": len(outputAllocations), "production_required": needsProduction,
+		"processing_output_allocation_count": len(outputAllocations), "production_required": needsProduction, "physical_stock_only": cmd.PhysicalStockOnly,
 	}); err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}

@@ -637,6 +637,7 @@ export type ProcessingRequestPreview = {
 }
 
 export type DirectShipRequestPayload = {
+  physical_stock_only?: boolean
 	delivery_mode?: 'ship' | 'customer_stock'
 	delivery_warehouse_code?: string
 	fulfillment_mode?: FulfillmentMode
@@ -783,6 +784,7 @@ export type DirectShipRequestListResponse = {
 }
 
 export type DirectShipPreview = {
+  physical_available_qty?: number
   fulfillment_mode?: FulfillmentMode
   fees?: FulfillmentFeeQuote
   freight_protocol?: string
@@ -2278,6 +2280,13 @@ export function fetchProcessingCatalog(token: string): Promise<DirectShipCatalog
 
 export function fetchProcessingRequestDetail(token: string, requestID: number): Promise<{ request: ProcessingRequest }> {
   return miniRequest<{ request: ProcessingRequest }>(buildProcessingRequestDetailPath(requestID), { token })
+}
+
+export function fetchInventoryDispatchAvailability(
+  token: string,
+  item: { product_id: number; bom_spec_id?: number },
+): Promise<{ available_qty: number }> {
+  return miniRequest(`/api/mini/direct-ship/physical-availability?product_id=${Number(item.product_id)}&bom_spec_id=${Number(item.bom_spec_id || 0)}`, { token })
 }
 
 export function fetchDirectShipCatalog(token: string, mode?: FulfillmentMode): Promise<DirectShipCatalog> {

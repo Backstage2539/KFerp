@@ -17,12 +17,13 @@ import (
 )
 
 var (
-	ErrMiniDirectShipUnavailable       = errors.New("mini direct ship unavailable")
-	ErrMiniDirectShipStockInsufficient = errors.New("customer finished stock insufficient")
-	ErrMiniDirectShipRequestNotFound   = errors.New("direct ship request not found")
-	ErrMiniDirectShipIdempotency       = errors.New("idempotency key already used with different request")
-	ErrMiniDirectShipCannotCancel      = errors.New("shipped request cannot be cancelled")
-	ErrMiniDirectShipPriceChanged      = errors.New("direct ship price quote changed")
+	ErrMiniDirectShipUnavailable         = errors.New("mini direct ship unavailable")
+	ErrMiniDirectShipStockInsufficient   = errors.New("customer finished stock insufficient")
+	ErrPhysicalDispatchStockInsufficient = errors.New("customer physical dispatch stock insufficient")
+	ErrMiniDirectShipRequestNotFound     = errors.New("direct ship request not found")
+	ErrMiniDirectShipIdempotency         = errors.New("idempotency key already used with different request")
+	ErrMiniDirectShipCannotCancel        = errors.New("shipped request cannot be cancelled")
+	ErrMiniDirectShipPriceChanged        = errors.New("direct ship price quote changed")
 )
 
 type MiniDirectShipItemCommand struct {
@@ -52,6 +53,7 @@ type MiniDirectShipItemCommand struct {
 }
 
 type MiniDirectShipCommand struct {
+	PhysicalStockOnly     bool                        `json:"physical_stock_only,omitempty"`
 	FreightOverride       *freightdomain.Override     `json:"freight_override,omitempty"`
 	EmployeeAdjustment    bool                        `json:"-"`
 	DeliveryMode          string                      `json:"delivery_mode,omitempty"`
@@ -167,6 +169,7 @@ type MiniDirectShipProductionAllocation struct {
 }
 
 type MiniDirectShipPreview struct {
+	PhysicalAvailableQty  *int64                               `json:"physical_available_qty,omitempty"`
 	NeedsTopup            bool                                 `json:"needs_topup"`
 	PurchaseGapQty        int64                                `json:"purchase_gap_qty"`
 	Fees                  *FulfillmentFeeQuote                 `json:"fees,omitempty"`
@@ -405,6 +408,7 @@ type CustomerAssetOrderSource struct {
 }
 
 type CustomerAssetInventory struct {
+	ProductKind                string                          `json:"-"`
 	PhysicalAvailableQty       float64                         `json:"physical_available_qty"`
 	PendingInboundQty          float64                         `json:"pending_inbound_qty"`
 	PendingReservedQty         float64                         `json:"pending_reserved_qty"`
@@ -638,6 +642,16 @@ func (s *Service) MiniProductOrderCatalog(ctx context.Context, query MiniDirectS
 	return s.MiniDirectShipCatalog(ctx, query)
 }
 
+func (s *Service) ListInventoryDispatchAvailable(ctx context.Context, customerID int64, items []MiniDirectShipItemCommand) ([]int64, error) {
+	repo, ok := s.repo.(interface {
+		ListInventoryDispatchAvailable(context.Context, int64, []MiniDirectShipItemCommand) ([]int64, error)
+	})
+	if !ok {
+		return nil, ErrMiniDirectShipUnavailable
+	}
+	return repo.ListInventoryDispatchAvailable(ctx, customerID, items)
+}
+
 func (s *Service) PreviewMiniDirectShip(ctx context.Context, cmd MiniDirectShipCommand) (MiniDirectShipPreview, error) {
 	cmd, err := normalizeMiniDirectShipCommand(cmd, false)
 	if err != nil {
@@ -657,6 +671,11 @@ func (s *Service) PreviewMiniDirectShip(ctx context.Context, cmd MiniDirectShipC
 			return MiniDirectShipPreview{}, prepareErr
 		}
 		cmd.Items = prepared.Command.Items
+		if cmd.PhysicalStockOnly && prepared.Existing != nil {
+			preview.CanSubmit = true
+			preview.StockReady = true
+			preview.Shortages = nil
+		}
 		preview.PriceTables = prepared.PriceTables
 		preview.Items, preview.TotalAmount, err = s.pricePreparedMiniDirectShipOrder(ctx, prepared)
 		if err != nil {
@@ -744,6 +763,9 @@ func (s *Service) SubmitMiniDirectShip(ctx context.Context, cmd MiniDirectShipCo
 		}
 		if atomic, ok := repo.(MiniDirectShipAtomicOrderRepository); ok {
 			return atomic.SubmitPreparedMiniDirectShipOrder(ctx, prepared, orderCommand)
+		}
+		if cmd.PhysicalStockOnly {
+			return MiniDirectShipRequest{}, ErrMiniDirectShipUnavailable
 		}
 		order, orderErr := s.SubmitCustomerDirectShipOrder(ctx, orderCommand)
 		if orderErr != nil {
@@ -1388,6 +1410,9 @@ func normalizeMiniDirectShipCommand(cmd MiniDirectShipCommand, requireIdempotenc
 	}
 	if cmd.UsageCode == "direct_ship" && (cmd.DeliveryMode != "" || cmd.DeliveryWarehouseCode != "") {
 		return MiniDirectShipCommand{}, fmt.Errorf("代发不能设置销售留厂交付方式")
+	}
+	if cmd.PhysicalStockOnly && (cmd.FulfillmentMode != "stock" || cmd.UsageCode != "direct_ship" || len(cmd.Items) != 1 || cmd.Items[0].BomSpecID <= 0) {
+		return MiniDirectShipCommand{}, fmt.Errorf("从库存发起的代发场景只支持一个成品规格")
 	}
 	cmd.PriceQuoteToken = strings.TrimSpace(cmd.PriceQuoteToken)
 	orderDate, err := normalizeCustomerOrderDate(cmd.OrderDate, time.Now())
