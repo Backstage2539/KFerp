@@ -130,8 +130,8 @@ func consumeIssuedProcessingReservationTx(ctx context.Context, tx pgx.Tx, schema
 					mat = batch
 				}
 				_, err = tx.Exec(ctx, fmt.Sprintf(`WITH original AS(UPDATE %[1]s.customer_processing_material_reservations SET required_g=required_g-$2,required_units=required_units-$3,reserved_g=reserved_g-$2,reserved_units=reserved_units-$3,updated_at=now() WHERE id=$1 RETURNING *)
-    INSERT INTO %[1]s.customer_processing_material_reservations(request_id,request_item_id,customer_id,material_id,component_type,component_product_id,component_spec_g,component_bom_spec_id,required_g,required_units,reserved_g,reserved_units,consumed_g,consumed_units,source_owner_type,source_customer_id,source_warehouse_code,consumption_warehouse_code,material_batch_id,finished_stock_batch_id,production_plan_id,production_plan_item_id,work_order_id,status)
-    SELECT request_id,request_item_id,customer_id,material_id,component_type,component_product_id,component_spec_g,component_bom_spec_id,$2,$3,$2,$3,$2,$3,source_owner_type,source_customer_id,source_warehouse_code,$6,$4,$5,production_plan_id,production_plan_item_id,work_order_id,'consumed' FROM original`, schema), h.id, cg, cn, mat, finished, warehouse)
+    INSERT INTO %[1]s.customer_processing_material_reservations(request_id,request_item_id,customer_id,material_id,component_type,component_product_id,component_spec_g,component_bom_spec_id,bom_spec_id,bom_variant_id,required_g,required_units,reserved_g,reserved_units,consumed_g,consumed_units,source_owner_type,source_customer_id,source_warehouse_code,consumption_warehouse_code,material_batch_id,finished_stock_batch_id,production_plan_id,production_plan_item_id,work_order_id,status)
+    SELECT request_id,request_item_id,customer_id,material_id,component_type,component_product_id,component_spec_g,component_bom_spec_id,bom_spec_id,bom_variant_id,$2,$3,$2,$3,$2,$3,source_owner_type,source_customer_id,source_warehouse_code,$6,$4,$5,production_plan_id,production_plan_item_id,work_order_id,'consumed' FROM original`, schema), h.id, cg, cn, mat, finished, warehouse)
 			}
 			if err != nil {
 				return err

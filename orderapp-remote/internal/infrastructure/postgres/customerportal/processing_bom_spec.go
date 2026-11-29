@@ -46,6 +46,7 @@ type portalProcessingMaterialSnapshotRow struct {
 	ComponentType             string  `json:"component_type,omitempty"`
 	ComponentProductID        int64   `json:"component_product_id,omitempty"`
 	ComponentBomSpecID        int64   `json:"component_bom_spec_id,omitempty"`
+	ComponentBomVariantID     int64   `json:"component_bom_variant_id,omitempty"`
 	ComponentSpecG            int64   `json:"component_spec_g,omitempty"`
 	ConsumeUnit               string  `json:"consume_unit,omitempty"`
 	QtyPerUnit                float64 `json:"qty_per_unit,omitempty"`
@@ -107,18 +108,21 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("invalid BOM spec processing target")
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT item.material_id,COALESCE(component.name,material.name,''),COALESCE(spec.inventory_unit,NULLIF(material.unit,''),'g'),
+		SELECT item.material_id,COALESCE(component.name,material.name,''),COALESCE(NULLIF(component_variant.inventory_unit,''),spec.inventory_unit,NULLIF(material.unit,''),'g'),
 		       COALESCE(NULLIF(item.component_type,''),'material'),COALESCE(item.component_product_id,0),
-		       COALESCE(item.component_bom_spec_id,0),COALESCE(item.component_spec_g,0),
+		       COALESCE(item.component_bom_spec_id,0),COALESCE(component_variant.id,0),COALESCE(item.component_spec_g,0),
 		       COALESCE(NULLIF(item.consume_unit,''),'ratio_pct'),COALESCE(item.qty_per_unit,0)::float8,
 		       COALESCE(item.ratio_pct,0)::float8,COALESCE(item.material_loss_rate,0)::float8
 		FROM %s.production_bom_version_items item
 		LEFT JOIN %s.materials material ON material.id=item.material_id
         LEFT JOIN %s.products component ON component.id=item.component_product_id AND item.component_type IN ('product','finished_product')
         LEFT JOIN %s.production_bom_specs spec ON spec.id=item.component_bom_spec_id
+		LEFT JOIN %s.production_bom_output_bindings binding ON binding.output_type='product' AND binding.output_id=item.component_product_id AND binding.bom_id=spec.bom_id AND binding.is_default
+		LEFT JOIN %s.production_bom_versions version ON version.id=binding.bom_version_id AND version.status='published'
+		LEFT JOIN %s.production_bom_version_variants component_variant ON component_variant.version_id=version.id AND component_variant.bom_spec_id=spec.id
 		WHERE item.version_id=$1 AND item.variant_id=$2
 		ORDER BY item.id
-	`, r.schema, r.schema, r.schema, r.schema), identity.BomVersionID, identity.BomVariantID)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), identity.BomVersionID, identity.BomVariantID)
 	if err != nil {
 		return postgresproduction.CustomerProcessingResolvedItem{}, err
 	}
@@ -130,7 +134,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		var row portalProcessingMaterialSnapshotRow
 		if err := rows.Scan(
 			&row.MaterialID, &row.MaterialName, &row.Unit, &row.ComponentType, &row.ComponentProductID,
-			&row.ComponentBomSpecID, &row.ComponentSpecG, &row.ConsumeUnit, &row.QtyPerUnit,
+			&row.ComponentBomSpecID, &row.ComponentBomVariantID, &row.ComponentSpecG, &row.ConsumeUnit, &row.QtyPerUnit,
 			&row.RatioPct, &row.MaterialLossRate,
 		); err != nil {
 			return postgresproduction.CustomerProcessingResolvedItem{}, err
@@ -147,7 +151,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		row.LossCalculationMode = "yield_denominator"
 		row.InputIncludesMaterialLoss = row.MaterialLossRate > 0 && row.ConsumeUnit == "ratio_pct"
 		if row.ComponentType == "finished_product" {
-			if row.ComponentProductID <= 0 || row.ComponentBomSpecID <= 0 {
+			if row.ComponentProductID <= 0 || row.ComponentBomSpecID <= 0 || row.ComponentBomVariantID <= 0 {
 				return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("请为半成品组件配置商品和 BOM 规格")
 			}
 			row.MaterialID = row.ComponentProductID
@@ -164,7 +168,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		}
 		needs = append(needs, postgresproduction.CustomerProcessingNeed{
 			MaterialID: row.MaterialID, MaterialName: strings.TrimSpace(row.MaterialName), Unit: strings.TrimSpace(row.Unit),
-			RequiredG: requiredG, RequiredUnits: requiredUnits, ComponentType: row.ComponentType, ComponentProductID: row.ComponentProductID, ComponentBOMSpecID: row.ComponentBomSpecID, ComponentSpecG: row.ComponentSpecG,
+			RequiredG: requiredG, RequiredUnits: requiredUnits, ComponentType: row.ComponentType, ComponentProductID: row.ComponentProductID, ComponentBOMSpecID: row.ComponentBomSpecID, ComponentBOMVariantID: row.ComponentBomVariantID, ComponentSpecG: row.ComponentSpecG,
 		})
 		snapshot = append(snapshot, row)
 	}

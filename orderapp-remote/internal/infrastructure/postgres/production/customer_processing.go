@@ -18,16 +18,16 @@ type CustomerProcessingTarget struct {
 }
 
 type CustomerProcessingNeed struct {
-	MaterialID         int64
-	MaterialName       string
-	Unit               string
-	RequiredG          int64
-	RequiredUnits      int64
-	ComponentType      string
-	ComponentBOMSpecID int64
- ComponentBOMVariantID int64
- ComponentProductID int64
-	ComponentSpecG     int64
+	MaterialID            int64
+	MaterialName          string
+	Unit                  string
+	RequiredG             int64
+	RequiredUnits         int64
+	ComponentType         string
+	ComponentBOMSpecID    int64
+	ComponentBOMVariantID int64
+	ComponentProductID    int64
+	ComponentSpecG        int64
 }
 
 type CustomerProcessingResolvedItem struct {
@@ -147,7 +147,8 @@ func ResolveCustomerProcessingTargetsTx(ctx context.Context, tx pgx.Tx, schema s
 				RequiredUnits:      need.DeductUnits,
 				ComponentType:      firstNonEmpty(strings.TrimSpace(need.ComponentType), "material"),
 				ComponentProductID: need.ComponentProductID,
-				ComponentSpecG:     need.ComponentSpecG,
+				ComponentBOMSpecID: need.ComponentBomSpecID, ComponentBOMVariantID: need.ComponentBomVariantID,
+				ComponentSpecG: need.ComponentSpecG,
 			})
 		}
 		if len(materialRows) == 0 {
