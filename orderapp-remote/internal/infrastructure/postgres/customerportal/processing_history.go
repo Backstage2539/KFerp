@@ -21,7 +21,7 @@ var historySheets = map[string]historySheet{
 	"inventory":  {"库存收发存", []string{"商品或物料", "规格", "仓库", "单位", "期初", "期间收入", "期间发出", "期末", "依据"}, balanceHistorySQL},
 	"movements":  {"库存流水", []string{"业务日期", "商品或物料", "规格", "仓库", "批次", "来源", "来源单号或编号", "单位", "变动量"}, movementHistorySQL},
 	"production": {"工单", []string{"申请日期", "申请单号", "工单号", "来源", "商品", "规格", "计划数量", "单位", "实际入库", "状态"}, productionHistorySQL},
-	"operations": {"工序", []string{"业务日期", "申请单号", "工单号", "商品", "顺序", "工序", "状态", "计划投入", "实际投入", "实际产出", "实际损耗", "单位"}, operationHistorySQL},
+	"operations": {"工序", []string{"业务日期", "申请单号", "工单号", "商品", "顺序", "工序", "状态", "计划投入", "计划投入单位", "实际投入", "投入单位", "实际产出", "产出单位", "实际损耗", "损耗单位"}, operationHistorySQL},
 	"expected":   {"预计占用", []string{"申请日期", "来源申请", "使用申请", "物料或商品", "单位", "预计占用", "已转实物", "缺口", "状态"}, expectedHistorySQL},
 	"shipping":   {"发货包裹", []string{"业务日期", "申请单号", "订单号", "商品", "规格", "单位", "订单实发", "包裹实发", "发货仓库", "发货状态", "运单号", "发货时间", "快递公司", "订单数量"}, shippingHistorySQL + " AS cells FROM records"},
 	"fees":       {"费用明细", []string{"业务日期", "账单号", "工单号或来源单号", "商品", "服务项目", "单位", "数量", "阶梯起点", "单价", "金额（元）", "状态"}, feeHistorySQL},
@@ -114,13 +114,63 @@ WITH requests AS (
  FROM @.customer_processing_work_orders c WHERE c.customer_id=$1
  AND NOT EXISTS(SELECT 1 FROM requests r WHERE NULLIF(r.work_order_no,'')=c.work_order_no)`
 
-const operationHistorySQL = `
- SELECT (COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,j.id::text AS key,i.product_name AS product,concat_ws(' ',r.request_no,w.work_order_no) AS document,j.status,0::bigint AS bill_id,
- jsonb_build_array((COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date,r.request_no,w.work_order_no,i.product_name,j.sequence_no,j.operation,j.status,j.planned_input_qty,
- CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_input_qty END,CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_output_qty END,
- CASE WHEN j.started_at IS NOT NULL OR j.completed_at IS NOT NULL THEN j.actual_loss_qty END, NULLIF(j.batch_size_unit,'')) AS cells
+// Card plans store weights in grams. Posted operation quantities and execution
+// batch plans are expressed in each event or batch's own unit.
+var operationHistorySQL = `
+WITH cards AS (
+ SELECT (COALESCE(j.started_at,w.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,j.id,
+ r.request_no,w.work_order_no,i.product_name AS product,j.sequence_no,j.operation,j.status,
+ j.planned_input_qty,j.actual_input_qty,j.actual_output_qty,j.actual_loss_qty,j.started_at,j.completed_at,
+ NULLIF(j.batch_size_unit,'') AS capacity_unit,j.scheduling_mode,ev.start_qty,ev.completed,rem.qty AS remaining, b.plan_qty,b.plan_unit,
+ COALESCE(ev.input_unit,NULLIF(j.metrics_json->>'input_unit',''),b.plan_unit,route.prior_unit,route.output_unit,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS input_unit,
+ COALESCE(ev.output_unit,NULLIF(j.metrics_json->>'inventory_unit',''),b.output_unit,route.output_unit,NULLIF(j.batch_size_unit,''),NULLIF(w.output_unit,''),NULLIF(w.inventory_unit,'')) AS output_unit,
+ (w.running_item_id>0 AND w.output_type<>'material' AND ev.input_unit IS NULL AND NULLIF(j.metrics_json->>'quantity_basis','') IS NULL) AS legacy_grams
  FROM @.processing_job_request_items i JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
- JOIN @.work_orders w ON (w.id=i.linked_work_order_id OR w.sales_spec_snapshot_json->>'processing_consumer_request_item_id'=i.id::text) AND w.customer_id=$1 JOIN @.job_cards j ON j.work_order_id=w.id`
+ JOIN @.work_orders w ON (w.id=i.linked_work_order_id OR w.sales_spec_snapshot_json->>'processing_consumer_request_item_id'=i.id::text) AND w.customer_id=$1 JOIN @.job_cards j ON j.work_order_id=w.id
+ LEFT JOIN LATERAL (
+  SELECT max(e.id) FILTER (WHERE e.kind='complete') AS completed,
+   (array_agg(NULLIF(e.input_unit,'') ORDER BY e.id DESC) FILTER(WHERE e.kind IN ('complete','start')))[1] AS input_unit,
+   (array_agg(NULLIF(e.output_unit,'') ORDER BY e.id DESC) FILTER(WHERE e.kind IN ('complete','start')))[1] AS output_unit,
+   (array_agg(CASE WHEN e.kind='start' THEN e.input_qty END ORDER BY e.id DESC) FILTER(WHERE e.kind IN ('start','start_reversal')))[1] AS start_qty
+  FROM @.production_operation_events e WHERE e.job_card_id=j.id AND e.status='posted'
+ ) ev ON true
+ LEFT JOIN LATERAL (
+  SELECT sum(qty) qty FROM (
+   SELECT remaining_qty AS qty FROM @.production_started_inputs WHERE job_card_id=j.id AND status='posted'
+   UNION ALL SELECT remaining_qty FROM @.production_started_handoffs WHERE job_card_id=j.id AND status='posted'
+  ) t
+ ) rem ON true
+ LEFT JOIN LATERAL (
+  SELECT sum(planned_input_qty) plan_qty,min(NULLIF(input_unit,'')) plan_unit,min(NULLIF(output_unit,'')) output_unit
+  FROM @.production_execution_batches WHERE job_card_id=j.id AND status<>'cancelled'
+  HAVING count(DISTINCT input_unit)=1 AND min(input_unit)<>''
+ ) b ON true
+ LEFT JOIN LATERAL (
+  SELECT max(output_unit) FILTER(WHERE seq=j.sequence_no) output_unit,
+   (array_agg(output_unit ORDER BY seq DESC) FILTER(WHERE seq<j.sequence_no))[1] prior_unit
+  FROM (SELECT (op->>'seq')::int seq, substring(op->>'execution_json' FROM '"output_unit"[[:space:]]*:[[:space:]]*"([^"]+)"') AS output_unit
+   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.process_snapshot_json->'operations')='array' THEN w.process_snapshot_json->'operations' ELSE '[]'::jsonb END) op) ops
+ ) route ON true
+), quantities AS (
+ SELECT c.*, ` + operationHistoryWeightFactor("input_unit") + ` AS input_factor, ` + operationHistoryWeightFactor("capacity_unit") + ` AS capacity_factor, ` + operationHistoryWeightFactor("output_unit") + ` AS output_factor,
+ (completed IS NOT NULL OR completed_at IS NOT NULL OR actual_output_qty<>0) AS has_output
+ FROM cards c
+)
+SELECT day,id::text AS key,product,concat_ws(' ',request_no,work_order_no) AS document,status,0::bigint AS bill_id,
+ jsonb_build_array(day,request_no,work_order_no,product,sequence_no,operation,status,
+ CASE WHEN plan_unit IS NOT NULL THEN plan_qty WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN planned_input_qty
+      WHEN input_factor IS NOT NULL THEN planned_input_qty/input_factor ELSE planned_input_qty END,
+ CASE WHEN plan_unit IS NOT NULL THEN plan_unit WHEN scheduling_mode='quantity' AND capacity_unit IS NOT NULL AND capacity_factor IS NULL THEN capacity_unit
+      WHEN input_factor IS NOT NULL THEN input_unit ELSE 'g' END,
+ CASE WHEN completed_at IS NOT NULL OR status='completed' THEN CASE WHEN legacy_grams THEN actual_input_qty/COALESCE(input_factor,1) ELSE actual_input_qty END
+      WHEN remaining IS NOT NULL THEN actual_input_qty+remaining WHEN start_qty IS NOT NULL THEN start_qty
+      WHEN started_at IS NOT NULL AND actual_input_qty<>0 THEN CASE WHEN legacy_grams THEN actual_input_qty/COALESCE(input_factor,1) ELSE actual_input_qty END END,CASE WHEN legacy_grams AND input_factor IS NULL THEN 'g' ELSE input_unit END,
+ CASE WHEN has_output AND legacy_grams THEN actual_output_qty/COALESCE(output_factor,1) WHEN has_output THEN actual_output_qty END,CASE WHEN legacy_grams AND output_factor IS NULL THEN 'g' ELSE output_unit END,
+ CASE WHEN has_output AND (actual_loss_qty<>0 OR input_unit=output_unit) THEN CASE WHEN legacy_grams THEN actual_loss_qty/COALESCE(input_factor,1) ELSE actual_loss_qty END END,CASE WHEN legacy_grams AND input_factor IS NULL THEN 'g' ELSE input_unit END) AS cells FROM quantities`
+
+func operationHistoryWeightFactor(unit string) string {
+	return "CASE WHEN lower(" + unit + ") IN('g','gram','grams','克') THEN 1 WHEN lower(" + unit + ") IN('kg','kilogram','kilograms','千克','公斤') THEN 1000 WHEN lower(" + unit + ") IN('lb','lbs','pound','pounds','磅') THEN 453.59237 WHEN lower(" + unit + ") IN('oz','ounce','ounces','盎司') THEN 28.349523125 END"
+}
 
 const expectedHistorySQL = `
  SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat(v.id,'/',n.unit) AS key,COALESCE(m.name,p.name,si.product_name) AS product,concat_ws(' ',sr.request_no,r.request_no) AS document,v.status,0::bigint AS bill_id,
