@@ -133,7 +133,9 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 				key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
 				if _, ok := prepared.SourcesByKey[key]; !ok {
 					var sources []processingAvailabilitySource
-					if len(v.Operations) > 0 || need.ComponentBOMSpecID > 0 {
+					if line.StockSource != nil {
+						sources, _, e = r.processingStockSupplyTx(ctx, tx, cmd.CustomerID, need, processingStockBinding{Source: *line.StockSource, Grounded: line.StockGrounded}, true)
+					} else if len(v.Operations) > 0 || need.ComponentBOMSpecID > 0 {
 						sources, _, e = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, need.MaterialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, true)
 					} else {
 						sources, _, e = r.processingAvailabilityTx(ctx, tx, cmd.CustomerID, need.MaterialID, need.ComponentType, need.ComponentSpecG, true)

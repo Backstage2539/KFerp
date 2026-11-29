@@ -179,3 +179,30 @@ INSERT INTO %[1]s.order_items(order_id,line_no,product_id,item_name,qty,unit,uni
 		t.Fatalf("legacy pending summary mixed warehouse rights=%+v", central)
 	}
 }
+
+func TestInventoryAssetDisplaysLooseRoastedGramsAsKilograms(t *testing.T) {
+	pool, schema := seedPR703StockProduct(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE %[1]s.production_bom_specs SET name='散装熟豆',inventory_unit='kg' WHERE id=7031;
+		UPDATE %[1]s.production_bom_version_variants SET spec_name_snapshot='散装熟豆',inventory_unit='kg' WHERE id=7032;
+		UPDATE %[1]s.products SET name='熟豆 A',product_kind='roasted' WHERE id=910;
+		UPDATE %[1]s.finished_inventory SET onhand_units=0,onhand_loose_g=2125 WHERE product_id=910 AND warehouse='DEV-E2E-A1';
+	`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := NewRepository(pool, schema).ListCustomerAssetInventory(ctx, app.CustomerAssetInventoryQuery{CustomerID: 501})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ProductID == 910 {
+			if row.ItemName != "熟豆 A" || row.Spec != "散装熟豆" || row.Unit != "kg" || row.TotalQty != 2.125 || row.PhysicalAvailableQty != 2.125 {
+				t.Fatalf("want separate product name and 2.125 kg actual stock, got %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatalf("loose roasted asset missing %+v", rows)
+}

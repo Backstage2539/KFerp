@@ -946,12 +946,13 @@ type ProcessingMaterialPreview struct {
 }
 
 type ProcessingRequestPreview struct {
-	PricingQuote       *salesapp.ProcessingQuote   `json:"pricing_quote,omitempty"`
-	ConfigurationValid bool                        `json:"configuration_valid"`
-	MaterialsReady     bool                        `json:"materials_ready"`
-	CanSubmit          bool                        `json:"can_submit"`
-	Items              []ProcessingRequestItem     `json:"items"`
-	Materials          []ProcessingMaterialPreview `json:"materials"`
+	StockInput         *ProcessingStockInputPreview `json:"stock_input,omitempty"`
+	PricingQuote       *salesapp.ProcessingQuote    `json:"pricing_quote,omitempty"`
+	ConfigurationValid bool                         `json:"configuration_valid"`
+	MaterialsReady     bool                         `json:"materials_ready"`
+	CanSubmit          bool                         `json:"can_submit"`
+	Items              []ProcessingRequestItem      `json:"items"`
+	Materials          []ProcessingMaterialPreview  `json:"materials"`
 }
 
 type ProcessingMaterialsUnavailableError struct {
@@ -1087,12 +1088,14 @@ type CreateProcessingRequestCommand struct {
 }
 
 type ProcessingRequestItemCommand struct {
-	OperationStepIDs []int64 `json:"operation_step_ids,omitempty"`
-	ProductID        int64   `json:"product_id"`
-	BomSpecID        int64   `json:"bom_spec_id,omitempty"`
-	BomVariantID     int64   `json:"bom_variant_id,omitempty"`
-	SpecG            int64   `json:"spec_g"`
-	Qty              int64   `json:"qty"`
+	StockSource      *ProcessingStockSource `json:"stock_source,omitempty"`
+	StockAction      string                 `json:"stock_action,omitempty"`
+	OperationStepIDs []int64                `json:"operation_step_ids,omitempty"`
+	ProductID        int64                  `json:"product_id"`
+	BomSpecID        int64                  `json:"bom_spec_id,omitempty"`
+	BomVariantID     int64                  `json:"bom_variant_id,omitempty"`
+	SpecG            int64                  `json:"spec_g"`
+	Qty              int64                  `json:"qty"`
 }
 
 // ProcessingCatalogTarget is the authoritative selectable output identity for
@@ -3316,6 +3319,9 @@ func normalizeProcessingRequestItems(items []ProcessingRequestItemCommand) ([]Pr
 	out := make([]ProcessingRequestItemCommand, 0, len(items))
 	byKey := make(map[string]int, len(items))
 	for _, item := range items {
+		if (item.StockSource != nil || item.StockAction != "") && (len(items) != 1 || item.StockSource == nil || item.StockAction == "") {
+			return nil, ErrProcessingStockRouteUnavailable
+		}
 		if item.ProductID <= 0 {
 			return nil, fmt.Errorf("target_product required")
 		}

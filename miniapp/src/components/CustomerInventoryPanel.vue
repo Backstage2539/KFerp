@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   fetchCustomerAssetInventory,
-  fetchCustomerInventory,
+  fetchCustomerAssetInventoryLedger,
   type CustomerAssetInventory,
+  type CustomerAssetInventoryLedgerEntry,
   type CustomerAssetInventoryScopeWarehouse,
+  type CustomerStockAction,
 } from '../api/customerPortal'
+import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
 import { useProcessingPrefillStore } from '../stores/processingPrefill'
 import { customerInventoryDetailPath, customerInventoryTypeOptions } from '../utils/customerInventory'
-import { mergeCustomerStockAssets } from '../utils/directShipScenario'
 
-const props = defineProps<{ token: string; customerId: number }>()
+const props = defineProps<{ token: string; customerId: number; customerName?: string; refreshRevision?: number; readOnly?: boolean }>()
 const processingPrefill = useProcessingPrefillStore()
+const inventoryShipPrefill = useInventoryShipPrefillStore()
 const loading = ref(false)
 const errorMessage = ref('')
 const rows = ref<CustomerAssetInventory[]>([])
@@ -20,77 +23,79 @@ const authorizedWarehouses = ref<CustomerAssetInventoryScopeWarehouse[]>([])
 const queryInput = ref('')
 const query = ref('')
 const activeType = ref('')
-const selectedByKey = ref<Record<string, CustomerAssetInventory>>({})
 const navigating = ref(false)
-let navigationUnlockTimer: ReturnType<typeof setTimeout> | null = null
+const detailKey = ref('')
+const ledger = ref<CustomerAssetInventoryLedgerEntry[]>([])
+const ledgerLoading = ref(false)
+const ledgerError = ref('')
 let loadVersion = 0
+let ledgerVersion = 0
 
 const typeOptions = computed(() => customerInventoryTypeOptions(authorizedTypes.value, rows.value))
-const authorizedWarehouseNames = computed(() => authorizedWarehouses.value.map(row => row.warehouse_name || row.warehouse_code).filter(Boolean).join('、'))
+const customerWarehouseLine = computed(() => [props.customerName, authorizedWarehouses.value.length === 1
+  ? authorizedWarehouses.value[0].warehouse_name || authorizedWarehouses.value[0].warehouse_code
+  : '寄存库存'].filter(Boolean).join(' · '))
 
-const selectedItems = computed(() => Object.values(selectedByKey.value))
+const categoryLabels: Record<string, string> = {
+  bagged_coffee: '袋装成品', drip_bag: '挂耳成品', finished_product: '成品',
+  green_bean: '生豆原料', semi_finished: '半成品原料', packaging: '包材',
+}
+const actionLabels: Record<CustomerStockAction, string> = {
+  dispatch: '寄给收件人', pack: '分装成袋', drip: '做成挂耳', roast: '申请烘焙', repeat: '再做一批',
+}
 
 function itemKey(item: CustomerAssetInventory): string {
   return [item.inventory_type, item.item_id, item.bom_spec_id || 0, item.bom_variant_id || 0, item.spec_g || 0].join(':')
 }
 
-function typeLabel(value: string): string {
-  return ({ finished_product: '成品', green_bean: '生豆', packaging: '包材', semi_finished: '半成品' } as Record<string, string>)[value] || value
-}
-
 function quantity(value: number, unit: string): string {
-  const amount = Number(value || 0)
-  const digits = Number.isInteger(amount) ? 0 : 3
-  return `${amount.toLocaleString('zh-CN', { maximumFractionDigits: digits })} ${unit || ''}`.trim()
+  return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} ${unit || ''}`.trim()
 }
 
-function warehouseNames(item: CustomerAssetInventory): string {
-  return (item.warehouses || []).map((row) => row.warehouse_name || row.warehouse_code).filter(Boolean).join('、') || '暂无仓库记录'
+function thumbnail(item: CustomerAssetInventory): string {
+  if (item.display_category === 'bagged_coffee') return '/static/inventory/coffee-bag.jpg'
+  if (item.display_category === 'semi_finished' && (item.inventory_type === 'finished_product' || item.stock_actions?.includes('pack'))) {
+    return '/static/inventory/loose-roasted-beans.jpg'
+  }
+  return ''
+}
+
+function stockQuantity(item: CustomerAssetInventory) {
+  if (item.legacy) return { label: '账面库存', qty: item.available_qty }
+  if (item.stock_actions?.includes('dispatch')) return { label: '可发货', qty: item.dispatch_available_qty || 0 }
+  if (item.display_category === 'bagged_coffee' || item.display_category === 'drip_bag') {
+    return { label: '实物可用', qty: item.physical_available_qty ?? 0 }
+  }
+  const label = ['green_bean', 'semi_finished'].includes(item.display_category || item.inventory_type) ? '可加工' : '实物可用'
+  return { label, qty: item.physical_available_qty ?? item.available_qty }
 }
 
 async function load() {
   const version = ++loadVersion
   loading.value = true
   errorMessage.value = ''
-  rows.value = []
   try {
-    const [result, stock] = await Promise.all([
-      fetchCustomerAssetInventory(props.token, activeType.value, query.value),
-      loadCustomerStock(),
-    ])
+    const result = await fetchCustomerAssetInventory(props.token, activeType.value, query.value)
     if (version !== loadVersion) return
     authorizedTypes.value = result.inventory_types
     authorizedWarehouses.value = result.warehouses || []
-    const merged = mergeCustomerStockAssets(result.rows || [], stock)
-    if (activeType.value && !customerInventoryTypeOptions(authorizedTypes.value, merged).some(option => option.key === activeType.value)) {
-      activeType.value = ''; selectedByKey.value = {}; await load(); return
+    rows.value = result.rows || []
+    if (detailKey.value && !rows.value.some(row => itemKey(row) === detailKey.value)) {
+      ledgerVersion++
+      detailKey.value = ''
     }
-    rows.value = authorizedTypes.value === undefined ? merged : merged.filter(row => authorizedTypes.value!.includes(row.inventory_type))
-    const visible = new Set(rows.value.map(itemKey))
-    selectedByKey.value = Object.fromEntries(Object.entries(selectedByKey.value).filter(([key]) => visible.has(key)))
   } catch (error) {
     if (version !== loadVersion) return
-    selectedByKey.value = {}
-    authorizedTypes.value = []; authorizedWarehouses.value = []
-    errorMessage.value = error instanceof Error ? error.message : '客户库存加载失败'
+    rows.value = []
+    detailKey.value = ''
+    errorMessage.value = error instanceof Error ? error.message : '库存加载失败'
   } finally {
     if (version === loadVersion) loading.value = false
   }
 }
 
-async function loadCustomerStock() {
-  if (activeType.value && activeType.value !== 'finished_product') return []
-  const first = await fetchCustomerInventory(props.token, { q: query.value, limit: 200 })
-  const all = [...(first.rows || [])]
-  for (let page = 2; page <= Number(first.total_pages || 1); page += 1) {
-    const next = await fetchCustomerInventory(props.token, { q: query.value, limit: 200, page })
-    all.push(...(next.rows || []))
-  }
-  return all
-}
-
 async function selectType(key: string) {
-  if (loading.value || activeType.value === key) return
+  if (activeType.value === key) return
   activeType.value = key
   await load()
 }
@@ -100,158 +105,174 @@ async function applySearch() {
   await load()
 }
 
-async function clearSearch() {
-  queryInput.value = ''
-  query.value = ''
-  await load()
-}
-
-function isSelected(item: CustomerAssetInventory): boolean {
-  return Boolean(selectedByKey.value[itemKey(item)])
-}
-
-function toggleSelection(item: CustomerAssetInventory) {
-  if (!item.can_create_processing_request) return
+async function openInventoryDetail(item: CustomerAssetInventory) {
+  const version = ++ledgerVersion
   const key = itemKey(item)
-  const next = { ...selectedByKey.value }
-  if (next[key]) delete next[key]
-  else next[key] = item
-  selectedByKey.value = next
+  const closing = detailKey.value === key
+  detailKey.value = closing ? '' : key
+  ledger.value = []
+  ledgerError.value = ''
+  ledgerLoading.value = !closing
+  if (closing) return
+  try {
+    const result = await fetchCustomerAssetInventoryLedger(props.token, item)
+    if (version === ledgerVersion) ledger.value = result.rows || []
+  } catch (error) {
+    if (version === ledgerVersion) ledgerError.value = error instanceof Error ? error.message : '库存流水加载失败'
+  } finally {
+    if (version === ledgerVersion) ledgerLoading.value = false
+  }
 }
 
-function openInventoryDetail(item: CustomerAssetInventory) {
+function goTo(url: string, clear?: () => void) {
   if (navigating.value) return
-  const productID = Number(item.product_id || item.item_id || 0)
-  if (productID <= 0) {
-    uni.showToast({ title: '商品信息不完整，暂时无法查看库存详情', icon: 'none' })
-    return
-  }
   navigating.value = true
   uni.navigateTo({
-    url: customerInventoryDetailPath({
-      product_id: productID,
-      bom_spec_id: Number(item.bom_spec_id || 0),
-      bom_variant_id: Number(item.bom_variant_id || 0),
-      spec_g: Number(item.spec_g || 0),
-      inventory_unit: item.unit,
-    }),
-    fail: () => { navigating.value = false },
-    success: () => {
-      navigationUnlockTimer = setTimeout(() => { navigating.value = false }, 800)
+    url,
+    fail: () => {
+      clear?.()
+      uni.showToast({ title: '页面打开失败，请重试', icon: 'none' })
     },
+    complete: () => { navigating.value = false },
   })
 }
 
-function generateProductionOrder() {
-  if (navigating.value || !selectedItems.value.length) return
-  if (props.customerId <= 0) {
-    uni.showToast({ title: '客户信息尚未加载，请稍后重试', icon: 'none' })
-    return
-  }
-  navigating.value = true
-  processingPrefill.stage(props.customerId, selectedItems.value.map((item) => ({
-    product_id: Number(item.product_id || item.item_id || 0),
-    bom_spec_id: Number(item.bom_spec_id || 0) || undefined,
-    bom_variant_id: Number(item.bom_variant_id || 0) || undefined,
+function startStockAction(item: CustomerAssetInventory, action: CustomerStockAction) {
+  if (navigating.value || !item.stock_actions?.includes(action) || props.readOnly || !props.customerId) return
+  const product = {
+    product_id: Number(item.product_id || 0),
+    bom_spec_id: item.bom_spec_id,
+    bom_variant_id: item.bom_variant_id,
     spec_g: Number(item.spec_g || 0),
-    spec_name: item.spec,
     inventory_unit: item.unit,
     product_name: item.item_name,
-    sku_code: item.item_code,
-  })))
-  uni.navigateTo({
-    url: '/pages/service/service?key=processing',
-    fail: () => {
-      processingPrefill.clear()
-      navigating.value = false
-    },
-    success: () => {
-      navigationUnlockTimer = setTimeout(() => { navigating.value = false }, 800)
-    },
-  })
+  }
+  if (action === 'dispatch') {
+    inventoryShipPrefill.stage(props.customerId, {
+      ...product,
+      spec_label: item.spec || '',
+      available_qty: Number(item.dispatch_available_qty || 0),
+      image_url: thumbnail(item) || undefined,
+    })
+    goTo('/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1', () => inventoryShipPrefill.clear())
+  } else if (action === 'repeat') {
+    const target = item.processing_routes?.find(route => route.action === 'repeat')
+    if (!target) return
+    processingPrefill.stage(props.customerId, [{ ...product, ...target, spec_name: target.spec_name }])
+    goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
+  } else {
+    const inventoryType = item.inventory_type
+    if (inventoryType === 'packaging') return
+    processingPrefill.stageSource(props.customerId, {
+      source: { ...product, inventory_type: inventoryType, item_id: item.item_id },
+      action,
+      name: item.item_name,
+      routes: (item.processing_routes || []).filter(route => route.action === action),
+    })
+    goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
+  }
 }
 
 onMounted(() => { void load() })
-onBeforeUnmount(() => {
-  loadVersion += 1
-  if (navigationUnlockTimer) clearTimeout(navigationUnlockTimer)
-})
+watch(() => props.refreshRevision, () => { if (props.token && props.customerId) void load() })
+onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
 </script>
 
 <template>
-  <view class="workspace">
-    <view class="panel">
-      <text class="title">我的库存</text>
-      <text class="hint">仅展示当前客户获权仓库及对应库存类别，生产中数量不计入可用库存。</text>
-      <text v-if="authorizedWarehouseNames" class="hint">客户仓库：{{ authorizedWarehouseNames }}</text>
-      <text v-else-if="!loading && !errorMessage && authorizedTypes !== undefined" class="hint">当前客户尚无获权仓库，请联系工厂配置。</text>
+  <view class="stock-workspace">
+    <text v-if="customerWarehouseLine" class="warehouse-line">{{ customerWarehouseLine }}</text>
+    <view class="search-row">
+      <input v-model="queryInput" class="search" placeholder="搜索名称、编码或规格" confirm-type="search" @confirm="applySearch" />
+      <button class="search-button" @tap="applySearch">查询</button>
+    </view>
+    <scroll-view class="type-tabs" scroll-x>
+      <view class="type-tab-row">
+        <button v-for="option in typeOptions" :key="option.key || 'all'" class="type-tab"
+          :class="{ active: activeType === option.key }" @tap="selectType(option.key)">{{ option.label }}</button>
+      </view>
+    </scroll-view>
 
-      <scroll-view class="type-tabs" scroll-x>
-        <view class="type-tab-row">
-          <button
-            v-for="option in typeOptions"
-            :key="option.key || 'all'"
-            class="type-tab"
-            :class="{ active: activeType === option.key }"
-            :disabled="loading"
-            @tap="selectType(option.key)"
-          >{{ option.label }}</button>
+    <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
+    <text v-if="loading && !rows.length" class="hint empty-state">库存加载中...</text>
+    <view v-for="item in rows" :key="itemKey(item)" class="stock-card">
+      <view class="inventory-main" @tap="openInventoryDetail(item)">
+        <image v-if="thumbnail(item)" :src="thumbnail(item)" class="thumb" mode="aspectFit" />
+        <view class="product-copy">
+          <text class="category" :class="{ material: ['semi_finished','green_bean'].includes(item.display_category || item.inventory_type) }">{{ categoryLabels[item.display_category || item.inventory_type] }}</text>
+          <text class="product-name">{{ item.item_name }}</text>
+          <text v-if="item.spec && item.spec !== item.item_name" class="hint">{{ item.spec }}</text>
         </view>
-      </scroll-view>
-
-      <view class="search-row">
-        <input v-model="queryInput" class="search" placeholder="搜索名称、编码或规格" confirm-type="search" @confirm="applySearch" />
-        <button class="secondary search-button" :disabled="loading" @tap="clearSearch">清除</button>
-        <button class="primary search-button" :disabled="loading" @tap="applySearch">查询</button>
+        <text class="chevron">{{ detailKey === itemKey(item) ? '⌄' : '›' }}</text>
       </view>
-
-      <view v-if="selectedItems.length" class="batch-action">
-        <text class="selection-count">已选 {{ selectedItems.length }} 个代加工成品</text>
-        <button class="primary compact-action" :disabled="navigating" @tap="generateProductionOrder">
-          {{ navigating ? '打开中...' : '带入生产工单' }}
-        </button>
+      <view class="stock-balance">
+        <text>{{ stockQuantity(item).label }}</text>
+        <text class="stock-qty">{{ quantity(stockQuantity(item).qty, item.unit) }}</text>
       </view>
-
-      <text v-if="loading" class="hint loading">库存加载中...</text>
-      <view v-for="item in rows" :key="itemKey(item)" class="inventory">
-        <view class="inventory-main" @tap="openInventoryDetail(item)">
-          <checkbox
-            v-if="item.can_create_processing_request"
-            class="selection"
-            :checked="isSelected(item)"
-            color="#2b2118"
-            @tap.stop="toggleSelection(item)"
-          />
-          <view class="inventory-copy">
-            <view class="head">
-              <view class="name-row"><text class="type-badge">{{ typeLabel(item.inventory_type) }}</text><text class="name">{{ item.item_name }}</text></view>
-              <text class="available">可用 {{ quantity(item.available_qty, item.unit) }}</text>
-            </view>
-            <text class="hint">{{ item.item_code || '暂无编码' }}<template v-if="item.spec"> · {{ item.spec }}</template></text>
-            <view class="quantity-grid">
-              <text>总库存 {{ quantity(item.total_qty, item.unit) }}</text>
-              <text>占用 {{ quantity(item.occupied_qty, item.unit) }}</text>
-              <text>生产中 {{ quantity(item.in_production_qty, item.unit) }}</text>
-              <text v-if="item.physical_available_qty !== undefined">实物可用 {{ quantity(item.physical_available_qty, item.unit) }}</text>
-              <text v-if="item.pending_inbound_qty">购货待入库 {{ quantity(item.pending_inbound_qty, item.unit) }}</text>
-              <text v-if="item.pending_reserved_qty">待入库已预订 {{ quantity(item.pending_reserved_qty, item.unit) }}</text>
-            </view>
-            <text class="hint">{{ warehouseNames(item) }}</text>
-            <text v-if="item.legacy" class="legacy">历史托管库存</text>
-            <text class="detail-hint">查看库存详情 ›</text>
-          </view>
+      <view v-if="!readOnly && item.stock_actions?.length" class="stock-actions">
+        <button v-for="action in item.stock_actions" :key="action" class="stock-action"
+          :class="{ main: action === 'dispatch' || action === 'roast', quiet: action === 'repeat' && item.stock_actions.includes('dispatch') }"
+          :disabled="navigating || loading" @tap="startStockAction(item, action)">{{ actionLabels[action] }}</button>
+      </view>
+      <view v-if="detailKey === itemKey(item)" class="stock-details">
+        <view class="detail-summary"><text>总库存 {{ quantity(item.total_qty, item.unit) }}</text><text>已占用 {{ quantity(item.occupied_qty, item.unit) }}</text><text>生产中 {{ quantity(item.in_production_qty, item.unit) }}</text></view>
+        <text v-if="item.pending_inbound_qty">待入库 {{ quantity(item.pending_inbound_qty, item.unit) }}</text>
+        <text v-if="item.pending_reserved_qty">待入库已预订 {{ quantity(item.pending_reserved_qty, item.unit) }}</text>
+        <view v-for="warehouse in item.warehouses" :key="warehouse.warehouse_code" class="detail-row">
+          <text>{{ warehouse.warehouse_name || warehouse.warehouse_code }}</text><text>{{ quantity(warehouse.available_qty, item.unit) }}</text>
         </view>
-      </view>
-
-      <view v-if="!loading && !rows.length" class="empty-state">
-        <text class="empty-title">{{ query ? '没有找到匹配库存' : '当前分类暂无客户库存' }}</text>
-        <text class="hint">可切换库存分类，或联系业务人员核对客户货权和仓库。</text>
+        <text class="section-label">批次</text>
+        <view v-for="batch in item.batches" :key="`${batch.batch_id}:${batch.warehouse_code}`" class="detail-row">
+          <text>{{ batch.batch_no }}</text><text>{{ quantity(batch.total_qty, item.unit) }}</text>
+        </view>
+        <text v-if="!item.batches?.length" class="hint">暂无批次记录</text>
+        <text class="section-label">库存流水</text>
+        <text v-if="ledgerLoading" class="hint">流水加载中...</text>
+        <text v-else-if="ledgerError" class="error">{{ ledgerError }}</text>
+        <text v-else-if="!ledger.length" class="hint">暂无流水</text>
+        <view v-for="entry in ledger" :key="entry.id" class="detail-row">
+          <text>{{ entry.occurred_at }} {{ entry.source_no || entry.batch_no || '' }}</text>
+          <text>{{ entry.quantity_delta > 0 ? '+' : '' }}{{ quantity(entry.quantity_delta, entry.unit) }}</text>
+        </view>
+        <button v-if="item.product_id && (item.bom_spec_id || item.spec_g)" class="stock-action quiet"
+          @tap="goTo(customerInventoryDetailPath({ ...item, product_id: item.product_id, spec_g: item.spec_g || 0, inventory_unit: item.unit }))">查看生产及关联单据 ›</button>
       </view>
     </view>
-    <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
+    <text v-if="!loading && !rows.length && !errorMessage" class="hint empty-state">{{ query ? '没有找到匹配库存' : '当前分类暂无库存' }}</text>
   </view>
 </template>
 
 <style scoped>
-.workspace,.panel,.inventory,.inventory-copy{display:flex;flex-direction:column;gap:14rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:8rpx;background:#fff}.title{font-size:30rpx;font-weight:900}.name{font-size:27rpx;font-weight:800}.hint{color:#707070;font-size:23rpx;line-height:1.5}.type-tabs{width:100%;white-space:nowrap}.type-tab-row{display:inline-flex;gap:12rpx}.type-tab{width:auto;min-height:62rpx;padding:0 22rpx;border:1rpx solid #ddd;border-radius:999rpx;background:#fff;font-size:23rpx}.type-tab.active{border-color:#2b2118;background:#2b2118;color:#fff}.search,.search-button{min-height:76rpx}.search{min-width:0;flex:1;padding:0 20rpx;border:1rpx solid #ddd;border-radius:8rpx;background:#fafafa;box-sizing:border-box}.batch-action,.head,.inventory-main,.search-row,.name-row{display:flex;align-items:center;gap:14rpx}.batch-action,.head{justify-content:space-between}.search-button{width:auto;padding:0 20rpx;font-size:23rpx}.selection-count{color:#5f5f5f;font-size:23rpx}.inventory{padding:18rpx;border:1rpx solid #eee;border-radius:8rpx}.inventory-main{align-items:flex-start}.selection{flex:0 0 auto;margin-top:2rpx}.inventory-copy{min-width:0;flex:1;gap:7rpx}.name-row{min-width:0;align-items:center}.type-badge,.legacy{flex:0 0 auto;padding:3rpx 9rpx;border-radius:6rpx;background:#eef5f1;color:#28624a;font-size:20rpx}.available{flex:0 0 auto;color:#28624a;font-weight:800}.quantity-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8rpx;color:#4d5b54;font-size:21rpx}.detail-hint{color:#28624a;font-size:22rpx;text-align:right}.primary,.secondary{min-height:72rpx;margin:0;border-radius:8rpx}.primary{background:#2b2118;color:#fff}.primary[disabled]{background:#aaa;color:#fff}.secondary{background:#fff;border:1rpx solid #ddd}.compact-action{width:auto;min-height:64rpx;padding:0 18rpx;font-size:23rpx}.loading{padding:24rpx 0;text-align:center}.empty-state{padding:36rpx 18rpx;text-align:center}.empty-title{display:block;margin-bottom:10rpx;font-weight:800}.error{display:block;padding:18rpx;color:#b42318}
+.stock-workspace,.product-copy,.stock-details { display:flex;flex-direction:column;gap:16rpx; }
+.warehouse-line { color:#6a5e56;font-size:26rpx;margin:0 6rpx 4rpx; }
+.search-row,.inventory-main,.stock-balance,.stock-actions,.detail-row { display:flex;align-items:center;gap:18rpx; }
+.search { min-width:0;flex:1;min-height:76rpx;padding:0 24rpx;border-radius:18rpx;background:#eae5df;font-size:26rpx; }
+.search-button,.type-tab { width:auto;min-height:64rpx;margin:0;padding:0 22rpx;border-radius:14rpx;background:#fff;color:#573827;font-size:24rpx; }
+.type-tabs { width:100%;white-space:nowrap; }
+.type-tab-row { display:inline-flex;gap:12rpx; }
+.type-tab { min-height:58rpx;border-radius:999rpx; }
+.type-tab.active { background:#573827;color:#fff; }
+.stock-card { padding:26rpx;background:#fff;border:1rpx solid #eee7df;border-radius:24rpx;color:#261f1a; }
+.inventory-main { min-height:104rpx; }
+.thumb { flex:0 0 136rpx;width:136rpx;height:136rpx; }
+.product-copy { flex:1;min-width:0;gap:7rpx; }
+.category { align-self:flex-start;padding:4rpx 12rpx;border-radius:10rpx;background:#eaf3e2;color:#35622a;font-size:21rpx;font-weight:650; }
+.category.material { background:#f6eadb;color:#704a2f; }
+.product-name { font-size:32rpx;line-height:1.25;font-weight:750;word-break:break-all; }
+.hint { color:#645d57;font-size:24rpx;line-height:1.5; }
+.chevron { color:#74675e;font-size:38rpx; }
+.stock-balance { justify-content:space-between;margin-top:18rpx;padding-top:16rpx;border-top:1rpx solid #eee7df;font-size:27rpx; }
+.stock-qty { white-space:nowrap;color:#285e20;font-size:39rpx;font-weight:800; }
+.stock-actions { margin-top:16rpx; }
+.stock-action { flex:1;min-width:0;min-height:76rpx;margin:0;padding:0 14rpx;border:1rpx solid #6e4430;border-radius:15rpx;background:#fff;color:#573827;font-size:27rpx;font-weight:700; }
+.stock-action.main { background:#5a3523;color:#fff; }
+.stock-action.quiet { border-color:transparent; }
+.stock-action[disabled] { opacity:.55; }
+.stock-details { margin-top:22rpx;padding-top:20rpx;border-top:1rpx solid #eee7df;font-size:24rpx; }
+.detail-summary { display:flex;flex-wrap:wrap;gap:12rpx 20rpx; }
+.detail-row { justify-content:space-between; }
+.detail-row text:first-child { min-width:0;overflow-wrap:anywhere; }
+.detail-row text:last-child { flex-shrink:0; }
+.section-label { font-weight:700; }
+.empty-state { display:block;text-align:center;padding:32rpx 0; }
+.error { display:block;color:#ab3126;font-size:24rpx; }
 </style>
