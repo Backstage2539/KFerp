@@ -47,9 +47,10 @@ type parcelAllocation struct {
 
 func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order int64) ([]app.ProcessingParcelOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
- SELECT COALESCE(o.logistics_company_id,0),i.id,i.item_name,i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
+ SELECT COALESCE(o.logistics_company_id,0),i.id,COALESCE(NULLIF(p.name,''),i.item_name),i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
  CASE WHEN rq.status='cancelled' OR o.confirmation_status<>'accepted' OR EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=o.id) THEN 0 ELSE LEAST(GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE(sent.qty,0)),COALESCE(held.qty,0)) END::bigint
  FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
+ LEFT JOIN %[1]s.products p ON p.id=i.product_id
  JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
  LEFT JOIN LATERAL(SELECT sum(x.shipped_qty) qty FROM %[1]s.customer_processing_parcel_items x WHERE x.order_item_id=i.id)sent ON true
  LEFT JOIN LATERAL(SELECT floor(SUM(CASE WHEN a.bom_spec_id>0 AND a.allocated_g>0 AND factor.g>0 THEN
@@ -187,8 +188,9 @@ func (r Repository) shipProcessingParcelItem(ctx context.Context, tx pgx.Tx, cmd
 	if err != nil || line.Qty > left {
 		return fmt.Errorf("本次实发超过该行剩余待发量或订单行无效")
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,a.allocated_g,a.allocated_units,i.item_name,i.spec,COALESCE(NULLIF(ri.inventory_unit,''),i.unit)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT a.id,a.request_id,a.order_item_id,a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.batch_id,a.batch_code,a.warehouse_code,a.allocated_qty,a.allocated_g,a.allocated_units,COALESCE(NULLIF(p.name,''),i.item_name),i.spec,COALESCE(NULLIF(ri.inventory_unit,''),i.unit)
  FROM %[1]s.customer_direct_ship_request_allocations a JOIN %[1]s.order_items i ON i.id=a.order_item_id AND i.order_id=a.order_id
+ LEFT JOIN %[1]s.products p ON p.id=a.product_id
  JOIN %[1]s.customer_direct_ship_request_items ri ON ri.id=a.request_item_id
  JOIN %[1]s.warehouses w ON w.code=a.warehouse_code AND (w.customer_id=$3 OR (w.customer_id=0 AND NOT w.is_virtual)) AND w.active
  WHERE a.order_id=$1 AND a.order_item_id=$2 AND a.status='reserved' AND (a.allocated_qty>0 OR a.allocated_g>0)
