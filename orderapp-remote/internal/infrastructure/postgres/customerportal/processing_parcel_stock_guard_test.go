@@ -87,3 +87,46 @@ func TestStockOrderGuardAcceptsOnlyActuallyDispatchedParcel(t *testing.T) {
 		t.Fatalf("余量%d，扣仓%d，%v", remaining, delta, err)
 	}
 }
+
+func TestProcessingParcelRefusesConflictingPhysicalBatchVariant(t *testing.T) {
+	pool, s := newParcelTestDB(t)
+	ctx := context.Background()
+	repo := sales.NewRepository(pool, s)
+	exec := func(sql string) {
+		t.Helper()
+		if _, e := pool.Exec(ctx, fmt.Sprintf(sql, s)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec(`UPDATE %[1]s.orders SET fulfillment_mode='stock' WHERE id=7430;
+ UPDATE %[1]s.stock_batches SET bom_variant_id=80 WHERE id=7435`)
+	cmd := salesapp.ProcessingParcelCommand{CustomerID: 7430, OrderID: 7430, TrackingNo: "VAR-BAG", Actor: "仓库", Items: []salesapp.ProcessingParcelItem{{OrderItemID: 7431, Qty: 1}}}
+	for _, unit := range []string{"袋", "kg"} {
+		if unit == "kg" {
+			exec(`UPDATE %[1]s.order_items SET unit='kg',qty=1 WHERE id=7431;
+   UPDATE %[1]s.customer_direct_ship_request_items SET inventory_unit='kg',qty=1 WHERE id=7434;
+   UPDATE %[1]s.stock_batches SET remaining_g=1000,qty_g=1000,qty_units=0,remaining_units=0 WHERE id=7435;
+   UPDATE %[1]s.finished_inventory SET onhand_units=0,onhand_loose_g=1000 WHERE product_id=742;
+   UPDATE %[1]s.customer_direct_ship_request_allocations SET allocated_qty=1,allocated_g=1000,allocated_units=0 WHERE order_id=7430;
+   UPDATE %[1]s.order_stock_batch_allocations SET allocated_g=1000,allocated_units=0 WHERE order_id=7430;`)
+			cmd.TrackingNo = "VAR-KG"
+		}
+		opts, e := repo.ProcessingParcelOptions(ctx, 7430, 7430)
+		if e != nil || len(opts) != 1 {
+			t.Fatal(opts, e)
+		}
+		_, e = repo.ShipProcessingParcel(ctx, cmd)
+		if opts[0].Available != 0 || e == nil || !strings.Contains(e.Error(), "规格版本") {
+			t.Fatalf("%s: 实物变体80与分配79，应为可发0且拒绝; 可发%d, err=%v", unit, opts[0].Available, e)
+		}
+	}
+	var parcels int
+	if e := pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s.customer_processing_parcels WHERE order_id=7430", s)).Scan(&parcels); e != nil || parcels != 0 {
+		t.Fatal(parcels, e)
+	}
+	// A sale may use the current order variant while its actual allocated batch is the verified older one.
+	exec(`UPDATE %[1]s.stock_batches SET bom_variant_id=79 WHERE id=7435; UPDATE %[1]s.order_items SET bom_variant_id=82 WHERE id=7431`)
+	if _, e := repo.ShipProcessingParcel(ctx, cmd); e != nil {
+		t.Fatalf("同规格有凭证的历史批次不能发: %v", e)
+	}
+}

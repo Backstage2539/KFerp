@@ -384,6 +384,9 @@ func (r Repository) deductBOMSpecFinishedBatchAllocationTx(ctx context.Context, 
 	if beforeUnits < alloc.AllocatedUnits {
 		return fmt.Errorf("finished BOM spec stock batch insufficient: %s", alloc.BatchCode)
 	}
+	if alloc.BomVariantID > 0 && batchVariantID > 0 && alloc.BomVariantID != batchVariantID {
+		return fmt.Errorf("实际成品批次与预留的规格版本不符：%s", alloc.BatchCode)
+	}
 	if alloc.BomVariantID <= 0 {
 		alloc.BomVariantID = batchVariantID
 	}

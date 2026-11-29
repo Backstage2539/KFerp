@@ -41,7 +41,8 @@ func ensureShippingGuards(ctx context.Context, pool *pgxpool.Pool, schema string
  AND NOT EXISTS(SELECT 1 FROM %[1]s.customer_processing_parcel_items x WHERE x.parcel_id=p.id AND NOT EXISTS(
   SELECT 1 FROM %[1]s.order_items i JOIN %[1]s.customer_direct_ship_request_allocations a ON a.order_item_id=i.id AND a.order_id=i.order_id
   WHERE i.order_id=target AND i.id=x.order_item_id AND i.product_id=x.product_id AND COALESCE(i.bom_spec_id,0)=x.bom_spec_id
-  AND (a.product_id,a.bom_spec_id,a.bom_variant_id,a.spec_g,a.warehouse_code,a.batch_id)=(x.product_id,x.bom_spec_id,x.bom_variant_id,x.spec_g,x.warehouse,x.batch_id))));
+  AND (a.bom_variant_id=0 OR a.bom_variant_id=x.bom_variant_id)
+  AND (a.product_id,a.bom_spec_id,a.spec_g,a.warehouse_code,a.batch_id)=(x.product_id,x.bom_spec_id,x.spec_g,x.warehouse,x.batch_id))));
  END $fn$;
  CREATE OR REPLACE FUNCTION %[1]s.customer_stock_require_shippable(target BIGINT) RETURNS VOID LANGUAGE plpgsql AS $fn$
  DECLARE doc RECORD; incomplete BOOLEAN;
