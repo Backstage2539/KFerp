@@ -49,7 +49,7 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
 		return nil, err
 	}
 	moves := `SELECT 0::bigint request,''::text origin,''::text destination,0::bigint batch,0::bigint g,0::bigint n WHERE false`
-	bindings := `SELECT 0::bigint work,0::bigint g,0::bigint n WHERE false`
+	bindings := `SELECT 0::bigint work,0::bigint batch,0::bigint g,0::bigint n WHERE false`
 	if transfer {
 		actual := fmt.Sprintf(`JOIN %s.stock_entry_batch_allocations a ON a.stock_entry_item_id=i.id`, schema)
 		batch := "a.material_batch_id"
@@ -67,9 +67,22 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
   JOIN %[1]s.stock_entry_items i ON i.stock_entry_id=e.id AND i.id=l.stock_entry_item_id %[3]s
   WHERE i.owner_customer_id=$3 AND i.item_type=$7 AND %[4]s=$1 AND ($2::bigint<0 OR coalesce((to_jsonb(i)->>'bom_spec_id')::bigint,0)=$2) GROUP BY 1,2,3,4`, schema, batch, actual, identity)
 	}
-	if transfer && generic {
-		bindings = fmt.Sprintf(`SELECT work_order_id work,sum(greatest(0,reserved_g-returned_g))::bigint g,sum(greatest(0,reserved_units-returned_units))::bigint n FROM %[1]s.work_order_material_reservation_batches b
-  WHERE COALESCE((to_jsonb(b)->>'component_id')::bigint,0)=$1 AND COALESCE(to_jsonb(b)->>'component_type','material')=CASE WHEN $7='finished_product' THEN 'product' ELSE 'material' END AND ($2<0 OR COALESCE((to_jsonb(b)->>'component_bom_spec_id')::bigint,0)=$2) AND owner_customer_id=$3 AND status IN('reserved','consumed') GROUP BY work_order_id`, schema)
+	if generic {
+		batch := "COALESCE((to_jsonb(b)->>'material_batch_id')::bigint,0)"
+		if kind == "finished_product" {
+			batch = "COALESCE((to_jsonb(b)->>'stock_batch_id')::bigint,0)"
+			if transfer {
+				// Picking splits a finished lot into a new station batch. Follow the
+				// posted pick for this work order back to its original WIP lot.
+				batch = fmt.Sprintf(`COALESCE((SELECT m.source_batch_id FROM %[1]s.stock_entry_finished_batch_moves m
+        JOIN %[1]s.stock_entry_items i ON i.id=m.stock_entry_item_id JOIN %[1]s.stock_entries e ON e.id=i.stock_entry_id
+        WHERE m.target_batch_id=(to_jsonb(b)->>'stock_batch_id')::bigint AND COALESCE((to_jsonb(e)->>'work_order_id')::bigint,0)=b.work_order_id
+        AND to_jsonb(e)->>'purpose'='material_transfer_for_manufacture' AND e.status='submitted' AND NOT e.is_return AND i.from_warehouse=$4
+        AND i.to_warehouse=b.warehouse AND i.owner_customer_id=$3 AND i.product_id=$1 ORDER BY i.id DESC LIMIT 1),%[2]s)`, schema, batch)
+			}
+		}
+		bindings = fmt.Sprintf(`SELECT work_order_id work,%[2]s batch,sum(greatest(0,reserved_g-returned_g))::bigint g,sum(greatest(0,reserved_units-returned_units))::bigint n FROM %[1]s.work_order_material_reservation_batches b
+  WHERE COALESCE((to_jsonb(b)->>'component_id')::bigint,0)=$1 AND COALESCE(to_jsonb(b)->>'component_type','material')=CASE WHEN $7='finished_product' THEN 'product' ELSE 'material' END AND ($2<0 OR COALESCE((to_jsonb(b)->>'component_bom_spec_id')::bigint,0)=$2) AND owner_customer_id=$3 AND status IN('reserved','consumed') GROUP BY 1,2`, schema, batch)
 	}
 	// For legacy fixture schemas and rows the request and BOM identity may be
 	// absent. Their warehouse reserve remains effective and cannot join a movement.
@@ -94,13 +107,17 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
  work_inputs AS (
  SELECT request,work,origin,batch,g,n FROM stages WHERE destination=$4
  UNION ALL SELECT request,work,origin,0::bigint,g-staged_g,n-staged_n FROM balances WHERE origin=$4 AND origin='wip'),
+ grouped_inputs AS (SELECT request,work,batch,sum(g) g,sum(n) n FROM work_inputs GROUP BY request,work,batch),
+ matched AS (SELECT s.*,least(s.g,coalesce(b.g,0)) bound_g,least(s.n,coalesce(b.n,0)) bound_n
+  FROM grouped_inputs s LEFT JOIN bindings b ON b.work=s.work AND b.batch=s.batch AND s.batch>0 AND s.work>0),
+ total_binding AS (SELECT work,sum(g) g,sum(n) n FROM bindings GROUP BY work),
+ matched_binding AS (SELECT work,sum(bound_g) g,sum(bound_n) n FROM matched GROUP BY work),
  positions AS (
  SELECT request,work,0::bigint batch,g-staged_g g,n-staged_n n FROM balances WHERE origin=$4 AND origin<>'wip'
  UNION ALL SELECT s.request,s.work,s.batch,
-  least(s.g,greatest(0,sum(s.g) OVER w-coalesce(b.g,0))),
-  least(s.n,greatest(0,sum(s.n) OVER w-coalesce(b.n,0)))
- FROM work_inputs s LEFT JOIN bindings b ON b.work=s.work AND s.work>0
- WINDOW w AS(PARTITION BY s.request,s.work ORDER BY s.origin,s.batch ROWS UNBOUNDED PRECEDING))
+  greatest(0,s.g-s.bound_g-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.g,0)-coalesce(m.g,0)) ELSE 0 END),
+  greatest(0,s.n-s.bound_n-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.n,0)-coalesce(m.n,0)) ELSE 0 END)
+ FROM matched s LEFT JOIN total_binding t ON t.work=s.work AND s.work>0 LEFT JOIN matched_binding m ON m.work=s.work)
  SELECT request,work,batch,sum(g)::bigint,sum(n)::bigint FROM positions GROUP BY 1,2,3 HAVING sum(g)>0 OR sum(n)>0 ORDER BY 1,2,3`, schema, moves, bindings)
 	rows, err := tx.Query(ctx, query, component, spec, owner, warehouse, excludeRequest, excludeWork, kind)
 	if err != nil {
