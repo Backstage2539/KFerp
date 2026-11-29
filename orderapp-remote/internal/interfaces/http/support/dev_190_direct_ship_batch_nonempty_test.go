@@ -61,7 +61,12 @@ func TestDirectShipBatchNonemptyEvidenceExists(t *testing.T) {
 			t.Fatalf("miniapp service page missing replacement direct ship marker %q", want)
 		}
 	}
-	for _, want := range []string{"showCreate: true", `v-if="showCreate"`, "createDirectShipRequest"} {
+	for _, want := range []string{
+		"showCreate: true",
+		`v-if="showCreate && inventorySelection"`,
+		`v-else-if="showCreate"`,
+		"createDirectShipRequest",
+	} {
 		if !strings.Contains(miniappPanel, want) {
 			t.Fatalf("miniapp direct ship panel missing active creation marker %q", want)
 		}
