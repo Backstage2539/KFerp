@@ -24,6 +24,17 @@ describe('customer inventory miniapp pages', () => {
     expect(panel).not.toContain('<checkbox')
   })
 
+  it('sets both foreground and background on the compact dispatch submit button', () => {
+    const panel = source('src/components/CustomerDirectShipPanel.vue')
+    const enabled = panel.match(/\.inventory-ship-submit \.primary\s*\{([^}]+)\}/)?.[1]
+    const disabled = panel.match(/\.inventory-ship-submit \.primary\[disabled\]\s*\{([^}]+)\}/)?.[1]
+
+    expect(enabled).toMatch(/background:\s*#4a2819/)
+    expect(enabled).toMatch(/color:\s*#fff(?:;|\s|$)/)
+    expect(disabled).toMatch(/background:\s*#decfc5/)
+    expect(disabled).toMatch(/color:\s*#56473e/)
+  })
+
   it('registers a separate inventory detail page with native stack navigation', () => {
     const pages = source('src/pages.json')
     const detail = source('src/pages/customer-inventory-detail/customer-inventory-detail.vue')
