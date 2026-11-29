@@ -9,9 +9,14 @@ import (
 	"slices"
 )
 
-// Child work orders created for a customer's intermediate output carry their own
-// real card actuals, and inherit the originating request line's frozen prices.
-const processingWorkDemandJoin = `(wo.id=d.linked_work_order_id OR ((to_jsonb(wo)->'sales_spec_snapshot_json'->>'processing_consumer_request_item_id')::bigint=(to_jsonb(d)->>'request_item_id')::bigint AND (to_jsonb(wo)->>'customer_id')::bigint=d.customer_id))`
+// The final order and its intermediate operations each freeze their own link
+// to the original request item. A historic demand has only one work pointer.
+const processingWorkRequestItem = `COALESCE(NULLIF(NULLIF(to_jsonb(wo)->'sales_spec_snapshot_json'->>'processing_request_item_id',''),'0'),
+ NULLIF(NULLIF(to_jsonb(wo)->'sales_spec_snapshot_json'->>'processing_consumer_request_item_id',''),'0'))`
+
+const processingWorkDemandJoin = `(CASE WHEN ` + processingWorkRequestItem + ` IS NOT NULL THEN
+ ` + processingWorkRequestItem + `=to_jsonb(d)->>'request_item_id' AND (to_jsonb(wo)->>'customer_id')::bigint=d.customer_id
+ ELSE wo.id=d.linked_work_order_id AND COALESCE((to_jsonb(wo)->>'customer_id')::bigint,0) IN(0,d.customer_id) END)`
 
 func (r Repository) ListProcessingOperationOptions(ctx context.Context) ([]app.ProcessingOperationOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf("SELECT id,name FROM %s.manufacturing_operations WHERE status='active' ORDER BY name,id", r.schema))

@@ -46,6 +46,13 @@ func TestProcessingHistoryCustomerScopeAndExportCapabilities(t *testing.T) {
 	if got := call("production?customer_id=999&page=3&product=挂耳&document=WO10&status=running&date_from=2026-11-01"); got != 200 || f.customer != 74 || f.query.Page != 3 || f.query.Document != "WO10" {
 		t.Fatalf("scope/list status=%d customer=%d query=%+v", got, f.customer, f.query)
 	}
+	if got := call("expected?include_shipping=true"); got != 200 || f.query.IncludeShipping {
+		t.Fatalf("未开通代发也带出了订单：%d %+v", got, f.query)
+	}
+	f.me.Capabilities = append(f.me.Capabilities, app.Capability{Code: app.CapabilityDirectShip, Enabled: true})
+	if got := call("expected"); got != 200 || !f.query.IncludeShipping {
+		t.Fatalf("有代发权限缺少代发预约：%d %+v", got, f.query)
+	}
 	if got := call("fees"); got != 403 {
 		t.Fatalf("fees without settlement = %d", got)
 	}
