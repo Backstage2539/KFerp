@@ -782,7 +782,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ### PR-MINI-RETAINED-STOCK-VISIBILITY-20261129
 - Branch: codex/mini-virtual-stock-display-20261129
-- Status: implementing; merge and development deployment pending verification.
+- Status: implementation and automated verification complete; DevTools customer/preview verification pending an isolated development login; merge and development deployment pending.
 - Scope: show pending unreserved retained inventory in mini-program stock dispatch overview and read-only preview.
 - Verifier: miniapp customerCatalogInventoryRuntime, stockOrderExperience and customerClosedLoopPages tests; miniapp full tests, typecheck, build; isolated retained-sale and dispatch API tests; WeChat DevTools.
 - Production: Xi Qin order SO-20261129-0004 already has 24 pending units; no production business writes.
