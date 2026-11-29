@@ -98,11 +98,29 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 			return empty, fmt.Errorf("历史工单缺少可核对的配方快照")
 		}
 		for _, line := range snapshot {
+			if v.ID == cmd.ItemID && line.ComponentBomSpecID > 0 && line.ComponentBomVariantID == 0 {
+				// Older application snapshots omitted the component variant. Recover it only
+				// from the reservation, physical batch or supplier order on this exact line.
+				e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN min(variant)=max(variant) THEN min(variant) ELSE 0 END FROM (
+				 SELECT COALESCE(NULLIF(r.bom_variant_id,0),b.bom_variant_id) AS variant FROM %[1]s.customer_processing_material_reservations r
+				 LEFT JOIN %[1]s.stock_batches b ON b.id=r.finished_stock_batch_id AND b.item_id=$2 AND b.bom_spec_id=$3 AND b.owner_customer_id=r.source_customer_id
+				 WHERE r.request_item_id=$1 AND r.component_product_id=$2 AND r.component_bom_spec_id=$3
+				 UNION ALL SELECT i.bom_variant_id FROM %[1]s.customer_processing_supply_reservations s
+				 JOIN %[1]s.processing_job_request_items i ON i.id=s.supplier_request_item_id AND i.product_id=$2 AND i.bom_spec_id=$3
+				 WHERE s.consumer_request_item_id=$1 AND s.component_type='finished_product' AND s.component_id=$2 AND s.component_bom_spec_id=$3
+				) frozen WHERE variant>0`, r.schema), v.ID, line.ComponentProductID, line.ComponentBomSpecID).Scan(&line.ComponentBomVariantID)
+				if e != nil {
+					return empty, e
+				}
+				if line.ComponentBomVariantID <= 0 {
+					return empty, fmt.Errorf("历史工单缺少半成品组件的冻结版本")
+				}
+			}
 			g, n, e := portalProcessingFixedMaterialNeed(line, v.Qty)
 			if e != nil {
 				return empty, e
 			}
-			need := prod.CustomerProcessingNeed{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, ComponentType: firstNonEmpty(line.ComponentType, "material"), ComponentProductID: line.ComponentProductID, ComponentBOMSpecID: line.ComponentBomSpecID, ComponentSpecG: line.ComponentSpecG, RequiredG: g, RequiredUnits: n}
+			need := prod.CustomerProcessingNeed{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, ComponentType: firstNonEmpty(line.ComponentType, "material"), ComponentProductID: line.ComponentProductID, ComponentBOMSpecID: line.ComponentBomSpecID, ComponentBOMVariantID: line.ComponentBomVariantID, ComponentSpecG: line.ComponentSpecG, RequiredG: g, RequiredUnits: n}
 			full.Materials = append(full.Materials, need)
 			if v.ID == cmd.ItemID {
 				oldG, oldN, e := portalProcessingFixedMaterialNeed(line, oldQty)

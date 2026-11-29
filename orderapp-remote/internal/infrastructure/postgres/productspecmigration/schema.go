@@ -143,9 +143,10 @@ func backfillDefaultBOMProductIdentityModes(ctx context.Context, pool *pgxpool.P
 }
 
 type businessIdentityTarget struct {
-	Table      string
-	ProductCol string
-	TypeCol    string
+	Table             string
+	ProductCol        string
+	TypeCol           string
+	ComponentIdentity bool
 }
 
 var businessIdentityTables = []businessIdentityTarget{
@@ -174,9 +175,9 @@ var businessIdentityTables = []businessIdentityTarget{
 	{Table: "produce_running_items", ProductCol: "product_id"},
 	{Table: "produce_running_outputs", ProductCol: "product_id"},
 	{Table: "production_logs", ProductCol: "product_id"},
-	{Table: "work_order_dependencies", ProductCol: "component_id", TypeCol: "component_type"},
-	{Table: "work_order_material_reservations", ProductCol: "component_id", TypeCol: "component_type"},
-	{Table: "work_order_material_reservation_batches", ProductCol: "component_id", TypeCol: "component_type"},
+	{Table: "work_order_dependencies", ProductCol: "component_id", TypeCol: "component_type", ComponentIdentity: true},
+	{Table: "work_order_material_reservations", ProductCol: "component_id", TypeCol: "component_type", ComponentIdentity: true},
+	{Table: "work_order_material_reservation_batches", ProductCol: "component_id", TypeCol: "component_type", ComponentIdentity: true},
 	// Mini-program/customer fulfillment mutable records.
 	{Table: "customer_inventory_items", ProductCol: "item_id", TypeCol: "item_type"},
 	{Table: "customer_custody_items", ProductCol: "item_id", TypeCol: "item_type"},
@@ -223,10 +224,42 @@ BEGIN
 			RETURN NEW;
 		END IF;
 	END IF;
+	-- Production writes the component pair; older integrations write the generic
+	-- pair. Normalize both before checking the published identity. Reject two
+	-- independently supplied, conflicting pairs.
+	IF TG_ARGV[1]='component_bom_spec_id' THEN
+		DECLARE
+			component_pair bigint[] := ARRAY[business_bom_spec_id,business_bom_variant_id];
+			generic_pair bigint[] := ARRAY[COALESCE((to_jsonb(NEW)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(NEW)->>'bom_variant_id')::bigint,0)];
+			old_component bigint[];
+			old_generic bigint[];
+		BEGIN
+			IF TG_OP='UPDATE' THEN
+				old_component:=ARRAY[COALESCE((to_jsonb(OLD)->>TG_ARGV[1])::bigint,0),COALESCE((to_jsonb(OLD)->>TG_ARGV[2])::bigint,0)];
+				old_generic:=ARRAY[COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0)];
+			END IF;
+			IF component_pair IS DISTINCT FROM old_component AND generic_pair=old_generic THEN
+				generic_pair:=component_pair;
+			ELSIF generic_pair IS DISTINCT FROM old_generic AND component_pair=old_component THEN
+				component_pair:=generic_pair;
+			ELSIF component_pair=ARRAY[0,0]::bigint[] THEN
+				component_pair:=generic_pair;
+			ELSIF generic_pair<>ARRAY[0,0]::bigint[] AND generic_pair<>component_pair THEN
+				RAISE EXCEPTION 'conflicting_component_bom_identity: product %%',business_product_id USING ERRCODE='check_violation';
+			END IF;
+			business_bom_spec_id:=component_pair[1];
+			business_bom_variant_id:=component_pair[2];
+			NEW:=jsonb_populate_record(NEW,jsonb_build_object(TG_ARGV[1],business_bom_spec_id,TG_ARGV[2],business_bom_variant_id,'bom_spec_id',business_bom_spec_id,'bom_variant_id',business_bom_variant_id));
+		END;
+	END IF;
 	IF TG_OP='UPDATE' THEN
 		old_business_product_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[0], '')::bigint, 0);
 		old_business_bom_spec_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[1], '')::bigint, 0);
 		old_business_bom_variant_id := COALESCE(NULLIF(to_jsonb(OLD)->>TG_ARGV[2], '')::bigint, 0);
+		IF TG_ARGV[1]='component_bom_spec_id' AND old_business_bom_spec_id=0 AND old_business_bom_variant_id=0 THEN
+			old_business_bom_spec_id:=COALESCE((to_jsonb(OLD)->>'bom_spec_id')::bigint,0);
+			old_business_bom_variant_id:=COALESCE((to_jsonb(OLD)->>'bom_variant_id')::bigint,0);
+		END IF;
 		old_business_item_type := lower(COALESCE(to_jsonb(OLD)->>TG_ARGV[3], ''));
 		identity_changed := old_business_product_id IS DISTINCT FROM business_product_id
 			OR old_business_bom_spec_id IS DISTINCT FROM business_bom_spec_id
@@ -267,7 +300,9 @@ BEGIN
 	-- foreign/business key to an upstream row with the same full identity;
 	-- an isolated insert with an arbitrary archived variant still falls through
 	-- to the current-default checks below.
-	IF business_bom_spec_id > 0 AND business_bom_variant_id > 0
+	-- Component dependencies and bindings use their own typed identity; the
+	-- frozen-source exceptions below concern order, output and stock documents.
+	IF TG_ARGV[1]<>'component_bom_spec_id' AND business_bom_spec_id > 0 AND business_bom_variant_id > 0
 	   AND EXISTS (
 		SELECT 1
 		FROM %[1]s.production_bom_version_variants historical_variant
@@ -984,13 +1019,24 @@ END $$;
 		if !ok {
 			continue
 		}
+		specColumn, variantColumn := "bom_spec_id", "bom_variant_id"
+		if target.ComponentIdentity {
+			typed, err := tableHasColumns(ctx, pool, schema, target.Table, "component_bom_spec_id", "component_bom_variant_id")
+			if err != nil {
+				return err
+			}
+			if typed {
+				specColumn, variantColumn = "component_bom_spec_id", "component_bom_variant_id"
+				columns = append(columns, specColumn, variantColumn)
+			}
+		}
 		triggerColumns := strings.Join(columns, ",")
 		stmt := fmt.Sprintf(`
 DROP TRIGGER IF EXISTS bom_spec_identity_guard ON %s.%s;
 CREATE TRIGGER bom_spec_identity_guard
 		BEFORE INSERT OR UPDATE OF %s ON %s.%s
-		FOR EACH ROW EXECUTE FUNCTION %s.validate_bom_spec_business_identity('%s','bom_spec_id','bom_variant_id','%s');
-`, schema, target.Table, triggerColumns, schema, target.Table, schema, target.ProductCol, target.TypeCol)
+		FOR EACH ROW EXECUTE FUNCTION %s.validate_bom_spec_business_identity('%s','%s','%s','%s');
+`, schema, target.Table, triggerColumns, schema, target.Table, schema, target.ProductCol, specColumn, variantColumn, target.TypeCol)
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("install %s identity guard: %w", target.Table, err)
 		}

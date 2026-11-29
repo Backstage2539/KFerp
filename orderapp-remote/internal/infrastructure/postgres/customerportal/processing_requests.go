@@ -1087,14 +1087,14 @@ func (r Repository) reserveProcessingItemTx(ctx context.Context, tx pgx.Tx, cust
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`
 					INSERT INTO %s.customer_processing_material_reservations(
 						request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
-						component_bom_spec_id,component_spec_g,required_g,required_units,reserved_g,reserved_units,
+						component_bom_spec_id,bom_spec_id,bom_variant_id,component_spec_g,required_g,required_units,reserved_g,reserved_units,
 						source_owner_type,source_customer_id,source_warehouse_code,status,created_at,updated_at
 					)
-					VALUES($1,$2,$3,$4,$5,$6,$13,$7,$8,$9,$8,$9,$10,$11,$12,'reserved',now(),now())
+					VALUES($1,$2,$3,$4,$5,$6,$13,$13,$14,$7,$8,$9,$8,$9,$10,$11,$12,'reserved',now(),now())
 				`, r.schema), requestID, requestItemID, customerID, need.MaterialID,
 				firstNonEmpty(need.ComponentType, "material"), need.ComponentProductID, need.ComponentSpecG,
 				allocation.AvailableG, allocation.AvailableUnits, allocation.OwnerType,
-				allocation.SourceCustomerID, allocation.WarehouseCode, need.ComponentBOMSpecID); err != nil {
+				allocation.SourceCustomerID, allocation.WarehouseCode, need.ComponentBOMSpecID, need.ComponentBOMVariantID); err != nil {
 				return err
 			}
 		}
