@@ -512,6 +512,15 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 				return false
 			}
 		})
+		slices.SortStableFunc(cards, func(a, b miniStockCard) int {
+			rank := func(card miniStockCard) int {
+				if card.DispatchAvailableQty > 0 {
+					return 0
+				}
+				return 1
+			}
+			return rank(a) - rank(b)
+		})
 		return c.JSON(http.StatusOK, map[string]any{"rows": cards, "inventory_types": types, "warehouses": scope.Warehouses})
 	})
 

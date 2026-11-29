@@ -964,8 +964,8 @@ onShow(() => { void refreshMiniappShareMenu() })
 
 <template>
   <view
-    class="page pull-up-brand-page pull-up-brand-page-with-tabbar"
-    :class="[themeClass, { 'stock-service': serviceKey === 'inventory' || inventoryDispatch }]"
+    class="page pull-up-brand-page"
+    :class="[themeClass, { 'stock-service': serviceKey === 'inventory' || inventoryDispatch, 'compact-dispatch-service': inventoryDispatch, 'pull-up-brand-page-with-tabbar': !inventoryDispatch }]"
     @touchstart="handlePullUpBrandTouchStart"
     @touchmove="handlePullUpBrandTouchMove"
     @touchend="handlePullUpBrandTouchEnd"
@@ -1324,10 +1324,12 @@ onShow(() => { void refreshMiniappShareMenu() })
       </template>
     </view>
 
-    <view class="pull-up-brand-footer-anchor">
-      <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
-    </view>
-    <MainTabBar :current="mainTab" />
+    <template v-if="!inventoryDispatch">
+      <view class="pull-up-brand-footer-anchor">
+        <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
+      </view>
+      <MainTabBar :current="mainTab" />
+    </template>
   </view>
 </template>
 
@@ -2240,4 +2242,5 @@ onShow(() => { void refreshMiniappShareMenu() })
 }
 
 .stock-service.page { background:#f5f1ed; }
+.compact-dispatch-service.page { padding-bottom:env(safe-area-inset-bottom); }
 </style>

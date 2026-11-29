@@ -79,17 +79,18 @@ export function mergeProcessingTargetLines(lines: ProcessingTargetLine[] = []): 
 export function processingPreviewValidationError(
   lines: ProcessingTargetLine[] = [],
   expectedCompletionDate = '',
+  { requireCompletionDate = true }: { requireCompletionDate?: boolean } = {},
 ): string {
   const items = mergeProcessingTargetLines(lines)
   if (!items.length) return '请选择至少一个目标商品规格'
-  if (!String(expectedCompletionDate || '').trim()) return '请填写期望完成日期'
+  if (requireCompletionDate && !String(expectedCompletionDate || '').trim()) return '请填写期望完成日期'
   return ''
 }
 
-export function processingPreviewErrorMessage(cause: unknown): string {
+export function processingPreviewErrorMessage(cause: unknown, requireCompletionDate = true): string {
   const message = cause instanceof Error ? cause.message.trim() : ''
   if (!message || message === 'invalid request') {
-    return 'BOM 试算请求无效，请检查商品、数量和期望完成日期'
+    return requireCompletionDate ? 'BOM 试算请求无效，请检查商品、数量和期望完成日期' : '无法核对加工数量，请检查规格和数量'
   }
   return message
 }

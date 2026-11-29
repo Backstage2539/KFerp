@@ -523,6 +523,15 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 					return preparedProcessingRequest{}, fmt.Errorf("请选择目标商品本身的加工工序")
 				}
 			}
+			if intermediate > 0 {
+				// The catalog lists the selected output first. Show the required
+				// grinding stage before the finished product on this stock path.
+				sort.SliceStable(row.Operations, func(i, j int) bool {
+					left, right := row.Operations[i], row.Operations[j]
+					return left.OutputType == "material" && left.OutputID == intermediate &&
+						(right.OutputType != "material" || right.OutputID != intermediate)
+				})
+			}
 			for _, op := range row.Operations {
 				row.OperationStepIDs = append(row.OperationStepIDs, op.StepID)
 			}

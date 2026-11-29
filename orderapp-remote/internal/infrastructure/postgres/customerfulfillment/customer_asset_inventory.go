@@ -123,10 +123,21 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		rows.Close()
 	}
 	availableByWarehouse := map[string]float64{}
+	looseVariants := make(map[string]int64)
 	for _, candidate := range snapshot.Candidates {
 		qty := float64(candidate.AvailableQty)
 		if candidate.BomSpecID > 0 && candidate.BulkGrams > 0 {
 			qty = float64(candidate.AvailableG) / float64(candidate.BulkGrams)
+			key := miniStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG)
+			prior, found := looseVariants[key]
+			switch {
+			case candidate.Legacy || candidate.BatchID <= 0 || candidate.BomVariantID <= 0:
+				looseVariants[key] = 0
+			case !found:
+				looseVariants[key] = candidate.BomVariantID
+			case prior != candidate.BomVariantID:
+				looseVariants[key] = 0
+			}
 		}
 		availableByWarehouse[miniWarehouseStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG, candidate.Warehouse)] += qty
 	}
@@ -168,8 +179,12 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		state.row.Warehouses[idx].AvailableQty += available
 		state.row.Warehouses[idx].OccupiedQty += reserved
 	}
-	for _, state := range states {
+	for key, state := range byKey {
 		state.row.PhysicalAvailableQty = state.row.AvailableQty
+		// Route the card from a traceable loose batch's frozen variant even if the catalog advanced.
+		if variant := looseVariants[key]; variant > 0 {
+			state.row.BomVariantID = variant
+		}
 	}
 	supplies, e := customerstock.ListSupply(ctx, r.pool, r.schema, customerID, "", false)
 	if e != nil {
