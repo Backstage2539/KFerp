@@ -1324,10 +1324,12 @@ onShow(() => { void refreshMiniappShareMenu() })
       </template>
     </view>
 
-    <view v-if="!inventoryDispatch" class="pull-up-brand-footer-anchor">
-      <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
-    </view>
-    <MainTabBar v-if="!inventoryDispatch" :current="mainTab" />
+    <template v-if="!inventoryDispatch">
+      <view class="pull-up-brand-footer-anchor">
+        <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
+      </view>
+      <MainTabBar :current="mainTab" />
+    </template>
   </view>
 </template>
 
