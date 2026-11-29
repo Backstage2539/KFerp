@@ -19,7 +19,7 @@ func TestProcessingMaterialActualShortfallUsesDeliveredPowderOnce(t *testing.T) 
  CREATE TABLE %[1]s.customer_processing_supply_reservations(id BIGINT PRIMARY KEY,customer_id BIGINT,supplier_request_item_id BIGINT,consumer_request_item_id BIGINT,component_type TEXT,component_id BIGINT,required_g BIGINT,required_units BIGINT,converted_g BIGINT DEFAULT 0,converted_units BIGINT DEFAULT 0,shortfall_g BIGINT DEFAULT 0,shortfall_units BIGINT DEFAULT 0,reported_shortfall_g BIGINT DEFAULT 0,reported_shortfall_units BIGINT DEFAULT 0,source_received_qty numeric,supplier_unit_factor numeric,status TEXT DEFAULT 'partially_converted',created_at timestamptz DEFAULT now());
  CREATE TABLE %[1]s.material_batches(id bigint primary key,material_id bigint default 88,owner_customer_id bigint,qty_g bigint,qty_units bigint default 0);
  CREATE TABLE %[1]s.material_batch_locations(material_batch_id bigint,warehouse text,updated_at timestamptz default now());
- CREATE TABLE %[1]s.work_order_material_reservations(id bigint primary key,work_order_id bigint,material_id bigint,source_owner_customer_id bigint,required_g bigint,required_units bigint default 0,reserved_g bigint default 0,reserved_units bigint default 0,status text default 'reserved',updated_at timestamptz);
+ CREATE TABLE %[1]s.work_order_material_reservations(id bigint primary key,work_order_id bigint,material_id bigint,source_owner_customer_id bigint,source_warehouse text default '',required_g bigint,required_units bigint default 0,reserved_g bigint default 0,reserved_units bigint default 0,status text default 'reserved',updated_at timestamptz);
  CREATE TABLE %[1]s.work_order_material_reservation_batches(reservation_id bigint,work_order_id bigint,material_id bigint,component_type text, component_id bigint,component_bom_spec_id bigint,component_bom_variant_id bigint,component_spec_g bigint,material_batch_id bigint,stock_batch_id bigint,batch_code text,warehouse text,owner_customer_id bigint,reserved_g bigint,reserved_units bigint,returned_g bigint default 0,returned_units bigint default 0,status text,created_at timestamptz,updated_at timestamptz, UNIQUE(reservation_id,component_type,component_id,component_bom_spec_id,component_spec_g,material_batch_id,stock_batch_id,warehouse));
  INSERT INTO %[1]s.material_batches(id,owner_customer_id,qty_g)VALUES(41,7,3000),(42,7,6600);
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,warehouse) VALUES(41,'wip'),(42,'wip');
@@ -50,6 +50,11 @@ func TestProcessingMaterialActualShortfallUsesDeliveredPowderOnce(t *testing.T) 
 		if e := tx.QueryRow(ctx, fmt.Sprintf("SELECT converted_g,shortfall_g,status FROM %s.customer_processing_supply_reservations WHERE id=$1", schema), id).Scan(&actual, &short, &state); e != nil || actual != g || short != gap || state != status {
 			t.Fatalf("claim %d actual=%d gap=%d state=%s err=%v", id, actual, short, state, e)
 		}
+	}
+	var origin int64
+	var sourceWarehouse string
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT source_owner_customer_id,source_warehouse FROM %s.work_order_material_reservations WHERE id=80`, schema)).Scan(&origin, &sourceWarehouse); err != nil || origin != 7 || sourceWarehouse != "wip" {
+		t.Fatalf("downstream replenishment source was not bound to actual powder: owner=%d warehouse=%q err=%v", origin, sourceWarehouse, err)
 	}
 	check(501, 3000, 0, "partially_converted")
 	check(502, 0, 0, "partially_converted")

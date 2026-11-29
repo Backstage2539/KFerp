@@ -70,7 +70,7 @@ func RegisterProcessingHistory(e *echo.Echo, prefix string, source any, resolve 
 		if section != "report.xlsx" && !slices.Contains(scope.Sections, section) {
 			return c.JSON(403, echo.Map{"error": "无权查看该报表"})
 		}
-		q := app.ProcessingHistoryQuery{Section: section, DateFrom: c.QueryParam("date_from"), DateTo: c.QueryParam("date_to"), Product: c.QueryParam("product"), Document: c.QueryParam("document"), Status: c.QueryParam("status")}
+		q := app.ProcessingHistoryQuery{Section: section, IncludeFreight: slices.Contains(scope.Sections, "fees"), DateFrom: c.QueryParam("date_from"), DateTo: c.QueryParam("date_to"), Product: c.QueryParam("product"), Document: c.QueryParam("document"), Status: c.QueryParam("status")}
 		for key, dest := range map[string]*int{"page": &q.Page, "limit": &q.Limit} {
 			if raw := c.QueryParam(key); raw != "" {
 				n, err := strconv.Atoi(raw)

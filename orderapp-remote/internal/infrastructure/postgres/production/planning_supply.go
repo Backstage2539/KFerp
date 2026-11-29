@@ -10,6 +10,7 @@ import (
 	app "orderapp/internal/application/production"
 	domain "orderapp/internal/domain/production"
 	infra "orderapp/internal/infrastructure/postgres"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 	"reflect"
 	"sort"
 	"strings"
@@ -638,19 +639,30 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
 		return result, err
 	}
-	for _, bom := range boms {
-		consumerOwner := result.Owners[bom.Output.Key()]
-		if root, ok := result.Roots[bom.Output.Key()]; ok {
-			consumerOwner = root.CustomerID
+	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
+	if err != nil {
+		return result, err
+	}
+	return result, validateManufacturingPlanOwners(result)
+}
+
+// Only scheduled supply edges move material. Other published recipes may belong
+// to another owner or describe an upstream order whose output was already booked.
+func validateManufacturingPlanOwners(result manufacturingExpansion) error {
+	names := make(map[string]string, len(result.Plan.Nodes))
+	for _, node := range result.Plan.Nodes {
+		names[node.Item.Key()] = node.Item.Name
+	}
+	for _, edge := range result.Plan.Edges {
+		consumer := result.Owners[edge.ConsumerKey]
+		if root, ok := result.Roots[edge.ConsumerKey]; ok {
+			consumer = root.CustomerID
 		}
-		for _, component := range bom.Components {
-			if owner := result.Owners[component.Item.Key()]; owner > 0 && owner != consumerOwner {
-				return result, fmt.Errorf("组件「%s」属于其他货主，不能用于本生产任务", component.Item.Name)
-			}
+		if owner := result.Owners[edge.SupplierKey]; owner > 0 && owner != consumer {
+			return fmt.Errorf("组件「%s」属于其他货主，不能用于本生产任务", names[edge.SupplierKey])
 		}
 	}
-	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
-	return result, err
+	return nil
 }
 
 // Walk only new-production edges: stock-covered and unrelated orders do not
@@ -1161,6 +1173,9 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 		return result, err
 	}
 	defer tx.Rollback(ctx)
+	if err = customerstock.LockProcessingPlanCustomersTx(ctx, tx, r.schema, id); err != nil {
+		return result, err
+	}
 	var status string
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT status FROM %s.production_plans WHERE id=$1 FOR UPDATE`, r.schema), id).Scan(&status); err != nil {
 		return result, err
@@ -1182,11 +1197,29 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 	if token != "" && token != current.DraftToken {
 		return result, fmt.Errorf("生产计划草稿版本已变化，请重新核对")
 	}
+	corrected, err := correctDraftProcessingMaterialHoldsTx(ctx, tx, r.schema, id, operator)
+	if err != nil {
+		return result, err
+	}
 	changed, err := productionPlanSupplyChangesTx(ctx, tx, r.schema, id)
 	if err != nil {
 		return result, err
 	}
-	result.Plan, result.Changed = current, changed
+	result.Plan, result.Changed = current, changed || corrected
+	if corrected && !changed {
+		result.Summary = "已重新匹配客户原料的来源仓"
+		if checkOnly {
+			return result, nil
+		}
+		if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.production_plans SET revision=revision+1 WHERE id=$1", r.schema), id); err != nil {
+			return result, err
+		}
+		result.Plan, err = loadProductionPlanDetailTx(ctx, tx, r.schema, id)
+		if err != nil {
+			return result, err
+		}
+		return result, tx.Commit(ctx)
+	}
 	if !changed {
 		result.Summary = "已按最新供应核对"
 		return result, nil

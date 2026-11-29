@@ -2333,11 +2333,16 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		relationExists(ctx, q, fmt.Sprintf("%s.order_shipping_trackings", r.schema)),
 	)
 	shipmentJoin := fmt.Sprintf("LEFT JOIN LATERAL (SELECT %s AS shipped_at) shipment ON true", effectiveShipmentTime)
+	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
+	carrierExpr := "COALESCE(o.ship_method,'')"
+	if hasParcels {
+		carrierExpr = fmt.Sprintf(`COALESCE((SELECT NULLIF(to_jsonb(p)->>'carrier_name','') FROM %s.customer_processing_parcels p WHERE p.order_id=o.id AND p.customer_id=o.customer_id AND p.tracking_no=tracking.tracking_no),o.ship_method,'')`, r.schema)
+	}
 	packageRows, err := q.Query(ctx, fmt.Sprintf(`
 		SELECT CASE WHEN tracking.id IS NULL THEN ro.id ELSE -tracking.id END,
 		       ro.order_id,ro.order_no,ro.warehouse_code,ro.status,
 		       COALESCE(ops.name,''),COALESCE(ss.name,''),
-		       COALESCE(o.ship_method,''),
+		       %s,
 		       COALESCE(NULLIF(tracking.tracking_no,''),NULLIF(o.ship_tracking_no,''),''),
 		       COALESCE(to_char(COALESCE(tracking.created_at,shipment.shipped_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'')
 		FROM %s.customer_direct_ship_request_orders ro
@@ -2347,7 +2352,7 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		LEFT JOIN %s.order_shipping_trackings tracking ON tracking.order_id=o.id
 		%s
 		WHERE ro.request_id=$1 ORDER BY ro.id,tracking.id
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID)
+	`, carrierExpr, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
@@ -2383,7 +2388,7 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 	for _, p := range out.Packages {
 		orderCounts[p.OrderID]++
 	}
-	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
+
 	hasDeductions := relationExists(ctx, q, r.schema+".order_stock_deductions") && relationExists(ctx, q, r.schema+".order_shipment_orders")
 	for idx := range out.Packages {
 		p := &out.Packages[idx]

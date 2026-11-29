@@ -149,7 +149,11 @@ func (r *Repository) resolveRow(ctx context.Context, tx pgx.Tx, carrier int64, v
 		v.Error = "运单号或实际金额无效"
 		return v, nil
 	}
-	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT DISTINCT o.id FROM %[1]s.orders o LEFT JOIN %[1]s.order_shipping_trackings t ON t.order_id=o.id WHERE COALESCE(o.logistics_company_id,0)=$1 AND (trim(o.ship_tracking_no)=$2 OR t.tracking_no=$2) ORDER BY o.id`, r.schema), carrier, v.TrackingNo)
+	carrierForWaybill := "COALESCE(o.logistics_company_id,0)"
+	if relationExists(ctx, tx, r.schema+".customer_processing_parcels") {
+		carrierForWaybill = fmt.Sprintf(`COALESCE((SELECT NULLIF((to_jsonb(p)->>'carrier_id')::bigint,0) FROM %s.customer_processing_parcels p WHERE p.order_id=o.id AND p.customer_id=o.customer_id AND p.tracking_no=$2),o.logistics_company_id,0)`, r.schema)
+	}
+	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT DISTINCT o.id FROM %[1]s.orders o LEFT JOIN %[1]s.order_shipping_trackings t ON t.order_id=o.id WHERE %[2]s=$1 AND (trim(o.ship_tracking_no)=$2 OR t.tracking_no=$2) ORDER BY o.id`, r.schema, carrierForWaybill), carrier, v.TrackingNo)
 	if e != nil {
 		return v, e
 	}

@@ -194,4 +194,20 @@ func TestLinkedReplenishmentRejectsStalePreviewVersion(t *testing.T) {
 		t.Fatalf("stale linked replenishment status=%d body=%s", stale.Code, stale.Body.String())
 	}
 	assertProductionFlowCount(t, pool, schema, "production_plans", "source_type='stock' AND status='draft'", 0)
+
+	// Old in-flight reservations had no selected source owner until real material
+	// was handed over. The physical batch and consumer must agree on ownership.
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`
+ UPDATE %[1]s.materials SET owner_customer_id=7 WHERE id=10;
+ UPDATE %[1]s.work_orders SET customer_id=7 WHERE id=%[2]d;
+ UPDATE %[1]s.material_batches SET owner_customer_id=7 WHERE material_id=10;
+ UPDATE %[1]s.work_order_material_reservation_batches SET owner_customer_id=7 WHERE reservation_id=%[3]d;`, schema, sourceID, reservationID))
+	if mismatch := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production/work-orders/replenishment/preview", map[string]any{"source_work_order_id": sourceID, "consumer_work_order_ids": []int64{consumerID}}); mismatch.Code == http.StatusOK {
+		t.Fatal("another customer's physical batches were accepted for replenishment")
+	}
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.work_orders SET customer_id=7 WHERE id=%d", schema, consumerID))
+	sameOwner := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production/work-orders/replenishment/preview", map[string]any{"source_work_order_id": sourceID, "consumer_work_order_ids": []int64{consumerID}})
+	if sameOwner.Code != http.StatusOK {
+		t.Fatalf("same-customer historical powder hold cannot be replenished: %d %s", sameOwner.Code, sameOwner.Body.String())
+	}
 }

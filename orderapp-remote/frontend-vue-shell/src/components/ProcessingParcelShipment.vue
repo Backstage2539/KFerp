@@ -2,6 +2,12 @@
   <section class="parcel-panel" aria-label="登记包裹实发">
     <header><h3>{{ order.order_no }} · 登记本次实发</h3><button type="button" @click="$emit('close')">关闭</button></header>
     <form @submit.prevent="ship">
+      <label>本包裹快递公司
+        <select v-model.number="carrier" :disabled="busy" required>
+          <option :value="0" disabled>请选择快递公司</option>
+          <option v-for="company in carriers" :key="company.id" :value="company.id">{{ company.name }}</option>
+        </select>
+      </label>
       <label>本次运单号 <input v-model.trim="tracking" maxlength="96" required :disabled="busy" /></label>
       <div v-for="line in rows" :key="line.order_item_id" class="parcel-line">
         <label>{{ line.name }} {{ line.spec }} · 本次实发（{{ line.unit }}）
@@ -21,15 +27,21 @@ import { apiGet,apiSend } from '../api/client'
 const props=defineProps({customerId:{type:Number,required:true},order:{type:Object,required:true}})
 const emit=defineEmits(['close','shipped'])
 const path=computed(()=>`/api/customer-fulfillment/${props.customerId}/orders/${props.order.id}/parcel-shipments`)
+const carriers=ref([]),carrier=ref(0)
 const tracking=ref(''), qty=ref({}), rows=ref([]), busy=ref(false), message=ref('')
 const items=computed(()=>rows.value.filter(r=>Number(qty.value[r.order_item_id])>0).map(r=>({order_item_id:r.order_item_id,qty:qty.value[r.order_item_id]})))
-const valid=computed(()=>tracking.value && items.value.length && rows.value.every(r=>{const v=Number(qty.value[r.order_item_id] || 0);return Number.isSafeInteger(v) && v>=0 && v<=r.available}))
+const valid=computed(()=>carrier.value>0 && tracking.value && items.value.length && rows.value.every(r=>{const v=Number(qty.value[r.order_item_id] || 0);return Number.isSafeInteger(v) && v>=0 && v<=r.available}))
 async function load(url) {
   const result=await apiGet(url)
-  if(path.value===url) rows.value=result.rows || []
+  if(path.value===url) {
+   rows.value=result.rows || []
+   carriers.value=(result.carriers || []).filter(c=>c.active)
+   const existing=Number(rows.value[0]?.carrier_id || 0)
+   if(!carrier.value && carriers.value.some(c=>c.id===existing)) carrier.value=existing
+  }
 }
 watch(path,async url=>{
-  rows.value=[]; qty.value={}; tracking.value=''; message.value=''; busy.value=true
+  rows.value=[]; qty.value={}; carrier.value=0; carriers.value=[]; tracking.value=''; message.value=''; busy.value=true
   try {await load(url)} catch(e){if(path.value===url) message.value=e.message}
   finally {if(path.value===url) busy.value=false}
 },{immediate:true})
@@ -37,7 +49,7 @@ async function ship() {
   if(busy.value || !valid.value) return
   const url=path.value;busy.value=true;message.value=''
   try {
-    const p=await apiSend(url,{body:{tracking_no:tracking.value,items:items.value}})
+    const p=await apiSend(url,{body:{carrier_id:carrier.value,tracking_no:tracking.value,items:items.value}})
     if(path.value!==url)return
     qty.value={};tracking.value='';message.value=p.complete?'本单已全部发货。':'本次包裹已登记，剩余数量可继续分批发货。'
     emit('shipped');await load(url)

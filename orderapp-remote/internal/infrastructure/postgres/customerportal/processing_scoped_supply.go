@@ -65,9 +65,11 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
 	for i := range sources {
 		s := &sources[i]
 		var reservedG, reservedN int64
-		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT
-   COALESCE(SUM(GREATEST(0,reserved_g-consumed_g-returned_g)),0)::bigint,COALESCE(SUM(GREATEST(0,reserved_units-consumed_units-returned_units)),0)::bigint
-   FROM %[1]s.customer_processing_material_reservations WHERE material_id=$1 AND component_type=$2 AND component_bom_spec_id=$3 AND source_customer_id=$4 AND source_warehouse_code=$5 AND status='reserved' AND material_batch_id=0 AND finished_stock_batch_id=0`, r.schema), id, kind, specID, s.SourceCustomerID, s.WarehouseCode).Scan(&reservedG, &reservedN)
+		holds, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, r.schema, kind, id, specID, s.SourceCustomerID, s.WarehouseCode, 0, 0)
+		for _, h := range holds {
+			reservedG += h.G
+			reservedN += h.Units
+		}
 		if err != nil {
 			return nil, summary, err
 		}
