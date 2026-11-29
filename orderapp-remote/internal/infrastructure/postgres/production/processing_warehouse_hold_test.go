@@ -58,4 +58,41 @@ func TestPlanPostedCoffeeIsHeldInWIPBeforeAndAfterWorkBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("raw", 0, map[int64]int64{0: 11765})
+	// The old draft selected another plan's WIP before the work order was bound.
+	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.stock_entries SET status='submitted';
+ ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN customer_id bigint DEFAULT 310,ADD COLUMN required_g bigint DEFAULT 1000,ADD COLUMN required_units bigint DEFAULT 0,ADD COLUMN updated_at timestamptz;
+ ALTER TABLE %[1]s.production_plan_items ADD COLUMN customer_id bigint DEFAULT 310;
+ INSERT INTO %[1]s.production_plan_items VALUES(10,124,22,310);
+ INSERT INTO %[1]s.customer_processing_material_reservations(id,request_item_id,work_order_id,component_type,material_id,component_bom_spec_id,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,reserved_g,consumed_g,returned_g) VALUES(3,22,0,'material',166,0,310,'wip',0,0,1000,0,0),(4,22,0,'material',166,0,310,'wip',0,0,1000,0,0);
+ CREATE TABLE %[1]s.materials(id bigint,owner_customer_id bigint);INSERT INTO %[1]s.materials VALUES(166,310);
+ CREATE TABLE %[1]s.customers(id bigint,name text); INSERT INTO %[1]s.customers VALUES(310,'测试客户');
+ CREATE TABLE %[1]s.warehouses(code text,name text,kind text,customer_id bigint,sort_order int,active bool);INSERT INTO %[1]s.warehouses VALUES('raw','自有原料仓','raw',310,1,true),('wip','在制仓','wip',0,2,true);
+ CREATE TABLE %[1]s.material_batches(id bigint,owner_customer_id bigint,status text,quality_status text);
+ INSERT INTO %[1]s.material_batches VALUES(65,310,'active','pass'),(67,310,'active','pass'),(271,310,'active','pass'),(999,99,'active','pass');
+ CREATE TABLE %[1]s.material_batch_locations(material_batch_id bigint,material_id bigint,warehouse text,qty_g bigint,qty_units bigint);
+ INSERT INTO %[1]s.material_batch_locations VALUES(65,166,'wip',10000,0),(67,166,'wip',1765,0),(271,166,'raw',2000,0),(999,166,'raw',30000,0);
+ CREATE TABLE %[1]s.audit_logs(actor text,entity_type text,entity_id bigint,action text,field text,old_value text,new_value text,meta jsonb);
+ `, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shifted, err := correctDraftProcessingMaterialHoldsTx(ctx, tx, s, 124, "调度")
+	if err != nil || !shifted {
+		t.Fatalf("stale WIP source: changed=%v %v", shifted, err)
+	}
+	check("raw", 0, map[int64]int64{0: 2000})
+	check("wip", 0, map[int64]int64{})
+	shifted, err = correctDraftProcessingMaterialHoldsTx(ctx, tx, s, 124, "调度")
+	if err != nil || shifted {
+		t.Fatalf("stable retry: changed=%v %v", shifted, err)
+	}
+	var count int
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.audit_logs WHERE action='relocate_processing_reservation'`, s)).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("audit rows=%d %v", count, err)
+	}
+	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_processing_material_reservations SET source_warehouse_code='wip' WHERE request_item_id=20;`, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("wip", 0, map[int64]int64{})
 }

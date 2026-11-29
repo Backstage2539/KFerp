@@ -6,6 +6,32 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A plan can contain several customers. Take their request-submission locks
+// before taking the plan or stock-document lock, in a stable order.
+func LockProcessingPlanCustomersTx(ctx context.Context, tx pgx.Tx, schema string, planID int64) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, schema+".production_plan_items").Scan(&exists); err != nil || !exists {
+		return err
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT DISTINCT COALESCE((to_jsonb(p)->>'customer_id')::bigint,0) customer FROM %s.production_plan_items p
+  WHERE production_plan_id=$1 AND COALESCE(NULLIF((to_jsonb(p)->>'processing_request_item_id')::bigint,0),(to_jsonb(p)->'sales_spec_snapshot_json'->>'processing_consumer_request_item_id')::bigint,0)>0 ORDER BY customer`, schema), planID)
+	if err != nil {
+		return err
+	}
+	customers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, customer := range customers {
+		if customer > 0 {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", customer)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ProcessingWarehouseHold is the outstanding part of a customer commitment that
 // does not already have a work-order batch reservation. A staged transfer carries
 // the actual receiving batch; at the source warehouse an unpicked hold is unbound.

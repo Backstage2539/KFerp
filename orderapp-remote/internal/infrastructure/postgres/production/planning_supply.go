@@ -10,6 +10,7 @@ import (
 	app "orderapp/internal/application/production"
 	domain "orderapp/internal/domain/production"
 	infra "orderapp/internal/infrastructure/postgres"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 	"reflect"
 	"sort"
 	"strings"
@@ -1172,6 +1173,9 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 		return result, err
 	}
 	defer tx.Rollback(ctx)
+	if err = customerstock.LockProcessingPlanCustomersTx(ctx, tx, r.schema, id); err != nil {
+		return result, err
+	}
 	var status string
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT status FROM %s.production_plans WHERE id=$1 FOR UPDATE`, r.schema), id).Scan(&status); err != nil {
 		return result, err
@@ -1193,11 +1197,29 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 	if token != "" && token != current.DraftToken {
 		return result, fmt.Errorf("生产计划草稿版本已变化，请重新核对")
 	}
+	corrected, err := correctDraftProcessingMaterialHoldsTx(ctx, tx, r.schema, id, operator)
+	if err != nil {
+		return result, err
+	}
 	changed, err := productionPlanSupplyChangesTx(ctx, tx, r.schema, id)
 	if err != nil {
 		return result, err
 	}
-	result.Plan, result.Changed = current, changed
+	result.Plan, result.Changed = current, changed || corrected
+	if corrected && !changed {
+		result.Summary = "已重新匹配客户原料的来源仓"
+		if checkOnly {
+			return result, nil
+		}
+		if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.production_plans SET revision=revision+1 WHERE id=$1", r.schema), id); err != nil {
+			return result, err
+		}
+		result.Plan, err = loadProductionPlanDetailTx(ctx, tx, r.schema, id)
+		if err != nil {
+			return result, err
+		}
+		return result, tx.Commit(ctx)
+	}
 	if !changed {
 		result.Summary = "已按最新供应核对"
 		return result, nil
