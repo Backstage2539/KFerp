@@ -369,3 +369,34 @@ func TestProcessingParcelRecordsCarrierForCustomerAndFreightMatch(t *testing.T) 
 		t.Fatalf("freight matching carrier %d %v", id, err)
 	}
 }
+
+func TestProcessingShippingHistoryShowsActualReadinessAndCatalogIdentity(t *testing.T) {
+	pool, s := newParcelTestDB(t)
+	ctx := context.Background()
+	repo := NewRepository(pool, s)
+	_, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.orders SET fulfillment_mode='stock' WHERE id=7430;
+ UPDATE %[1]s.order_items SET item_name='挂耳 10g',spec='10g' WHERE id=7431;
+ UPDATE %[1]s.customer_direct_ship_request_allocations SET status='released' WHERE order_id=7430;`, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(want string) {
+		t.Helper()
+		page, err := repo.ProcessingHistory(ctx, 7430, app.ProcessingHistoryQuery{Section: "shipping", Document: "SO-PART", Status: want, Page: 1, Limit: 10})
+		if err != nil || len(page.Rows) != 1 {
+			t.Fatalf("status %s: %+v %v", want, page, err)
+		}
+		values := map[string]any{}
+		for i, k := range page.Columns {
+			values[k] = page.Rows[0].Cells[i]
+		}
+		if values["商品"] != "挂耳" || values["规格"] != "10g" || values["单位"] != "袋" || values["订单数量"] != 500.0 || values["发货仓库"] != "成品仓" || values["发货状态"] != want {
+			t.Fatalf("unexpected customer shipment: %+v", values)
+		}
+	}
+	assertStatus("待备货")
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_direct_ship_request_allocations SET status='reserved' WHERE order_id=7430`, s)); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus("待发货")
+}
