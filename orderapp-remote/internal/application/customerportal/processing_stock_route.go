@@ -1,6 +1,11 @@
 package customerportal
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrProcessingStockRouteUnavailable = errors.New("该库存原料与所选加工规格不匹配，请刷新库存")
 
 type ProcessingStockSource struct {
 	InventoryType string `json:"inventory_type"`

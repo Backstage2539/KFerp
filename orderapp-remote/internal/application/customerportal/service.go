@@ -3320,7 +3320,7 @@ func normalizeProcessingRequestItems(items []ProcessingRequestItemCommand) ([]Pr
 	byKey := make(map[string]int, len(items))
 	for _, item := range items {
 		if (item.StockSource != nil || item.StockAction != "") && (len(items) != 1 || item.StockSource == nil || item.StockAction == "") {
-			return nil, fmt.Errorf("请从库存选择一个原料和加工规格")
+			return nil, ErrProcessingStockRouteUnavailable
 		}
 		if item.ProductID <= 0 {
 			return nil, fmt.Errorf("target_product required")

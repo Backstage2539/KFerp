@@ -353,14 +353,14 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		}
 		if item.StockSource != nil || item.StockAction != "" {
 			if len(cmd.Items) != 1 || item.StockSource == nil || !identity.Canonical {
-				return preparedProcessingRequest{}, errInvalidProcessingStockRoute
+				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
 			}
 			valid, err := r.processingStockSourceVisibleTx(ctx, tx, cmd.CustomerID, *item.StockSource)
 			if err != nil {
 				return preparedProcessingRequest{}, err
 			}
 			if !valid {
-				return preparedProcessingRequest{}, errInvalidProcessingStockRoute
+				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
 			}
 			binding, err := r.processingStockBindingTx(ctx, tx, cmd.CustomerID, *item.StockSource, item.StockAction, identity, &row)
 			if err != nil {
@@ -497,7 +497,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				var ready bool
 				selection, ready = processingStockOperationIDs(options, item.ProductID, identity.BomSpecID, intermediate)
 				if !ready {
-					return preparedProcessingRequest{}, fmt.Errorf("所选加工路线缺少有效工序")
+					return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
 				}
 			}
 			for _, need := range item.Materials {

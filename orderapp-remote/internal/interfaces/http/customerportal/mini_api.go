@@ -1110,6 +1110,9 @@ func miniProcessingIncreaseError(c echo.Context, err error) error {
 }
 
 func miniBusinessError(c echo.Context, err error) error {
+	if errors.Is(err, customerportalapp.ErrProcessingStockRouteUnavailable) {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": customerportalapp.ErrProcessingStockRouteUnavailable.Error()})
+	}
 	if errors.Is(err, customerportalapp.ErrMiniSessionNotFound) {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid or expired mini token"})
 	}

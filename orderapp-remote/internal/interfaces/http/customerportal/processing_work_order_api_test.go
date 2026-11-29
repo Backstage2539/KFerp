@@ -139,3 +139,15 @@ func TestMiniProcessingSubmitReturnsConflictWithLatestPreviewWhenInventoryChange
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestMiniStockProcessingRejectsUnavailableSourceWithAnActionableMessage(t *testing.T) {
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(httptest.NewRequest(http.MethodPost, "/api/mini/processing-requests/preview", nil), rec)
+	if err := miniBusinessError(ctx, customerportalapp.ErrProcessingStockRouteUnavailable); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请刷新库存") {
+		t.Fatalf("response=%d %s", rec.Code, rec.Body.String())
+	}
+}

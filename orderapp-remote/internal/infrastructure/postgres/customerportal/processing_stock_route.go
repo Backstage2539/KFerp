@@ -14,8 +14,6 @@ import (
 	prod "orderapp/internal/infrastructure/postgres/production"
 )
 
-var errInvalidProcessingStockRoute = errors.New("该库存原料与所选加工规格不匹配，请刷新库存")
-
 type processingStockBinding struct {
 	Source   app.ProcessingStockSource
 	Grounded bool
@@ -104,7 +102,7 @@ func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, cus
 		return processingStockBinding{}, err
 	}
 	if action == "" || action != stockRouteAction(source, productKind, target.InventoryUnit) || source.ProductID == target.ProductID && source.BomSpecID == target.BomSpecID {
-		return processingStockBinding{}, errInvalidProcessingStockRoute
+		return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 	}
 	var path processingStockBinding
 	selected := -1
@@ -129,14 +127,14 @@ func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, cus
 		}
 		if direct || grounded {
 			if selected >= 0 || need.RequiredG <= 0 || need.RequiredUnits > 0 {
-				return processingStockBinding{}, errInvalidProcessingStockRoute
+				return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 			}
 			selected = i
 			path = processingStockBinding{Source: source, Grounded: grounded, Factor: factor}
 		}
 	}
 	if selected < 0 {
-		return processingStockBinding{}, errInvalidProcessingStockRoute
+		return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 	}
 	// Other BOM components may be packaging. A second coffee ingredient would
 	// mean the order is not exclusively using the chosen beans.
@@ -145,14 +143,14 @@ func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, cus
 			continue
 		}
 		if need.ComponentType == "finished_product" {
-			return processingStockBinding{}, errInvalidProcessingStockRoute
+			return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 		}
 		var isPackaging bool
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.materials WHERE id=$1 AND lower(trim(kind)) IN ('pack','packaging','packaging_material','package','packing','包材','包装材料'))`, r.schema), need.MaterialID).Scan(&isPackaging); err != nil {
 			return processingStockBinding{}, err
 		}
 		if !isPackaging {
-			return processingStockBinding{}, errInvalidProcessingStockRoute
+			return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 		}
 	}
 	if source.InventoryType == "finished_product" && !path.Grounded {
@@ -278,7 +276,7 @@ func (r Repository) ProcessingStockRoutes(ctx context.Context, customer int64, s
 			copy := item
 			copy.Materials = append([]prod.CustomerProcessingNeed(nil), item.Materials...)
 			binding, err := r.processingStockBindingTx(ctx, tx, customer, source, action, identity, &copy)
-			if errors.Is(err, errInvalidProcessingStockRoute) {
+			if errors.Is(err, app.ErrProcessingStockRouteUnavailable) {
 				continue
 			}
 			if err != nil {
@@ -319,7 +317,7 @@ func (r Repository) processingStockSupplyTx(ctx context.Context, tx pgx.Tx, cust
 			return nil, app.ProcessingMaterialPreview{}, err
 		}
 		if recipe.product != source.ProductID || recipe.spec != source.BomSpecID || recipe.factor <= 0 {
-			return nil, app.ProcessingMaterialPreview{}, errInvalidProcessingStockRoute
+			return nil, app.ProcessingMaterialPreview{}, app.ErrProcessingStockRouteUnavailable
 		}
 		sources, _, err := r.processingScopedSupplyTx(ctx, tx, customer, source.ProductID, "finished_product", source.BomSpecID, source.SpecG, lock, source.BomVariantID)
 		if err != nil {
