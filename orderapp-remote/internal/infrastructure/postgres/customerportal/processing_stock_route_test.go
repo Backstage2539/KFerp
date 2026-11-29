@@ -180,8 +180,11 @@ func TestProcessingStockPackAndDripUseTheChosenLooseBean(t *testing.T) {
 		if err != nil || p.CanSubmit != tc.want || p.StockInput == nil || p.StockInput.RequiredG != tc.required || p.StockInput.AvailableG != 2000 {
 			t.Fatalf("%s %d: %+v %v", tc.line.StockAction, tc.line.Qty, p, err)
 		}
-		if tc.line.StockAction == "drip" && len(p.Items[0].Operations) != 2 {
-			t.Fatalf("operations: %+v", p.Items[0].Operations)
+		if tc.line.StockAction == "drip" {
+			operations := p.Items[0].Operations
+			if len(operations) != 2 || operations[0].OutputType != "material" || operations[0].OutputID != powder || operations[1].OutputID != drip {
+				t.Fatalf("grind should precede drip packing: %+v", operations)
+			}
 		}
 	}
 	dripLine.Qty = 98

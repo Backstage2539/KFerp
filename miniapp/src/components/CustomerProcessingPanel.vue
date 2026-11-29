@@ -194,12 +194,16 @@ function previewForLine(line: DraftLine) {
   ))
 }
 
+function validateDraft(): string {
+  return processingPreviewValidationError(lines.value, expectedCompletionDate.value, { requireCompletionDate: !props.stockSource })
+}
+
 function schedulePreview() {
   previewVersion += 1
   preview.value = null
   errorMessage.value = ''
   if (previewTimer) clearTimeout(previewTimer)
-  if (processingPreviewValidationError(lines.value, expectedCompletionDate.value)) return
+  if (validateDraft()) return
   previewTimer = setTimeout(() => { void runPreview() }, 300)
 }
 
@@ -251,7 +255,7 @@ function targetQtyLabel(item: { qty?: number; inventory_unit?: string; bom_spec_
 async function runPreview() {
   const requestVersion = ++previewVersion
   const missingStep=lines.value.some(line=>lineOperations(line).length && !line.operation_step_ids?.length)
-  const validationError = missingStep ? '请选择要加工的工序' : processingPreviewValidationError(lines.value, expectedCompletionDate.value)
+  const validationError = missingStep ? '请选择要加工的工序' : validateDraft()
   if (validationError) { errorMessage.value = validationError; return }
   errorMessage.value = ''
   try {
@@ -261,7 +265,7 @@ async function runPreview() {
     errorMessage.value = ''
   } catch (error) {
     if (requestVersion !== previewVersion) return
-    errorMessage.value = processingPreviewErrorMessage(error)
+    errorMessage.value = processingPreviewErrorMessage(error, !props.stockSource)
   }
 }
 
