@@ -34,24 +34,26 @@ type portalProcessingOutputIdentity struct {
 }
 
 type portalProcessingMaterialSnapshotRow struct {
-	MaterialID                int64   `json:"material_id"`
-	MaterialName              string  `json:"material_name"`
-	Unit                      string  `json:"unit"`
-	RatioPct                  float64 `json:"ratio_pct,omitempty"`
-	MaterialLossRate          float64 `json:"material_loss_rate,omitempty"`
-	LossCalculationMode       string  `json:"loss_calculation_mode,omitempty"`
-	OutputGrams               float64 `json:"output_grams,omitempty"`
-	InputIncludesMaterialLoss bool    `json:"input_includes_material_loss,omitempty"`
-	Source                    string  `json:"source"`
-	ComponentType             string  `json:"component_type,omitempty"`
-	ComponentProductID        int64   `json:"component_product_id,omitempty"`
-	ComponentBomSpecID        int64   `json:"component_bom_spec_id,omitempty"`
-	ComponentBomVariantID     int64   `json:"component_bom_variant_id,omitempty"`
-	ComponentSpecG            int64   `json:"component_spec_g,omitempty"`
-	ConsumeUnit               string  `json:"consume_unit,omitempty"`
-	QtyPerUnit                float64 `json:"qty_per_unit,omitempty"`
-	OutputQty                 float64 `json:"output_qty,omitempty"`
-	OutputUnit                string  `json:"output_unit,omitempty"`
+	StockSource               *customerportalapp.ProcessingStockSource `json:"stock_source,omitempty"`
+	StockGrounded             bool                                     `json:"stock_grounded,omitempty"`
+	MaterialID                int64                                    `json:"material_id"`
+	MaterialName              string                                   `json:"material_name"`
+	Unit                      string                                   `json:"unit"`
+	RatioPct                  float64                                  `json:"ratio_pct,omitempty"`
+	MaterialLossRate          float64                                  `json:"material_loss_rate,omitempty"`
+	LossCalculationMode       string                                   `json:"loss_calculation_mode,omitempty"`
+	OutputGrams               float64                                  `json:"output_grams,omitempty"`
+	InputIncludesMaterialLoss bool                                     `json:"input_includes_material_loss,omitempty"`
+	Source                    string                                   `json:"source"`
+	ComponentType             string                                   `json:"component_type,omitempty"`
+	ComponentProductID        int64                                    `json:"component_product_id,omitempty"`
+	ComponentBomSpecID        int64                                    `json:"component_bom_spec_id,omitempty"`
+	ComponentBomVariantID     int64                                    `json:"component_bom_variant_id,omitempty"`
+	ComponentSpecG            int64                                    `json:"component_spec_g,omitempty"`
+	ConsumeUnit               string                                   `json:"consume_unit,omitempty"`
+	QtyPerUnit                float64                                  `json:"qty_per_unit,omitempty"`
+	OutputQty                 float64                                  `json:"output_qty,omitempty"`
+	OutputUnit                string                                   `json:"output_unit,omitempty"`
 }
 
 func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pgx.Tx, customerID int64, item customerportalapp.ProcessingRequestItemCommand) (portalProcessingOutputIdentity, error) {

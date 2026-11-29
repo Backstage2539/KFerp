@@ -524,6 +524,7 @@ ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXIS
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS reported_shortfall_units bigint NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_received_qty numeric NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_warehouse text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS supplier_bom_variant_id bigint NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_supply_reservations ALTER COLUMN supplier_request_item_id DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_supply_batch_holds (
  reservation_id bigint NOT NULL REFERENCES %[1]s.customer_processing_supply_reservations(id),

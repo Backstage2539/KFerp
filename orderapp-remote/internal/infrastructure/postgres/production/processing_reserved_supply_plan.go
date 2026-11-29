@@ -212,7 +212,7 @@ func restrictProcessingPickedSourceTx(ctx context.Context, tx pgx.Tx, schema str
 	if consumer == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT h.warehouse,sum(h.source_g)::bigint FROM %[1]s.customer_processing_supply_reservations b JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=b.id WHERE b.consumer_request_item_id=$1 AND b.customer_id=$2 AND b.component_id=$3 AND b.supplier_product_id=$4 AND b.supplier_bom_spec_id=$5 AND b.status<>'released' GROUP BY h.warehouse`, schema), consumer, s.SourceOwnerCustomerID, material, s.ComponentID, s.ComponentBOMSpecID)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT h.warehouse,sum(h.source_g)::bigint,COALESCE(MAX((to_jsonb(b)->>'supplier_bom_variant_id')::bigint),0) FROM %[1]s.customer_processing_supply_reservations b JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=b.id WHERE b.consumer_request_item_id=$1 AND b.customer_id=$2 AND b.component_id=$3 AND b.supplier_product_id=$4 AND b.supplier_bom_spec_id=$5 AND b.status<>'released' GROUP BY h.warehouse`, schema), consumer, s.SourceOwnerCustomerID, material, s.ComponentID, s.ComponentBOMSpecID)
 	if err != nil {
 		return err
 	}
@@ -220,9 +220,12 @@ func restrictProcessingPickedSourceTx(ctx context.Context, tx pgx.Tx, schema str
 	warehouses := map[string]int64{}
 	for rows.Next() {
 		var wh string
-		var g int64
-		if err = rows.Scan(&wh, &g); err != nil {
+		var g, variant int64
+		if err = rows.Scan(&wh, &g, &variant); err != nil {
 			return err
+		}
+		if variant > 0 && variant != s.ComponentBOMVariantID {
+			return fmt.Errorf("已预约的熟豆版本与研磨工序不符")
 		}
 		warehouses[wh] = g
 	}
