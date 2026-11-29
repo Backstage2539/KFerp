@@ -7,6 +7,7 @@ import (
 	"net/http"
 	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -479,13 +480,39 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
+		requestedType := strings.TrimSpace(c.QueryParam("type"))
+		inventoryType := requestedType
+		if requestedType == "finished_product" || requestedType == "semi_finished" {
+			inventoryType = "" // Some older loose roasted beans are stored as finished-product rows.
+		}
 		rows, err := fulfillment.ListCustomerAssetInventory(c.Request().Context(), customerfulfillmentapp.CustomerAssetInventoryQuery{
-			CustomerID: current.CurrentCustomerID, InventoryType: c.QueryParam("type"), Q: c.QueryParam("q"),
+			CustomerID: current.CurrentCustomerID, InventoryType: inventoryType, Q: c.QueryParam("q"),
 		})
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
-		return c.JSON(http.StatusOK, map[string]any{"rows": rows, "inventory_types": scope.InventoryTypes, "warehouses": scope.Warehouses})
+		cards, err := buildMiniStockCards(c.Request().Context(), current, portal, fulfillment, rows)
+		if err != nil {
+			return miniCustomerFulfillmentError(c, err)
+		}
+		types := append([]string{}, scope.InventoryTypes...)
+		for _, card := range cards {
+			if card.InventoryType == "finished_product" && card.DisplayCategory == "semi_finished" && !slices.Contains(types, "semi_finished") {
+				types = append(types, "semi_finished")
+				break
+			}
+		}
+		cards = slices.DeleteFunc(cards, func(card miniStockCard) bool {
+			switch requestedType {
+			case "finished_product":
+				return card.InventoryType != "finished_product" || card.DisplayCategory == "semi_finished"
+			case "semi_finished":
+				return card.DisplayCategory != "semi_finished"
+			default:
+				return false
+			}
+		})
+		return c.JSON(http.StatusOK, map[string]any{"rows": cards, "inventory_types": types, "warehouses": scope.Warehouses})
 	})
 
 	e.GET("/api/mini/customer-inventory/assets/:inventory_type/:item_id/ledger", func(c echo.Context) error {

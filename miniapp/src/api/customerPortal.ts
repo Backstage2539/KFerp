@@ -8,6 +8,7 @@ import type { Capability } from '../utils/capabilities'
 import type { MallOrderPayload, MallProduct } from '../utils/mall'
 import type { ServiceKey } from '../utils/servicePage'
 import type { MiniappThemeKey } from '../utils/themes'
+import type { ProcessingStockRoute } from '../utils/processingStockRoute'
 
 export type ProductKind = 'roasted' | 'roasted_bean' | 'green_bean' | 'drip_bag'
 export type SalesUnit = 'bag' | 'box'
@@ -555,6 +556,8 @@ export type CreateDirectShipBatchPayload = {
 
 export type ProcessingOperation = { step_id: number; operation_id: number; operation_name: string; output_name: string }
 export type ProcessingTargetItem = OrderWeightSnapshot & {
+  stock_source?: import('../utils/processingStockRoute').ProcessingStockSource
+  stock_action?: import('../utils/processingStockRoute').ProcessingStockAction
   operation_step_ids?: number[]
   operations?: ProcessingOperation[]
   can_increase?: boolean
@@ -627,6 +630,7 @@ export type ProcessingTargetPreview = ProcessingTargetItem & {
 }
 
 export type ProcessingRequestPreview = {
+  stock_input?: {required_g: number; available_g: number}
   pricing_quote?:ProcessingQuote
   configuration_valid: boolean
   materials_ready: boolean
@@ -913,7 +917,13 @@ export type CustomerAssetInventoryBatch = {
   inbound_at?: string
 }
 
+export type CustomerStockAction = 'dispatch' | 'pack' | 'drip' | 'roast' | 'repeat'
+
 export type CustomerAssetInventory = {
+  display_category?: 'bagged_coffee' | 'drip_bag' | CustomerAssetInventory['inventory_type']
+  stock_actions?: CustomerStockAction[]
+  dispatch_available_qty?: number
+  processing_routes?: ProcessingStockRoute[]
   physical_available_qty?: number
   pending_inbound_qty?: number
   pending_reserved_qty?: number

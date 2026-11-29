@@ -10,6 +10,7 @@ import (
 	"time"
 
 	app "orderapp/internal/application/customerfulfillment"
+	inventorydomain "orderapp/internal/domain/inventory"
 	customerstock "orderapp/internal/infrastructure/postgres/customerstock"
 )
 
@@ -121,9 +122,13 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		}
 		rows.Close()
 	}
-	availableByWarehouse := map[string]int64{}
+	availableByWarehouse := map[string]float64{}
 	for _, candidate := range snapshot.Candidates {
-		availableByWarehouse[miniWarehouseStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG, candidate.Warehouse)] += candidate.AvailableQty
+		qty := float64(candidate.AvailableQty)
+		if candidate.BomSpecID > 0 && candidate.BulkGrams > 0 {
+			qty = float64(candidate.AvailableG) / float64(candidate.BulkGrams)
+		}
+		availableByWarehouse[miniWarehouseStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG, candidate.Warehouse)] += qty
 	}
 	byKey := map[string]*customerAssetState{}
 	states := make([]*customerAssetState, 0)
@@ -150,17 +155,18 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 			states = append(states, state)
 		}
 		available := availableByWarehouse[miniWarehouseStockKey(inventory.ProductID, inventory.BomSpecID, inventory.SpecG, inventory.Warehouse)]
-		state.row.TotalQty += float64(inventory.TotalQty)
-		state.row.AvailableQty += float64(available)
-		state.row.OccupiedQty += float64(inventory.ReservedQty)
+		total, reserved := assetFinishedQuantity(inventory.BomSpecID, inventory.InventoryUnit, inventory.TotalQty, inventory.ReservedQty, inventory.TotalG, inventory.ReservedG)
+		state.row.TotalQty += total
+		state.row.AvailableQty += available
+		state.row.OccupiedQty += reserved
 		idx, ok := state.warehouses[inventory.Warehouse]
 		if !ok {
 			idx = len(state.row.Warehouses)
 			state.warehouses[inventory.Warehouse] = idx
 			state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: inventory.Warehouse, WarehouseName: inventory.WarehouseName})
 		}
-		state.row.Warehouses[idx].AvailableQty += float64(available)
-		state.row.Warehouses[idx].OccupiedQty += float64(inventory.ReservedQty)
+		state.row.Warehouses[idx].AvailableQty += available
+		state.row.Warehouses[idx].OccupiedQty += reserved
 	}
 	for _, state := range states {
 		state.row.PhysicalAvailableQty = state.row.AvailableQty
@@ -209,7 +215,8 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		if state == nil {
 			continue
 		}
-		available := batch.PhysicalQty - batch.ReservedQty
+		total, reserved := assetFinishedQuantity(batch.BomSpecID, batch.InventoryUnit, batch.PhysicalQty, batch.ReservedQty, batch.PhysicalG, batch.ReservedG)
+		available := total - reserved
 		if available < 0 || !miniDirectShipQualityAvailable(batch.QualityStatus) {
 			available = 0
 		}
@@ -219,8 +226,8 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		}
 		state.row.Batches = append(state.row.Batches, app.CustomerAssetInventoryBatch{
 			BatchID: batch.BatchID, BatchNo: batch.BatchCode, WarehouseCode: batch.Warehouse,
-			WarehouseName: batch.WarehouseName, TotalQty: float64(batch.PhysicalQty), AvailableQty: float64(available),
-			OccupiedQty: float64(batch.ReservedQty), QualityStatus: batch.QualityStatus, InboundAt: inbound,
+			WarehouseName: batch.WarehouseName, TotalQty: total, AvailableQty: available,
+			OccupiedQty: reserved, QualityStatus: batch.QualityStatus, InboundAt: inbound,
 		})
 		if !miniDirectShipQualityAvailable(batch.QualityStatus) {
 			state.row.QualityStatus = batch.QualityStatus
@@ -243,24 +250,26 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 	}
 	if len(productIDs) > 0 {
 		rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-			SELECT id,true
-			FROM %s.products
-			WHERE id=ANY($1::bigint[]) AND active=true
-			  AND COALESCE(is_processing_product,false)=true
-			  AND COALESCE(customer_id,0)=$2
+			SELECT id, name, COALESCE(product_kind,''),
+			       active AND COALESCE(is_processing_product,false)=true AND COALESCE(customer_id,0)=$2
+			FROM %s.products WHERE id=ANY($1::bigint[])
 		`, r.schema), productIDs, customerID)
 		if err != nil {
 			return nil, err
 		}
-		processing := map[int64]bool{}
+		type inventoryProduct struct {
+			name, kind string
+			processing bool
+		}
+		products := map[int64]inventoryProduct{}
 		for rows.Next() {
 			var id int64
-			var allowed bool
-			if err := rows.Scan(&id, &allowed); err != nil {
+			var product inventoryProduct
+			if err := rows.Scan(&id, &product.name, &product.kind, &product.processing); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			processing[id] = allowed
+			products[id] = product
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -268,7 +277,16 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		}
 		rows.Close()
 		for _, state := range states {
-			state.row.CanCreateProcessingRequest = processing[state.row.ProductID]
+			product := products[state.row.ProductID]
+			state.row.ProductKind = product.kind
+			state.row.CanCreateProcessingRequest = product.processing
+			if state.row.BomSpecID > 0 && strings.TrimSpace(product.name) != "" {
+				state.row.ItemName = product.name
+			}
+			if state.row.BomSpecID == 0 && state.row.SpecG > 0 && state.row.Unit == "件" &&
+				(product.kind == "roasted" || product.kind == "roasted_bean" || product.kind == "drip_bag") {
+				state.row.Unit = "袋"
+			}
 		}
 	}
 	return states, nil
@@ -385,6 +403,7 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		}
 		state.row.OccupiedQty = occupied
 		state.row.AvailableQty -= occupied
+		state.row.PhysicalAvailableQty = state.row.AvailableQty
 		remaining := occupied
 		for idx := range state.row.Batches {
 			if remaining <= 0 || state.row.Batches[idx].AvailableQty <= 0 {
@@ -613,6 +632,14 @@ func customerMaterialAssetType(kind string, semi bool) string {
 	default:
 		return ""
 	}
+}
+
+func assetFinishedQuantity(spec int64, unit string, total, reserved, totalG, reservedG int64) (float64, float64) {
+	factor := inventorydomain.BulkWeightUnitGrams(unit)
+	if spec > 0 && factor > 0 {
+		return float64(totalG) / float64(factor), float64(reservedG) / float64(factor)
+	}
+	return float64(total), float64(reserved)
 }
 
 func customerAssetDisplayUnit(unit string) string {

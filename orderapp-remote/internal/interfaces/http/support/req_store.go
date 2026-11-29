@@ -309,6 +309,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR777-PROCESS", title: "工序选择、虚拟供给、修改工单及分批履约", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
 		{table: "req_dev", code: "DEV-PR777-FEES", title: "客户绑定阶梯费率与工单实绩出账", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
 		{table: "req_dev", code: "DEV-PR777-REPORTS", title: "客户历史、综合 Excel 与单张账单", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-MINI-STOCK-ACTIONS", title: "小程序库存按实物用途直接加工或代发", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-29-mini-stock-actions.md"},
 		{table: "req_product", code: "PR-776-MINI-HOME-ORDER-SEARCH", title: "员工首页快速选客户与优先续填录单草稿", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HOME", title: "首页即时搜索、草稿优先与取消重试", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HANDOFF", title: "授权会话内一次性交接客户、草稿和目录请求", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},

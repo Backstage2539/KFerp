@@ -6835,3 +6835,8 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - 分支 `codex/customer-processing-workflow`，开发集成包括 [PR #349](https://github.com/Backstage2539/KFerp/pull/349)、[PR #350](https://github.com/Backstage2539/KFerp/pull/350)、[PR #351](https://github.com/Backstage2539/KFerp/pull/351) 及后续现场修正。发布目标为开发环境及微信小程序开发包。
 - DEV-PR777-STOCK / PROCESS / FEES / REPORTS，共用[验收记录](orderapp-remote/docs/acceptance/2026-11-28-customer-processing.md)。
 - 网页版 2,093 项、小程序 645 项及 Go 全包已通过。现场核对客户 310 的加工申请 PJ-0000000007 至 PJ-0000000009、挂耳计划 PP-0000000125 和代发订单 SO-20261129-001642。已确认挂耳入库 960 袋，原代发预约转实 500 袋，重复核对 0 袋；三张主工单的正式加工费合计 1,816.85 元。开发环境单号和两端导出样本随验收交付，产品表保留 Van 的业务验收。
+
+
+### DEV-PR777-MINI-STOCK-ACTIONS
+
+客户小程序库存直接发起烘焙、分装、挂耳或现货代发。分支 `codex/customer-inventory-actions`。工作流及验收数据见 [验收记录](orderapp-remote/docs/acceptance/2026-11-29-mini-stock-actions.md)。

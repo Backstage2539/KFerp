@@ -47,6 +47,8 @@ type miniFinishedInventoryRow struct {
 	TotalQty        int64
 	LegacyQty       int64
 	ReservedQty     int64
+	TotalG          int64
+	ReservedG       int64
 	UpdatedAt       time.Time
 }
 
@@ -67,6 +69,8 @@ type miniFinishedBatchRow struct {
 	OriginalQty   int64
 	PhysicalQty   int64
 	ReservedQty   int64
+	PhysicalG     int64
+	ReservedG     int64
 	QualityStatus string
 	SourceDocType string
 	SourceDocID   int64
@@ -984,6 +988,8 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 	for i := range inventory {
 		v := &inventory[i]
 		if f := inventorydomain.BulkWeightUnitGrams(v.InventoryUnit); v.BomSpecID > 0 && f > 0 {
+			v.TotalG = v.TotalQty
+			v.ReservedG = v.ReservedQty
 			v.TotalQty /= f
 			v.LegacyQty /= f
 			v.ReservedQty = (v.ReservedQty + f - 1) / f
@@ -992,6 +998,8 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 	for i := range batches {
 		v := &batches[i]
 		if f := inventorydomain.BulkWeightUnitGrams(v.InventoryUnit); v.BomSpecID > 0 && f > 0 {
+			v.PhysicalG = v.PhysicalQty
+			v.ReservedG = v.ReservedQty
 			v.OriginalQty /= f
 			v.PhysicalQty /= f
 			v.ReservedQty = (v.ReservedQty + f - 1) / f
