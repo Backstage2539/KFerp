@@ -779,6 +779,15 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ## Active
 
+
+### PR-MINI-RETAINED-STOCK-VISIBILITY-20261129
+- Branch: codex/mini-virtual-stock-display-20261129
+- Status: implementing; merge and development deployment pending verification.
+- Scope: show pending unreserved retained inventory in mini-program stock dispatch overview and read-only preview.
+- Verifier: miniapp customerCatalogInventoryRuntime, stockOrderExperience and customerClosedLoopPages tests; miniapp full tests, typecheck, build; isolated retained-sale and dispatch API tests; WeChat DevTools.
+- Production: Xi Qin order SO-20261129-0004 already has 24 pending units; no production business writes.
+- Last update: 2026-11-29 Asia/Shanghai.
+
 ### PR-737-WAREHOUSE-BATCH-STOCK-ADJUSTMENT
 - Branch: `codex/warehouse-batch-stock-adjustment`, based on `origin/develop@d1877487c`, in managed worktree `/Users/yiiiple-work/.codex/worktrees/warehouse-batch-stock-adjustment/KFerp`; PR #312 targets develop and PR #311 targets production main. Final implementation commit: `27db9456b0b7739414a109d04bfc9a868cac8dab`.
 - Scope: 按吴国宏仓真实成品批次余额修正初晓、曜石2.0的 454g/227g 库存；保留生产历史、同步汇总和操作日志；规格 0 遗留库存仅可清零。

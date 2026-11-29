@@ -362,7 +362,7 @@ it('preview shows customer stock and a disabled full order form without touching
     await settle()
     expect(text(root)).toContain('客户只读预览')
     expect(text(root)).toContain('现货可用 3')
-    expect(text(root)).not.toContain('待入库可安排')
+    expect(text(root)).toContain('虚拟库存可下单 4')
     expect(text(root)).toContain('待入库已预订 2')
     expect(text(root)).not.toContain('累计已购买')
     expect(text(root)).not.toContain('累计已入库')
@@ -377,7 +377,7 @@ it('preview shows customer stock and a disabled full order form without touching
   } finally { app.unmount() }
 })
 
-it.each([false, true])('stock summary keeps only physical and reserved amounts for readOnly=%s', async (readOnly) => {
+it.each([false, true])('stock summary shows available virtual inventory for readOnly=%s', async (readOnly) => {
   api.directCatalog.mockResolvedValue({ current_customer_id: 901, fulfillment_mode: 'stock', fulfillment_settings: purchaseSettings, product_families: [{...purchaseFamily, specs: [{...purchaseFamily.specs[0], physical_available_qty: 0, pending_inbound_qty: 9, pending_reserved_qty: 3, purchased_qty: 18, received_qty: 12}]}], price_tables: [] })
   const { app, root } = mount(DirectShip, { entryMode: 'stock', readOnly }, pinia => { if (!readOnly) purchaseDraft(pinia, 'direct_ship', 'ship') })
   try {
@@ -385,7 +385,7 @@ it.each([false, true])('stock summary keeps only physical and reserved amounts f
     const display = text(root)
     expect(display).toContain('现货可用 0袋')
     expect(display).toContain('待入库已预订 3袋')
-    expect(display).not.toContain('待入库可安排')
+    expect(display).toContain('虚拟库存可下单 6袋')
     expect(display).not.toContain('累计已购买')
     expect(display).not.toContain('累计已入库')
     expect(display).not.toContain('累计数量')
@@ -393,7 +393,19 @@ it.each([false, true])('stock summary keeps only physical and reserved amounts f
   } finally { app.unmount() }
 })
 
-it('stock summary stays two quantities during a shortage while order line retains top-up guidance', async () => {
+it.each([false, true])('shows retained purchase stock before any reservation for readOnly=%s', async (readOnly) => {
+  api.directCatalog.mockResolvedValue({ current_customer_id: 901, fulfillment_mode: 'stock', fulfillment_settings: purchaseSettings, product_families: [{...purchaseFamily, specs: [{...purchaseFamily.specs[0], physical_available_qty: 0, pending_inbound_qty: 24, pending_reserved_qty: 0}]}], price_tables: [] })
+  const { app, root } = mount(DirectShip, { entryMode: 'stock', readOnly })
+  try {
+    await settle()
+    const stockRow = find(root, node => node.type === 'view' && String(node.props.class || '').includes('stock-overview-row'))[0]
+    expect(text(stockRow)).toContain('现货可用 0袋')
+    expect(text(stockRow)).toContain('虚拟库存可下单 24袋')
+    expect(text(stockRow)).toContain('待入库已预订 0袋')
+  } finally { app.unmount() }
+})
+
+it('stock summary shows virtual inventory during a shortage while order line retains top-up guidance', async () => {
   api.directCatalog.mockResolvedValue({ current_customer_id: 901, fulfillment_mode: 'stock', fulfillment_settings: purchaseSettings, product_families: [{...purchaseFamily, specs: [{...purchaseFamily.specs[0], physical_available_qty: 0, pending_inbound_qty: 0, pending_reserved_qty: 0}]}], price_tables: [] })
   const { app, root } = mount(DirectShip, { entryMode: 'stock' }, pinia => purchaseDraft(pinia, 'direct_ship', 'ship'))
   try {
@@ -402,6 +414,7 @@ it('stock summary stays two quantities during a shortage while order line retain
     expect(stockRow).toBeDefined()
     expect(text(stockRow)).toContain('现货可用 0袋')
     expect(text(stockRow)).toContain('待入库已预订 0袋')
+    expect(text(stockRow)).toContain('虚拟库存可下单 0袋')
     expect(text(stockRow)).not.toContain('需补购')
     const line = find(root, node => node.type === 'view' && String(node.props.class || '').includes('stock-line-status'))[0]
     expect(text(line)).toContain('还需购货1袋')
