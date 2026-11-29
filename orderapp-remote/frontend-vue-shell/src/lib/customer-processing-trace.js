@@ -1,3 +1,5 @@
+import { actorHasFullViewAccess } from './menu-permissions.js'
+
 const statusRanks = {
   awaiting_schedule: 0,
   planned: 0,
@@ -66,4 +68,14 @@ export function customerProcessingReceiptResult({ document = {}, workOrder = {},
     qualityLabel,
     convertedOrders: (item.related_orders || []).filter((order) => Number(order.converted_qty || 0) > Number(order.released_qty || 0)),
   }
+}
+
+export function canReconcileProcessingOutput(work, receipts, actor) {
+  if (!actor || actor.account_type === 'channel_customer') return false
+  const permissions = actor.permissions || []
+  const canWrite = actorHasFullViewAccess(actor) || permissions.includes('*') ||
+    (permissions.includes('production.run') && permissions.includes('stock.write'))
+  return canWrite && work?.status === 'completed' && work.output_type === 'product' &&
+    Number(work.customer_id) > 0 && Number(work.processing_request_item_id) > 0 &&
+    (receipts || []).some(row => row.status === 'submitted' && (Number(row.total_qty_units) > 0 || Number(row.total_qty_g) > 0))
 }

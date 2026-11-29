@@ -96,3 +96,17 @@ test('closed jobs and production commitments reduce the remaining reservable qua
  assert.equal(customerProcessingProgress({qty:10,supply_reserved_qty:5}).remainingReservableQty,5)
  assert.equal(customerProcessingProgress({qty:980,actual_inbound_qty:960,status:'completed'}).remainingReservableQty,0)
 })
+
+test('only authorized staff reconcile a completed customer product with a posted receipt', async () => {
+  const { canReconcileProcessingOutput } = await import('./customer-processing-trace.js')
+  const actor = { account_type: 'internal_employee', permissions: ['production.run', 'stock.write'] }
+  const work = { status: 'completed', output_type: 'product', customer_id: 310, processing_request_item_id: 21 }
+  const receipts = [{ status: 'submitted', total_qty_units: 960 }]
+  assert.equal(canReconcileProcessingOutput(work, receipts, actor), true)
+  for (const overrides of [{ status: 'running' }, { output_type: 'material' }, { customer_id: 0 }, { processing_request_item_id: 0 }]) {
+    assert.equal(canReconcileProcessingOutput({ ...work, ...overrides }, receipts, actor), false)
+  }
+  assert.equal(canReconcileProcessingOutput(work, [{ status: 'draft', total_qty_g: 2500 }], actor), false)
+  assert.equal(canReconcileProcessingOutput(work, receipts, { permissions: ['production.run'] }), false)
+  assert.equal(canReconcileProcessingOutput(work, receipts, { account_type: 'channel_customer', permissions: ['*'] }), false)
+})

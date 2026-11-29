@@ -19,3 +19,13 @@ func TestBOMStartStockPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileProcessingOutputNeedsProductionAndStockWrite(t *testing.T) {
+	path := "/app/api/produce/work-orders/78/reconcile-processing-output"
+	if got := requiredPermissionForRequest("POST", path); got != "production.run" {
+		t.Fatalf("production permission: %q", got)
+	}
+	if got := operationCompletionStockPermission("POST", path); got != "stock.write" {
+		t.Fatalf("stock permission: %q", got)
+	}
+}
