@@ -183,6 +183,26 @@ const expectedHistorySQL = `
  CROSS JOIN LATERAL (VALUES('kg',v.required_g/1000.0,v.converted_g/1000.0,v.shortfall_g/1000.0),(COALESCE(s.inventory_unit,m.unit,'件'),v.required_units::numeric,v.converted_units::numeric,v.shortfall_units::numeric)) n(unit,required,converted,shortfall)
  WHERE v.customer_id=$1 AND n.required>0 AND (v.supplier_request_item_id IS NULL OR sr.id IS NOT NULL)`
 
+const expectedShippingHistorySQL = `
+ UNION ALL
+ SELECT (v.created_at AT TIME ZONE 'Asia/Shanghai')::date,concat('shipment/',v.id),n.product,
+ concat_ws(' ',pj.request_no,dr.request_no,o.order_no),n.status,0::bigint,
+ jsonb_build_array((v.created_at AT TIME ZONE 'Asia/Shanghai')::date,pj.request_no,concat_ws(' / ',dr.request_no,o.order_no),
+ n.product,n.unit,v.reserved_qty,n.converted,least(v.shortfall_qty,greatest(0,v.reserved_qty-v.released_qty-n.converted)),n.status)
+ FROM @.customer_processing_output_reservations v
+ JOIN @.processing_job_requests pj ON pj.id=v.processing_request_id AND pj.customer_id=$1
+ JOIN @.processing_job_request_items si ON si.id=v.processing_request_item_id AND si.request_id=pj.id
+ JOIN @.customer_direct_ship_requests dr ON dr.id=v.request_id AND dr.customer_id=$1
+ JOIN @.customer_direct_ship_request_items di ON di.id=v.request_item_id AND di.request_id=dr.id
+ JOIN @.orders o ON o.id=v.order_id AND o.customer_id=$1
+ LEFT JOIN @.products p ON p.id=v.product_id
+ CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(p.name,''),NULLIF(si.product_name,''),di.product_name) AS product,
+ COALESCE(NULLIF(di.inventory_unit,''),NULLIF(si.inventory_unit,'')) AS unit,
+ greatest(v.converted_qty,COALESCE((to_jsonb(v)->>'converted_native_qty')::numeric,0)) AS converted,
+ CASE WHEN v.status='released' THEN '已释放' ELSE v.status END AS status)n
+ WHERE v.customer_id=$1 AND NOT EXISTS(SELECT 1 FROM @.app_config h
+ WHERE h.key='customer_portal.hidden_order.'||o.customer_id::text||'.'||o.id::text AND h.value='hidden')`
+
 var shippingHistorySQL = `
 WITH orders AS (
  SELECT o.id,o.order_no,o.customer_id,o.order_date,o.ship_tracking_no,r.request_no,
@@ -198,15 +218,23 @@ WITH orders AS (
  AND NOT EXISTS(SELECT 1 FROM @.app_config h WHERE h.key='customer_portal.hidden_order.'||o.customer_id::text||'.'||o.id::text AND h.value='hidden')
 ), order_lines AS (
  SELECT i.id,i.order_id,i.product_id,i.bom_spec_id,i.qty,
+ sum(i.qty) OVER(PARTITION BY i.order_id,i.product_id,i.bom_spec_id,
+ CASE WHEN COALESCE(i.bom_spec_id,0)=0 THEN COALESCE((to_jsonb(i)->>'spec_g')::bigint,0) ELSE 0 END) AS spec_ordered,
  COALESCE(NULLIF(pr.name,''),NULLIF(i.item_name,''),'未记录') AS product,
  COALESCE(NULLIF(v.spec_name_snapshot,''),NULLIF(bs.name,''),NULLIF(i.spec,''),CASE WHEN COALESCE((to_jsonb(i)->>'spec_g')::bigint,0)>0 THEN (to_jsonb(i)->>'spec_g')||'g' END) AS spec,
  COALESCE(NULLIF(i.unit,''),NULLIF(v.inventory_unit,''),NULLIF(bs.inventory_unit,'')) AS unit
  FROM orders o JOIN @.order_items i ON i.order_id=o.id LEFT JOIN @.products pr ON pr.id=i.product_id
  LEFT JOIN @.production_bom_specs bs ON bs.id=i.bom_spec_id LEFT JOIN @.production_bom_version_variants v ON v.id=i.bom_variant_id AND v.bom_spec_id=i.bom_spec_id
 ), recorded AS (
- SELECT o.id, p.tracking_no,p.created_at,o.request_no,o.order_no,CASE WHEN p.complete THEN '已发货' ELSE '部分发货' END AS status,COALESCE(l.product,i.product_name) AS product_name,COALESCE(l.spec,NULLIF(i.spec,'')) AS spec,COALESCE(NULLIF(i.unit,''),l.unit) AS unit,i.warehouse,sum(i.shipped_qty) AS quantity,l.qty AS ordered
- FROM orders o JOIN @.customer_processing_parcels p ON p.order_id=o.id AND p.customer_id=$1 JOIN @.customer_processing_parcel_items i ON i.parcel_id=p.id LEFT JOIN order_lines l ON l.id=i.order_item_id AND l.order_id=o.id
- GROUP BY o.id,p.id,p.tracking_no,p.created_at,o.request_no,o.order_no,o.status,i.product_id,i.bom_spec_id,i.product_name,i.spec,i.unit,i.warehouse,l.id,l.product,l.spec,l.unit,l.qty
+ SELECT o.id,p.id AS parcel_id,p.tracking_no,p.created_at,o.request_no,o.order_no,
+ CASE WHEN p.complete THEN '已发货' ELSE '部分发货' END AS status,
+ i.product_id,i.bom_spec_id,CASE WHEN i.bom_spec_id=0 THEN i.spec_g ELSE 0 END AS weight_spec,
+ COALESCE(max(l.product),max(i.product_name)) AS product_name,COALESCE(max(l.spec),NULLIF(max(i.spec),'')) AS spec,
+ COALESCE(NULLIF(i.unit,''),l.unit) AS unit,i.warehouse,sum(i.shipped_qty) AS quantity,max(l.spec_ordered) AS ordered
+ FROM orders o JOIN @.customer_processing_parcels p ON p.order_id=o.id AND p.customer_id=$1
+ JOIN @.customer_processing_parcel_items i ON i.parcel_id=p.id LEFT JOIN order_lines l ON l.id=i.order_item_id AND l.order_id=o.id
+ GROUP BY o.id,p.id,p.tracking_no,p.created_at,o.request_no,o.order_no,i.product_id,i.bom_spec_id,
+ CASE WHEN i.bom_spec_id=0 THEN i.spec_g ELSE 0 END,COALESCE(NULLIF(i.unit,''),l.unit),i.warehouse
 ), old_orders AS (SELECT * FROM orders o WHERE NOT EXISTS(SELECT 1 FROM recorded r WHERE r.id=o.id)),
  tracking AS (
  SELECT id,tracking,max(at) AS at FROM (
@@ -223,7 +251,8 @@ WITH orders AS (
  LEFT JOIN LATERAL(SELECT min(i.item_name) AS name,min(i.spec) AS spec,min(i.unit) AS unit,sum(i.qty) AS ordered FROM @.order_items i WHERE i.order_id=d.order_id AND i.product_id=d.product_id AND i.bom_spec_id=d.bom_spec_id) oi ON true
  WHERE d.deducted_units>0 OR d.deducted_g>0 GROUP BY d.order_id,d.product_id,d.bom_spec_id,d.spec_g
 ), records AS(
- SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat('p/',r.id,'/',r.tracking_no,'/',r.product_name,'/',r.spec) AS key,r.request_no,r.order_no,r.product_name AS product,r.spec,r.unit,r.quantity AS order_qty,r.quantity AS parcel_qty,r.warehouse,r.status,r.tracking_no AS tracking,to_char(r.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS shipped,r.ordered FROM recorded r
+ SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat('p/',r.id,'/',r.tracking_no,'/',r.product_name,'/',r.spec) AS key,r.request_no,r.order_no,r.product_name AS product,r.spec,r.unit,
+ sum(r.quantity) OVER(PARTITION BY r.id,r.product_id,r.bom_spec_id,r.weight_spec,r.unit ORDER BY r.created_at,r.parcel_id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS order_qty,r.quantity AS parcel_qty,r.warehouse,r.status,r.tracking_no AS tracking,to_char(r.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS shipped,r.ordered FROM recorded r
  UNION ALL SELECT (d.at AT TIME ZONE 'Asia/Shanghai')::date,concat('d/',o.id,'/',d.product_id,'/',d.bom_spec_id,'/',d.spec_g),o.request_no,o.order_no,d.product,d.spec,d.unit,d.qty,NULL,o.warehouse,o.status,NULL,to_char(d.at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),d.ordered FROM old_orders o JOIN deducted d ON d.order_id=o.id
  UNION ALL SELECT COALESCE((t.at AT TIME ZONE 'Asia/Shanghai')::date,o.order_date),concat('t/',o.id,'/',t.tracking,'/',d.product_id,'/',d.bom_spec_id,'/',d.spec_g,'/',l.id),o.request_no,o.order_no,COALESCE(d.product,l.product,'未记录'),COALESCE(d.spec,l.spec),COALESCE(d.unit,l.unit),NULL,
  CASE WHEN t.tracking IS NOT NULL AND (t.at IS NOT NULL OR o.status IN('已发货','已签收','已出库','已完成','已收货')) AND (SELECT count(*) FROM tracking t2 WHERE t2.id=o.id)=1 THEN d.qty END,
@@ -279,6 +308,7 @@ func (r Repository) ProcessingHistoryExport(ctx context.Context, id int64, q app
 	}
 	defer tx.Rollback(ctx)
 	q.IncludeFreight = slices.Contains(sections, "fees")
+	q.IncludeShipping = slices.Contains(sections, "shipping")
 	sheets := make([]app.ProcessingHistoryPage, 0, len(sections))
 	for _, key := range sections {
 		q.Section = key
@@ -294,6 +324,9 @@ func (r Repository) readProcessingHistory(ctx context.Context, db txQuerier, id 
 	def, ok := historySheets[q.Section]
 	if !ok {
 		return app.ProcessingHistoryPage{}, fmt.Errorf("未知报表类别")
+	}
+	if q.Section == "expected" && q.IncludeShipping {
+		def.sql += expectedShippingHistorySQL
 	}
 	if q.Section == "shipping" && q.IncludeFreight {
 		def.columns = append(slices.Clone(def.columns), "承运商实际运费（元）")

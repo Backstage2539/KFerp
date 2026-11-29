@@ -400,3 +400,84 @@ func TestProcessingShippingHistoryShowsActualReadinessAndCatalogIdentity(t *test
 	}
 	assertStatus("待发货")
 }
+
+func TestExpectedHistoryShowsOutputReservedForShippingInNativeUnits(t *testing.T) {
+	pool, s := newParcelTestDB(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.processing_job_requests(id,customer_id,request_no) VALUES(7510,7430,'PJ-SUPPLIER');
+ INSERT INTO %[1]s.processing_job_request_items(id,request_id,product_name) VALUES(7511,7510,'挂耳');
+ INSERT INTO %[1]s.customer_processing_output_reservations(customer_id,request_id,request_item_id,order_id,order_item_id,processing_request_id,processing_request_item_id,product_id,bom_spec_id,bom_variant_id,reserved_qty,converted_qty,converted_native_qty,shortfall_qty,status)
+ VALUES(7430,7432,7434,7430,7431,7510,7511,742,78,79,500,300,300,200,'shortfall')`, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewRepository(pool, s)
+	q := app.ProcessingHistoryQuery{Section: "expected", Document: "SO-PART", Page: 1, Limit: 20}
+	sheets, err := repo.ProcessingHistoryExport(ctx, 7430, q, []string{"expected", "shipping"})
+	if err != nil || len(sheets) != 2 || len(sheets[0].Rows) != 1 {
+		t.Fatalf("缺少代发预约: %+v %v", sheets, err)
+	}
+	c := sheets[0].Rows[0].Cells
+	if c[1] != "PJ-SUPPLIER" || c[2] != "DS-PART / SO-PART" || c[4] != "袋" || c[5] != 500.0 || c[6] != 300.0 || c[7] != 200.0 || c[8] != "缺口" {
+		t.Fatalf("袋分配: %v", c)
+	}
+	sheets, err = repo.ProcessingHistoryExport(ctx, 7430, q, []string{"expected"})
+	if err != nil || len(sheets[0].Rows) != 0 {
+		t.Fatalf("无代发权限: %+v %v", sheets, err)
+	}
+	sheets, err = repo.ProcessingHistoryExport(ctx, 7431, q, []string{"expected", "shipping"})
+	if err != nil || len(sheets[0].Rows) != 0 {
+		t.Fatalf("其他客户: %+v %v", sheets, err)
+	}
+	_, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_direct_ship_request_items SET inventory_unit='kg' WHERE id=7434;
+ UPDATE %[1]s.customer_processing_output_reservations SET reserved_qty=2,converted_qty=0,converted_native_qty=0.75,shortfall_qty=2 WHERE order_id=7430`, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Document = "PJ-SUPPLIER"
+	sheets, err = repo.ProcessingHistoryExport(ctx, 7430, q, []string{"expected", "shipping"})
+	if err != nil || len(sheets[0].Rows) != 1 {
+		t.Fatalf("重量预约: %+v %v", sheets, err)
+	}
+	c = sheets[0].Rows[0].Cells
+	if c[4] != "kg" || c[5] != 2.0 || c[6] != 0.75 || c[7] != 1.25 {
+		t.Fatalf("重量分配: %v", c)
+	}
+}
+
+func TestRecordedShipmentHistoryTotalsAtParcelByOrderProductAndSpec(t *testing.T) {
+	pool, schema := newParcelTestDB(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.order_items SET qty=300 WHERE id=7431;
+ INSERT INTO %[1]s.products(id,name) VALUES(743,'独立商品');
+ INSERT INTO %[1]s.orders(id,order_no,customer_id,portal_service_code) VALUES(7499,'SO-OTHER',7430,'direct_ship');
+ INSERT INTO %[1]s.order_items(id,order_id,line_no,product_id,bom_spec_id,item_name,spec,qty,unit,unit_price,line_total) VALUES
+ (7500,7499,1,742,78,'挂耳','A',90,'袋',0,0),(7501,7430,2,742,78,'挂耳','A',200,'袋',0,0),
+ (7502,7430,3,742,79,'挂耳','B',70,'袋',0,0),(7503,7430,4,743,80,'独立商品','C',40,'袋',0,0);
+ INSERT INTO %[1]s.customer_processing_parcels(id,customer_id,order_id,tracking_no,payload_hash,actor,created_at) VALUES
+ (88,7430,7499,'OTHER','h','test','2026-10-01'),(90,7430,7430,'FIRST','h','test','2026-10-01'),(91,7430,7430,'SECOND','h','test','2026-10-01');
+ INSERT INTO %[1]s.customer_processing_parcel_items(parcel_id,order_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,product_name,spec,unit,batch_id,batch_code,warehouse,shipped_qty,shipped_g,shipped_units)
+ SELECT v.parcel,v.line,i.product_id,i.bom_spec_id,i.bom_variant_id,0,i.item_name,CASE WHEN i.bom_spec_id=78 THEN 'A' ELSE i.spec END,i.unit,0,'','MA-OUT',v.qty,0,v.qty
+ FROM (VALUES(88,7500,90),(90,7431,300),(90,7502,70),(90,7503,30),(91,7501,200),(91,7503,10))v(parcel,line,qty)
+ JOIN %[1]s.order_items i ON i.id=v.line`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewRepository(pool, schema)
+	for _, tc := range []struct {
+		tracking, product      string
+		total, parcel, ordered float64
+	}{{"FIRST", "独立商品", 30, 30, 40}, {"SECOND", "挂耳", 500, 200, 500}, {"SECOND", "独立商品", 40, 10, 40}, {"OTHER", "挂耳", 90, 90, 90}} {
+		history, e := repo.ProcessingHistory(ctx, 7430, app.ProcessingHistoryQuery{Section: "shipping", Document: tc.tracking, Product: tc.product, Page: 1, Limit: 10})
+		if e != nil || len(history.Rows) != 1 {
+			t.Fatalf("query %+v: %+v %v", tc, history, e)
+		}
+		m := map[string]any{}
+		for i, c := range history.Columns {
+			m[c] = history.Rows[0].Cells[i]
+		}
+		if m["订单实发"] != tc.total || m["包裹实发"] != tc.parcel || m["订单数量"] != tc.ordered {
+			t.Fatalf("运单%s %s: 订单累计/包裹/订货 = %v/%v/%v，期望%v/%v/%v", tc.tracking, tc.product, m["订单实发"], m["包裹实发"], m["订单数量"], tc.total, tc.parcel, tc.ordered)
+		}
+	}
+}
