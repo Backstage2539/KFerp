@@ -66,8 +66,8 @@ func (r Repository) reconcileProcessingOutputTx(ctx context.Context, tx pgx.Tx, 
 		}
 		out.RepairedDemand = true
 	}
-	var before, open int64
-	booked := fmt.Sprintf(`SELECT COALESCE(sum(converted_qty),0)::bigint,COALESCE(sum(greatest(0,reserved_qty-released_qty-converted_qty)) FILTER(WHERE status IN('reserved','partially_converted','shortfall')),0)::bigint FROM %s.customer_processing_output_reservations WHERE processing_request_item_id=$1 AND customer_id=$2 AND product_id=$3 AND bom_spec_id=$4 AND bom_variant_id=$5 AND spec_g=$6`, r.schema)
+	var before, open float64
+	booked := processingReconciliationBalancesSQL(r.schema)
 	if err = tx.QueryRow(ctx, booked, item, customer, product, spec, variant, specG).Scan(&before, &open); err != nil {
 		return out, err
 	}
@@ -112,7 +112,7 @@ func (r Repository) reconcileProcessingOutputTx(ctx context.Context, tx pgx.Tx, 
 				break
 			}
 		}
-		var after int64
+		var after float64
 		if err = tx.QueryRow(ctx, booked, item, customer, product, spec, variant, specG).Scan(&after, &open); err != nil {
 			return out, err
 		}
@@ -122,4 +122,22 @@ func (r Repository) reconcileProcessingOutputTx(ctx context.Context, tx pgx.Tx, 
 		err = infra.AuditInsertTx(ctx, tx, r.schema, operator, "work_order", &workID, "reconcile_processing_output", nil, nil, nil, infra.AuditMeta{"processing_request_item_id": item, "customer_id": customer, "demand_id": demand, "previous_work_order_id": oldWork, "previous_running_item_id": oldRun, "running_item_id": run, "converted_qty": out.ConvertedQty})
 	}
 	return out, err
+}
+
+func finishPrimaryProcessingDemandTx(ctx context.Context, tx pgx.Tx, schema string, wo app.WorkOrderRow) error {
+	if wo.ProcessingRequestItemID <= 0 || wo.RunningItemID <= 0 || wo.OutputType != "product" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, fmt.Sprintf(`WITH done AS (
+  UPDATE %[1]s.customer_processing_production_demands d SET status='done',updated_at=now()
+  FROM %[1]s.processing_job_request_items i WHERE i.id=$1 AND i.linked_work_order_id=$2 AND i.production_plan_item_id=$3 AND i.status<>'cancelled'
+  AND d.request_item_id=i.id AND d.linked_work_order_id=$2 AND d.production_plan_item_id=$3 AND d.linked_running_item_id=$4 AND d.status IN('planned','running','done')
+  RETURNING d.request_item_id) UPDATE %[1]s.processing_job_request_items SET status='completed',updated_at=now() WHERE id IN(SELECT request_item_id FROM done) AND status<>'completed'`, schema), wo.ProcessingRequestItemID, wo.ID, wo.ProductionPlanItemID, wo.RunningItemID)
+	return err
+}
+
+func processingReconciliationBalancesSQL(schema string) string {
+	return fmt.Sprintf(`SELECT COALESCE(sum(converted),0)::float8,COALESCE(sum(greatest(0,reserved_qty-released_qty-converted)) FILTER(WHERE status IN('reserved','partially_converted','shortfall')),0)::float8
+ FROM (SELECT reserved_qty,released_qty,status,greatest(converted_qty,converted_native_qty) converted FROM %s.customer_processing_output_reservations
+ WHERE processing_request_item_id=$1 AND customer_id=$2 AND product_id=$3 AND bom_spec_id=$4 AND bom_variant_id=$5 AND spec_g=$6) booked`, schema)
 }

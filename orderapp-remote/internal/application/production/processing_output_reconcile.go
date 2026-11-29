@@ -7,9 +7,9 @@ import (
 )
 
 type ProcessingOutputReconciliation struct {
-	WorkOrderID    int64 `json:"work_order_id"`
-	ConvertedQty   int64 `json:"converted_qty"`
-	RepairedDemand bool  `json:"repaired_demand"`
+	WorkOrderID    int64   `json:"work_order_id"`
+	ConvertedQty   float64 `json:"converted_qty"`
+	RepairedDemand bool    `json:"repaired_demand"`
 }
 
 func (s *Service) ReconcileProcessingOutput(ctx context.Context, id int64, operator string) (ProcessingOutputReconciliation, error) {

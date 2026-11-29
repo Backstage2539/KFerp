@@ -1034,6 +1034,9 @@ func (r Repository) finishOperationWorkOrderTx(ctx context.Context, tx pgx.Tx, w
 				}
 			}
 		}
+		if err = finishPrimaryProcessingDemandTx(ctx, tx, r.schema, wo); err != nil {
+			return err
+		}
 		if err = completeProductionPlanIfAllWorkOrdersDoneTx(ctx, tx, r.schema, wo.ProductionPlanID, actor); err != nil {
 			return err
 		}
