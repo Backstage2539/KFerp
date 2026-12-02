@@ -186,6 +186,8 @@ describe('customer fulfillment helpers', () => {
     const validLines = [{ product_id: 911, spec_g: 60000, qty: 1 }]
     expect(processingPreviewValidationError([], '')).toBe('请选择至少一个目标商品规格')
     expect(processingPreviewValidationError(validLines, '')).toBe('请填写期望完成日期')
+    expect(processingPreviewValidationError(validLines, '', { requireCompletionDate: false })).toBe('')
+    expect(processingPreviewValidationError([], '', { requireCompletionDate: false })).toBe('请选择至少一个目标商品规格')
     expect(processingPreviewValidationError(validLines, '2026-09-30')).toBe('')
     expect(processingPreviewErrorMessage(new Error('invalid request'))).toBe('BOM 试算请求无效，请检查商品、数量和期望完成日期')
   })

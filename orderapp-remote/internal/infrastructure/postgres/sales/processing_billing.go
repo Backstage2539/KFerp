@@ -40,19 +40,29 @@ func (r Repository) ListProcessingBillingCustomerOptions(ctx context.Context) ([
 }
 
 func (r Repository) ListProcessingBillingCandidates(ctx context.Context, customerID int64) ([]salesapp.ProcessingBillingCandidate, error) {
+	var hasRequests bool
+	if err := r.pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", r.schema+".processing_job_requests").Scan(&hasRequests); err != nil {
+		return nil, err
+	}
+	quoteJoin, quoteCols := "", "0::bigint,''::text"
+	if hasRequests {
+		quoteJoin = fmt.Sprintf(" LEFT JOIN %s.processing_job_requests req ON req.id=(to_jsonb(d)->>'request_id')::bigint AND req.customer_id=d.customer_id", r.schema)
+		quoteCols = "COALESCE((to_jsonb(req)->'pricing_quote'->>'template_version_id')::bigint,0),COALESCE((to_jsonb(req)->'pricing_quote'->>'template_name')||' V'||(to_jsonb(req)->'pricing_quote'->>'version_no'),'')"
+	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT DISTINCT ON (wo.id)
 		       wo.id,COALESCE(wo.work_order_no,''),d.customer_id,COALESCE(c.name,''),COALESCE(d.request_no,''),
 		       COALESCE(wo.product_id,0),COALESCE(wo.product_name,''),COALESCE(wo.spec_g,0),COALESCE(wo.status,''),
 		       COALESCE(to_char(wo.completed_at,'YYYY-MM-DD HH24:MI'),''),
-		       (bwo.id IS NOT NULL),COALESCE(bwo.billing_run_id,0)
+		       (bwo.id IS NOT NULL),COALESCE(bwo.billing_run_id,0),%s
 		FROM %s.customer_processing_production_demands d
-		JOIN %s.work_orders wo ON wo.id=d.linked_work_order_id
+		JOIN %s.work_orders wo ON `+processingWorkDemandJoin+`
 		JOIN %s.customers c ON c.id=d.customer_id
 		LEFT JOIN %s.processing_billing_work_orders bwo ON bwo.work_order_id=wo.id AND bwo.run_kind='standard'
+			%s
 		WHERE d.customer_id=$1 AND wo.status='completed'
 		ORDER BY wo.id,d.id
-	`, r.schema, r.schema, r.schema, r.schema), customerID)
+	`, quoteCols, r.schema, r.schema, r.schema, r.schema, quoteJoin), customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +73,7 @@ func (r Repository) ListProcessingBillingCandidates(ctx context.Context, custome
 		if err := rows.Scan(
 			&row.WorkOrderID, &row.WorkOrderNo, &row.CustomerID, &row.CustomerName, &row.RequestNo,
 			&row.ProductID, &row.ProductName, &row.SpecG, &row.Status, &row.CompletedAt,
-			&row.AlreadyBilled, &row.BillingRunID,
+			&row.AlreadyBilled, &row.BillingRunID, &row.LockedTemplateVersionID, &row.LockedTemplateLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -79,7 +89,14 @@ func (r Repository) PreviewProcessingBilling(ctx context.Context, cmd salesapp.P
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	template, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, cmd.TemplateID, cmd.TemplateVersionID)
+	frozen, err := r.frozenProcessingBillingVersionTx(ctx, tx, cmd.CustomerID, cmd.WorkOrderIDs)
+	if err != nil {
+		return salesapp.ProcessingBillingPreview{}, err
+	}
+	if frozen > 0 {
+		cmd.TemplateVersionID = frozen
+	}
+	template, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, cmd.TemplateID, cmd.TemplateVersionID, frozen > 0)
 	if err != nil {
 		return salesapp.ProcessingBillingPreview{}, err
 	}
@@ -128,7 +145,14 @@ func (r Repository) ConfirmProcessingBilling(ctx context.Context, cmd salesapp.C
 		return existing, nil
 	}
 
-	template, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, 0, cmd.TemplateVersionID)
+	frozen, err := r.frozenProcessingBillingVersionTx(ctx, tx, cmd.CustomerID, workOrderIDs)
+	if err != nil {
+		return salesapp.ProcessingBillingConfirmation{}, err
+	}
+	if frozen > 0 && frozen != cmd.TemplateVersionID {
+		return salesapp.ProcessingBillingConfirmation{}, fmt.Errorf("工单价目版本与确认请求不一致，请重新预览")
+	}
+	template, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, 0, cmd.TemplateVersionID, frozen > 0)
 	if err != nil {
 		return salesapp.ProcessingBillingConfirmation{}, err
 	}
@@ -173,7 +197,7 @@ func (r Repository) ConfirmProcessingBilling(ctx context.Context, cmd salesapp.C
 		metricsByWorkOrder[metrics.WorkOrderID] = metrics
 		var requestNo string
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`
-			SELECT COALESCE(MIN(request_no),'') FROM %s.customer_processing_production_demands WHERE linked_work_order_id=$1
+			SELECT COALESCE(MIN(d.request_no),'') FROM %[1]s.customer_processing_production_demands d JOIN %[1]s.work_orders wo ON `+processingWorkDemandJoin+` WHERE wo.id=$1
 		`, r.schema), metrics.WorkOrderID).Scan(&requestNo); err != nil {
 			return salesapp.ProcessingBillingConfirmation{}, err
 		}
@@ -204,7 +228,7 @@ func (r Repository) ConfirmProcessingBilling(ctx context.Context, cmd salesapp.C
 		calculationJSON, err := json.Marshal(map[string]any{
 			"work_order_id": line.WorkOrderID,
 			"work_order_no": line.WorkOrderNo,
-			"basis":         line.Basis,
+			"basis":         line.Basis, "operation_id": line.OperationID, "operation_name": line.OperationName, "billing_unit": line.BillingUnit, "tier_min_quantity": line.TierMinQuantity,
 			"base_quantity": line.BaseQuantity,
 			"unit_price":    line.UnitPrice,
 			"amount":        line.Amount,
@@ -238,7 +262,7 @@ func (r Repository) ConfirmProcessingBilling(ctx context.Context, cmd salesapp.C
 	}, nil
 }
 
-func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.Tx, templateID, versionID int64) (salesapp.OutsourceTemplate, []salesapp.OutsourceTemplateRule, error) {
+func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.Tx, templateID, versionID int64, locked bool) (salesapp.OutsourceTemplate, []salesapp.OutsourceTemplateRule, error) {
 	var row salesapp.OutsourceTemplate
 	var err error
 	if versionID > 0 {
@@ -248,8 +272,8 @@ func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.
 			       COALESCE(v.drip_pack_unit_price,0)::float8,COALESCE(v.sc_unit_price,0)::float8
 			FROM %s.outsource_template_versions v
 			JOIN %s.outsource_templates t ON t.id=v.template_id
-			WHERE v.id=$1 AND v.status='published' AND t.active=true
-		`, r.schema, r.schema), versionID).Scan(
+			WHERE v.id=$1 AND ($2 OR (v.status='published' AND t.active))
+		`, r.schema, r.schema), versionID, locked).Scan(
 			&row.ID, &row.Name, &row.CurrentVersionID, &row.CurrentVersionNo, &row.CurrentVersionStatus,
 			&row.RoastUnitPrice, &row.BeanPackUnitPrice, &row.DripPackUnitPrice, &row.SCUnitPrice,
 		)
@@ -277,7 +301,7 @@ func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.
 		return salesapp.OutsourceTemplate{}, nil, err
 	}
 	ruleRows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT id,version_id,fee_type,name,basis,COALESCE(unit_price,0)::float8,sort_order
+		SELECT id,version_id,fee_type,name,basis,COALESCE(unit_price,0)::float8,sort_order,pricing_json
 		FROM %s.outsource_template_rules WHERE version_id=$1 ORDER BY sort_order,id
 	`, r.schema), row.CurrentVersionID)
 	if err != nil {
@@ -287,7 +311,7 @@ func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.
 	rules := make([]salesapp.OutsourceTemplateRule, 0)
 	for ruleRows.Next() {
 		var rule salesapp.OutsourceTemplateRule
-		if err := ruleRows.Scan(&rule.ID, &rule.VersionID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.SortOrder); err != nil {
+		if err := ruleRows.Scan(&rule.ID, &rule.VersionID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.SortOrder, &rule.ProcessingRulePricing); err != nil {
 			return salesapp.OutsourceTemplate{}, nil, err
 		}
 		rules = append(rules, rule)
@@ -316,13 +340,6 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 		TemplateVersionID: template.CurrentVersionID, TemplateVersionNo: template.CurrentVersionNo,
 		Currency: "CNY", WorkOrders: make([]salesapp.ProcessingBillingMetrics, 0, len(workOrderIDs)),
 	}
-	requiresFactoryActualCost := false
-	for _, rule := range rules {
-		if rule.Basis == salesapp.BillingBasisFactoryMaterialActualCost {
-			requiresFactoryActualCost = true
-			break
-		}
-	}
 	for _, workOrderID := range workOrderIDs {
 		if !allowLocked {
 			var billed bool
@@ -333,18 +350,27 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 				return salesapp.ProcessingBillingPreview{}, fmt.Errorf("work order already billed: %d", workOrderID)
 			}
 		}
-		if requiresFactoryActualCost {
-			if err := r.validateFactoryMaterialActualCostTx(ctx, tx, workOrderID); err != nil {
-				return salesapp.ProcessingBillingPreview{}, err
-			}
-		}
 		metrics, err := r.processingBillingMetricsTx(ctx, tx, customerID, workOrderID)
 		if err != nil {
+			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if err := r.addProcessingServiceMetricsTx(ctx, tx, customerID, workOrderID, rules, &metrics); err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
 		lines, subtotal, err := salesapp.CalculateProcessingBillingLines(metrics, rules)
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if len(lines) == 0 {
+			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s 没有匹配的计费工序，请核对价目模板", metrics.WorkOrderNo)
+		}
+		for _, line := range lines {
+			if line.Basis == salesapp.BillingBasisFactoryMaterialActualCost {
+				if err := r.validateFactoryMaterialActualCostTx(ctx, tx, workOrderID); err != nil {
+					return salesapp.ProcessingBillingPreview{}, err
+				}
+				break
+			}
 		}
 		preview.WorkOrders = append(preview.WorkOrders, metrics)
 		preview.Lines = append(preview.Lines, lines...)
@@ -367,7 +393,7 @@ func (r Repository) processingBillingMetricsTx(ctx context.Context, tx pgx.Tx, c
 		       COALESCE(to_char(wo.completed_at,'YYYY-MM-DD HH24:MI'),''),COALESCE(wo.running_item_id,0),COALESCE(wo.spec_g,0),
 		       MIN(d.customer_id),MAX(d.customer_id)
 		FROM %s.work_orders wo
-		JOIN %s.customer_processing_production_demands d ON d.linked_work_order_id=wo.id
+		JOIN %s.customer_processing_production_demands d ON `+processingWorkDemandJoin+`
 		WHERE wo.id=$1
 		GROUP BY wo.id,wo.work_order_no,wo.product_name,wo.status,wo.completed_at,wo.running_item_id,wo.spec_g
 	`, r.schema, r.schema), workOrderID).Scan(
@@ -442,6 +468,23 @@ func (r Repository) factoryMaterialActualCostTx(ctx context.Context, tx pgx.Tx, 
 		return 0, nil
 	}
 	var total float64
+	var issuedAtStart bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_orders w WHERE id=$1 AND to_jsonb(w)->>'material_consumption_policy'='bom_start_v1')`, r.schema), workOrderID).Scan(&issuedAtStart); err != nil {
+		return 0, err
+	}
+	if issuedAtStart {
+		// Start and return events maintain net actuals on the physical batch.
+		// Modern product components do not produce legacy material-consumption logs.
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(
+         (CASE WHEN cr.consumed_g>0 THEN cr.consumed_g::numeric/1000 ELSE cr.consumed_units END) *
+         CASE WHEN cr.component_type='finished_product' THEN sb.unit_cost ELSE mb.unit_cost END),0)::float8
+         FROM %[1]s.customer_processing_material_reservations cr
+         LEFT JOIN %[1]s.material_batches mb ON cr.component_type<>'finished_product' AND mb.id=cr.material_batch_id
+         LEFT JOIN %[1]s.stock_batches sb ON cr.component_type='finished_product' AND sb.id=cr.finished_stock_batch_id
+         WHERE cr.work_order_id=$1 AND cr.source_owner_type='factory' AND cr.source_customer_id=0
+           AND cr.status IN ('reserved','consumed') AND (cr.consumed_g>0 OR cr.consumed_units>0)`, r.schema), workOrderID).Scan(&total)
+		return total, err
+	}
 	err := tx.QueryRow(ctx, fmt.Sprintf(`
 		WITH reservation_actual AS (
 			SELECT COALESCE(NULLIF(component_type,''),'material') AS component_type,

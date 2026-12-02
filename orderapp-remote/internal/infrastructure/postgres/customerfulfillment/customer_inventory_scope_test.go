@@ -179,3 +179,38 @@ INSERT INTO %[1]s.order_items(order_id,line_no,product_id,item_name,qty,unit,uni
 		t.Fatalf("legacy pending summary mixed warehouse rights=%+v", central)
 	}
 }
+
+func TestInventoryAssetDisplaysLooseRoastedGramsAsKilograms(t *testing.T) {
+	pool, schema := seedPR703StockProduct(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE %[1]s.production_bom_specs SET name='散装熟豆',inventory_unit='kg' WHERE id=7031;
+		UPDATE %[1]s.production_bom_version_variants SET spec_name_snapshot='散装熟豆',inventory_unit='kg' WHERE id=7032;
+		UPDATE %[1]s.products SET name='熟豆 A',product_kind='roasted' WHERE id=910;
+		INSERT INTO %[1]s.stock_batches(batch_code,item_type,item_id,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,qty_g,remaining_g,quality_status)
+		VALUES('PR777-ARCHIVED-LOOSE','finished_product',910,501,7031,7032,0,2125,2125,'passed');
+		INSERT INTO %[1]s.stock_ledger_entries(item_type,item_id,warehouse,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,source_batch_code,qty_change_g)
+		VALUES('finished_product',910,'DEV-E2E-A1',501,7031,7032,0,'PR777-ARCHIVED-LOOSE',2125);
+		UPDATE %[1]s.production_bom_versions SET status='archived' WHERE id=7030;
+		INSERT INTO %[1]s.production_bom_versions(id,bom_id,version_no,status,output_qty,output_unit) VALUES(7033,7030,'V2','published',1,'kg');
+		INSERT INTO %[1]s.production_bom_version_variants(id,version_id,bom_spec_id,spec_name_snapshot,inventory_unit,is_default) VALUES(7034,7033,7031,'散装熟豆','kg',true);
+		UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=7033 WHERE output_id=910;
+		UPDATE %[1]s.finished_inventory SET onhand_units=0,onhand_loose_g=2125,bom_variant_id=7034 WHERE product_id=910 AND warehouse='DEV-E2E-A1';
+	`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := NewRepository(pool, schema).ListCustomerAssetInventory(ctx, app.CustomerAssetInventoryQuery{CustomerID: 501})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ProductID == 910 {
+			if row.ItemName != "熟豆 A" || row.Spec != "散装熟豆" || row.Unit != "kg" || row.BomVariantID != 7032 || row.TotalQty != 2.125 || row.PhysicalAvailableQty != 2.125 {
+				t.Fatalf("want separate product name and 2.125 kg actual stock from the booked variant, got %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatalf("loose roasted asset missing %+v", rows)
+}

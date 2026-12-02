@@ -225,7 +225,7 @@ func TestFinishedTransferAvailabilityRespectsBothReservationDimensions(t *testin
 		{"canonical weight reservation requires reconciliation", 0, 4, 0, 500, 0, 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, n, reason := finishedTransferAvailable(tc.g, tc.n, tc.spec, tc.reservedG, tc.reservedN, 0)
+			g, n, reason := finishedTransferAvailable(tc.g, tc.n, tc.spec, tc.reservedG, tc.reservedN, 0, false)
 			if g != tc.wantG || n != tc.wantN || (reason != "") != tc.wantReason {
 				t.Fatalf("got %d g / %d units / %q", g, n, reason)
 			}

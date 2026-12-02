@@ -1047,9 +1047,12 @@ func materialSnapshotNeedsTx(r ProduceRunRow, finished InvQty) ([]materialConsum
 		if row.InputIncludesMaterialLoss {
 			materialLossRate = 0
 		}
+		// A published BOM can identify a loose finished coffee unit in kg or g.
+		// Keep measured grams all the way through planning and batch reservation.
+		bulkFinished := source == "finished_product" && row.ComponentBomSpecID > 0 && isWeightMaterialUnit(unit)
 		if source == "packaging" {
 			qty = packedUnits
-		} else if source == "finished_product" {
+		} else if source == "finished_product" && !bulkFinished {
 			qty = componentConsumptionQtyWithMaterialLossMode(row.ConsumeUnit, row.QtyPerUnit, ratioPct, unit, rawG, outputG, packedUnits, 0, row.OutputQty, row.OutputUnit, 0, lossCalculationMode)
 		} else if isWeightMaterialUnit(unit) {
 			if allocation, ok := allocations[rowIndex]; ok {
@@ -1075,7 +1078,7 @@ func materialSnapshotNeedsTx(r ProduceRunRow, finished InvQty) ([]materialConsum
 		if deductG <= 0 {
 			deductG, deductUnits = materialNeedToDeduct(unit, qty)
 		}
-		if source == "finished_product" {
+		if source == "finished_product" && !bulkFinished {
 			if row.ComponentBomSpecID > 0 || !isWeightMaterialUnit(unit) {
 				deductG = 0
 				deductUnits = qty

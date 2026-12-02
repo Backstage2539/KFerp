@@ -4100,7 +4100,7 @@ func (r Repository) ListOutsourceTemplates(ctx context.Context) ([]salesapp.Outs
 			return nil, err
 		}
 		ruleRows, err := r.pool.Query(ctx, fmt.Sprintf(`
-			SELECT id,version_id,fee_type,name,basis,COALESCE(unit_price,0)::float8,sort_order
+			SELECT id,version_id,fee_type,name,basis,COALESCE(unit_price,0)::float8,sort_order,pricing_json
 			FROM %s.outsource_template_rules
 			WHERE version_id=$1
 			ORDER BY sort_order,id
@@ -4110,7 +4110,7 @@ func (r Repository) ListOutsourceTemplates(ctx context.Context) ([]salesapp.Outs
 		}
 		for ruleRows.Next() {
 			var rule salesapp.OutsourceTemplateRule
-			if err := ruleRows.Scan(&rule.ID, &rule.VersionID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.SortOrder); err != nil {
+			if err := ruleRows.Scan(&rule.ID, &rule.VersionID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.SortOrder, &rule.ProcessingRulePricing); err != nil {
 				ruleRows.Close()
 				return nil, err
 			}
@@ -4173,10 +4173,17 @@ func (r Repository) SaveOutsourceTemplate(ctx context.Context, cmd salesapp.Save
 		rules = legacyOutsourceTemplateRules(cmd)
 	}
 	for _, rule := range rules {
+		if rule.OperationID > 0 {
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT name FROM %s.manufacturing_operations WHERE id=$1 AND status='active' FOR SHARE`, r.schema), rule.OperationID).Scan(&rule.OperationName); err != nil {
+				return fmt.Errorf("计费工序无效: %w", err)
+			}
+		} else {
+			rule.OperationName = ""
+		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
-			INSERT INTO %s.outsource_template_rules(version_id,fee_type,name,basis,unit_price,sort_order)
-			VALUES($1,$2,$3,$4,$5,$6)
-		`, r.schema), versionID, rule.FeeType, rule.Name, rule.Basis, rule.UnitPrice, rule.SortOrder); err != nil {
+			INSERT INTO %s.outsource_template_rules(version_id,fee_type,name,basis,unit_price,sort_order,pricing_json)
+			VALUES($1,$2,$3,$4,$5,$6,$7)
+		`, r.schema), versionID, rule.FeeType, rule.Name, rule.Basis, rule.UnitPrice, rule.SortOrder, rule.ProcessingRulePricing); err != nil {
 			return err
 		}
 	}

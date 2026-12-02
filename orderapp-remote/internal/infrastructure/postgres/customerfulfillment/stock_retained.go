@@ -68,14 +68,22 @@ func (r *Repository) stockModePlan(ctx context.Context, q miniDirectShipQuerier,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// An inventory order may reserve only owned physical stock or a concrete retained sale.
+	processing, err := r.loadMiniProcessingOutputCandidates(ctx, q, cmd.CustomerID, lock)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, candidate := range processing {
+		if candidate.Warehouse == warehouse && candidate.AvailableQty > 0 {
+			outputs = append(outputs, candidate)
+		}
+	}
 	for i := range cmd.Items {
 		cmd.Items[i].IsProcessingProduct = true
 	}
 	a, b, c := planMiniDirectShipFulfillment(cmd.Items, filtered, outputs)
 	for i := range c {
 		c[i].Blocking = true
-		c[i].BlockingReason = "客户已购库存权益不足，请先补购；当前代发草稿已保留"
+		c[i].BlockingReason = "可用实物和已预约生产的可用数量不足；可核对加工工单或先补购"
 	}
 	return a, b, c, nil
 }

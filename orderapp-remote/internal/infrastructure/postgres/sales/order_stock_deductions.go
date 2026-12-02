@@ -15,15 +15,16 @@ import (
 const salesOrderShipmentStockSource = inventorydomain.ShipmentStockDeductionSource
 
 type orderStockDeductionAllocation struct {
-	ProductID      int64
-	BomSpecID      int64
-	BomVariantID   int64
-	ProductName    string
-	SpecG          int64
-	BatchID        int64
-	BatchCode      string
-	AllocatedG     int64
-	AllocatedUnits int64
+	OwnerCustomerID, ParcelID int64
+	ProductID                 int64
+	BomSpecID                 int64
+	BomVariantID              int64
+	ProductName               string
+	SpecG                     int64
+	BatchID                   int64
+	BatchCode                 string
+	AllocatedG                int64
+	AllocatedUnits            int64
 }
 
 type finishedInventoryIdentity struct {
@@ -171,6 +172,15 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 	if alreadyDeducted {
 		return nil
 	}
+	if relationExistsTx(ctx, tx, r.schema+".customer_processing_parcels") {
+		var open bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.customer_processing_parcels WHERE order_id=$1)", r.schema), orderID).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			return fmt.Errorf("本单已分批出库，请在客户履约的分批发货入口登记剩余实发数量")
+		}
+	}
 	warehouse, err := orderSourceWarehouseTx(ctx, tx, r.schema, orderID)
 	if err != nil {
 		return err
@@ -257,6 +267,9 @@ func orderSourceWarehouseTx(ctx context.Context, tx pgx.Tx, schema string, order
 }
 
 func (r Repository) deductFinishedBatchAllocationTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, sourceWarehouse string, actor string) error {
+	if alloc.BomSpecID > 0 && alloc.AllocatedG > 0 && alloc.AllocatedUnits == 0 {
+		return r.deductBulkFinishedAllocationTx(ctx, tx, orderID, alloc, sourceWarehouse, actor)
+	}
 	if orderStockAllocationUsesUnits(alloc) {
 		return r.deductBOMSpecFinishedBatchAllocationTx(ctx, tx, orderID, alloc, sourceWarehouse, actor)
 	}
@@ -371,6 +384,9 @@ func (r Repository) deductBOMSpecFinishedBatchAllocationTx(ctx context.Context, 
 	if beforeUnits < alloc.AllocatedUnits {
 		return fmt.Errorf("finished BOM spec stock batch insufficient: %s", alloc.BatchCode)
 	}
+	if alloc.BomVariantID > 0 && batchVariantID > 0 && alloc.BomVariantID != batchVariantID {
+		return fmt.Errorf("实际成品批次与预留的规格版本不符：%s", alloc.BatchCode)
+	}
 	if alloc.BomVariantID <= 0 {
 		alloc.BomVariantID = batchVariantID
 	}
@@ -454,6 +470,9 @@ func (r Repository) deductTraceableFinishedInventoryAggregateTx(ctx context.Cont
 }
 
 func (r Repository) deductLegacyFinishedInventoryAllocationTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, warehouse string, actor string) error {
+	if alloc.BomSpecID > 0 && alloc.AllocatedG > 0 && alloc.AllocatedUnits == 0 {
+		return r.deductBulkFinishedAllocationTx(ctx, tx, orderID, alloc, warehouse, actor)
+	}
 	if orderStockAllocationUsesUnits(alloc) {
 		return r.deductBOMSpecFinishedInventoryAllocationTx(ctx, tx, orderID, alloc, warehouse, actor)
 	}
@@ -675,9 +694,25 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 }
 
 func (r Repository) recordOrderStockDeductionTx(ctx context.Context, tx pgx.Tx, orderID int64, alloc orderStockDeductionAllocation, itemName, warehouse string, beforeG, changeG, afterG, beforeUnits, changeUnits, afterUnits int64, actor string) error {
+	if alloc.ParcelID > 0 {
+		_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.stock_ledger_entries(item_type,item_id,item_name,owner_customer_id,bom_spec_id,bom_variant_id,spec_g,warehouse,source_doc_type,source_doc_id,source_batch_code,qty_before_g,qty_change_g,qty_after_g,qty_before_units,qty_change_units,qty_after_units,operator)
+  VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,'customer_processing_parcel',$8,$9,$10,$11,$12,$13,$14,$15,$16)`, r.schema), alloc.ProductID, itemName, alloc.OwnerCustomerID, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse, alloc.ParcelID, alloc.BatchCode, beforeG, changeG, afterG, beforeUnits, changeUnits, afterUnits, actor)
+		return err
+	}
 	warehouse = strings.TrimSpace(warehouse)
 	if warehouse == "" {
 		warehouse = "finished_goods"
+	}
+	args := []any{alloc.ProductID, itemName, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse,
+		salesOrderShipmentStockSource, orderID, alloc.BatchCode,
+		beforeG, changeG, afterG,
+		beforeUnits, changeUnits, afterUnits,
+		actor}
+	ownerColumn, ownerValue := "", ""
+	if alloc.OwnerCustomerID > 0 {
+		ownerColumn = ",owner_customer_id"
+		ownerValue = ",$17"
+		args = append(args, alloc.OwnerCustomerID)
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s.stock_ledger_entries(
@@ -685,15 +720,9 @@ func (r Repository) recordOrderStockDeductionTx(ctx context.Context, tx pgx.Tx, 
 			source_doc_type,source_doc_id,source_batch_code,source_batch_id,
 			qty_before_g,qty_change_g,qty_after_g,
 			qty_before_units,qty_change_units,qty_after_units,
-			operator,created_at
-		) VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11,$12,$13,$14,$15,$16,now())
-	`, r.schema),
-		alloc.ProductID, itemName, alloc.BomSpecID, alloc.BomVariantID, alloc.SpecG, warehouse,
-		salesOrderShipmentStockSource, orderID, alloc.BatchCode,
-		beforeG, changeG, afterG,
-		beforeUnits, changeUnits, afterUnits,
-		actor,
-	); err != nil {
+			operator,created_at%s
+		) VALUES('finished_product',$1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11,$12,$13,$14,$15,$16,now()%s)
+	`, r.schema, ownerColumn, ownerValue), args...); err != nil {
 		return err
 	}
 	deductionSource := salesOrderShipmentStockSource

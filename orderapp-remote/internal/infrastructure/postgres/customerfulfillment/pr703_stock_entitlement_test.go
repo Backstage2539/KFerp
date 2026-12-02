@@ -129,6 +129,13 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 	svc := app.NewService(repo)
 	svc.UseSalesOrderService(salesapp.NewService(postgressales.NewRepository(pool, schema)))
 	cmd := app.MiniDirectShipCommand{FreightProtocol: "deferred_freight_v1", CustomerID: 501, FulfillmentMode: "stock", IdempotencyKey: "PR703-RESERVE-12", RecipientName: "测试收件人", RecipientPhone: "13800000000", Province: "云南省", City: "大理市", DetailAddress: "测试路1号", Actor: "employee:703", Items: []app.MiniDirectShipItemCommand{{ProductID: 910, BomSpecID: 7031, BomVariantID: 7032, Qty: 12}}}
+	oversized := cmd
+	oversized.Items = []app.MiniDirectShipItemCommand{{ProductID: 910, BomSpecID: 7031, BomVariantID: 7032, Qty: 25}}
+	oversizedPreview, e := svc.PreviewMiniDirectShip(ctx, oversized)
+	if e != nil || oversizedPreview.CanSubmit || !oversizedPreview.NeedsTopup || oversizedPreview.PurchaseGapQty != 1 {
+		t.Fatalf("25-unit preview against 24 rights=%+v err=%v", oversizedPreview, e)
+	}
+	assertMiniDirectShipCount(t, pool, schema, "customer_stock_supply_reservations", "customer_id=501", 0)
 	preview, e := svc.PreviewMiniDirectShip(ctx, cmd)
 	if e != nil {
 		t.Fatal(e)
@@ -146,6 +153,10 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	supplies, e := customerstock.ListSupply(ctx, pool, schema, 501, "DEV-E2E-A1", false)
+	if e != nil || len(supplies) != 1 || supplies[0].PendingQty != 24 || supplies[0].ReservedQty != 12 || supplies[0].AvailableQty != 12 {
+		t.Fatalf("remaining pending stock after reservation=%+v err=%v", supplies, e)
+	}
 	replay, e := svc.SubmitMiniDirectShip(ctx, cmd)
 	if e != nil || replay.ID != request.ID {
 		t.Fatalf("real service replay=%+v err=%v", replay, e)
@@ -159,6 +170,13 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 	if _, e = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.orders SET is_void=true WHERE id=$1`, schema), sale.OrderID); e == nil {
 		t.Fatal("source sale with promised output was voided")
 	}
+	// Prepare a second version of the same spec for the alternate batch.
+	if _, e = pool.Exec(ctx, fmt.Sprintf(`
+ INSERT INTO %[1]s.production_bom_versions(id,bom_id,version_no,status,output_qty,output_unit) VALUES(7034,7030,'V2','draft',1,'袋');
+ INSERT INTO %[1]s.production_bom_version_variants(id,version_id,bom_spec_id,spec_name_snapshot,inventory_unit) VALUES(7035,7034,7031,'454g袋','袋');
+ `, schema)); e != nil {
+		t.Fatal(e)
+	}
 	receive := func(key string, units int64) {
 		t.Helper()
 		tx, err := pool.Begin(ctx)
@@ -170,7 +188,17 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 		if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,spec_g,bom_spec_id,bom_variant_id,owner_customer_id,qty_units,remaining_units,quality_status)VALUES($1,'finished_product',910,'寄存咖啡',0,7031,7032,501,$2::bigint,$2::bigint,'passed')RETURNING id`, schema), key, units).Scan(&batchID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,spec_g,bom_spec_id,bom_variant_id,owner_customer_id,quality_status)VALUES($1,'finished_product',910,'同码其他版本',0,7031,999999,501,'passed')`, schema), key+"-other-variant"); err != nil {
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_versions SET status='archived' WHERE id=7030;
+ UPDATE %[1]s.production_bom_versions SET status='published' WHERE id=7034;
+ UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=7034 WHERE output_type='product' AND output_id=910 AND is_default=true`, schema)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,spec_g,bom_spec_id,bom_variant_id,owner_customer_id,quality_status)VALUES($1,'finished_product',910,'同码其他版本',0,7031,7035,501,'passed')`, schema), key+"-other-variant"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_versions SET status='draft' WHERE id=7034;
+ UPDATE %[1]s.production_bom_versions SET status='published' WHERE id=7030;
+ UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=7030 WHERE output_type='product' AND output_id=910 AND is_default=true`, schema)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.finished_inventory SET onhand_units=onhand_units+$1,owner_customer_id=501 WHERE product_id=910 AND bom_spec_id=7031 AND warehouse='DEV-E2E-A1'`, schema), units); err != nil {
@@ -180,7 +208,7 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A production run of another frozen variant cannot satisfy this source sale.
-		if err = customerstock.ReceiveProductionTx(ctx, tx, schema, 703, 910, 7031, 999999, 0, units, key+"-wrong-variant", key, "DEV-E2E-A1", sale.OrderNo, "employee:703"); err == nil {
+		if err = customerstock.ReceiveProductionTx(ctx, tx, schema, 703, 910, 7031, 7035, 0, units, key+"-wrong-variant", key, "DEV-E2E-A1", sale.OrderNo, "employee:703"); err == nil {
 			t.Fatal("another production variant fulfilled the frozen source sale")
 		}
 		if err = customerstock.ReceiveProductionTx(ctx, tx, schema, 703, 910, 7031, 7032, 0, units, key+"-bad-batch", key+"-other-variant", "DEV-E2E-A1", sale.OrderNo, "employee:703"); err == nil {

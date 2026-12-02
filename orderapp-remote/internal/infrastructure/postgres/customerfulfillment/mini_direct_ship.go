@@ -47,6 +47,8 @@ type miniFinishedInventoryRow struct {
 	TotalQty        int64
 	LegacyQty       int64
 	ReservedQty     int64
+	TotalG          int64
+	ReservedG       int64
 	UpdatedAt       time.Time
 }
 
@@ -67,6 +69,8 @@ type miniFinishedBatchRow struct {
 	OriginalQty   int64
 	PhysicalQty   int64
 	ReservedQty   int64
+	PhysicalG     int64
+	ReservedG     int64
 	QualityStatus string
 	SourceDocType string
 	SourceDocID   int64
@@ -75,6 +79,8 @@ type miniFinishedBatchRow struct {
 }
 
 type miniStockCandidate struct {
+	AvailableG   int64
+	BulkGrams    int64
 	ProductID    int64
 	BomSpecID    int64
 	BomVariantID int64
@@ -94,26 +100,39 @@ type miniStockSnapshot struct {
 }
 
 type miniPlannedAllocation struct {
-	ProductID    int64
-	BomSpecID    int64
-	BomVariantID int64
-	SpecG        int64
-	Warehouse    string
-	BatchID      int64
-	BatchCode    string
-	Qty          int64
+	BulkAllocatedG int64
+	BulkGrams      int64
+	ProductID      int64
+	BomSpecID      int64
+	BomVariantID   int64
+	SpecG          int64
+	Warehouse      string
+	BatchID        int64
+	BatchCode      string
+	Qty            int64
+}
+
+func (a miniPlannedAllocation) physicalAmounts() (int64, int64) {
+	if a.BomSpecID > 0 && a.BulkGrams > 0 {
+		return a.BulkAllocatedG, 0
+	}
+	if a.BomSpecID > 0 || a.SpecG == 0 {
+		return 0, a.Qty
+	}
+	return a.Qty * a.SpecG, 0
 }
 
 type miniProcessingOutputCandidate struct {
-	EntitlementID           int64
-	Warehouse               string
-	ProcessingRequestID     int64
-	ProcessingRequestItemID int64
-	ProductID               int64
-	BomSpecID               int64
-	BomVariantID            int64
-	SpecG                   int64
-	AvailableQty            int64
+	ProductName, SpecName, SpecKey, Unit string
+	EntitlementID                        int64
+	Warehouse                            string
+	ProcessingRequestID                  int64
+	ProcessingRequestItemID              int64
+	ProductID                            int64
+	BomSpecID                            int64
+	BomVariantID                         int64
+	SpecG                                int64
+	AvailableQty                         int64
 }
 
 type miniPlannedProcessingAllocation struct {
@@ -381,6 +400,16 @@ func (r *Repository) PreviewMiniDirectShip(ctx context.Context, cmd app.MiniDire
 		}
 		return app.MiniDirectShipPreview{CanSubmit: true, StockReady: false, Items: items, Warehouses: []app.MiniDirectShipPreviewWarehouse{}}, nil
 	}
+	if cmd.PhysicalStockOnly {
+		allocations, available, shortages, err := r.planInventoryDispatch(ctx, r.pool, cmd, false)
+		if err != nil {
+			return app.MiniDirectShipPreview{}, err
+		}
+		preview := miniDirectShipFulfillmentPreview(allocations, nil, shortages)
+		preview.Items = items
+		preview.PhysicalAvailableQty = &available
+		return preview, nil
+	}
 	if cmd.FulfillmentMode == "stock" {
 		a, b, c, e := r.stockModePlan(ctx, r.pool, cmd, false)
 		if e != nil {
@@ -505,37 +534,49 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 	if lock {
 		lockClause = " FOR UPDATE OF i"
 	}
+	processingClaims := "0"
+	hasVirtualInput := ""
+	activeWO := ""
+	if relationExists(ctx, q, fmt.Sprintf("%s.customer_processing_supply_reservations", r.schema)) {
+		hasVirtualInput = fmt.Sprintf(` OR EXISTS(SELECT 1 FROM %s.customer_processing_supply_reservations v WHERE v.consumer_request_item_id=i.id AND v.customer_id=$1 AND v.status NOT IN ('released','shortfall'))`, r.schema)
+		activeWO = fmt.Sprintf(`AND NOT EXISTS(SELECT 1 FROM %s.work_orders wo WHERE wo.id=i.linked_work_order_id AND wo.status IN ('completed','cancelled','stopped'))`, r.schema)
+		processingClaims = fmt.Sprintf(`(SELECT COALESCE(SUM(GREATEST(0,required_g/supplier_unit_factor+required_units-source_received_qty)),0) FROM %s.customer_processing_supply_reservations v WHERE v.supplier_request_item_id=i.id AND v.status IN ('reserved','partially_converted'))`, r.schema)
+	}
 	rows, err := q.Query(ctx, fmt.Sprintf(`
 		WITH receipts AS (
 			SELECT i.id AS request_item_id,
 			       COALESCE(SUM(CASE WHEN si.qty_units>0 THEN si.qty_units
-			                         WHEN si.spec_g>0 THEN si.qty_g/si.spec_g ELSE 0 END),0)::bigint AS received_qty
+			                         WHEN lower(to_jsonb(i)->>'inventory_unit') IN ('kg','千克','公斤') THEN si.qty_g/1000.0
+                                   WHEN lower(to_jsonb(i)->>'inventory_unit') IN ('g','克') THEN si.qty_g
+                                   WHEN si.spec_g>0 THEN si.qty_g::numeric/si.spec_g ELSE 0 END),0) AS received_qty
 			FROM %s.processing_job_request_items i
 			LEFT JOIN %s.stock_entries se ON se.work_order_id=i.linked_work_order_id
 			  AND se.status='submitted'
-			  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND se.source_type='work_order_complete'))
+			  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND (se.source_type='work_order_complete' OR se.source_type IN ('operation_completion','operation_correction'))))
 			  AND COALESCE(se.is_return,false)=false
-			LEFT JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product'
+			LEFT JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product' AND coalesce((to_jsonb(si)->>'product_id')::bigint,i.product_id)=i.product_id
+                         AND coalesce((to_jsonb(si)->>'bom_spec_id')::bigint,i.bom_spec_id)=i.bom_spec_id
+                         AND coalesce((to_jsonb(si)->>'owner_customer_id')::bigint,$1)=$1
 			GROUP BY i.id
 		), promised AS (
 			SELECT processing_request_item_id,
-			       COALESCE(SUM(GREATEST(0,reserved_qty-converted_qty-released_qty)),0)::bigint AS promised_qty
-			FROM %s.customer_processing_output_reservations
+			       COALESCE(SUM(GREATEST(0,reserved_qty-GREATEST(converted_qty,COALESCE((to_jsonb(s)->>'converted_native_qty')::numeric,0))-released_qty)),0) AS promised_qty
+			FROM %s.customer_processing_output_reservations s
 			WHERE status IN ('reserved','partially_converted')
 			GROUP BY processing_request_item_id
 		)
-		SELECT r.id,i.id,i.product_id,COALESCE(i.bom_spec_id,0),COALESCE(i.bom_variant_id,0),i.spec_g,
-		       GREATEST(0,i.target_qty-COALESCE(receipts.received_qty,0)-COALESCE(promised.promised_qty,0))::bigint
+		SELECT r.id,i.id,i.product_id,COALESCE(i.bom_spec_id,0),COALESCE(i.bom_variant_id,0),i.spec_g,COALESCE(to_jsonb(i)->>'target_warehouse',''),COALESCE(to_jsonb(i)->>'product_name',''),COALESCE(to_jsonb(i)->>'spec_name',''),COALESCE(to_jsonb(i)->>'spec_key',''),COALESCE(to_jsonb(i)->>'inventory_unit',''),
+		       FLOOR(GREATEST(0,i.target_qty-COALESCE(receipts.received_qty,0)-COALESCE(promised.promised_qty,0)-%s))::bigint
 		FROM %s.processing_job_request_items i
 		JOIN %s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
 		LEFT JOIN receipts ON receipts.request_item_id=i.id
 		LEFT JOIN promised ON promised.processing_request_item_id=i.id
 		WHERE r.status NOT IN ('cancelled','completed') AND i.status NOT IN ('cancelled','completed')
-		  AND COALESCE(r.material_reservation_validated,false)=true
+		  %s AND COALESCE(r.material_reservation_validated,false)=true
 		  AND i.target_qty>COALESCE(receipts.received_qty,0)+COALESCE(promised.promised_qty,0)
 		  AND (
 			jsonb_array_length(CASE WHEN jsonb_typeof(i.material_snapshot_json)='array' THEN i.material_snapshot_json ELSE '[]'::jsonb END)=0
-			OR EXISTS (
+			%s OR EXISTS (
 				SELECT 1 FROM %s.customer_processing_material_reservations mr
 				WHERE mr.request_item_id=i.id AND mr.customer_id=$1
 				  AND mr.status IN ('reserved','consumed','partially_consumed','completed')
@@ -546,7 +587,7 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 			WHERE mr.request_item_id=i.id AND (mr.reserved_g<mr.required_g OR mr.reserved_units<mr.required_units)
 		  )
 		ORDER BY r.created_at,r.id,i.line_no,i.id%s
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID)
+	`, r.schema, r.schema, r.schema, r.schema, processingClaims, r.schema, r.schema, activeWO, hasVirtualInput, r.schema, r.schema, lockClause), customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -554,7 +595,7 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 	out := make([]miniProcessingOutputCandidate, 0)
 	for rows.Next() {
 		var row miniProcessingOutputCandidate
-		if err := rows.Scan(&row.ProcessingRequestID, &row.ProcessingRequestItemID, &row.ProductID, &row.BomSpecID, &row.BomVariantID, &row.SpecG, &row.AvailableQty); err != nil {
+		if err := rows.Scan(&row.ProcessingRequestID, &row.ProcessingRequestItemID, &row.ProductID, &row.BomSpecID, &row.BomVariantID, &row.SpecG, &row.Warehouse, &row.ProductName, &row.SpecName, &row.SpecKey, &row.Unit, &row.AvailableQty); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -591,38 +632,73 @@ func miniDirectShipPreview(allocations []miniPlannedAllocation, shortages []app.
 	return app.MiniDirectShipPreview{CanSubmit: len(shortages) == 0, Warehouses: warehouses, Shortages: shortages}
 }
 
-func planMiniDirectShipAllocations(items []app.MiniDirectShipItemCommand, candidates []miniStockCandidate) ([]miniPlannedAllocation, []app.MiniDirectShipShortage) {
-	available := append([]miniStockCandidate(nil), candidates...)
-	allocations := make([]miniPlannedAllocation, 0)
-	shortages := make([]app.MiniDirectShipShortage, 0)
-	for _, item := range items {
-		remaining := item.Qty
-		availableBefore := int64(0)
-		for idx := range available {
-			candidate := &available[idx]
-			if candidate.ProductID != item.ProductID || candidate.BomSpecID != item.BomSpecID || candidate.SpecG != item.SpecG || candidate.AvailableQty <= 0 {
-				continue
-			}
-			availableBefore += candidate.AvailableQty
-			if remaining <= 0 {
-				continue
-			}
-			take := candidate.AvailableQty
-			if take > remaining {
-				take = remaining
-			}
-			allocations = append(allocations, miniPlannedAllocation{
-				ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: candidate.BomVariantID, SpecG: item.SpecG, Warehouse: candidate.Warehouse,
-				BatchID: candidate.BatchID, BatchCode: candidate.BatchCode, Qty: take,
-			})
-			candidate.AvailableQty -= take
-			remaining -= take
+// allocatePhysicalItem spends whole sales units but records the actual grams in
+// every contributing batch. Separate warehouse orders cannot share one unit.
+func allocatePhysicalItem(item app.MiniDirectShipItemCommand, candidates []miniStockCandidate) (out []miniPlannedAllocation, remaining, available int64) {
+	remaining = item.Qty
+	byWarehouse := map[string][]int{}
+	var warehouses []string
+	for idx, c := range candidates {
+		if c.ProductID != item.ProductID || c.BomSpecID != item.BomSpecID || c.SpecG != item.SpecG {
+			continue
 		}
-		if remaining > 0 {
-			shortages = append(shortages, app.MiniDirectShipShortage{ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, SpecG: item.SpecG, Qty: item.Qty, AvailableQty: availableBefore})
+		if c.BulkGrams > 0 && c.BomSpecID > 0 {
+			if _, ok := byWarehouse[c.Warehouse]; !ok {
+				warehouses = append(warehouses, c.Warehouse)
+			}
+			byWarehouse[c.Warehouse] = append(byWarehouse[c.Warehouse], idx)
+			continue
+		}
+		available += c.AvailableQty
+		take := min(remaining, c.AvailableQty)
+		if take <= 0 {
+			continue
+		}
+		out = append(out, miniPlannedAllocation{ProductID: c.ProductID, BomSpecID: c.BomSpecID, BomVariantID: c.BomVariantID, SpecG: c.SpecG, Warehouse: c.Warehouse, BatchID: c.BatchID, BatchCode: c.BatchCode, Qty: take})
+		remaining -= take
+		candidates[idx].AvailableQty -= take
+	}
+	for _, wh := range warehouses {
+		indices := byWarehouse[wh]
+		factor := candidates[indices[0]].BulkGrams
+		var grams int64
+		for _, idx := range indices {
+			grams += candidates[idx].AvailableG
+		}
+		whole := grams / factor
+		available += whole
+		wanted := min(remaining, whole)
+		remaining -= wanted
+		var used int64
+		for _, idx := range indices {
+			c := &candidates[idx]
+			take := min(wanted*factor-used, c.AvailableG)
+			if take <= 0 {
+				continue
+			}
+			credited := (used+take)/factor - used/factor
+			out = append(out, miniPlannedAllocation{ProductID: c.ProductID, BomSpecID: c.BomSpecID, BomVariantID: c.BomVariantID, SpecG: c.SpecG, Warehouse: wh, BatchID: c.BatchID, BatchCode: c.BatchCode, Qty: credited, BulkGrams: factor, BulkAllocatedG: take})
+			used += take
+			c.AvailableG -= take
 		}
 	}
-	return allocations, shortages
+	return
+}
+func planMiniDirectShipAllocations(items []app.MiniDirectShipItemCommand, candidates []miniStockCandidate) ([]miniPlannedAllocation, []app.MiniDirectShipShortage) {
+	stock := append([]miniStockCandidate(nil), candidates...)
+	var out []miniPlannedAllocation
+	var shortages []app.MiniDirectShipShortage
+	for _, item := range items {
+		alloc, remaining, available := allocatePhysicalItem(item, stock)
+		for j := range alloc {
+			alloc[j].BomVariantID = item.BomVariantID
+		}
+		out = append(out, alloc...)
+		if remaining > 0 {
+			shortages = append(shortages, app.MiniDirectShipShortage{ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, SpecG: item.SpecG, Qty: item.Qty, AvailableQty: available})
+		}
+	}
+	return out, shortages
 }
 
 func planMiniDirectShipFulfillment(items []app.MiniDirectShipItemCommand, stockCandidates []miniStockCandidate, outputCandidates []miniProcessingOutputCandidate) ([]miniPlannedAllocation, []miniPlannedProcessingAllocation, []app.MiniDirectShipShortage) {
@@ -632,28 +708,8 @@ func planMiniDirectShipFulfillment(items []app.MiniDirectShipItemCommand, stockC
 	outputAllocations := make([]miniPlannedProcessingAllocation, 0)
 	shortages := make([]app.MiniDirectShipShortage, 0)
 	for _, item := range items {
-		remaining := item.Qty
-		stockAvailable := int64(0)
-		for index := range stock {
-			candidate := &stock[index]
-			if candidate.ProductID != item.ProductID || candidate.BomSpecID != item.BomSpecID || candidate.SpecG != item.SpecG || candidate.AvailableQty <= 0 {
-				continue
-			}
-			stockAvailable += candidate.AvailableQty
-			if remaining <= 0 {
-				continue
-			}
-			take := candidate.AvailableQty
-			if take > remaining {
-				take = remaining
-			}
-			stockAllocations = append(stockAllocations, miniPlannedAllocation{
-				ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: candidate.BomVariantID,
-				SpecG: item.SpecG, Warehouse: candidate.Warehouse, BatchID: candidate.BatchID, BatchCode: candidate.BatchCode, Qty: take,
-			})
-			candidate.AvailableQty -= take
-			remaining -= take
-		}
+		alloc, remaining, stockAvailable := allocatePhysicalItem(item, stock)
+		stockAllocations = append(stockAllocations, alloc...)
 		productionAvailable := int64(0)
 		if item.IsProcessingProduct {
 			for index := range outputs {
@@ -766,6 +822,9 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 			continue
 		}
 		row.TotalQty = units
+		if row.BomSpecID > 0 && inventorydomain.BulkWeightUnitGrams(row.InventoryUnit) > 0 {
+			row.TotalQty = looseG
+		}
 		if row.BomSpecID <= 0 && row.SpecG > 0 {
 			row.TotalQty += looseG / row.SpecG
 		}
@@ -867,7 +926,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 			continue
 		}
 		candidates = append(candidates, miniStockCandidate{
-			ProductID: batch.ProductID, BomSpecID: batch.BomSpecID, BomVariantID: batch.BomVariantID, SpecG: batch.SpecG, Warehouse: batch.Warehouse,
+			BulkGrams: inventorydomain.BulkWeightUnitGrams(batch.InventoryUnit), ProductID: batch.ProductID, BomSpecID: batch.BomSpecID, BomVariantID: batch.BomVariantID, SpecG: batch.SpecG, Warehouse: batch.Warehouse,
 			BatchID: batch.BatchID, BatchCode: batch.BatchCode, AvailableQty: available, CreatedAt: batch.CreatedAt,
 		})
 	}
@@ -878,7 +937,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 			continue
 		}
 		candidates = append(candidates, miniStockCandidate{
-			ProductID: row.ProductID, BomSpecID: row.BomSpecID, BomVariantID: row.BomVariantID, SpecG: row.SpecG, Warehouse: row.Warehouse,
+			BulkGrams: inventorydomain.BulkWeightUnitGrams(row.InventoryUnit), ProductID: row.ProductID, BomSpecID: row.BomSpecID, BomVariantID: row.BomVariantID, SpecG: row.SpecG, Warehouse: row.Warehouse,
 			BatchCode: miniLegacyBatchCode(row.Warehouse, row.ProductID, row.BomSpecID, row.SpecG), AvailableQty: legacyAvailable,
 			CreatedAt: row.UpdatedAt, Legacy: true,
 		})
@@ -904,6 +963,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 		}
 	}
 	capped := candidates[:0]
+	bulkTotals := map[string]int64{}
 	for _, candidate := range candidates {
 		key := miniWarehouseStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG, candidate.Warehouse)
 		if capacity[key] <= 0 {
@@ -913,8 +973,36 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 			candidate.AvailableQty = capacity[key]
 		}
 		capacity[key] -= candidate.AvailableQty
-		if candidate.AvailableQty > 0 {
+		if candidate.BomSpecID > 0 && candidate.BulkGrams > 0 {
+			candidate.AvailableG = candidate.AvailableQty
+			prior := bulkTotals[key]
+			bulkTotals[key] += candidate.AvailableG
+			candidate.AvailableQty = bulkTotals[key]/candidate.BulkGrams - prior/candidate.BulkGrams
+		}
+		if candidate.AvailableQty > 0 || candidate.AvailableG > 0 {
 			capped = append(capped, candidate)
+		}
+	}
+	// All competing reservations above use stored grams. Convert only the display
+	// and dispatch quantities once the physical availability has been calculated.
+	for i := range inventory {
+		v := &inventory[i]
+		if f := inventorydomain.BulkWeightUnitGrams(v.InventoryUnit); v.BomSpecID > 0 && f > 0 {
+			v.TotalG = v.TotalQty
+			v.ReservedG = v.ReservedQty
+			v.TotalQty /= f
+			v.LegacyQty /= f
+			v.ReservedQty = (v.ReservedQty + f - 1) / f
+		}
+	}
+	for i := range batches {
+		v := &batches[i]
+		if f := inventorydomain.BulkWeightUnitGrams(v.InventoryUnit); v.BomSpecID > 0 && f > 0 {
+			v.PhysicalG = v.PhysicalQty
+			v.ReservedG = v.ReservedQty
+			v.OriginalQty /= f
+			v.PhysicalQty /= f
+			v.ReservedQty = (v.ReservedQty + f - 1) / f
 		}
 	}
 	candidates = capped
@@ -1024,18 +1112,22 @@ func (r *Repository) loadMiniStockReservations(ctx context.Context, q miniDirect
 		SELECT a.product_id,COALESCE(a.bom_spec_id,0),a.spec_g,
 		       COALESCE(NULLIF(a.warehouse,''), NULLIF(o.source_warehouse,''), 'finished_goods') AS warehouse,
 		       a.batch_id,
-		       SUM(CASE WHEN COALESCE(a.bom_spec_id,0)>0 THEN COALESCE(a.allocated_units,0)
+		       SUM(CASE WHEN lower(COALESCE(NULLIF(bvar.inventory_unit,''),bspec.inventory_unit)) IN('kg','公斤','千克','g','克') AND a.allocated_g>0 THEN a.allocated_g
+                        WHEN lower(COALESCE(NULLIF(bvar.inventory_unit,''),bspec.inventory_unit)) IN('kg','公斤','千克') THEN a.allocated_units*1000
+                        WHEN COALESCE(a.bom_spec_id,0)>0 THEN COALESCE(a.allocated_units,0)
 		                WHEN a.spec_g>0 THEN a.allocated_g/a.spec_g ELSE 0 END)::bigint AS qty
 		FROM %s.order_stock_batch_allocations a
 		JOIN %s.orders o ON o.id=a.order_id AND o.customer_id=$1
 		JOIN %s.warehouses w ON w.code=COALESCE(NULLIF(a.warehouse,''), NULLIF(o.source_warehouse,''), 'finished_goods')
 		  AND w.active=true AND w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished')
 		  AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual AND o.customer_id=$1))
+ LEFT JOIN %s.production_bom_specs bspec ON bspec.id=a.bom_spec_id
+ LEFT JOIN %s.production_bom_version_variants bvar ON bvar.id=a.bom_variant_id AND bvar.bom_spec_id=a.bom_spec_id
 		%s
 		GROUP BY a.product_id,COALESCE(a.bom_spec_id,0),a.spec_g,
 		         COALESCE(NULLIF(a.warehouse,''), NULLIF(o.source_warehouse,''), 'finished_goods'),
 		         a.batch_id
-	`, r.schema, r.schema, r.schema, deductionPredicate), customerID, excluded)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, deductionPredicate), customerID, excluded)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1054,7 +1146,38 @@ func (r *Repository) loadMiniStockReservations(ctx context.Context, q miniDirect
 			legacy[key] += qty
 		}
 	}
-	return all, legacy, byBatch, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if relationExists(ctx, q, r.schema+".customer_processing_supply_batch_holds") {
+		held, err := q.Query(ctx, fmt.Sprintf(`SELECT h.product,h.spec,h.spec_g,h.warehouse,h.batch,
+ CASE WHEN lower(COALESCE(NULLIF(bv.inventory_unit,''),sp.inventory_unit)) IN('kg','千克','公斤','g','克') AND h.g>0 THEN h.g
+ WHEN lower(COALESCE(NULLIF(bv.inventory_unit,''),sp.inventory_unit)) IN('kg','千克','公斤') THEN h.units*1000 ELSE h.units END
+ FROM (SELECT product_id AS product,bom_spec_id AS spec,0::bigint AS spec_g,warehouse,stock_batch_id AS batch,held_g AS g, held_units AS units FROM (%[2]s) remaining
+ UNION ALL SELECT component_product_id,component_bom_spec_id,component_spec_g,source_warehouse_code,finished_stock_batch_id,GREATEST(0,reserved_g-consumed_g-returned_g),GREATEST(0,reserved_units-consumed_units-returned_units) FROM %[1]s.customer_processing_material_reservations WHERE source_customer_id=$1 AND component_type='finished_product' AND status='reserved'
+ UNION ALL SELECT component_id,component_bom_spec_id,component_spec_g,warehouse,stock_batch_id,GREATEST(0,reserved_g-consumed_g-returned_g),GREATEST(0,reserved_units-consumed_units-returned_units) FROM %[1]s.work_order_material_reservation_batches WHERE owner_customer_id=$1 AND component_type='product' AND status='reserved') h
+ LEFT JOIN %[1]s.production_bom_specs sp ON sp.id=h.spec LEFT JOIN %[1]s.stock_batches sb ON sb.id=h.batch LEFT JOIN %[1]s.production_bom_version_variants bv ON bv.id=sb.bom_variant_id AND bv.bom_spec_id=h.spec WHERE h.g>0 OR h.units>0`, r.schema, customerstock.OpenProcessingBatchHoldsSQL(r.schema)), customerID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		defer held.Close()
+		for held.Next() {
+			var id, spec, g, batch, qty int64
+			var warehouse string
+			if err = held.Scan(&id, &spec, &g, &warehouse, &batch, &qty); err != nil {
+				return nil, nil, nil, err
+			}
+			key := miniWarehouseStockKey(id, spec, g, warehouse)
+			all[key] += qty
+			if batch > 0 {
+				byBatch[batch] += qty
+			}
+		}
+		if err = held.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return all, legacy, byBatch, nil
 }
 
 func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectShipQuerier, customerID int64, reservations map[int64]int64, lock bool) ([]miniFinishedBatchRow, error) {
@@ -1074,9 +1197,9 @@ func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectSh
 		       COALESCE(spec.spec_key,''),COALESCE(NULLIF(variant.spec_name_snapshot,''),spec.name,''),
 		       COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit,''),b.spec_g,
 		       latest.warehouse, COALESCE(w.name,latest.warehouse),
-		       GREATEST(COALESCE(b.qty_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.qty_g,0)/b.spec_g ELSE 0 END,
-		                COALESCE(b.remaining_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.remaining_g,0)/b.spec_g ELSE 0 END),
-		       GREATEST(COALESCE(b.remaining_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.remaining_g,0)/b.spec_g ELSE 0 END),
+		       CASE WHEN lower(COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit,'')) IN ('kg','公斤','千克','g','克') THEN GREATEST(b.qty_g,b.remaining_g) ELSE GREATEST(COALESCE(b.qty_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.qty_g,0)/b.spec_g ELSE 0 END,
+		                COALESCE(b.remaining_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.remaining_g,0)/b.spec_g ELSE 0 END) END,
+		       CASE WHEN lower(COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit,'')) IN ('kg','公斤','千克','g','克') THEN b.remaining_g ELSE GREATEST(COALESCE(b.remaining_units,0), CASE WHEN b.spec_g>0 THEN COALESCE(b.remaining_g,0)/b.spec_g ELSE 0 END) END,
 		       COALESCE(NULLIF(b.quality_status,''),'unchecked'), b.source_doc_type, b.source_doc_id, b.created_at,
 		       inbound.inbound_at
 		FROM %s.stock_batches b
@@ -1179,7 +1302,8 @@ func miniDirectShipRequestHash(cmd app.MiniDirectShipCommand) (string, error) {
 		RecipientCompany      string                  `json:"recipient_company"`
 		Items                 []itemHash              `json:"items"`
 		Note                  string                  `json:"note"`
-	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note}
+		PhysicalStockOnly     bool                    `json:"physical_stock_only,omitempty"`
+	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note, cmd.PhysicalStockOnly}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -1344,7 +1468,7 @@ func (r *Repository) PrepareMiniDirectShipOrder(ctx context.Context, cmd app.Min
 		items[idx].SpecLabel = product.SpecLabel
 		items[idx].BomSpecKey = product.BomSpecKey
 		items[idx].InventoryUnit = product.InventoryUnit
-		if strings.TrimSpace(items[idx].SalesUnit) == "" {
+		if cmd.PhysicalStockOnly || strings.TrimSpace(items[idx].SalesUnit) == "" {
 			if product.InventoryUnit != "" {
 				items[idx].SalesUnit = product.InventoryUnit
 			} else {
@@ -1517,7 +1641,17 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 	if usageCode == "" {
 		usageCode = "direct_ship"
 	}
-	if usageCode == "direct_ship" && cmd.FulfillmentMode == "stock" {
+	if cmd.PhysicalStockOnly {
+		var available int64
+		var err error
+		stockAllocations, available, shortages, err = r.planInventoryDispatch(ctx, tx, cmd, true)
+		if err != nil {
+			return app.MiniDirectShipRequest{}, err
+		}
+		if len(shortages) > 0 {
+			return app.MiniDirectShipRequest{}, fmt.Errorf("%w: 当前可发 %d %s，请调整数量", app.ErrPhysicalDispatchStockInsufficient, available, cmd.Items[0].InventoryUnit)
+		}
+	} else if usageCode == "direct_ship" && cmd.FulfillmentMode == "stock" {
 		var e error
 		stockAllocations, outputAllocations, shortages, e = r.stockModePlan(ctx, tx, cmd, true)
 		if e != nil {
@@ -1646,10 +1780,7 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 		if orderItemID <= 0 || requestItemID <= 0 {
 			return app.MiniDirectShipRequest{}, fmt.Errorf("stock allocation order item mismatch")
 		}
-		allocatedG, allocatedUnits := allocation.Qty*allocation.SpecG, int64(0)
-		if allocation.BomSpecID > 0 {
-			allocatedG, allocatedUnits = 0, allocation.Qty
-		}
+		allocatedG, allocatedUnits := allocation.physicalAmounts()
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.customer_direct_ship_request_allocations(
 				request_id,request_item_id,request_order_id,order_id,order_item_id,
@@ -1710,7 +1841,7 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 		"customer_id": cmd.CustomerID, "request_no": requestNo, "order_id": order.OrderID,
 		"order_no": orderNo, "item_count": len(cmd.Items), "idempotency_key": cmd.IdempotencyKey,
 		"price_table_ids": prepared.SelectedPriceTableIDs, "stock_allocation_count": len(stockAllocations),
-		"processing_output_allocation_count": len(outputAllocations), "production_required": needsProduction,
+		"processing_output_allocation_count": len(outputAllocations), "production_required": needsProduction, "physical_stock_only": cmd.PhysicalStockOnly,
 	}); err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
@@ -1889,12 +2020,7 @@ func (r *Repository) SubmitMiniDirectShip(ctx context.Context, cmd app.MiniDirec
 		requestOrderID := requestOrderIDs[allocation.Warehouse]
 		orderID := orderIDs[allocation.Warehouse]
 		orderItemID := orderItemIDs[miniWarehouseStockKey(allocation.ProductID, allocation.BomSpecID, allocation.SpecG, allocation.Warehouse)]
-		allocatedG := allocation.Qty * allocation.SpecG
-		allocatedUnits := int64(0)
-		if allocation.BomSpecID > 0 {
-			allocatedG = 0
-			allocatedUnits = allocation.Qty
-		}
+		allocatedG, allocatedUnits := allocation.physicalAmounts()
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.customer_direct_ship_request_allocations(
 				request_id,request_item_id,request_order_id,order_id,order_item_id,
@@ -1906,10 +2032,7 @@ func (r *Repository) SubmitMiniDirectShip(ctx context.Context, cmd app.MiniDirec
 			allocation.BatchID, allocation.BatchCode, allocation.Qty, allocatedUnits, allocatedG); err != nil {
 			return app.MiniDirectShipRequest{}, err
 		}
-		needUnits := int64(0)
-		if allocation.BomSpecID > 0 {
-			needUnits = allocation.Qty
-		}
+		needUnits := allocatedUnits
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.order_stock_batch_allocations(
 				order_id,order_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,need_g,need_units,
@@ -2239,11 +2362,16 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		relationExists(ctx, q, fmt.Sprintf("%s.order_shipping_trackings", r.schema)),
 	)
 	shipmentJoin := fmt.Sprintf("LEFT JOIN LATERAL (SELECT %s AS shipped_at) shipment ON true", effectiveShipmentTime)
+	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
+	carrierExpr := "COALESCE(o.ship_method,'')"
+	if hasParcels {
+		carrierExpr = fmt.Sprintf(`COALESCE((SELECT NULLIF(to_jsonb(p)->>'carrier_name','') FROM %s.customer_processing_parcels p WHERE p.order_id=o.id AND p.customer_id=o.customer_id AND p.tracking_no=tracking.tracking_no),o.ship_method,'')`, r.schema)
+	}
 	packageRows, err := q.Query(ctx, fmt.Sprintf(`
 		SELECT CASE WHEN tracking.id IS NULL THEN ro.id ELSE -tracking.id END,
 		       ro.order_id,ro.order_no,ro.warehouse_code,ro.status,
 		       COALESCE(ops.name,''),COALESCE(ss.name,''),
-		       COALESCE(o.ship_method,''),
+		       %s,
 		       COALESCE(NULLIF(tracking.tracking_no,''),NULLIF(o.ship_tracking_no,''),''),
 		       COALESCE(to_char(COALESCE(tracking.created_at,shipment.shipped_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'')
 		FROM %s.customer_direct_ship_request_orders ro
@@ -2253,7 +2381,7 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		LEFT JOIN %s.order_shipping_trackings tracking ON tracking.order_id=o.id
 		%s
 		WHERE ro.request_id=$1 ORDER BY ro.id,tracking.id
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID)
+	`, carrierExpr, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
@@ -2285,8 +2413,19 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 	for i := range out.Packages {
 		out.Packages[i].FulfillmentProgress = progress[out.Packages[i].OrderID]
 	}
+	orderCounts := map[int64]int{}
+	for _, p := range out.Packages {
+		orderCounts[p.OrderID]++
+	}
+
+	hasDeductions := relationExists(ctx, q, r.schema+".order_stock_deductions") && relationExists(ctx, q, r.schema+".order_shipment_orders")
 	for idx := range out.Packages {
-		out.Packages[idx].Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, out.Packages[idx].OrderID)
+		p := &out.Packages[idx]
+		if p.Status == "shipped" || p.Status == "delivered" {
+			p.ShippedItems, err = r.parcelActuals(ctx, q, customerID, *p, orderCounts[p.OrderID] == 1, hasParcels, hasDeductions)
+		} else {
+			p.Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, p.OrderID)
+		}
 		if err != nil {
 			return app.MiniDirectShipRequest{}, err
 		}
@@ -2342,7 +2481,7 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		}
 		tableRows.Close()
 	}
-	if out.Status != "cancelled" && len(out.Packages) > 0 {
+	if out.Status != "cancelled" && out.Status != "partially_shipped" && len(out.Packages) > 0 {
 		shipped := 0
 		delivered := 0
 		for _, pkg := range out.Packages {
@@ -2560,6 +2699,24 @@ func (r *Repository) listCustomerCentralInventoryScoped(ctx context.Context, cus
 			current.warehouses[supply.Warehouse] = true
 		}
 	}
+	processing, err := r.loadMiniProcessingOutputCandidates(ctx, r.pool, customerID, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range processing {
+		if candidate.AvailableQty <= 0 || candidate.Warehouse == "" || (warehouse != "" && candidate.Warehouse != warehouse) || (allowed != nil && !allowed[candidate.Warehouse]) {
+			continue
+		}
+		key := miniStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG)
+		current := byKey[key]
+		if current == nil {
+			current = &state{row: app.CustomerInventorySummary{ProductID: candidate.ProductID, BomSpecID: candidate.BomSpecID, BomVariantID: candidate.BomVariantID, ProductName: candidate.ProductName, BomSpecName: candidate.SpecName, BomSpecKey: candidate.SpecKey, InventoryUnit: candidate.Unit, SpecG: candidate.SpecG, Warehouses: []string{}}, warehouses: map[string]bool{}}
+			byKey[key] = current
+			states = append(states, current)
+		}
+		current.row.AvailableQty += candidate.AvailableQty
+		current.row.PendingInboundQty += candidate.AvailableQty
+	}
 	out := make([]app.CustomerInventorySummary, 0, len(states))
 	for _, current := range states {
 		sort.Strings(current.row.Warehouses)
@@ -2600,7 +2757,11 @@ func (r *Repository) ListCustomerCentralInventoryBatches(ctx context.Context, qu
 			continue
 		}
 		if candidate.BatchID > 0 {
-			availableByBatch[candidate.BatchID] += candidate.AvailableQty
+			if candidate.BulkGrams > 0 {
+				availableByBatch[candidate.BatchID] += candidate.AvailableG / candidate.BulkGrams
+			} else {
+				availableByBatch[candidate.BatchID] += candidate.AvailableQty
+			}
 		} else {
 			availableLegacy[miniWarehouseStockKey(candidate.ProductID, candidate.BomSpecID, candidate.SpecG, candidate.Warehouse)] += candidate.AvailableQty
 		}

@@ -82,9 +82,16 @@ func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema stri
 	return unbound, err
 }
 
+func planProcessingItem(ids []int64) int64 {
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return 0
+}
+
 // transferReservedTx returns all active batch reservations, including customer
 // processing reservations that are not already represented in the generic table.
-func transferReservedTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, product bool) (int64, int64, error) {
+func transferReservedTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, product bool, processingItemID ...int64) (int64, int64, error) {
 	var g, n int64
 	has, err := stockSchemaRelationExistsTx(ctx, tx, schema, "work_order_material_reservation_batches")
 	if err != nil {
@@ -103,7 +110,7 @@ WHERE b.%[2]s=$1 AND b.warehouse=$2 AND b.owner_customer_id=$3 AND b.status='res
 			return 0, 0, err
 		}
 	}
-	pg, pn, err := operationOtherProcessingReservedTx(ctx, tx, schema, -1, batchID, itemID, owner, warehouse, product)
+	pg, pn, err := operationOtherProcessingReservedTx(ctx, tx, schema, -1, batchID, itemID, owner, warehouse, product, processingItemID...)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -128,7 +135,13 @@ func transferBatchRetainedTx(ctx context.Context, tx pgx.Tx, schema string, batc
 	return retained, err
 }
 
-func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeight int64) (int64, int64, string) {
+func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeight int64, bulk bool) (int64, int64, string) {
+	if bulk {
+		if n != 0 || reservedN != 0 {
+			return 0, 0, "散装规格存在件数，请先核对"
+		}
+		return nonnegativeStockQty(g - reservedG), 0, ""
+	}
 	if specG <= 0 {
 		if reservedG > 0 {
 			return 0, 0, "批次按重量预留，规格换算待核对"
@@ -153,7 +166,7 @@ func finishedTransferAvailable(g, n, specG, reservedG, reservedN, protectedWeigh
 // Reserve weight is calculated per work order, so unrelated reservations in
 // grams and pieces cannot mask one another. Processing reservations overlap
 // the generic binding for the same work order and are counted only once.
-func finishedProtectedWeightTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, specG int64) (int64, error) {
+func finishedProtectedWeightTx(ctx context.Context, tx pgx.Tx, schema string, batchID, itemID, owner int64, warehouse string, specG int64, processingItemID ...int64) (int64, error) {
 	if specG <= 0 {
 		return 0, nil
 	}
@@ -189,7 +202,7 @@ WHERE b.stock_batch_id=$1 AND b.warehouse=$2 AND b.owner_customer_id=$3 AND b.st
 	}
 	if has {
 		rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT work_order_id,COALESCE(SUM(GREATEST(GREATEST(0,reserved_g-consumed_g-returned_g),GREATEST(0,reserved_units-consumed_units-returned_units)*$5)),0)::bigint
-FROM %s.customer_processing_material_reservations WHERE (finished_stock_batch_id=$1 OR finished_stock_batch_id=0) AND component_product_id=$2 AND source_warehouse_code=$3 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$4 AND status='reserved' GROUP BY work_order_id`, schema), batchID, itemID, warehouse, owner, specG)
+FROM %s.customer_processing_material_reservations cr WHERE ($6::bigint=0 OR COALESCE((to_jsonb(cr)->>'request_item_id')::bigint,0)<>$6) AND (finished_stock_batch_id=$1 OR finished_stock_batch_id=0) AND component_product_id=$2 AND COALESCE(NULLIF(to_jsonb(cr)->>'consumption_warehouse_code',''),source_warehouse_code)=$3 AND CASE WHEN source_owner_type='customer' THEN source_customer_id ELSE 0 END=$4 AND status='reserved' GROUP BY work_order_id`, schema), batchID, itemID, warehouse, owner, specG, planProcessingItem(processingItemID))
 		if e != nil {
 			return 0, e
 		}
@@ -222,7 +235,7 @@ FROM %s.customer_processing_material_reservations WHERE (finished_stock_batch_id
 	return total + salesWeight, nil
 }
 
-func finishedTransferBalancesMatchTx(ctx context.Context, tx pgx.Tx, schema string, productID, specID, specG, owner int64, warehouse string) (bool, error) {
+func finishedTransferBalancesMatchTx(ctx context.Context, tx pgx.Tx, schema string, productID, specID, specG, owner int64, warehouse string, bulk bool) (bool, error) {
 	var units, loose int64
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT onhand_units,onhand_loose_g FROM %s.finished_inventory WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=$3 AND owner_customer_id=$4 AND warehouse=$5`, schema), productID, specID, specG, owner, warehouse).Scan(&units, &loose)
 	if err != nil && err != pgx.ErrNoRows {
@@ -236,7 +249,7 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if err != nil {
 		return false, err
 	}
-	if specID > 0 {
+	if specID > 0 && !bulk {
 		return units == batchN, nil
 	}
 	return units == batchN && units*specG+loose == batchG, nil
@@ -286,19 +299,20 @@ func validateTransferOwnersTx(ctx context.Context, tx pgx.Tx, schema string, ite
 	return target, nil
 }
 
-func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow) error {
+func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow, processingItemID ...int64) error {
 	targetOwner, err := validateTransferOwnersTx(ctx, tx, schema, item)
 	if err != nil {
 		return err
 	}
-	matched, err := finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, item.OwnerCustomerID, item.FromWarehouse)
+	bulk := item.BomSpecID > 0 && stockWeightUnitGrams(item.InventoryUnit) > 0
+	matched, err := finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, item.OwnerCustomerID, item.FromWarehouse, bulk)
 	if err != nil {
 		return err
 	}
 	if !matched {
 		return fmt.Errorf("来源仓成品库存与批次汇总不一致，请先核对")
 	}
-	matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse)
+	matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse, bulk)
 	if err != nil {
 		return err
 	}
@@ -339,19 +353,19 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if retained {
 		return fmt.Errorf("来源批次包含客户寄存库存，不能普通转仓")
 	}
-	rg, rn, err := transferReservedTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true)
+	rg, rn, err := transferReservedTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true, processingItemID...)
 	if err != nil {
 		return err
 	}
-	protected, err := finishedProtectedWeightTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.SpecG)
+	protected, err := finishedProtectedWeightTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.SpecG, processingItemID...)
 	if err != nil {
 		return err
 	}
-	availableG, availableN, reason := finishedTransferAvailable(g, n, item.SpecG, rg, rn, protected)
+	availableG, availableN, reason := finishedTransferAvailable(g, n, item.SpecG, rg, rn, protected, bulk)
 	if reason != "" {
 		return fmt.Errorf("%s", reason)
 	}
-	if item.BomSpecID > 0 {
+	if item.BomSpecID > 0 && !bulk {
 		if item.QtyG != 0 || item.QtyUnits > availableN {
 			return fmt.Errorf("来源批次可转库存不足，请刷新")
 		}

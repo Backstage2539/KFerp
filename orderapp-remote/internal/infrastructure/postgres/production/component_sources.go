@@ -80,6 +80,7 @@ func syncProductionPlanComponentSourcesTx(ctx context.Context, tx pgx.Tx, schema
 		if err != nil {
 			return err
 		}
+		replenishmentInputs := replenishmentProductInputs(item)
 		for _, need := range needs {
 			componentType, componentID, componentSpecG := manufacturingNeedIdentity(need)
 			bomSpecID, bomVariantID := manufacturingNeedBOMSpecIdentity(need)
@@ -92,18 +93,19 @@ func syncProductionPlanComponentSourcesTx(ctx context.Context, tx pgx.Tx, schema
 			}
 			identity := fmt.Sprintf("%d:%s", item.ID, manufacturingReservationIdentityKey(componentType, componentID, bomSpecID, componentSpecG))
 			active[identity] = true
+			input := replenishmentInputs[manufacturingItemIdentityKey(componentType, componentID, bomSpecID)]
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`
 				INSERT INTO %s.production_plan_component_sources(
 					production_plan_id,production_plan_item_id,bom_version_id,component_type,component_id,
 					component_bom_spec_id,component_bom_variant_id,component_spec_g,component_name,unit,
-					required_g,required_units,created_at,updated_at
-				) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),now())
+					required_g,required_units,source_warehouse,source_owner_customer_id,created_at,updated_at
+				) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now(),now())
 				ON CONFLICT(production_plan_item_id,component_type,component_id,component_bom_spec_id,component_spec_g) DO UPDATE SET
 					production_plan_id=excluded.production_plan_id,bom_version_id=excluded.bom_version_id,
 					component_bom_variant_id=excluded.component_bom_variant_id,component_name=excluded.component_name,
 					unit=excluded.unit,required_g=excluded.required_g,required_units=excluded.required_units,updated_at=now()
 			`, schema), planID, item.ID, item.BomVersionID, componentType, componentID, bomSpecID, bomVariantID,
-				componentSpecG, need.MaterialName, strings.TrimSpace(need.Unit), requiredG, requiredUnits); err != nil {
+				componentSpecG, need.MaterialName, strings.TrimSpace(need.Unit), requiredG, requiredUnits, input.Warehouse, input.OwnerID); err != nil {
 				return err
 			}
 		}

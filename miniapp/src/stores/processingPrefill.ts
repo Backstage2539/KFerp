@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import type { ProcessingStockPrefill } from '../utils/processingStockRoute'
 import {
   normalizeProcessingPrefillItems,
   type ProcessingPrefillItem,
@@ -8,6 +9,7 @@ export const useProcessingPrefillStore = defineStore('processingPrefill', {
   state: () => ({
     customerID: 0,
     items: [] as ProcessingPrefillItem[],
+    stockSource: null as ProcessingStockPrefill | null,
   }),
   actions: {
     stage(customerID: number, items: Array<Partial<ProcessingPrefillItem>>) {
@@ -18,6 +20,17 @@ export const useProcessingPrefillStore = defineStore('processingPrefill', {
       }
       this.customerID = expectedCustomerID
       this.items = normalizeProcessingPrefillItems(items)
+      this.stockSource = null
+    },
+    stageSource(customerID: number, stock: ProcessingStockPrefill) {
+      this.stage(customerID, [])
+      if (this.customerID > 0) this.stockSource = stock
+    },
+    consumeSource(customerID: number): ProcessingStockPrefill | null {
+      if (!this.stockSource) return null
+      const stock = this.customerID > 0 && this.customerID === Number(customerID) ? this.stockSource : null
+      this.clear()
+      return stock
     },
     consume(customerID: number): ProcessingPrefillItem[] {
       const expectedCustomerID = Math.max(0, Number(customerID || 0))
@@ -29,6 +42,7 @@ export const useProcessingPrefillStore = defineStore('processingPrefill', {
     clear() {
       this.customerID = 0
       this.items = []
+      this.stockSource = null
     },
   },
 })

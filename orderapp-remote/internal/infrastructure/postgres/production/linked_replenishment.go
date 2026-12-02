@@ -140,12 +140,21 @@ func loadLinkedReplenishmentPreviewTx(ctx context.Context, tx pgx.Tx, schema str
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT wo.id,wo.work_order_no,SUM(r.required_g)::bigint,SUM(r.required_units)::bigint,
 	       SUM(r.reserved_g)::bigint,SUM(r.reserved_units)::bigint,SUM(r.returned_g)::bigint,SUM(r.returned_units)::bigint,
-	       MIN(COALESCE(NULLIF(r.source_warehouse,''),'wip')),MAX(COALESCE(NULLIF(r.source_warehouse,''),'wip')),
-	       MIN(COALESCE(r.source_owner_customer_id,0)),MAX(COALESCE(r.source_owner_customer_id,0)),
+	       MIN(COALESCE(NULLIF(r.source_warehouse,''),physical.warehouse,'wip')),MAX(COALESCE(NULLIF(r.source_warehouse,''),physical.warehouse,'wip')),
+	       MIN(COALESCE(NULLIF(r.source_owner_customer_id,0),physical.owner_id,0)),MAX(COALESCE(NULLIF(r.source_owner_customer_id,0),physical.owner_id,0)),
 		       COALESCE(inflight.g,0)::bigint,COALESCE(inflight.units,0)::bigint,
 		       COALESCE(drafts.g,0)::bigint,COALESCE(drafts.units,0)::bigint
 		FROM %s.work_orders wo
 		JOIN %s.work_order_material_reservations r ON r.work_order_id=wo.id
+		LEFT JOIN LATERAL (
+		  SELECT MIN(b.owner_customer_id) AS owner_id, MIN(binding.warehouse) AS warehouse
+		  FROM %s.work_order_material_reservation_batches binding
+		  JOIN %s.material_batches b ON b.id=binding.material_batch_id AND b.material_id=r.material_id
+		  WHERE binding.reservation_id=r.id AND binding.work_order_id=wo.id AND binding.status<>'released'
+		    AND (binding.reserved_g>0 OR binding.reserved_units>0)
+		  HAVING COUNT(*)>0 AND BOOL_AND(b.owner_customer_id=wo.customer_id AND binding.owner_customer_id=b.owner_customer_id)
+		    AND MIN(binding.warehouse)=MAX(binding.warehouse)
+		) physical ON r.source_owner_customer_id=0 AND wo.customer_id=$6 AND $6>0
 		LEFT JOIN LATERAL (
 		  SELECT SUM(GREATEST(0,d.required_g-d.delivered_g))::bigint g,SUM(GREATEST(0,d.required_units-d.delivered_units))::bigint units
 		  FROM %s.work_order_dependencies d JOIN %s.work_orders supplier ON supplier.id=d.depends_on_work_order_id
@@ -167,7 +176,7 @@ func loadLinkedReplenishmentPreviewTx(ctx context.Context, tx pgx.Tx, schema str
 		                AND COALESCE(source_link.component_spec_g,0)=$5)
 		GROUP BY wo.id,wo.work_order_no,inflight.g,inflight.units,drafts.g,drafts.units
 		ORDER BY wo.work_order_no,wo.id
-	`, schema, schema, schema, schema, schema, schema, schema), ids, src.MaterialID, src.ID, excludePlanID, src.SpecG)
+	`, schema, schema, schema, schema, schema, schema, schema, schema, schema), ids, src.MaterialID, src.ID, excludePlanID, src.SpecG, src.OwnerID)
 	if err != nil {
 		return app.LinkedReplenishmentPreview{}, src, err
 	}
@@ -290,6 +299,9 @@ func (r Repository) CreateLinkedReplenishment(ctx context.Context, cmd app.Linke
 		return app.ProductionPlanDetail{}, err
 	}
 	root.TargetWarehouse, root.CustomerID = preview.Warehouse, preview.OwnerCustomerID
+	if err = freezeReplenishmentProductInputsTx(ctx, tx, r.schema, src, &root); err != nil {
+		return app.ProductionPlanDetail{}, err
+	}
 	expanded, err := createExpandedProductionItemsTx(ctx, tx, r.schema, planID, []app.ProductionPlanItem{root})
 	if err != nil {
 		return app.ProductionPlanDetail{}, err

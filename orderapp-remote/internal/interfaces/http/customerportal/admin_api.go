@@ -19,13 +19,14 @@ import (
 )
 
 type portalVisibilityRequest struct {
-	DisplayName           string                               `json:"display_name"`
-	DefaultSenderID       int64                                `json:"default_sender_id"`
-	Enabled               *bool                                `json:"enabled"`
-	ThemeKey              string                               `json:"theme_key"`
-	MiniappEntryMode      string                               `json:"miniapp_entry_mode"`
-	CapabilityTemplateKey string                               `json:"capability_template_key"`
-	Capabilities          []customerportalapp.CapabilityOption `json:"capabilities"`
+	ProcessingPriceTemplateID *int64                               `json:"processing_price_template_id"`
+	DisplayName               string                               `json:"display_name"`
+	DefaultSenderID           int64                                `json:"default_sender_id"`
+	Enabled                   *bool                                `json:"enabled"`
+	ThemeKey                  string                               `json:"theme_key"`
+	MiniappEntryMode          string                               `json:"miniapp_entry_mode"`
+	CapabilityTemplateKey     string                               `json:"capability_template_key"`
+	Capabilities              []customerportalapp.CapabilityOption `json:"capabilities"`
 }
 
 type capabilityTemplateRequest struct {
@@ -201,8 +202,8 @@ func registerAdminAPI(e *echo.Echo, svc Service, assetDirs ...string) {
 			enabled = *req.Enabled
 		}
 		detail, err := svc.UpdatePortalVisibility(c.Request().Context(), customerportalapp.UpdatePortalVisibilityCommand{
-			CustomerID:            id,
-			DisplayName:           req.DisplayName,
+			CustomerID:  id,
+			DisplayName: req.DisplayName, ProcessingPriceTemplateID: req.ProcessingPriceTemplateID,
 			DefaultSenderID:       req.DefaultSenderID,
 			Enabled:               enabled,
 			ThemeKey:              req.ThemeKey,
@@ -360,6 +361,9 @@ func saveMallProduct(c echo.Context, svc Service, id int64) error {
 }
 
 func portalAdminError(c echo.Context, err error) error {
+	if errors.Is(err, customerportalapp.ErrProcessingPriceTemplateInvalid) {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": customerportalapp.ErrProcessingPriceTemplateInvalid.Error()})
+	}
 	if errors.Is(err, customerportalapp.ErrPortalCustomerNotFound) {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "customer not found"})
 	}

@@ -10,6 +10,9 @@ import (
 )
 
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	if err := ensureProcessingParcels(ctx, pool, schema); err != nil {
+		return err
+	}
 	if err := messagepg.EnsureBusinessEventSchema(ctx, pool, schema); err != nil {
 		return err
 	}
@@ -479,6 +482,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.outsource_template_rules (
 	sort_order INTEGER NOT NULL DEFAULT 10,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE %[1]s.outsource_template_rules ADD COLUMN IF NOT EXISTS pricing_json JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE %[1]s.outsource_template_rules DROP CONSTRAINT IF EXISTS outsource_template_rules_fee_type_check;
 ALTER TABLE %[1]s.outsource_template_rules ADD CONSTRAINT outsource_template_rules_fee_type_check CHECK (fee_type IN ('roasting','labor','material','packaging','processing','storage'));
 CREATE INDEX IF NOT EXISTS outsource_template_rules_version_idx

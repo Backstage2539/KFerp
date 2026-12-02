@@ -545,6 +545,7 @@ func markProcessingDemandsRunningTx(ctx context.Context, tx pgx.Tx, schema, refs
 		    linked_work_order_id=$4,
 		    updated_at=now()
 		WHERE request_no = ANY($1)
+          AND (COALESCE(linked_work_order_id,0)=0 OR linked_work_order_id=$4)
 		  AND status='planned'
 	`, schema), requestNos, batchID, runningItemID, workOrderID)
 	return err

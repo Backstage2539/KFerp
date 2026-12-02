@@ -8,6 +8,7 @@ import type { Capability } from '../utils/capabilities'
 import type { MallOrderPayload, MallProduct } from '../utils/mall'
 import type { ServiceKey } from '../utils/servicePage'
 import type { MiniappThemeKey } from '../utils/themes'
+import type { ProcessingStockRoute } from '../utils/processingStockRoute'
 
 export type ProductKind = 'roasted' | 'roasted_bean' | 'green_bean' | 'drip_bag'
 export type SalesUnit = 'bag' | 'box'
@@ -417,7 +418,12 @@ export type InventoryItem = {
   updated_at: string
 }
 
+export type ProcessingQuote = {
+ template_name:string; version_no:number; total_amount:number; pending?:string[];
+ lines:Array<{fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
+}
 export type ProcessingRequest = {
+  pricing_quote?:ProcessingQuote
   id: number
   request_no: string
   input_material_id: number
@@ -463,6 +469,8 @@ export type ProcessingRequest = {
     output_converted_qty?: number
     output_released_qty?: number
     output_shortfall_qty?: number
+    supply_reserved_qty?: number
+    supply_links?: Array<{ id: number; source_request_no: string; source_warehouse: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
     related_orders?: Array<{
       order_id: number
       order_no: string
@@ -546,7 +554,13 @@ export type CreateDirectShipBatchPayload = {
   note?: string
 }
 
+export type ProcessingOperation = { step_id: number; operation_id: number; operation_name: string; output_name: string }
 export type ProcessingTargetItem = OrderWeightSnapshot & {
+  stock_source?: import('../utils/processingStockRoute').ProcessingStockSource
+  stock_action?: import('../utils/processingStockRoute').ProcessingStockAction
+  operation_step_ids?: number[]
+  operations?: ProcessingOperation[]
+  can_increase?: boolean
   product_id: number
   bom_spec_id?: number
   bom_variant_id?: number
@@ -576,6 +590,8 @@ export type CreateProcessingRequestPayload = {
 }
 
 export type ProcessingMaterialPreview = {
+  virtual_available_g?: number
+  virtual_available_units?: number
   material_id: number
   material_name: string
   unit: string
@@ -614,6 +630,8 @@ export type ProcessingTargetPreview = ProcessingTargetItem & {
 }
 
 export type ProcessingRequestPreview = {
+  stock_input?: {required_g: number; available_g: number}
+  pricing_quote?:ProcessingQuote
   configuration_valid: boolean
   materials_ready: boolean
   can_submit: boolean
@@ -623,6 +641,7 @@ export type ProcessingRequestPreview = {
 }
 
 export type DirectShipRequestPayload = {
+  physical_stock_only?: boolean
 	delivery_mode?: 'ship' | 'customer_stock'
 	delivery_warehouse_code?: string
 	fulfillment_mode?: FulfillmentMode
@@ -643,6 +662,7 @@ export type DirectShipRequestPayload = {
 }
 
 export type DirectShipCatalog = {
+  targets?: Array<{product_id:number; bom_spec_id?:number; bom_variant_id?:number; spec_g?:number; operations?:ProcessingOperation[]}>
   current_customer_id: number
   categories?: Array<{ key: string; label: string }>
   product_families: EmployeeOrderProductFamily[]
@@ -705,6 +725,7 @@ export type OrderPriceTablePreview = {
 }
 
 export type DirectShipPackage = {
+  shipped_items?: Array<{ name: string; spec: string; unit: string; qty: number }>
  fulfillment_progress?: FulfillmentProgress
   id: number
   order_id: number
@@ -767,6 +788,7 @@ export type DirectShipRequestListResponse = {
 }
 
 export type DirectShipPreview = {
+  physical_available_qty?: number
   fulfillment_mode?: FulfillmentMode
   fees?: FulfillmentFeeQuote
   freight_protocol?: string
@@ -895,7 +917,13 @@ export type CustomerAssetInventoryBatch = {
   inbound_at?: string
 }
 
+export type CustomerStockAction = 'dispatch' | 'pack' | 'drip' | 'roast' | 'repeat'
+
 export type CustomerAssetInventory = {
+  display_category?: 'bagged_coffee' | 'drip_bag' | CustomerAssetInventory['inventory_type']
+  stock_actions?: CustomerStockAction[]
+  dispatch_available_qty?: number
+  processing_routes?: ProcessingStockRoute[]
   physical_available_qty?: number
   pending_inbound_qty?: number
   pending_reserved_qty?: number
@@ -954,6 +982,9 @@ export type CustomerBillDetail = CustomerBillSummary & {
     fee_type: string
     fee_name: string
     basis: string
+    operation_name?: string
+    tier_min_quantity?: string
+    billing_unit?: string
     base_quantity: string | number
     unit_price: string
     amount: string
@@ -1726,6 +1757,7 @@ export type EmployeeOrderDocuments = {
 }
 
 export type EmployeeOrderDetailResponse = {
+  can_cancel?: boolean
   order: EmployeeOrderDetail
   documents?: EmployeeOrderDocuments
   can_edit?: boolean
@@ -1856,6 +1888,18 @@ export function updateEmployeeOrder(
   data: Record<string, unknown>,
 ): Promise<{ order_id: number; order_no: string }> {
   return miniRequest(buildEmployeeOrderUpdatePath(orderID), { method: 'PUT', token, data })
+}
+
+export const employeeCancelReasons = [
+  { value: 'customer_cancel', label: '客户取消' },
+  { value: 'entry_error', label: '录单错误' },
+  { value: 'duplicate', label: '重复订单' },
+] as const
+
+export type EmployeeCancelReason = typeof employeeCancelReasons[number]['value']
+
+export function cancelEmployeeOrder(token: string, orderID: number, reason: EmployeeCancelReason): Promise<{ order_id: number }> {
+  return miniRequest(`${buildEmployeeOrderDetailPath(orderID)}/cancel`, { method: 'POST', token, data: { reason } })
 }
 
 export function updateEmployeeOrderStatus(
@@ -2209,6 +2253,11 @@ export function createDirectShipBatch(
   })
 }
 
+export function increaseProcessingRequest(token:string, id:number, itemId:number, expected:number, quantity:number) {
+  return miniRequest<ProcessingRequest>(`${buildProcessingRequestDetailPath(id)}/increase`, {method:'POST',token,
+    data:{item_id:itemId, expected_qty:expected, qty:quantity, idempotency_key:`increase-${id}-${itemId}-${expected}-${quantity}`}})
+}
+
 export function createProcessingRequest(
   token: string,
   payload: CreateProcessingRequestPayload,
@@ -2241,6 +2290,13 @@ export function fetchProcessingCatalog(token: string): Promise<DirectShipCatalog
 
 export function fetchProcessingRequestDetail(token: string, requestID: number): Promise<{ request: ProcessingRequest }> {
   return miniRequest<{ request: ProcessingRequest }>(buildProcessingRequestDetailPath(requestID), { token })
+}
+
+export function fetchInventoryDispatchAvailability(
+  token: string,
+  item: { product_id: number; bom_spec_id?: number },
+): Promise<{ available_qty: number }> {
+  return miniRequest(`/api/mini/direct-ship/physical-availability?product_id=${Number(item.product_id)}&bom_spec_id=${Number(item.bom_spec_id || 0)}`, { token })
 }
 
 export function fetchDirectShipCatalog(token: string, mode?: FulfillmentMode): Promise<DirectShipCatalog> {

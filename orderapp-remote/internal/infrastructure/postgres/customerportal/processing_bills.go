@@ -106,7 +106,8 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 		SELECT line.work_order_id,COALESCE(line.fee_type,''),COALESCE(line.fee_name,''),COALESCE(line.basis,''),
 		       to_char(COALESCE(line.base_quantity,0),'FM999999990.0000'),
 		       to_char(COALESCE(line.unit_price,0),'FM999999990.0000'),
-		       to_char(COALESCE(line.amount,0),'FM999999990.00')
+		       to_char(COALESCE(line.amount,0),'FM999999990.00'),
+ COALESCE(to_jsonb(line)->'calculation_json'->>'billing_unit',''), COALESCE(to_jsonb(line)->'calculation_json'->>'tier_min_quantity',''), COALESCE(to_jsonb(line)->'calculation_json'->>'operation_name','')
 		FROM %s.processing_billing_line_snapshots line
 		JOIN %s.processing_billing_runs r ON r.id=line.billing_run_id
 		JOIN %s.customer_settlement_batches s ON s.processing_billing_run_id=r.id
@@ -121,7 +122,7 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 	defer lineRows.Close()
 	for lineRows.Next() {
 		var row customerportalapp.CustomerBillLine
-		if err := lineRows.Scan(&row.WorkOrderID, &row.FeeType, &row.FeeName, &row.Basis, &row.BaseQuantity, &row.UnitPrice, &row.Amount); err != nil {
+		if err := lineRows.Scan(&row.WorkOrderID, &row.FeeType, &row.FeeName, &row.Basis, &row.BaseQuantity, &row.UnitPrice, &row.Amount, &row.BillingUnit, &row.TierMinQuantity, &row.OperationName); err != nil {
 			return customerportalapp.CustomerBillDetail{}, err
 		}
 		out.Lines = append(out.Lines, row)

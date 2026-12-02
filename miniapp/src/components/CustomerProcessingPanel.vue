@@ -23,7 +23,9 @@ import {
   type ProcessingPrefillDraftLine,
   type ProcessingPrefillItem,
 } from '../utils/customerInventory'
+import { buildStockProcessingLine, processingStockLabels, selectedProcessingStockRoutes, type ProcessingStockPrefill } from '../utils/processingStockRoute'
 import { productSpecLabel, productSpecWeightG } from '../utils/employeeOrder'
+import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
 import CustomerProductSelector from './CustomerProductSelector.vue'
 
 const props = withDefaults(defineProps<{
@@ -36,6 +38,7 @@ const props = withDefaults(defineProps<{
   prefillInventoryUnit?: string
   prefillItems?: ProcessingPrefillItem[]
   standalone?: boolean
+  stockSource?: ProcessingStockPrefill | null
 }>(), {
   prefillProductId: 0,
   prefillSpecG: 0,
@@ -44,6 +47,7 @@ const props = withDefaults(defineProps<{
   prefillInventoryUnit: '',
   prefillItems: () => [],
   standalone: false,
+  stockSource: null,
 })
 
 const emit = defineEmits<{ prefillConsumed: [] }>()
@@ -55,6 +59,18 @@ const prefillWarning = ref('')
 const catalog = ref<DirectShipCatalog>({ current_customer_id: 0, product_families: [] })
 const requests = ref<ProcessingRequest[]>([])
 const lines = ref<DraftLine[]>([])
+const stockRoutes = computed(() => props.stockSource ? selectedProcessingStockRoutes(props.stockSource) : [])
+const stockOptions = computed(() => stockRoutes.value.map(route => `${route.product_name} · ${route.spec_name}`))
+const selectedStockTarget = ref(-1)
+const stockTitle = computed(() => props.stockSource ? processingStockLabels[props.stockSource.action] : '提交生产工单')
+
+function selectStockTarget(index: number) {
+  const route = stockRoutes.value[index]
+  if (!route) return
+  selectedStockTarget.value = index
+  lines.value = [buildStockProcessingLine(route)]
+  schedulePreview()
+}
 const note = ref('')
 const expectedCompletionDate = ref('')
 const idempotencyKey = ref(newProcessingIdempotencyKey())
@@ -63,7 +79,11 @@ const preview = ref<ProcessingRequestPreview | null>(null)
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 let previewVersion = 0
 let prefillApplied = false
-const submissionBlock = computed(() => preview.value && preview.value.configuration_valid !== false && preview.value.can_submit ? '' : '商品不可用或生产配置不完整')
+const readyToSubmit = computed(() => Boolean(preview.value && preview.value.configuration_valid !== false && preview.value.can_submit))
+const submissionBlock = computed(() => {
+  if (props.stockSource) return preview.value?.can_submit === false ? '请调整数量后再提交' : ''
+  return readyToSubmit.value ? '' : '商品不可用或生产配置不完整'
+})
 
 function newProcessingIdempotencyKey(): string {
   return `mini-processing-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -73,6 +93,10 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
+    if (props.stockSource) {
+      if (stockRoutes.value.length === 1 && selectedStockTarget.value < 0) selectStockTarget(0)
+      return
+    }
     const [catalogValue, requestValue] = await Promise.all([
       fetchProcessingCatalog(props.token),
       fetchProcessingRequests(props.token),
@@ -153,6 +177,14 @@ function changeLineQty(index: number, delta: number) {
   schedulePreview()
 }
 
+function lineOperations(line:DraftLine) {
+  return catalog.value.targets?.find(t=>t.product_id===line.product_id && (t.bom_spec_id||0)===(line.bom_spec_id||0) &&
+    (t.bom_variant_id||0)===(line.bom_variant_id||0) && (t.spec_g||0)===(line.spec_g||0))?.operations || []
+}
+function chooseSteps(line:DraftLine,event:{detail:{value:string[]}}) {
+  line.operation_step_ids=event.detail.value.map(Number)
+  schedulePreview()
+}
 function previewForLine(line: DraftLine) {
   return (preview.value?.items || []).find((item) => (
     Number(item.product_id || 0) === Number(line.product_id || 0)
@@ -162,16 +194,21 @@ function previewForLine(line: DraftLine) {
   ))
 }
 
+function validateDraft(): string {
+  return processingPreviewValidationError(lines.value, expectedCompletionDate.value, { requireCompletionDate: !props.stockSource })
+}
+
 function schedulePreview() {
   previewVersion += 1
   preview.value = null
   errorMessage.value = ''
   if (previewTimer) clearTimeout(previewTimer)
-  if (processingPreviewValidationError(lines.value, expectedCompletionDate.value)) return
+  if (validateDraft()) return
   previewTimer = setTimeout(() => { void runPreview() }, 300)
 }
 
 function payload() {
+  const stock = props.stockSource
   return {
     idempotency_key: idempotencyKey.value,
     items: mergeProcessingTargetLines(lines.value.map(({
@@ -180,15 +217,17 @@ function payload() {
       bom_variant_id,
       inventory_unit,
       spec_g,
+      operation_step_ids,
       qty,
     }) => ({
+      operation_step_ids,
       product_id,
       bom_spec_id,
       bom_variant_id,
       inventory_unit,
       spec_g,
       qty: Number(qty || 0),
-    }))),
+    }))).map(item => stock ? { ...item, stock_source: stock.source, stock_action: stock.action } : item),
     note: note.value.trim(),
     expected_completion_date: expectedCompletionDate.value,
   }
@@ -215,7 +254,8 @@ function targetQtyLabel(item: { qty?: number; inventory_unit?: string; bom_spec_
 
 async function runPreview() {
   const requestVersion = ++previewVersion
-  const validationError = processingPreviewValidationError(lines.value, expectedCompletionDate.value)
+  const missingStep=lines.value.some(line=>lineOperations(line).length && !line.operation_step_ids?.length)
+  const validationError = missingStep ? '请选择要加工的工序' : validateDraft()
   if (validationError) { errorMessage.value = validationError; return }
   errorMessage.value = ''
   try {
@@ -225,12 +265,12 @@ async function runPreview() {
     errorMessage.value = ''
   } catch (error) {
     if (requestVersion !== previewVersion) return
-    errorMessage.value = processingPreviewErrorMessage(error)
+    errorMessage.value = processingPreviewErrorMessage(error, !props.stockSource)
   }
 }
 
 async function submit() {
-  if (!preview.value || !preview.value.can_submit || submissionBlock.value) {
+  if (submitting.value || !readyToSubmit.value) {
     errorMessage.value = submissionBlock.value || '请先完成 BOM 试算'
     return
   }
@@ -277,42 +317,61 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
 <template>
   <view class="workspace">
     <view v-if="showCreate" class="panel create-panel">
-      <text class="title">提交生产工单</text>
-      <text class="hint">只选择目标 SKU、规格和数量；系统按当前有效 BOM 自动汇总物料需求，提交时重新核对并立即预订物料。</text>
+      <text class="title">{{ stockTitle }}</text>
+      <view v-if="stockSource" class="stock-source">
+        <text class="subtitle">加工原料</text><text>{{ stockSource.name }}</text>
+        <picker v-if="stockOptions.length > 1" :value="Math.max(0, selectedStockTarget)" :range="stockOptions" @change="selectStockTarget(Number($event.detail.value))">
+          <view class="stock-picker">{{ stockOptions[selectedStockTarget] || '请选择成品规格' }} ›</view>
+        </picker>
+        <text v-if="!stockOptions.length" class="warning">当前没有可加工的规格，请返回库存刷新。</text>
+      </view>
+      <text v-else class="hint">只选择目标 SKU、规格和数量；系统按当前有效 BOM 自动汇总物料需求，提交时重新核对并立即预订物料。</text>
       <text v-if="prefillWarning" class="warning">{{ prefillWarning }}</text>
-      <CustomerProductSelector :families="catalog.product_families" :customer-id="customerId" @select="addProduct" />
+      <CustomerProductSelector v-if="!stockSource" :families="catalog.product_families" :customer-id="customerId" @select="addProduct" />
       <view v-for="(line, index) in lines" :key="`${line.product_id}:${line.bom_spec_id || 0}:${line.bom_variant_id || 0}:${line.spec_g}`" class="line">
         <view class="line-copy"><text class="line-name">{{ line.product_name }}</text><text class="hint">{{ line.spec_label }}</text></view>
         <view class="qty-stepper">
+          <text v-if="stockSource" class="hint">目标数量（{{ line.inventory_unit }}）</text>
           <button class="qty-button" :disabled="Number(line.qty || 0) <= 0" @tap="changeLineQty(index, -1)">−</button>
           <input v-model.number="line.qty" class="qty" type="number" @input="schedulePreview" />
           <button class="qty-button" @tap="changeLineQty(index, 1)">+</button>
         </view>
-        <button class="remove" @tap="removeLine(index)">删除</button>
+        <button v-if="!stockSource" class="remove" @tap="removeLine(index)">删除</button>
+        <checkbox-group v-if="!stockSource && lineOperations(line).length" class="process-steps" @change="chooseSteps(line,$event)">
+          <label v-for="op in lineOperations(line)" :key="op.step_id"><checkbox :value="String(op.step_id)" :checked="line.operation_step_ids?.includes(op.step_id)" />{{ op.operation_name }} · {{ op.output_name }}</label>
+        </checkbox-group>
         <text v-if="previewForLine(line)" class="max-production">最大可生产 {{ previewForLine(line)?.max_producible_qty }} {{ line.inventory_unit || '件' }}</text>
       </view>
-      <textarea v-model="note" class="textarea" placeholder="生产要求（可选）" />
-      <view class="field-row"><text class="hint">期望完成日期</text><input v-model="expectedCompletionDate" class="date-input" type="date" @change="schedulePreview" /></view>
-      <button class="secondary" :disabled="loading" @tap="runPreview">BOM 试算</button>
+      <textarea v-if="!stockSource" v-model="note" class="textarea" placeholder="生产要求（可选）" />
+      <view v-if="!stockSource" class="field-row"><text class="hint">期望完成日期</text><input v-model="expectedCompletionDate" class="date-input" type="date" @change="schedulePreview" /></view>
+      <button class="secondary" :disabled="loading || (Boolean(stockSource) && !lines.length)" @tap="runPreview">{{ stockSource ? '核对原料和数量' : 'BOM 试算' }}</button>
 
       <view v-if="preview" class="preview">
         <text :class="preview.materials_ready ? 'ready' : 'warning'">{{ preview.materials_ready ? '当前物料齐套；提交后立即预订物料' : '当前物料有缺口，不能提交；请按最大可生产数量调整' }}</text>
-        <text class="subtitle">目标商品</text>
+        <text class="subtitle">{{ stockSource ? '预计产出' : '目标商品' }}</text>
         <view v-for="item in preview.items" :key="item.line_no" class="preview-row">
           <text>{{ item.product_name }} · {{ targetSpecLabel(item) }} · {{ targetQtyLabel(item) }}</text>
-          <text class="hint">BOM {{ item.bom_version_no || '未配置' }}{{ item.bom_inherited ? '（继承父商品）' : '' }} · 最大可生产 {{ item.max_producible_qty }} {{ item.inventory_unit || '件' }}</text>
+          <text v-if="!stockSource" class="hint">BOM {{ item.bom_version_no || '未配置' }}{{ item.bom_inherited ? '（继承父商品）' : '' }} · 最大可生产 {{ item.max_producible_qty }} {{ item.inventory_unit || '件' }}</text>
         </view>
+        <view v-if="stockSource && preview.stock_input" class="preview-row">
+          <text>需用 {{ stockSource.name }} {{ preview.stock_input.required_g / 1000 }} kg</text>
+          <text class="hint">本原料可加工 {{ preview.stock_input.available_g / 1000 }} kg</text>
+        </view>
+        <view v-if="stockSource && preview.items[0]?.operations?.length" class="preview-row">
+          <text class="hint">{{ preview.items[0].operations.map(op => op.operation_name).join(' → ') }}</text>
+        </view>
+        <CustomerProcessingQuote :quote="preview.pricing_quote" />
         <text class="subtitle">汇总物料</text>
         <view v-for="item in preview.materials" :key="`${item.material_id}:${item.component_type}`" class="preview-row" :class="{ shortage: item.shortage_g > 0 || item.shortage_units > 0 }">
           <text>{{ item.material_name }} · 需求 {{ item.required_g || item.required_units }}{{ item.required_g ? 'g' : item.unit }}</text>
-          <text class="hint">客户库存 {{ item.customer_inventory_g || item.customer_inventory_units }}；客户在制品 {{ item.customer_wip_g || item.customer_wip_units }}</text>
-          <text class="hint">工厂库存 {{ item.factory_inventory_g || item.factory_inventory_units }}；工厂在制品 {{ item.factory_wip_g || item.factory_wip_units }}；已有预留 {{ item.reserved_g || item.reserved_units }}</text>
+          <text v-if="!stockSource" class="hint">客户库存 {{ item.customer_inventory_g || item.customer_inventory_units }}；客户在制品 {{ item.customer_wip_g || item.customer_wip_units }} · 虚拟可用 {{ item.virtual_available_g || item.virtual_available_units || 0 }}</text>
+          <text v-if="!stockSource" class="hint">工厂库存 {{ item.factory_inventory_g || item.factory_inventory_units }}；工厂在制品 {{ item.factory_wip_g || item.factory_wip_units }}；已有预留 {{ item.reserved_g || item.reserved_units }}</text>
           <text v-if="item.shortage_g > 0 || item.shortage_units > 0" class="danger">缺口 {{ item.shortage_g || item.shortage_units }}</text>
         </view>
       </view>
       <text v-if="submissionBlock" class="submission-block">{{ submissionBlock }}</text>
-      <button class="primary" :disabled="submitting || Boolean(submissionBlock)" @tap="submit">提交生产工单</button>
-      <button class="secondary" @tap="cancelCreate">取消新建</button>
+      <button class="primary" :disabled="submitting || !readyToSubmit" @tap="submit">{{ stockSource ? '提交加工申请' : '提交生产工单' }}</button>
+      <button v-if="!stockSource" class="secondary" @tap="cancelCreate">取消新建</button>
     </view>
 
     <view v-if="!standalone" class="panel requests-panel">
@@ -333,5 +392,6 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
 </template>
 
 <style scoped>
+.stock-source{display:flex;flex-direction:column;gap:12rpx}.stock-picker{padding:16rpx;background:#f5f1eb;border-radius:12rpx}.process-steps{display:flex;flex-direction:column;gap:12rpx;width:100%;font-size:25rpx}
 .workspace,.panel,.preview,.request,.preview-row,.line-copy{display:flex;flex-direction:column;gap:15rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:8rpx;background:#fff}.title{font-size:30rpx;font-weight:900}.subtitle,.line-name{font-size:27rpx;font-weight:800}.hint{color:#707070;font-size:23rpx;line-height:1.5}.warning{display:block;padding:14rpx 16rpx;border-radius:8rpx;background:#fff4e5;color:#8a4b08;font-size:23rpx;line-height:1.5}.ready{color:#28624a;font-weight:800}.line,.request-head,.field-row{display:flex;align-items:center;gap:12rpx}.line{padding:14rpx 0;border-top:1rpx solid #eee;flex-wrap:wrap}.line-copy{flex:1;min-width:220rpx;gap:4rpx}.qty-stepper{display:flex;align-items:center;gap:6rpx}.qty{width:104rpx;min-height:72rpx;padding:0 10rpx;border:1rpx solid #ddd;border-radius:8rpx;box-sizing:border-box;text-align:center}.qty-button{width:66rpx;min-height:66rpx;margin:0;padding:0;border:1rpx solid #d9c8b5;border-radius:12rpx;background:#fff8ef;color:#70491f;font-size:32rpx}.max-production{flex-basis:100%;padding:14rpx 18rpx;border-radius:12rpx;background:#fff1d8;color:#8b571f;font-size:27rpx;font-weight:900}.date-input{flex:1;min-height:72rpx;padding:0 16rpx;border:1rpx solid #ddd;border-radius:8rpx;box-sizing:border-box}.remove{margin:0;color:#a22;background:#fff;border:1rpx solid #e5caca}.textarea{min-height:112rpx;padding:16rpx;border:1rpx solid #ddd;border-radius:8rpx;background:#fafafa;box-sizing:border-box}.primary,.secondary{min-height:76rpx;margin:0;border-radius:8rpx;font-size:25rpx}.primary{background:#2b2118;color:#fff}.primary.compact{min-height:64rpx;padding:0 24rpx}.secondary{background:#fff;border:1rpx solid #d8d8d8}.preview,.request{padding:16rpx;border:1rpx solid #eee;border-radius:8rpx}.preview-row{gap:6rpx;padding:12rpx 0;border-top:1rpx solid #eee}.preview-row.shortage{background:#fff6f4}.request-head{justify-content:space-between;flex-direction:row}.status{color:#28624a;font-weight:800}.submission-block{display:block;padding:14rpx 16rpx;border-radius:10rpx;background:#f3eee8;color:#77685b;font-size:22rpx}.danger,.error{color:#b42318}.error{display:block;padding:18rpx}
 </style>

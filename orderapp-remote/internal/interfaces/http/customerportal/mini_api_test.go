@@ -1222,13 +1222,16 @@ func TestPortalAdminVisibilityAPIsExposeAndSaveCustomerCapabilities(t *testing.T
 		t.Fatalf("detail status=%d body=%s", detailRec.Code, detailRec.Body.String())
 	}
 
-	body := strings.NewReader(`{"display_name":"测试客户","enabled":true,"capability_template_key":"public_sku_direct_ship"}`)
+	body := strings.NewReader(`{"display_name":"测试客户","enabled":true,"capability_template_key":"public_sku_direct_ship","processing_price_template_id":51}`)
 	saveReq := httptest.NewRequest(http.MethodPut, "/api/customer-portal/admin/customers/147/visibility", body)
 	saveReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	saveRec := httptest.NewRecorder()
 	e.ServeHTTP(saveRec, saveReq)
 	if saveRec.Code != http.StatusOK || !strings.Contains(saveRec.Body.String(), `"display_name":"测试客户"`) {
 		t.Fatalf("save status=%d body=%s", saveRec.Code, saveRec.Body.String())
+	}
+	if saveCmd.ProcessingPriceTemplateID == nil || *saveCmd.ProcessingPriceTemplateID != 51 {
+		t.Fatalf("processing template binding=%v", saveCmd.ProcessingPriceTemplateID)
 	}
 	if saveCmd.CapabilityTemplateKey != customerportalapp.CapabilityTemplatePublicSKUDirectShip {
 		t.Fatalf("save capability_template_key=%q, want public_sku_direct_ship", saveCmd.CapabilityTemplateKey)

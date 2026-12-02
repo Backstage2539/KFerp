@@ -11,6 +11,12 @@
 - 分支 `codex/sf-return-batch-selection`，负责人 Codex。已与 PR-774 合入 develop 并部署开发环境，运行版本 `0c70d178839b43b679064ea5c155defb601c438e`，待 Van 业务验收。开发库当前无历史回传批次。同批两票、发货与扣库、跨页筛选已在隔离数据库与 Chrome 验证。发布与回滚记录见 `orderapp-remote/docs/acceptance/2026-11-25-shipping-return-batch.md`。
 - DEV-PR771-READ、DEV-PR771-CONFIRM、DEV-PR771-UI。
 
+### PR-773-MINI-ORDER-CANCEL
+
+- 分支 `codex/mini-order-cancel-20261125`。负责人 Codex，业务验收人 Van。
+- DEV-PR773-CANCEL 完成快速取消事务、权限和审计。DEV-PR773-MINI 完成员工详情原因选择、刷新和手册。
+- 已合入 develop 并部署开发环境，运行提交 `22ea1e18498bd2e65d92b260d74cfada86b65810`。员工取消接口、手册和需求表已核对，开发包 `/Users/yiiiple-work/KFerp-miniapp-mp-weixin-dev` 已验证。待员工真机验收。证据见 `orderapp-remote/docs/acceptance/2026-11-25-mini-order-cancel.md`。
+
 ### PR-770-MINIAPP-PRIVACY
 - 分支 `codex/miniapp-privacy-review`，负责人 Codex。小程序 576 项测试、类型检查与开发构建通过。员工和客户手机验收已获 Van 确认，正式候选包的 572 项测试通过。微信复审待取得平台版本记录。
 - DEV-PR770-LOGIN 统一登录前主动同意并验证旧会话。DEV-PR770-ADDRESS 收件授权、撤回、真机验证及微信复审。
@@ -776,6 +782,15 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Deployment: production pending.
 
 ## Active
+
+
+### PR-MINI-RETAINED-STOCK-VISIBILITY-20261129
+- Branch: codex/mini-virtual-stock-display-20261129
+- Status: implementation and automated verification complete; DevTools customer/preview verification pending an isolated development login; merge and development deployment pending.
+- Scope: show pending unreserved retained inventory in mini-program stock dispatch overview and read-only preview.
+- Verifier: miniapp customerCatalogInventoryRuntime, stockOrderExperience and customerClosedLoopPages tests; miniapp full tests, typecheck, build; isolated retained-sale and dispatch API tests; WeChat DevTools.
+- Production: Xi Qin order SO-20261129-0004 already has 24 pending units; no production business writes.
+- Last update: 2026-11-29 Asia/Shanghai.
 
 ### PR-737-WAREHOUSE-BATCH-STOCK-ADJUSTMENT
 - Branch: `codex/warehouse-batch-stock-adjustment`, based on `origin/develop@d1877487c`, in managed worktree `/Users/yiiiple-work/.codex/worktrees/warehouse-batch-stock-adjustment/KFerp`; PR #312 targets develop and PR #311 targets production main. Final implementation commit: `27db9456b0b7739414a109d04bfc9a868cac8dab`.
@@ -6802,6 +6817,14 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Verifier: 单元、API、分页数据库、小程序构建与真机性能
 - Manual: orderapp-remote/docs/OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md
 - Deployment: 待验证
+### PR-WECHAT-AUTOBIND-20261122
+
+- Branch: `codex/wechat-notify-autobind-20261122`
+- Status: doing
+- Scope: 服务号关注身份匹配、通知选择、后台状态和客户及销售发货验收。
+- Verifier: 微信身份绑定与关注时序、通知选择权限、发货事务与收件权限、真实微信收件和跳转。
+- Deployment: 开发环境已部署 `0e9bdb0f759cf5e94e69eb1683ca11ddb761866c`，开发包 `/Users/yiiiple-work/KFerp-miniapp-mp-weixin-dev`；微信开放平台关联、部分发货及真实验收待完成。
+
 
 ### PR-775-MINI-ENTRY-CACHE
 - 开发 PR #341、#343、#345。生产 PR #342、#344、#346。开发已部署 `ed65d4a6`。
@@ -6820,3 +6843,14 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### DEV-PR776-INLINE
 
 分支 `codex/mini-inline-order-form`，开发基线 `711f2dfc4`，正式对照包 `c04b55e65`。员工首页选客后在当前页录单，由同一表单处理首页新建和订单详情入口。首页和录单组件均已记录 RED，首页 23 项、表单相关 64 项定向用例通过。开发者工具对照、手机返回及业务验收待核实。[验收记录](orderapp-remote/docs/acceptance/2026-11-28-mini-inline-order-form.md)
+
+### PR-777-CUSTOMER-PROCESSING
+
+- 分支 `codex/customer-processing-workflow`，开发集成包括 [PR #349](https://github.com/Backstage2539/KFerp/pull/349)、[PR #350](https://github.com/Backstage2539/KFerp/pull/350)、[PR #351](https://github.com/Backstage2539/KFerp/pull/351) 及后续现场修正。发布目标为开发环境及微信小程序开发包。
+- DEV-PR777-STOCK / PROCESS / FEES / REPORTS，共用[验收记录](orderapp-remote/docs/acceptance/2026-11-28-customer-processing.md)。
+- 网页版 2,093 项、小程序 645 项及 Go 全包已通过。现场核对客户 310 的加工申请 PJ-0000000007 至 PJ-0000000009、挂耳计划 PP-0000000125 和代发订单 SO-20261129-001642。已确认挂耳入库 960 袋，原代发预约转实 500 袋，重复核对 0 袋；三张主工单的正式加工费合计 1,816.85 元。开发环境单号和两端导出样本随验收交付，产品表保留 Van 的业务验收。
+
+
+### DEV-PR777-MINI-STOCK-ACTIONS
+
+客户小程序库存直接发起烘焙、分装、挂耳或现货代发。分支 `codex/customer-inventory-actions`。工作流及验收数据见 [验收记录](orderapp-remote/docs/acceptance/2026-11-29-mini-stock-actions.md)。

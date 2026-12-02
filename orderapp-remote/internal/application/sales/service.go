@@ -1073,9 +1073,9 @@ type SalesOrderContext struct {
 
 type SalesOrderDocumentFile struct {
 	OtherFeeChanged bool
-	Document SalesOrderDocument
-	Path     string
-	Filename string
+	Document        SalesOrderDocument
+	Path            string
+	Filename        string
 }
 
 type CombinedSalesOrderDocument struct {
@@ -1252,9 +1252,9 @@ type CombinedDeliveryNoteDocumentFile struct {
 
 type SalesOrderImageFile struct {
 	OtherFeeChanged bool
-	Document SalesOrderImageDocument
-	Path     string
-	Filename string
+	Document        SalesOrderImageDocument
+	Path            string
+	Filename        string
 }
 
 const (
@@ -1671,6 +1671,9 @@ func (s *Service) SaveOutsourceTemplate(ctx context.Context, cmd SaveOutsourceTe
 		}
 		if !IsSupportedProcessingBillingBasis(cmd.Rules[i].Basis) {
 			return fmt.Errorf("unsupported processing billing basis: %s", cmd.Rules[i].Basis)
+		}
+		if err := cmd.Rules[i].ProcessingRulePricing.Validate(cmd.Rules[i].Basis); err != nil {
+			return err
 		}
 		if cmd.Rules[i].UnitPrice < 0 {
 			return fmt.Errorf("rule unit price must be non-negative")

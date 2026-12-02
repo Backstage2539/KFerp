@@ -464,15 +464,9 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 			}
 		}
 	}
-	warehouseOwner, err := warehouseCustomerID(ctx, tx, r.schema, plan.Warehouse)
+	ownerID, err = operationReceiptOwnerTx(ctx, tx, r.schema, wo, p.Final, plan.Warehouse, ownerID)
 	if err != nil {
 		return out, err
-	}
-	if (p.Final && ownerID > 0 && warehouseOwner != ownerID) || (warehouseOwner > 0 && ownerID > 0 && warehouseOwner != ownerID) {
-		return out, fmt.Errorf("产出货主与入库仓不匹配")
-	}
-	if p.Final {
-		ownerID = warehouseOwner
 	}
 	if !p.Final && cmd.ActualOutputQty > 0 {
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_operation_balances(event_id,work_order_id,job_card_id,sequence_no,owner_customer_id,warehouse,unit,output_qty,remaining_qty,total_cost,remaining_cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$9)`, r.schema), receipt.EventID, wo.ID, cmd.ID, seq, ownerID, plan.Warehouse, cmd.OutputUnit, cmd.ActualOutputQty, carriedCost+materialCost+opCost); err != nil {
@@ -1015,6 +1009,12 @@ func (r Repository) finishOperationWorkOrderTx(ctx context.Context, tx pgx.Tx, w
 	}
 
 	if remaining == 0 {
+		if err = closeCustomerProcessingSupplyTx(ctx, tx, r.schema, wo.ID, actor); err != nil {
+			return err
+		}
+		if err = markCustomerProcessingOutputShortfallsTx(ctx, tx, r.schema, wo.RunningItemID, actor); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.produce_running_items SET status='done',finished_at=COALESCE(finished_at,now()),finished_by=CASE WHEN COALESCE(finished_by,'')='' THEN $2 ELSE finished_by END WHERE id=$1`, r.schema), wo.RunningItemID, actor); err != nil {
 			return err
 		}
@@ -1033,6 +1033,9 @@ func (r Repository) finishOperationWorkOrderTx(ctx context.Context, tx pgx.Tx, w
 					return e
 				}
 			}
+		}
+		if err = finishPrimaryProcessingDemandTx(ctx, tx, r.schema, wo); err != nil {
+			return err
 		}
 		if err = completeProductionPlanIfAllWorkOrdersDoneTx(ctx, tx, r.schema, wo.ProductionPlanID, actor); err != nil {
 			return err

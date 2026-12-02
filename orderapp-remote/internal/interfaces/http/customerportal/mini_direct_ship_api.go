@@ -7,6 +7,7 @@ import (
 	"net/http"
 	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -262,6 +263,33 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		return c.JSON(http.StatusOK, result)
 	})
 
+	e.GET("/api/mini/direct-ship/physical-availability", func(c echo.Context) error {
+		current, allowed, err := requireMiniCustomerFulfillmentContext(c, portal, customerportalapp.CapabilityDirectShip)
+		if err != nil || !allowed {
+			return err
+		}
+		productID, _ := strconv.ParseInt(c.QueryParam("product_id"), 10, 64)
+		specID, _ := strconv.ParseInt(c.QueryParam("bom_spec_id"), 10, 64)
+		if productID <= 0 || specID <= 0 {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "请选择一个库存商品规格"})
+		}
+		counter, ok := fulfillment.(interface {
+			ListInventoryDispatchAvailable(context.Context, int64, []customerfulfillmentapp.MiniDirectShipItemCommand) ([]int64, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		quantities, err := counter.ListInventoryDispatchAvailable(c.Request().Context(), current.CurrentCustomerID,
+			[]customerfulfillmentapp.MiniDirectShipItemCommand{{ProductID: productID, BomSpecID: specID}})
+		if err != nil {
+			return miniCustomerFulfillmentError(c, err)
+		}
+		if len(quantities) != 1 {
+			return miniInternalError(c)
+		}
+		return c.JSON(http.StatusOK, map[string]int64{"available_qty": quantities[0]})
+	})
+
 	e.POST("/api/mini/direct-ship/preview", func(c echo.Context) error {
 		current, allowed, err := requireMiniCustomerFulfillmentContext(c, portal, customerportalapp.CapabilityDirectShip)
 		if err != nil || !allowed {
@@ -452,13 +480,48 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
+		requestedType := strings.TrimSpace(c.QueryParam("type"))
+		inventoryType := requestedType
+		if requestedType == "finished_product" || requestedType == "semi_finished" {
+			inventoryType = "" // Some older loose roasted beans are stored as finished-product rows.
+		}
 		rows, err := fulfillment.ListCustomerAssetInventory(c.Request().Context(), customerfulfillmentapp.CustomerAssetInventoryQuery{
-			CustomerID: current.CurrentCustomerID, InventoryType: c.QueryParam("type"), Q: c.QueryParam("q"),
+			CustomerID: current.CurrentCustomerID, InventoryType: inventoryType, Q: c.QueryParam("q"),
 		})
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
-		return c.JSON(http.StatusOK, map[string]any{"rows": rows, "inventory_types": scope.InventoryTypes, "warehouses": scope.Warehouses})
+		cards, err := buildMiniStockCards(c.Request().Context(), current, portal, fulfillment, rows)
+		if err != nil {
+			return miniCustomerFulfillmentError(c, err)
+		}
+		types := append([]string{}, scope.InventoryTypes...)
+		for _, card := range cards {
+			if card.InventoryType == "finished_product" && card.DisplayCategory == "semi_finished" && !slices.Contains(types, "semi_finished") {
+				types = append(types, "semi_finished")
+				break
+			}
+		}
+		cards = slices.DeleteFunc(cards, func(card miniStockCard) bool {
+			switch requestedType {
+			case "finished_product":
+				return card.InventoryType != "finished_product" || card.DisplayCategory == "semi_finished"
+			case "semi_finished":
+				return card.DisplayCategory != "semi_finished"
+			default:
+				return false
+			}
+		})
+		slices.SortStableFunc(cards, func(a, b miniStockCard) int {
+			rank := func(card miniStockCard) int {
+				if card.DispatchAvailableQty > 0 {
+					return 0
+				}
+				return 1
+			}
+			return rank(a) - rank(b)
+		})
+		return c.JSON(http.StatusOK, map[string]any{"rows": cards, "inventory_types": types, "warehouses": scope.Warehouses})
 	})
 
 	e.GET("/api/mini/customer-inventory/assets/:inventory_type/:item_id/ledger", func(c echo.Context) error {
@@ -724,6 +787,9 @@ func miniCustomerFulfillmentError(c echo.Context, err error) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "发货结束日期格式不正确，请使用 YYYY-MM-DD"})
 	case strings.Contains(message, "shipment date range invalid"):
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "发货开始日期不能晚于结束日期"})
+	case errors.Is(err, customerfulfillmentapp.ErrPhysicalDispatchStockInsufficient):
+		message := strings.TrimPrefix(err.Error(), customerfulfillmentapp.ErrPhysicalDispatchStockInsufficient.Error()+": ")
+		return c.JSON(http.StatusConflict, map[string]string{"error": message, "code": "physical_stock_changed"})
 	case errors.Is(err, customerfulfillmentapp.ErrMiniDirectShipStockInsufficient):
 		return c.JSON(http.StatusConflict, map[string]string{"error": "客户可用库存及有效待入库权益不足，请先补购；本次代发未创建"})
 	case errors.Is(err, customerfulfillmentapp.ErrMiniDirectShipIdempotency):

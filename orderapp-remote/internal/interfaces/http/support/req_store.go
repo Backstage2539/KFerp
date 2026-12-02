@@ -203,7 +203,7 @@ func seedReqRow(ctx context.Context, pool *pgxpool.Pool, schema string, row reqS
 	}
 	// Delivery and Van's review happen after startup. Preserve their actual
 	// progress when subsequent restarts re-run the built-in requirement seeds.
-	if row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") {
+	if row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
 		_, err := pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s.%s(code,title,status,assignee,evidence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(code) DO NOTHING", schema, row.table), row.code, row.title, row.status, row.assignee, row.evidence)
 		return err
 	}
@@ -274,6 +274,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		}
 	}
 	for _, row := range []reqSeedRow{
+		{table: "req_product", code: "PR-MINI-RETAINED-STOCK-VISIBILITY-20261129", title: "小程序一件代发展示可下单虚拟库存", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-29-mini-retained-stock-visibility.md"},
+		{table: "req_dev", code: "DEV-MINI-RETAINED-STOCK-VISIBILITY-20261129", title: "一件代发及只读预览展示虚拟库存可下单数量", status: "doing", assignee: "Codex", evidence: "页面回归和留厂代发链路验收"},
 		{table: "req_product", code: "PR-WORKSTATION-START-SIMPLIFY-20261113", title: "精简工位开工用料区域", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-13-workstation-direct-start.md；待用户验收"},
 		{table: "req_dev", code: "DEV-WORKSTATION-START-UI-20261113", title: "工位批次预览与开工交互", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-WORKSTATION-START-VERIFY-20261113", title: "库存安全、缺料入口及隔离验证", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-13-workstation-direct-start.md"},
@@ -304,6 +306,12 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PRICE-LIST-SPEC-IDENTITY-20261111", title: "保留成本异常商品规格信息并修复勾选警告", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PRICE-LIST-COST-VERIFY-20261111", title: "验证价格表成本与规格并更新手册", status: "done", assignee: "Codex"},
 		{table: "req_product", code: "PR-767-FINANCE-DAILY-LEDGER", title: "财务每日经营流水与利润曲线", status: "review", assignee: "Van"},
+		{table: "req_product", code: "PR-777-CUSTOMER-PROCESSING", title: "客户寄存来料、选工序加工、虚拟库存、按工单阶梯收费及双端历史报表", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-STOCK", title: "客户来料、货权与实物批次", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-PROCESS", title: "工序选择、虚拟供给、修改工单及分批履约", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-FEES", title: "客户绑定阶梯费率与工单实绩出账", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-REPORTS", title: "客户历史、综合 Excel 与单张账单", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
+		{table: "req_dev", code: "DEV-PR777-MINI-STOCK-ACTIONS", title: "小程序库存按实物用途直接加工或代发", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-11-29-mini-stock-actions.md"},
 		{table: "req_product", code: "PR-776-MINI-HOME-ORDER-SEARCH", title: "员工首页快速选客户与优先续填录单草稿", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HOME", title: "首页即时搜索、草稿优先与取消重试", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
 		{table: "req_dev", code: "DEV-PR776-HANDOFF", title: "授权会话内一次性交接客户、草稿和目录请求", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-28-mini-home-order-search.md"},
@@ -319,6 +327,9 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR771-READ", title: "只读批次候选、关联订单及分页筛选", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-25-shipping-return-batch.md"},
 		{table: "req_dev", code: "DEV-PR771-CONFIRM", title: "同批多票原子发货、费用保护及幂等", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-25-shipping-return-batch.md"},
 		{table: "req_dev", code: "DEV-PR771-UI", title: "回传明细、订单筛选和选票确认交互", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-11-25-shipping-return-batch.md"},
+		{table: "req_product", code: "PR-773-MINI-ORDER-CANCEL", title: "员工小程序选择原因取消订单", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-11-25-mini-order-cancel.md"},
+		{table: "req_dev", code: "DEV-PR773-CANCEL", title: "按权限和履约状态执行整单取消并记录日志", status: "done", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR773-MINI", title: "员工订单详情取消原因选择及结果反馈", status: "done", assignee: "Codex"},
 		{table: "req_product", code: "PR-770-MINIAPP-PRIVACY", title: "小程序登录协议与收件隐私整改", status: "review", assignee: "Van"},
 		{table: "req_dev", code: "DEV-PR770-LOGIN", title: "全角色登录协议与会话确认", status: "review", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PR770-ADDRESS", title: "首次收件授权、撤回及微信复审", status: "doing", assignee: "Codex"},
@@ -434,6 +445,10 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR751-01", title: "候选与发货条件分开并防止误配旧订单", status: "review", assignee: "Codex", evidence: "shipping_return_candidate_inventory_test.go"},
 		{table: "req_dev", code: "DEV-PR751-02", title: "显式现货补足及历史身份事务校验", status: "review", assignee: "Codex", evidence: "shipping_return_candidate_inventory_test.go；隔离 API 和日志回滚"},
 		{table: "req_dev", code: "DEV-PR751-03", title: "Vue 来源预览、手册与交付验证", status: "review", assignee: "Codex", evidence: "OP_MANUAL_SHIPPING_RETURN.md；fulfillment-full-edit-dom.test.js"},
+		{table: "req_product", code: "PR-WECHAT-AUTOBIND-20261122", title: "服务号自动绑定及发货通知体验", status: "doing", assignee: "Van"},
+		{table: "req_dev", code: "DEV-WECHAT-AUTOBIND-IDENTITY", title: "微信关注及客户和员工身份自动匹配", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-WECHAT-AUTOBIND-CHOICE", title: "小程序通知选择及后台状态", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-WECHAT-AUTOBIND-SHIPMENT", title: "客户和销售发货通知及真实验收", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-WECHAT-SUBSCRIPTION-ADMIN-20261112", title: "后台查看和管理客户服务号通知状态", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-11-12-wechat-subscription-admin.md；客户与负责人逐账号查看，用户自主决定通知"},
 		{table: "req_dev", code: "DEV-WECHAT-SUBSCRIPTION-ADMIN-01", title: "订阅绑定状态查询、权限及逐人提醒", status: "doing", assignee: "Codex", evidence: "身份隔离、手机号歧义、重选并发和审计待验证"},
 		{table: "req_dev", code: "DEV-WECHAT-SUBSCRIPTION-ADMIN-02", title: "后台客户与负责人通知管理页面", status: "doing", assignee: "Codex", evidence: "按客户或手机号搜索、按账号显示绑定与选择，用户本人确认"},

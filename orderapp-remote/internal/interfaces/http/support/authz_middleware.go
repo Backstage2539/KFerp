@@ -127,7 +127,15 @@ func AuthorizationMiddleware(authz AuthzService) echo.MiddlewareFunc {
 	}
 }
 
+func reconcileProcessingOutputPath(path string) bool {
+	path = strings.TrimPrefix(path, "/app")
+	return strings.HasPrefix(path, "/api/produce/work-orders/") && strings.HasSuffix(path, "/reconcile-processing-output")
+}
+
 func operationCompletionStockPermission(method, path string) string {
+	if method == http.MethodPost && reconcileProcessingOutputPath(path) {
+		return "stock.write"
+	}
 	path = strings.TrimPrefix(path, "/app")
 	if strings.HasPrefix(path, "/api/job-cards/") && strings.HasSuffix(path, "/wip-top-up") {
 		if method == http.MethodGet {
@@ -296,6 +304,9 @@ func authorizeCustomerFinanceRead(c echo.Context, authz AuthzService) error {
 }
 
 func requiredPermissionForRequest(method, path string) string {
+	if method == http.MethodPost && reconcileProcessingOutputPath(path) {
+		return "production.run"
+	}
 	if strings.HasPrefix(path, "/app/api/production-plans/") || path == "/app/api/packaging-remainders" || (strings.HasPrefix(path, "/app/api/job-cards/") && strings.HasSuffix(path, "/wip-top-up")) {
 		path = strings.TrimPrefix(path, "/app")
 	}
@@ -680,7 +691,7 @@ func isBeanListPublicationPDFRequest(path string) bool {
 
 func isInternalCustomerStockRequest(path string) bool {
 	path = strings.TrimPrefix(path, "/app")
-	return strings.HasPrefix(path, "/api/orders/shipping-return-") ||
+	return path == "/api/stock/customer-material-receipts" || strings.HasPrefix(path, "/api/orders/shipping-return-") ||
 		strings.HasPrefix(path, "/api/orders/") && strings.HasSuffix(path, "/shipping-return-selection") ||
 		path == "/api/orders/shipping-tracking-excel" ||
 		strings.HasPrefix(path, "/api/stock/virtual-warehouses") ||

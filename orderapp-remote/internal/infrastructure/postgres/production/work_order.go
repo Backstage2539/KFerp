@@ -20,6 +20,7 @@ func workOrderNo(runningItemID int64) string {
 }
 
 type processSnapshotOperation struct {
+	StepID                  int64   `json:"step_id,omitempty"`
 	ExecutionJSON           string  `json:"execution_json,omitempty"`
 	Seq                     int     `json:"seq"`
 	OperationID             int64   `json:"operation_id"`
@@ -883,7 +884,7 @@ func loadProcessRouteSnapshotByIDTx(ctx context.Context, tx pgx.Tx, schema strin
 	snapshot.DefaultEquipment = ""
 	snapshot.DefaultMinutes = 0
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT pro.seq,pro.operation_id,0::bigint,0::bigint,
+		SELECT pro.id,pro.seq,pro.operation_id,0::bigint,0::bigint,
 		       COALESCE(NULLIF(mo.name,''), pro.operation),''::text,''::text,
 		       ''::text,0,
 		       0::float8,
@@ -908,7 +909,7 @@ func loadProcessRouteSnapshotByIDTx(ctx context.Context, tx pgx.Tx, schema strin
 	for rows.Next() {
 		var op processSnapshotOperation
 		if err := rows.Scan(
-			&op.Seq, &op.OperationID, &op.WorkstationID, &op.WorkstationCapacityID,
+			&op.StepID, &op.Seq, &op.OperationID, &op.WorkstationID, &op.WorkstationCapacityID,
 			&op.Operation, &op.Workstation, &op.WorkstationCapacityName, &op.DefaultEquipment, &op.DefaultMinutes,
 			&op.BatchSizeQty, &op.BatchSizeUnit, &op.StandardMinutes, &op.HourlyRate, &op.PlannedBatchCount, &op.PlannedMinutes, &op.PlannedOperationCost,
 			&op.RecordsLoss, &op.ProcessRequirement, &op.QualityChecklistJSON, &op.ExecutionJSON,
@@ -2499,6 +2500,16 @@ func shouldDelegateFullWorkOrderCancel(workOrderStatus string, runningItemID int
 func cancelCustomerProcessingWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, workOrderID int64, operator string) (int64, error) {
 	if workOrderID <= 0 {
 		return 0, nil
+	}
+	if err := guardCustomerProcessingPromisedOutputTx(ctx, tx, schema, workOrderID); err != nil {
+		return 0, err
+	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "id"); e != nil {
+		return 0, e
+	} else if has {
+		if _, e = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_processing_supply_reservations s SET status='released' FROM %[1]s.processing_job_request_items i WHERE i.id=s.consumer_request_item_id AND i.linked_work_order_id=$1`, schema), workOrderID); e != nil {
+			return 0, e
+		}
 	}
 	released, err := settleCustomerProcessingReservationsForWorkOrderTx(ctx, tx, schema, workOrderID, true, operator)
 	if err != nil {

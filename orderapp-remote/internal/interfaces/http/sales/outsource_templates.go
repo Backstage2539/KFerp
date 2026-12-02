@@ -24,7 +24,11 @@ func registerOutsourceSettingsRoutes(e *echo.Echo, salesSvc *salesapp.Service) {
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		}
-		return c.JSON(http.StatusOK, map[string]any{"ok": true, "rows": rows})
+		operations, err := salesSvc.ListProcessingOperationOptions(c.Request().Context())
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		}
+		return c.JSON(http.StatusOK, map[string]any{"ok": true, "rows": rows, "operations": operations})
 	})
 
 	e.POST("/api/outsource/templates", func(c echo.Context) error {

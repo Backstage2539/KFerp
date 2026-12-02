@@ -7,28 +7,32 @@ function source(path: string): string {
 }
 
 describe('customer inventory miniapp pages', () => {
-  it('keeps customer-owned inventory searchable, typed, traceable and reusable for processing requests', () => {
+  it('renders authorized per-stock actions and keeps warehouse, batch and movement detail accessible', () => {
     const panel = source('src/components/CustomerInventoryPanel.vue')
 
     expect(panel).toContain('fetchCustomerAssetInventory(props.token, activeType.value, query.value)')
-    expect(panel).toContain('customerInventoryTypeOptions(authorizedTypes.value, rows.value)')
-    expect(panel).toContain('result.inventory_types')
-    expect(panel).toContain('result.warehouses')
     expect(panel).toContain('搜索名称、编码或规格')
-    expect(panel).toContain('@tap.stop="toggleSelection(item)"')
-    expect(panel).toContain('带入生产工单')
+    expect(panel).toContain('item.stock_actions')
+    expect(panel).toContain('inventoryShipPrefill.stage')
+    expect(panel).toContain('processingPrefill.stageSource')
     expect(panel).toContain('processingPrefill.stage')
-    expect(panel).toContain('selectedByKey')
-    expect(panel).toContain('let loadVersion = 0')
-    expect(panel).toContain('if (version !== loadVersion) return')
-    expect(panel).toContain('if (navigating.value || !selectedItems.value.length) return')
+    expect(panel).toContain("inventory_dispatch=1")
+    expect(panel).toContain('fetchCustomerAssetInventoryLedger')
     expect(panel).toContain('@tap="openInventoryDetail(item)"')
-    expect(panel).toContain('customerInventoryDetailPath')
-    expect(panel).toContain('查看库存详情')
-    expect(panel).not.toContain('fetchCustomerAssetInventoryLedger')
-    expect(panel).toContain('生产中数量不计入可用库存')
-    expect(panel).not.toContain('上一页')
-    expect(panel).not.toContain('下一页')
+    expect(panel).not.toContain('selectedByKey')
+    expect(panel).not.toContain('带入生产工单')
+    expect(panel).not.toContain('<checkbox')
+  })
+
+  it('sets both foreground and background on the compact dispatch submit button', () => {
+    const panel = source('src/components/CustomerDirectShipPanel.vue')
+    const enabled = panel.match(/\.inventory-ship-submit \.primary\s*\{([^}]+)\}/)?.[1]
+    const disabled = panel.match(/\.inventory-ship-submit \.primary\[disabled\]\s*\{([^}]+)\}/)?.[1]
+
+    expect(enabled).toMatch(/background:\s*#4a2819/)
+    expect(enabled).toMatch(/color:\s*#fff(?:;|\s|$)/)
+    expect(disabled).toMatch(/background:\s*#decfc5/)
+    expect(disabled).toMatch(/color:\s*#56473e/)
   })
 
   it('registers a separate inventory detail page with native stack navigation', () => {

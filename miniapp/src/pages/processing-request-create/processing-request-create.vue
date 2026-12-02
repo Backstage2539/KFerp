@@ -7,12 +7,14 @@ import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
 import { useProcessingPrefillStore } from '../../stores/processingPrefill'
 import { useSessionStore } from '../../stores/session'
+import { processingStockLabels, type ProcessingStockPrefill } from '../../utils/processingStockRoute'
 import type { ProcessingPrefillItem } from '../../utils/customerInventory'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 
 const session = useSessionStore()
 const prefill = useProcessingPrefillStore()
 const items = ref<ProcessingPrefillItem[]>([])
+const stockSource = ref<ProcessingStockPrefill | null>(null)
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -21,7 +23,14 @@ const {
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
 
-onLoad(() => { items.value = prefill.consume(session.currentCustomerID) })
+onLoad(() => {
+  stockSource.value = prefill.consumeSource(session.currentCustomerID)
+  if (stockSource.value) {
+    uni.setNavigationBarTitle({ title: processingStockLabels[stockSource.value.action] })
+  } else {
+    items.value = prefill.consume(session.currentCustomerID)
+  }
+})
 onShow(() => { void refreshMiniappShareMenu() })
 onShareAppMessage(defaultMiniappShare)
 onShareTimeline(defaultMiniappTimelineShare)
@@ -30,12 +39,12 @@ onShareTimeline(defaultMiniappTimelineShare)
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
-    <view class="customer-card">
+    <view v-if="!stockSource" class="customer-card">
       <text class="eyebrow">客户生产申请</text>
       <text class="customer-name">{{ session.currentCustomerName || '当前客户' }}</text>
       <text class="hint">提交时重新校验物料，并立即预订可用原料和包材</text>
     </view>
-    <CustomerProcessingPanel :token="session.token" :customer-id="session.currentCustomerID" :prefill-items="items" standalone />
+    <CustomerProcessingPanel :token="session.token" :customer-id="session.currentCustomerID" :prefill-items="items" :stock-source="stockSource" standalone />
     <view class="pull-up-brand-footer-anchor"><PullUpBrandFooter :revealed="pullUpBrandRevealed" /></view>
   </view>
 </template>

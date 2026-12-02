@@ -311,10 +311,15 @@ func (r Repository) PortalAdminDetail(ctx context.Context, customerID int64) (cu
 	if err != nil {
 		return customerportalapp.PortalAdminDetail{}, err
 	}
+	options, err := r.processingPriceTemplateOptions(ctx)
+	if err != nil {
+		return customerportalapp.PortalAdminDetail{}, err
+	}
 	return customerportalapp.PortalAdminDetail{
-		Customer:     customer,
-		Bindings:     bindings,
-		Capabilities: capabilities,
+		ProcessingPriceTemplates: options,
+		Customer:                 customer,
+		Bindings:                 bindings,
+		Capabilities:             capabilities,
 	}, nil
 }
 
@@ -351,6 +356,11 @@ func (r Repository) UpdatePortalVisibility(ctx context.Context, cmd customerport
 			updated_by=excluded.updated_by
 	`, r.schema), cmd.CustomerID, strings.TrimSpace(cmd.DisplayName), cmd.DefaultSenderID, cmd.Enabled, customerportalapp.NormalizePortalThemeKey(cmd.ThemeKey), customerportalapp.NormalizeMiniappEntryMode(cmd.MiniappEntryMode), customerportalapp.NormalizeCapabilityTemplateKey(cmd.CapabilityTemplateKey), strings.TrimSpace(cmd.UpdatedBy)); err != nil {
 		return customerportalapp.PortalAdminDetail{}, err
+	}
+	if cmd.ProcessingPriceTemplateID != nil {
+		if err := r.bindProcessingPriceTemplateTx(ctx, tx, cmd.CustomerID, *cmd.ProcessingPriceTemplateID, cmd.UpdatedBy); err != nil {
+			return customerportalapp.PortalAdminDetail{}, err
+		}
 	}
 	if oldProfile.exists && oldProfile.enabled != cmd.Enabled {
 		if err := postgresinfra.ExpireCustomerSecuritySessions(ctx, tx, r.schema, cmd.CustomerID); err != nil {
@@ -762,7 +772,7 @@ func (r Repository) portalAdminCustomer(ctx context.Context, customerID int64) (
 		       eb.role,
 		       eb.status,
 		       eb.updated_by,
-		       eb.updated_at
+		       eb.updated_at,COALESCE((to_jsonb(p)->>'processing_price_template_id')::bigint,0)
 		FROM %s.customers c
 		LEFT JOIN %s.customer_portal_profiles p ON p.customer_id=c.id
 		LEFT JOIN LATERAL (
@@ -785,7 +795,7 @@ func (r Repository) portalAdminCustomer(ctx context.Context, customerID int64) (
 			LIMIT 1
 		) eb ON true
 		WHERE c.id=$1
-		`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), customerID).Scan(&row.ID, &row.Name, &row.CustomerType, &row.Phone, &row.CompanyName, &row.DisplayName, &row.DefaultSenderID, &row.PortalEnabled, &row.PortalStatus, &row.ThemeKey, &row.MiniappEntryMode, &row.CapabilityTemplateKey, &row.BindingCount, &employeeID, &employeeName, &employeePhone, &role, &status, &updatedBy, &updatedAt)
+		`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), customerID).Scan(&row.ID, &row.Name, &row.CustomerType, &row.Phone, &row.CompanyName, &row.DisplayName, &row.DefaultSenderID, &row.PortalEnabled, &row.PortalStatus, &row.ThemeKey, &row.MiniappEntryMode, &row.CapabilityTemplateKey, &row.BindingCount, &employeeID, &employeeName, &employeePhone, &role, &status, &updatedBy, &updatedAt, &row.ProcessingPriceTemplateID)
 	if err == nil {
 		row.ThemeKey = customerportalapp.NormalizePortalThemeKey(row.ThemeKey)
 		row.MiniappEntryMode = customerportalapp.NormalizeMiniappEntryMode(row.MiniappEntryMode)

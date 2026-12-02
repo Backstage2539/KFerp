@@ -6,6 +6,7 @@ import {
 } from './employeeOrder'
 
 export type ProcessingTargetLine = {
+  operation_step_ids?: number[]
   product_id: number
   bom_spec_id?: number
   bom_variant_id?: number
@@ -54,13 +55,15 @@ export function mergeProcessingTargetLines(lines: ProcessingTargetLine[] = []): 
     if (productID <= 0 || qty <= 0) continue
     const canonical = bomSpecID > 0 || bomVariantID > 0
     if (canonical && (bomSpecID <= 0 || bomVariantID <= 0)) continue
-    const key = canonical
-      ? `${productID}:bom_spec:${bomSpecID}:${bomVariantID}`
-      : `${productID}:legacy:${specG}`
+    const steps = Array.from(new Set(line.operation_step_ids || []))
+    const selected = steps.length ? {operation_step_ids:steps} : {}
+    const identity = canonical ? `${productID}:bom_spec:${bomSpecID}:${bomVariantID}` : `${productID}:legacy:${specG}`
+    const key = `${identity}:${[...steps].sort((a,b)=>a-b).join(',')}`
     const current = merged.get(key)
     if (current) current.qty += qty
     else if (canonical) {
       merged.set(key, {
+        ...selected,
         product_id: productID,
         bom_spec_id: bomSpecID,
         bom_variant_id: bomVariantID,
@@ -68,7 +71,7 @@ export function mergeProcessingTargetLines(lines: ProcessingTargetLine[] = []): 
         spec_g: 0,
         qty,
       })
-    } else merged.set(key, { product_id: productID, spec_g: specG, qty })
+    } else merged.set(key, { ...selected, product_id: productID, spec_g: specG, qty })
   }
   return Array.from(merged.values())
 }
@@ -76,17 +79,18 @@ export function mergeProcessingTargetLines(lines: ProcessingTargetLine[] = []): 
 export function processingPreviewValidationError(
   lines: ProcessingTargetLine[] = [],
   expectedCompletionDate = '',
+  { requireCompletionDate = true }: { requireCompletionDate?: boolean } = {},
 ): string {
   const items = mergeProcessingTargetLines(lines)
   if (!items.length) return '请选择至少一个目标商品规格'
-  if (!String(expectedCompletionDate || '').trim()) return '请填写期望完成日期'
+  if (requireCompletionDate && !String(expectedCompletionDate || '').trim()) return '请填写期望完成日期'
   return ''
 }
 
-export function processingPreviewErrorMessage(cause: unknown): string {
+export function processingPreviewErrorMessage(cause: unknown, requireCompletionDate = true): string {
   const message = cause instanceof Error ? cause.message.trim() : ''
   if (!message || message === 'invalid request') {
-    return 'BOM 试算请求无效，请检查商品、数量和期望完成日期'
+    return requireCompletionDate ? 'BOM 试算请求无效，请检查商品、数量和期望完成日期' : '无法核对加工数量，请检查规格和数量'
   }
   return message
 }
@@ -137,6 +141,8 @@ export function directShipStatusLabel(status?: string): string {
 }
 
 type ProcessingProgressItem = {
+  status?: string
+  supply_reserved_qty?: number
   qty?: number
   actual_inbound_qty?: number
   output_reserved_qty?: number
@@ -155,7 +161,7 @@ export function processingRequestProgress(request: { items?: ProcessingProgressI
     result.requestedQty += requested
     result.inboundQty += inbound
     result.activeReservedQty += Math.max(0, reserved - converted - released)
-    result.remainingReservableQty += Math.max(0, requested - inbound - Math.max(0, reserved - converted - released))
+    if (!['completed','cancelled'].includes(item.status || '')) result.remainingReservableQty += Math.max(0, requested - inbound - Math.max(0, reserved - converted - released) - Number(item.supply_reserved_qty || 0))
     return result
   }, { requestedQty: 0, inboundQty: 0, activeReservedQty: 0, remainingReservableQty: 0 })
 }

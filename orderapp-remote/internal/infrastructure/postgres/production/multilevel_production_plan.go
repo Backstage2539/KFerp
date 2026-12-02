@@ -537,6 +537,15 @@ func insertManufacturingOutputProductionPlanItemTx(ctx context.Context, tx pgx.T
 		processSnapshot.YieldRate = 1
 		processSnapshot.RouteID = basis.ProcessRouteID
 		processSnapshot.RouteName = basis.ProcessRouteName
+		var requests []int64
+		for _, root := range roots {
+			if root.ProcessingRequestItemID > 0 {
+				requests = append(requests, root.ProcessingRequestItemID)
+			}
+		}
+		if err = applyCustomerProcessingRouteTx(ctx, tx, schema, requests, processSnapshot, basis.OutputType, basis.OutputID, basis.BomSpecID); err != nil {
+			return productionapp.ProductionPlanItem{}, err
+		}
 		processJSON, err = json.Marshal(processSnapshot)
 		if err != nil {
 			return productionapp.ProductionPlanItem{}, err

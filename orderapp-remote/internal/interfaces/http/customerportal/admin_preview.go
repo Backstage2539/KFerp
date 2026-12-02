@@ -56,6 +56,16 @@ func previewRouteAllowed(c echo.Context) bool {
 		return true
 	case "/api/mini/services/:key":
 		return c.Param("key") == "orders" || c.Param("key") == "inventory" || c.Param("key") == "settlement" || c.Param("key") == "shipping"
+	case "/api/mini/processing-history/:section":
+		switch c.Param("section") {
+		case "inventory", "movements", "production", "operations", "expected", "shipping", "fees", "bills", "report.xlsx":
+			return true
+		}
+		return false
+	case "/api/mini/processing-history/bill/:bill_id":
+		id, kind, _ := strings.Cut(c.Param("bill_id"), ".")
+		n, err := strconv.ParseInt(id, 10, 64)
+		return err == nil && n > 0 && (kind == "" || kind == "xlsx" || kind == "pdf")
 	case "/api/mini/customer-issued-bills/:id":
 		v := c.Param("id")
 		for _, ext := range []string{".pdf", ".xlsx"} {

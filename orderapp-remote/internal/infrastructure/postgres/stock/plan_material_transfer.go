@@ -3,6 +3,7 @@ package stock
 import (
 	"context"
 	"fmt"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,6 +66,9 @@ func (r Repository) lockPlanMaterialTransferOwnerTx(ctx context.Context, tx pgx.
 	}
 	if sourceType != planMaterialTransferSource {
 		return nil
+	}
+	if err := customerstock.LockProcessingPlanCustomersTx(ctx, tx, r.schema, planID); err != nil {
+		return err
 	}
 	var lockedID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.production_plans WHERE id=$1 FOR UPDATE`, r.schema), planID).Scan(&lockedID); err != nil {

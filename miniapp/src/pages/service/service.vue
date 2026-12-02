@@ -46,6 +46,7 @@ import {
 import { isAuthenticationExpiredRequestError } from '../../api/client'
 import { fetchMe, switchCurrentCustomer } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
+import ProcessingHistoryPanel from '../../components/ProcessingHistoryPanel.vue'
 import CustomerBillsPanel from '../../components/CustomerBillsPanel.vue'
 import CustomerDirectShipPanel from '../../components/CustomerDirectShipPanel.vue'
 import CustomerInventoryPanel from '../../components/CustomerInventoryPanel.vue'
@@ -55,6 +56,7 @@ import { customerDestinations, customerDestinationURL } from '../../utils/custom
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
 import { useProcessingPrefillStore } from '../../stores/processingPrefill'
+import { useInventoryShipPrefillStore, type InventoryShipSelection } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { hasRecipientConsent } from '../../utils/recipientConsent'
 import PriceListContent from '../../components/PriceListContent.vue'
@@ -105,6 +107,10 @@ const {
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
 const processingPrefill = useProcessingPrefillStore()
+const inventoryShipPrefill = useInventoryShipPrefillStore()
+const inventoryDispatch = ref(false)
+const inventoryShipSelection = ref<InventoryShipSelection | null>(null)
+const inventoryRefreshRevision = ref(0)
 const serviceKey = ref<ServiceKey>('beanList')
 const page = ref<ServicePageResponse | null>(null)
 const loading = ref(false)
@@ -146,6 +152,8 @@ const officialOrders = ref(false)
 const directShipEntryMode = ref<'stock' | 'on_demand'>()
 const stockPurchase = ref(false)
 const title = computed(() => {
+  if (inventoryDispatch.value) return '寄给收件人'
+  if (serviceKey.value === 'inventory') return '我的库存'
   if (serviceKey.value === 'directShip' && directShipEntryMode.value === 'on_demand') return '无库存代发'
   if (serviceKey.value === 'orders') return customerDestinations.orders.label
   return page.value?.title || serviceTitle(serviceKey.value)
@@ -246,6 +254,7 @@ async function changePriceTable(group: PriceTableGroup, event: { detail: { value
 }
 
 function serviceReturnURL() { if(noticeOrderID.value && noticeCustomerID.value) return `/pages/service/service?key=orders&source=notice&order_id=${noticeOrderID.value}&customer_id=${noticeCustomerID.value}`; return `/pages/service/service?key=${serviceKey.value}${officialOrders.value ? '&source=official' : ''}${directShipEntryMode.value ? `&fulfillment_mode=${directShipEntryMode.value}` : ''}${stockPurchase.value ? '&stock_purchase=1' : ''}` }
+function backToInventory() { uni.navigateBack() }
 function openCustomerLogin(){session.clearSession();uni.reLaunch({url:loginRouteFor(serviceReturnURL())})}
 let beanListRequest = 0
 let orderRequest = 0
@@ -254,6 +263,7 @@ onShow(()=>{beanListActive=true})
 watch([()=>session.token,()=>session.currentCustomerID],()=>{if(serviceKey.value==='beanList'){beanListRequest++;page.value=null;cachedBeanList.value=null}})
 watch([()=>session.token,()=>session.currentCustomerID],()=>{
   if(serviceKey.value==='orders'){orderRequest++;page.value=null;errorMessage.value='';loading.value=false}
+  if (inventoryDispatch.value) inventoryShipSelection.value = null
 },{flush:'sync'})
 onHide(()=>{beanListActive=false;if(serviceKey.value==='beanList'){beanListRequest++;page.value=null;cachedBeanList.value=null}})
 async function loadPage(pageNumber=1) {
@@ -918,6 +928,9 @@ onLoad((query) => {
   orderProgress.value = ['accepted','in_production','shipped'].includes(String(query?.progress || '')) ? String(query?.progress) : ''
   billInitialStatus.value = String(query?.status || '')
   directShipEntryMode.value = query?.fulfillment_mode === 'stock' || query?.fulfillment_mode === 'on_demand' ? query.fulfillment_mode : undefined
+  inventoryDispatch.value = serviceKey.value === 'directShip' && directShipEntryMode.value === 'stock' && query?.inventory_dispatch === '1'
+  if (inventoryDispatch.value) inventoryShipSelection.value = inventoryShipPrefill.consume(session.currentCustomerID)
+  if (inventoryDispatch.value || serviceKey.value === 'inventory') uni.setNavigationBarTitle({ title: title.value })
   stockPurchase.value = serviceKey.value === 'productOrder' && query?.stock_purchase === '1'
   officialOrders.value = serviceKey.value === 'orders' && (query?.source === 'official'||query?.source === 'notice')
   if(serviceKey.value==='orders' && query?.source==='notice') {
@@ -940,6 +953,7 @@ onLoad((query) => {
 })
 
 onShow(() => {
+  if (serviceKey.value === 'inventory') inventoryRefreshRevision.value++
   void loadPage()
 })
 
@@ -950,15 +964,15 @@ onShow(() => { void refreshMiniappShareMenu() })
 
 <template>
   <view
-    class="page pull-up-brand-page pull-up-brand-page-with-tabbar"
-    :class="themeClass"
+    class="page pull-up-brand-page"
+    :class="[themeClass, { 'stock-service': serviceKey === 'inventory' || inventoryDispatch, 'compact-dispatch-service': inventoryDispatch, 'pull-up-brand-page-with-tabbar': !inventoryDispatch }]"
     @touchstart="handlePullUpBrandTouchStart"
     @touchmove="handlePullUpBrandTouchMove"
     @touchend="handlePullUpBrandTouchEnd"
     @touchcancel="handlePullUpBrandTouchCancel"
   >
     <EnvironmentBadge />
-    <view class="header">
+    <view v-if="serviceKey !== 'inventory' && !inventoryDispatch" class="header">
       <text class="eyebrow">{{ themeMeta.eyebrow }}</text>
       <text class="title">{{ title }}</text>
       <text class="subtitle">{{ page?.current_customer_name || session.currentCustomerName || '客户中心' }}</text>
@@ -974,12 +988,17 @@ onShow(() => { void refreshMiniappShareMenu() })
  <button v-if="!session.currentCustomerID" @tap="openCustomerLogin">使用客户账号登录</button>
       </view>
 
+      <view v-if="inventoryDispatch && !inventoryShipSelection" class="state">
+        <text>请返回库存，重新选择要寄的商品。</text>
+        <button @tap="backToInventory">返回库存</button>
+      </view>
       <CustomerDirectShipPanel
-        v-if="serviceKey === 'directShip'"
+        v-else-if="serviceKey === 'directShip'"
         :key="`direct-ship-create:${session.currentCustomerID}:${directShipEntryMode || 'legacy'}`"
         :token="session.token"
         :customer-id="session.currentCustomerID"
         :entry-mode="directShipEntryMode"
+        :inventory-selection="inventoryShipSelection || undefined"
         :read-only="session.isCustomerPreview"
         :recipient-access="orderRecipientAccess"
       />
@@ -1011,9 +1030,16 @@ onShow(() => { void refreshMiniappShareMenu() })
         :key="`inventory:${session.currentCustomerID}`"
         :token="session.token"
         :customer-id="session.currentCustomerID"
+        :customer-name="session.currentCustomerName"
+        :refresh-revision="inventoryRefreshRevision"
+        :read-only="session.isCustomerPreview"
       />
       <CustomerBillsPanel v-else-if="serviceKey === 'settlement'" :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
 
+      <ProcessingHistoryPanel
+        v-if="session.token && (serviceKey === 'processing' || (serviceKey === 'settlement' && session.capabilities.some(item => item.enabled && item.code === 'processing')))"
+        :key="`history:${session.currentCustomerID}:${serviceKey}`" :token="session.token"
+        :initial-section="serviceKey === 'settlement' ? 'bills' : 'inventory'" />
       <template v-if="!isClosedLoopService">
 
       <view v-if="summary.length" class="metrics">
@@ -1298,10 +1324,12 @@ onShow(() => { void refreshMiniappShareMenu() })
       </template>
     </view>
 
-    <view class="pull-up-brand-footer-anchor">
-      <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
-    </view>
-    <MainTabBar :current="mainTab" />
+    <template v-if="!inventoryDispatch">
+      <view class="pull-up-brand-footer-anchor">
+        <PullUpBrandFooter with-fixed-tabbar :revealed="pullUpBrandRevealed" />
+      </view>
+      <MainTabBar :current="mainTab" />
+    </template>
   </view>
 </template>
 
@@ -2212,4 +2240,7 @@ onShow(() => { void refreshMiniappShareMenu() })
 .error {
   color: #b42318;
 }
+
+.stock-service.page { background:#f5f1ed; }
+.compact-dispatch-service.page { padding-bottom:env(safe-area-inset-bottom); }
 </style>

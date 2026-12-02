@@ -17,6 +17,7 @@ export type ProcessingPrefillItem = {
 }
 
 export type ProcessingPrefillDraftLine = {
+  operation_step_ids?: number[]
   product_id: number
   bom_spec_id?: number
   bom_variant_id?: number

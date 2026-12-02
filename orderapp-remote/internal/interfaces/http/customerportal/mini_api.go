@@ -788,6 +788,28 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
 	})
 
+	e.POST("/api/mini/processing-requests/:id/increase", func(c echo.Context) error {
+		service, ok := svc.(interface {
+			IncreaseProcessingRequest(context.Context, string, customerportalapp.ProcessingIncreaseCommand) (customerportalapp.ProcessingRequest, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		token := miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization))
+		if token == "" {
+			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "mini token required"})
+		}
+		var cmd customerportalapp.ProcessingIncreaseCommand
+		if err := c.Bind(&cmd); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		}
+		cmd.RequestID, _ = strconv.ParseInt(c.Param("id"), 10, 64)
+		row, err := service.IncreaseProcessingRequest(c.Request().Context(), token, cmd)
+		if err != nil {
+			return miniProcessingIncreaseError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"request": row})
+	})
 	e.GET("/api/mini/processing-requests/:id", func(c echo.Context) error {
 		processingSvc, ok := svc.(miniProcessingRequestService)
 		if !ok {
@@ -1062,7 +1084,35 @@ func miniSwitchCustomerError(c echo.Context, err error) error {
 	return miniInternalError(c)
 }
 
+// Only fixed business messages are safe to return to customers. Database error
+// strings can contain order data even when a retry is appropriate.
+func miniProcessingIncreaseError(c echo.Context, err error) error {
+	var unavailable *customerportalapp.ProcessingMaterialsUnavailableError
+	if errors.As(err, &unavailable) {
+		return c.JSON(http.StatusConflict, map[string]any{"error": "新增数量所需物料不足，请核对库存", "preview": unavailable.Preview})
+	}
+	var dbError interface{ SQLState() string }
+	if errors.As(err, &dbError) && (dbError.SQLState() == "40001" || dbError.SQLState() == "40P01") {
+		return c.JSON(http.StatusConflict, map[string]string{"error": "工单已被其他操作修改，请刷新后重试"})
+	}
+	var code int
+	switch err.Error() {
+	case "工序已经开始，工单已锁定", "工序已经开始或工单已结束，数量已锁定", "工单排产已变化，请刷新", "工单数量已变化，请重新核对", "工单已结束", "生产计划已结束":
+		code = http.StatusConflict
+	case "找不到这张客户工单", "找不到工单明细":
+		code = http.StatusNotFound
+	case "请输入大于原数量的新数量并重新提交", "新数量必须大于原数量", "新增数量与原批次容量不一致", "工单缺少生产计划关联，请核对", "历史工单缺少可核对的配方快照", "原批次投入单位无法换算":
+		code = http.StatusBadRequest
+	default:
+		return miniBusinessError(c, err)
+	}
+	return c.JSON(code, map[string]string{"error": err.Error()})
+}
+
 func miniBusinessError(c echo.Context, err error) error {
+	if errors.Is(err, customerportalapp.ErrProcessingStockRouteUnavailable) {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": customerportalapp.ErrProcessingStockRouteUnavailable.Error()})
+	}
 	if errors.Is(err, customerportalapp.ErrMiniSessionNotFound) {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid or expired mini token"})
 	}

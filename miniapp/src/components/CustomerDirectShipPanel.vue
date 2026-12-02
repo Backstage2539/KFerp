@@ -8,6 +8,7 @@ import {
   createDirectShipRequest,
   createProductOrder,
   fetchDirectShipCatalog,
+  fetchInventoryDispatchAvailability,
   fetchDirectShipRequests,
   fetchProductOrderCatalog,
   fetchRecipientAddresses,
@@ -44,8 +45,10 @@ import { customerOrderCatalogError, customerPriceTableEmptyMessage, filterRecipi
 import ProductFamilyPickerSheet from './ProductFamilyPickerSheet.vue'
 import { enabledDirectShipModes, initialDirectShipMode, purchaseDeliveryMode, stockItemKey, stockOverviewRows, stockTopupFromCatalog } from '../utils/directShipScenario'
 import { useCustomerOrderQuote } from '../composables/useCustomerOrderQuote'
+import { MiniRequestError } from '../api/client'
+import { inventoryDispatchLine, inventoryDispatchRemaining, type InventoryShipSelection } from '../stores/inventoryShipPrefill'
 
-const props = withDefaults(defineProps<{ token: string; customerId: number; showCreate?: boolean; orderMode?: CustomerOrderMode; entryMode?: FulfillmentMode; stockPurchase?: boolean; readOnly?: boolean; recipientAccess?: boolean }>(), { showCreate: true, orderMode: 'direct_ship', stockPurchase: false, readOnly: false })
+const props = withDefaults(defineProps<{ token: string; customerId: number; showCreate?: boolean; orderMode?: CustomerOrderMode; entryMode?: FulfillmentMode; stockPurchase?: boolean; readOnly?: boolean; recipientAccess?: boolean; inventorySelection?: InventoryShipSelection | null }>(), { showCreate: true, orderMode: 'direct_ship', stockPurchase: false, readOnly: false })
 type PickerChangeEvent = { detail?: { value?: string | number } }
 type RecipientEvent = { customerID?: number; orderMode?: CustomerOrderMode; fulfillmentMode?: FulfillmentMode }
 
@@ -68,7 +71,13 @@ const fulfillmentMode = ref<FulfillmentMode | ''>('')
 const deliveryMode = ref<'ship' | 'customer_stock'>('ship')
 const deliveryWarehouseCode = ref('')
 const returnToDirectShip = ref(false)
-const lines = ref<DirectShipDraftLine[]>([createDirectShipDraftLine()])
+function initialLines(): DirectShipDraftLine[] {
+  return [props.inventorySelection ? inventoryDispatchLine(props.inventorySelection) : createDirectShipDraftLine()]
+}
+const lines = ref<DirectShipDraftLine[]>(initialLines())
+const inventoryAvailable = ref(props.inventorySelection?.available_qty || 0)
+const inventoryRemaining = computed(() => inventoryDispatchRemaining(inventoryAvailable.value, Number(lines.value[0]?.qty || 0)))
+const inventoryQuantityTooHigh = computed(() => Number(lines.value[0]?.qty || 0) > inventoryAvailable.value)
 const preview = ref<DirectShipPreview | null>(null)
 const productSelectorOpen = ref(false)
 const editingLineKey = ref('')
@@ -132,7 +141,12 @@ const quoteFlow = useCustomerOrderQuote<DirectShipPreview>({
   clear: () => { preview.value = null; errorMessage.value = '' },
   apply: checked => {
     preview.value = checked
-    errorMessage.value = checked.can_submit || (stockScenario.value && checked.needs_topup) ? '' : '当前可履约数量不足，请核对商品数量'
+    if (props.inventorySelection && checked.physical_available_qty !== undefined) inventoryAvailable.value = checked.physical_available_qty
+    if (props.inventorySelection) {
+      errorMessage.value = checked.can_submit ? '' : `当前可发 ${inventoryAvailable.value} ${props.inventorySelection.inventory_unit}，请调整数量`
+    } else {
+      errorMessage.value = checked.can_submit || (stockScenario.value && checked.needs_topup) ? '' : '当前可履约数量不足，请核对商品数量'
+    }
   },
   error: message => { errorMessage.value = message },
 })
@@ -147,7 +161,7 @@ function currentOrderMode(): CustomerOrderMode { return isProductOrder.value ? p
 function draftFulfillmentMode(): FulfillmentMode | undefined { return isProductOrder.value ? undefined : fulfillmentMode.value || props.entryMode || 'stock' }
 
 function saveDraft() {
-  if (props.readOnly || !orderFormAvailable.value) return
+  if (props.inventorySelection || props.readOnly || !orderFormAvailable.value) return
   orderDraft.saveDraft(props.customerId, currentOrderMode(), {
     order_date: orderDate.value,
     recipient: retainedPurchase.value ? null : selectedRecipient.value,
@@ -162,7 +176,7 @@ function saveDraft() {
 }
 
 function restoreDraft() {
-  if (props.readOnly || !orderFormAvailable.value) return
+  if (props.inventorySelection || props.readOnly || !orderFormAvailable.value) return
   const mode = draftFulfillmentMode()
   restoredMode = mode || ''
   const draft = orderDraft.restoreDraft(props.customerId, currentOrderMode(), mode, !retainedPurchase.value)
@@ -230,6 +244,28 @@ async function loadCatalog(current: () => boolean) {
     }
 }
 async function load() {
+  if (props.inventorySelection) {
+    const selection = props.inventorySelection
+    const token = props.token
+    return quoteFlow.refresh(async current => {
+      loading.value = true
+      try {
+        const [stock, addresses] = await Promise.all([
+          fetchInventoryDispatchAvailability(token, selection),
+          props.recipientAccess ? fetchRecipientAddresses(token) : null,
+        ])
+        if (!current()) return
+        inventoryAvailable.value = stock.available_qty
+        if (addresses && props.recipientAccess) {
+          recipientAddresses.value = addresses.rows || []
+          const defaultAddress = recipientAddresses.value.find(row => row.is_default)
+          if (defaultAddress && !selectedRecipient.value) selectedRecipient.value = { ...defaultAddress }
+        }
+      } finally {
+        if (current()) loading.value = false
+      }
+    })
+  }
   if (props.showCreate && props.readOnly) {
     const version = ++loadVersion, token = props.token, customerId = props.customerId
     try { await loadCatalog(() => version === loadVersion && token === props.token && customerId === props.customerId) }
@@ -400,6 +436,7 @@ function setOrderDate(event: PickerChangeEvent) { if (props.readOnly) return; or
 function payload() {
   const recipient = props.recipientAccess && !retainedPurchase.value ? selectedRecipient.value : null
   return {
+    physical_stock_only: props.inventorySelection ? true : undefined,
     fulfillment_mode: isProductOrder.value ? undefined : fulfillmentMode.value || undefined,
     delivery_mode: isProductOrder.value ? deliveryMode.value : undefined,
     delivery_warehouse_code: isProductOrder.value && deliveryMode.value === 'customer_stock' ? purchaseWarehouse.value : undefined,
@@ -418,6 +455,11 @@ function payload() {
 }
 
 function validate(): string {
+  if (props.inventorySelection) {
+    const qty = Number(lines.value[0]?.qty || 0)
+    if (!Number.isSafeInteger(qty) || qty <= 0) return `请填写大于零的寄出数量（${props.inventorySelection.inventory_unit}）`
+    return validateRecipient() || directShipDraftValidation(lines.value)
+  }
   if (props.stockPurchase && !availableFulfillmentModes.value.includes('stock')) return '当前客户未开通库存代发，无法下单库存'
   if (!isProductOrder.value && catalog.value.fulfillment_settings && !fulfillmentMode.value) return availableFulfillmentModes.value.length ? '请选择库存代发或无库存代发场景' : '请联系工厂开通代发场景'
   if (isProductOrder.value && deliveryMode.value === 'customer_stock' && !purchaseWarehouse.value) return '请先联系工厂绑定客户成品仓库'
@@ -435,18 +477,31 @@ async function submitRequest() {
   const validation = validate()
   if (validation) { errorMessage.value = validation; return }
   const command = payload()
+  const displayedQuote = preview.value
   const revision = identityRevision, token = props.token, customerId = props.customerId, current = () => !disposed && revision === identityRevision && token === props.token && customerId === props.customerId && !props.readOnly
   submitting.value = true
   errorMessage.value = ''
   try {
     const checked = await previewRequest()
     if (!checked || !current() || !orderFormAvailable.value) return
-    if (!checked.can_submit) { if (!stockScenario.value || !checked.needs_topup) errorMessage.value = '当前可履约数量不足，请核对商品数量'; return }
+    if (!checked.can_submit) {
+      if (!props.inventorySelection && (!stockScenario.value || !checked.needs_topup)) errorMessage.value = '当前可履约数量不足，请核对商品数量'
+      return
+    }
     if (!checked.price_quote_token) throw new Error('报价版本缺失，请重新提交')
+    if (props.inventorySelection && (displayedQuote?.price_quote_token !== checked.price_quote_token || displayedQuote?.fee_quote_token !== checked.fee_quote_token)) {
+      errorMessage.value = '代发费用已更新，请核对后再提交'
+      return
+    }
     const quotedCommand = { ...command, freight_protocol: 'deferred_freight_v1', price_quote_token: checked.price_quote_token, fee_quote_token: checked.fee_quote_token || checked.fees?.fee_quote_token }
     if (isProductOrder.value) await createProductOrder(token, quotedCommand)
     else await createDirectShipRequest(token, quotedCommand)
     if (!current()) return
+    if (props.inventorySelection) {
+      uni.showToast({ title: '代发申请已提交', icon: 'success' })
+      leaveShippingForm()
+      return
+    }
     quoteFlow.suspend()
     lines.value = [createDirectShipDraftLine()]
     note.value = ''
@@ -456,7 +511,16 @@ async function submitRequest() {
     uni.showToast({ title: isProductOrder.value ? retainedPurchase.value ? '购货订单已创建' : '订单已创建' : '代发订单已创建', icon: 'success' })
     if (isProductOrder.value && returnToDirectShip.value) uni.navigateBack(); else await load()
   } catch (error) {
-    if (current()) errorMessage.value = error instanceof Error ? error.message : '订单提交失败'
+    if (!current()) return
+    errorMessage.value = error instanceof Error ? error.message : '订单提交失败'
+    if (props.inventorySelection && error instanceof MiniRequestError && error.code === 'physical_stock_changed') {
+      try {
+        const stock = await fetchInventoryDispatchAvailability(token, props.inventorySelection)
+        if (current()) inventoryAvailable.value = stock.available_qty
+      } catch {
+        // Keep the stock change message from the write and allow another preview.
+      }
+    }
   } finally {
     if (current()) submitting.value = false
   }
@@ -482,6 +546,14 @@ async function clearShipmentFilters() { shipmentQueryInput.value = ''; shipmentQ
 async function goToPage(value: number | string) { const target = Math.min(totalPages.value, Math.max(1, Math.trunc(Number(value) || 1))); jumpPage.value = String(target); if (target === currentPage.value) return; currentPage.value = target; await load() }
 async function changePageLimit(event: PickerChangeEvent) { const index = Math.max(0, Number(event.detail?.value || 0)); pageLimit.value = pageLimitOptions[index] || pageLimitOptions[0]; currentPage.value = 1; await load() }
 
+function setInventoryShipQuantity(event: InputEvent | PickerChangeEvent) {
+  const text = typeof event.detail === 'object'
+    ? event.detail?.value
+    : 'target' in event ? (event.target as HTMLInputElement | null)?.value : undefined
+  lines.value[0].qty = Number(text || 0)
+  invalidatePreview()
+}
+
 function leaveShippingForm() {
   uni.navigateBack({ fail: () => uni.reLaunch({ url: '/pages/home/home' }) })
 }
@@ -489,10 +561,21 @@ function leaveShippingForm() {
 function recipientEventHandler(event: RecipientEvent) { consumeReturnedRecipient(event) }
 onMounted(() => { fulfillmentMode.value = props.entryMode || ''; if (props.showCreate && !isProductOrder.value) restoreDraft(); initialized = true; uni.$on('customer-order-recipient-selected', recipientEventHandler); void load() })
 onShow(() => { if (!initialized) return; if (props.showCreate) consumeReturnedRecipient(); void load() })
-watch(() => [props.token, props.customerId, props.readOnly, props.recipientAccess], () => {
+watch(() => [props.token, props.customerId, props.readOnly, props.recipientAccess], (identity, previous) => {
+  const sameCustomer = identity[0] === previous[0] && identity[1] === previous[1] && identity[2] === previous[2]
+  if (props.inventorySelection && sameCustomer) {
+    loadVersion++; identityRevision++
+    quoteFlow.suspend()
+    recipientAddresses.value = []; selectedRecipient.value = null; recipientQuery.value = ''
+    recipientSelectorOpen.value = false; preview.value = null; errorMessage.value = ''
+    submitting.value = false
+    if (initialized) void load()
+    return
+  }
   loadVersion++; identityRevision++
   quoteFlow.suspend()
-  lines.value = [createDirectShipDraftLine()]; note.value = ''; orderDate.value = shanghaiToday()
+  lines.value = initialLines(); note.value = ''; orderDate.value = shanghaiToday()
+  inventoryAvailable.value = props.inventorySelection?.available_qty || 0
   fulfillmentMode.value = props.entryMode || ''; restoredMode = null; deliveryMode.value = 'ship'; deliveryWarehouseCode.value = ''; returnToDirectShip.value = false
   idempotencyKey.value = newIdempotencyKey(); preview.value = null; submitting.value = false; openingStockPurchase.value = false
   productSelectorOpen.value = false; recipientSelectorOpen.value = false; editingLineKey.value = ''; errorMessage.value = ''
@@ -507,7 +590,46 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
 
 <template>
   <view class="workspace">
-    <view v-if="showCreate" class="order-panel">
+    <view v-if="showCreate && inventorySelection" class="inventory-ship-form">
+      <view class="inventory-ship-card inventory-ship-product">
+        <image v-if="inventorySelection.image_url" class="inventory-ship-image" :src="inventorySelection.image_url" mode="aspectFit" />
+        <view class="inventory-ship-copy">
+          <text class="inventory-ship-name">{{ inventorySelection.product_name }}</text>
+          <text class="muted">{{ inventorySelection.spec_label }}</text>
+          <text class="inventory-ship-stock">可发 {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
+        </view>
+      </view>
+      <template v-if="orderFormAvailable">
+        <view class="inventory-ship-card">
+          <text class="field-label">寄出数量</text>
+          <view class="quantity-field inventory-ship-quantity">
+            <input :value="lines[0].qty || ''" type="number" :disabled="readOnly || submitting" placeholder="填写数量" @input="setInventoryShipQuantity" />
+            <text>{{ inventorySelection.inventory_unit }}</text>
+          </view>
+          <text v-if="inventoryRemaining !== null" class="muted">寄出后剩余 {{ inventoryRemaining }} {{ inventorySelection.inventory_unit }}</text>
+          <text v-else-if="inventoryQuantityTooHigh" class="shortage">最多可发 {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
+        </view>
+        <view class="inventory-ship-card">
+          <text class="field-label">收件人</text>
+          <view class="selector-field recipient-field" @tap="openRecipientSelector">
+            <text :class="{ muted: !selectedRecipient }">{{ selectedRecipient?.recipient_name || '选择收件人' }}</text><text class="chevron">›</text>
+          </view>
+          <text v-if="selectedRecipientSummary" class="muted">{{ selectedRecipientSummary }}</text>
+        </view>
+        <view v-if="preview?.fees" class="inventory-ship-card inventory-ship-fees">
+          <text>代发服务费 ¥{{ money(serviceFee) }}</text>
+          <text v-if="preview.fees.freight?.status === 'free'">包邮</text>
+          <text v-else-if="preview.fees.freight">预估运费 ¥{{ money(preview.fees.freight.estimated_total_cents / 100) }}，以实际出账为准</text>
+          <text v-else>运费 ¥{{ money(shippingFee) }}</text>
+        </view>
+        <button v-if="!catalogReady && !loading" class="secondary" @tap="load">刷新可发库存</button>
+        <view class="inventory-ship-submit">
+          <button class="primary" :disabled="readOnly || loading || submitting || !catalogReady || previewing || !preview?.can_submit || Boolean(validate())" @tap="submitRequest">{{ submitting ? '提交中…' : '提交代发申请' }}</button>
+        </view>
+      </template>
+      <RecipientConsent v-else-if="!readOnly" @declined="leaveShippingForm" />
+    </view>
+    <view v-else-if="showCreate" class="order-panel">
       <text class="title">{{ createTitle }}</text>
       <text v-if="readOnly" class="muted">客户只读预览：可查看库存和下单页面，不能编辑或提交订单。</text>
       <view v-if="stockScenario" class="stock-overview">
@@ -516,7 +638,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <text v-else-if="!stockOverview.length" class="muted">暂无可安排代发的库存，可先下单库存</text>
         <view v-for="row in stockOverview" :key="row.key" class="stock-overview-row" :class="{ 'stock-selected': row.requested > 0 }">
           <view class="stock-overview-copy"><text class="line-name">{{ row.name }}</text><text class="muted">{{ row.spec }}</text></view>
-          <view class="stock-overview-copy"><text>现货可用 {{ row.physical }}{{ row.unit }}</text><text>待入库已预订 {{ row.reserved }}{{ row.unit }}</text></view>
+          <view class="stock-overview-copy"><text>现货可用 {{ row.physical }}{{ row.unit }}</text><text>虚拟库存可下单 {{ row.pendingAvailable }}{{ row.unit }}</text><text>待入库已预订 {{ row.reserved }}{{ row.unit }}</text></view>
         </view>
         <button class="secondary" :loading="openingStockPurchase" :disabled="submitting || openingStockPurchase || loading" @tap="startTopup">商品下单</button>
       </view>
@@ -628,7 +750,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
           <text v-if="line.production_reserved_qty" class="muted">在制预订 {{ line.production_reserved_qty }} 件，已转成品 {{ line.production_converted_qty || 0 }} 件</text>
           <text v-if="line.production_shortfall_qty" class="shortage">实际入库减少，当前缺口 {{ line.production_shortfall_qty }} 件，请联系工厂处理</text>
         </view>
-        <view v-for="pkg in item.packages || []" :key="pkg.id" class="package"><text>{{ pkg.order_no }} · {{ pkg.warehouse }} · {{ directShipStatusLabel(pkg.status) }}</text><text class="muted">{{ orderProgressLabel(pkg) }}</text><text v-for="line in pkg.items || []" :key="`${pkg.id}:item:${line.product_id}:${line.bom_spec_id || 0}:${line.spec_g}`" class="muted">{{ line.product_name }} · {{ directShipItemSpecLabel(line) }} · {{ directShipItemQtyLabel(line) }}</text><text v-if="pkg.shipped_at" class="muted">发货时间：{{ pkg.shipped_at }}</text><text class="muted">{{ pkg.tracking_no ? `${pkg.carrier_name || '承运商待录入'} ${pkg.tracking_no}` : '运单号尚未录入' }}</text><view v-for="(event, index) in pkg.events || []" :key="`${pkg.id}:event:${index}`" class="event"><text class="muted">{{ event.time || '' }} {{ event.description || directShipStatusLabel(event.status) }}</text><text v-if="event.location" class="muted">{{ event.location }}</text></view><text v-if="pkg.tracking_no && !(pkg.events || []).length" class="muted">暂未获取物流轨迹</text></view>
+        <view v-for="pkg in item.packages || []" :key="pkg.id" class="package"><text>{{ pkg.order_no }} · {{ pkg.warehouse }} · {{ directShipStatusLabel(pkg.status) }}</text><text class="muted">{{ orderProgressLabel(pkg) }}</text><text v-for="line in pkg.items || []" :key="`${pkg.id}:item:${line.product_id}:${line.bom_spec_id || 0}:${line.spec_g}`" class="muted">{{ line.product_name }} · {{ directShipItemSpecLabel(line) }} · {{ directShipItemQtyLabel(line) }}</text><text v-for="(line, ix) in pkg.shipped_items || []" :key="`actual:${pkg.id}:${ix}`" class="muted">包裹实发：{{ line.name }} {{ line.spec }} · {{ line.qty }} {{ line.unit }}</text><text v-if="['shipped','delivered'].includes(pkg.status) && !pkg.shipped_items?.length" class="muted">包裹实发数量：未记录</text><text v-if="pkg.shipped_at" class="muted">发货时间：{{ pkg.shipped_at }}</text><text class="muted">{{ pkg.tracking_no ? `${pkg.carrier_name || '承运商待录入'} ${pkg.tracking_no}` : '运单号尚未录入' }}</text><view v-for="(event, index) in pkg.events || []" :key="`${pkg.id}:event:${index}`" class="event"><text class="muted">{{ event.time || '' }} {{ event.description || directShipStatusLabel(event.status) }}</text><text v-if="event.location" class="muted">{{ event.location }}</text></view><text v-if="pkg.tracking_no && !(pkg.events || []).length" class="muted">暂未获取物流轨迹</text></view>
         <button v-if="['pending','reserved','待处理','待发货'].includes(item.status)" class="secondary compact" @tap="cancelRequest(item)">取消发货</button>
       </view>
       <text v-if="!loading && !requests.length" class="muted">暂无发货记录</text>
@@ -652,6 +774,20 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
 </template>
 
 <style scoped>
+.inventory-ship-form { display:flex; flex-direction:column; gap:24rpx; min-height:calc(100vh - 230rpx); padding-bottom:18rpx; }
+.inventory-ship-card { display:flex; flex-direction:column; gap:16rpx; padding:26rpx; border-radius:22rpx; background:#fff; }
+.inventory-ship-product { display:flex; flex-direction:row; align-items:center; gap:26rpx; }
+.inventory-ship-image { width:130rpx; height:142rpx; flex:none; border-radius:12rpx; }
+.inventory-ship-copy { display:flex; flex-direction:column; gap:10rpx; }
+.inventory-ship-name { font-size:34rpx; font-weight:700; color:#2b2118; }
+.inventory-ship-stock { font-size:30rpx; font-weight:700; color:#17613f; }
+.inventory-ship-quantity.quantity-field { padding:14rpx 18rpx; }
+.inventory-ship-quantity input { font-size:42rpx; font-weight:650; }
+.inventory-ship-fees { font-size:25rpx; color:#5d5249; }
+.inventory-ship-submit { margin-top:auto; padding-top:28rpx; }
+.inventory-ship-submit .primary { width:100%; background:#4a2819; color:#fff; border-radius:16rpx; font-weight:700; }
+.inventory-ship-submit .primary[disabled] { background:#decfc5; color:#56473e; opacity:1; }
+
 .stock-overview{display:flex;flex-direction:column;gap:18rpx;padding:24rpx;border:2rpx solid #b5cdbc;border-radius:16rpx;background:#f2f8f3}.stock-overview-row{display:flex;align-items:center;justify-content:space-between;gap:16rpx;padding:16rpx 0;border-top:1rpx solid #d8e5dc}.stock-selected{padding:18rpx 14rpx;border-radius:10rpx;background:#e3f0e6}.stock-overview-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:8rpx}.stock-remaining{font-size:42rpx;font-weight:850;color:#245c41;white-space:nowrap}.stock-unit{font-size:23rpx;margin-left:8rpx;font-weight:500}.stock-line-status{display:flex;flex-direction:column;gap:14rpx}.stock-gap{display:block;padding:16rpx;border-radius:10rpx;background:#fff1ee;color:#b42318;font-size:25rpx;line-height:1.6}.purchase-hint{display:block;padding:18rpx;border-radius:10rpx;background:#eff6f0;color:#42644e;line-height:1.7;font-size:24rpx}
 .workspace{display:flex;flex-direction:column;gap:18rpx}.order-panel,.list-panel{display:flex;flex-direction:column;gap:22rpx;padding:28rpx;border:1rpx solid #dce5df;border-radius:20rpx;background:#fff}.title{font-size:38rpx;font-weight:900;color:#173126}.subtitle{font-size:31rpx;font-weight:850;color:#173126}.field-block,.price-table-copy,.line-card,.filters,.request,.package,.event{display:flex;flex-direction:column;gap:12rpx}.field-head,.section-head,.line-head,.line-price,.total-card,.request-head,.sheet-head,.recipient-head,.recipient-row{display:flex;align-items:center;justify-content:space-between;gap:14rpx}.field-label,.line-name{font-weight:800;color:#29483a}.manage-link,.edit-link,.text-button{color:#28624a;font-weight:750}.selector-field,.quantity-field,.input,.textarea,.picker-field,.search-input{width:100%;min-height:86rpx;padding:0 22rpx;border:1rpx solid #d6e0da;border-radius:13rpx;box-sizing:border-box;background:#fafcfb}.selector-field,.quantity-field{display:flex;align-items:center;justify-content:space-between;gap:16rpx}.selector-field text:first-child{flex:1}.chevron{color:#718078;font-size:38rpx}.price-table-card{display:flex;align-items:center;justify-content:space-between;gap:18rpx;padding:22rpx;border:1rpx solid #dbe5df;border-radius:16rpx;background:#f7faf8}.text-button{min-width:150rpx;min-height:62rpx;margin:0;padding:0 12rpx;border:1rpx solid #b8cec1;border-radius:10rpx;background:#fff;font-size:23rpx}.text-button::after,.remove::after,.spec-choice::after{border:0}.line-card{padding:24rpx;border:1rpx solid #dbe5df;border-radius:18rpx;background:#fbfdfc}.remove{min-height:58rpx;margin:0;padding:0 18rpx;border:1rpx solid #e2c5c0;border-radius:10rpx;background:#fff;color:#9e3e35;font-size:23rpx}.spec-choice-list{display:flex;flex-wrap:wrap;gap:12rpx}.spec-choice{display:flex;align-items:center;gap:10rpx;min-height:64rpx;margin:0;padding:0 20rpx;border:1rpx solid #cddbd3;border-radius:12rpx;background:#fff;color:#29483a;font-size:24rpx}.spec-choice.selected{border-color:#28624a;background:#eaf4ee;color:#1f5d42;font-weight:800}.spec-check{color:#17603f}.spec-empty,.tier-hint,.selected-summary,.muted{color:#74827a;font-size:23rpx;line-height:1.55}.quantity-field input{flex:1}.line-price{padding-top:10rpx;color:#53675d;font-size:23rpx}.line-price text:nth-child(2),.amount{color:#17603f;font-weight:900}.add-line{min-height:76rpx;margin:0;border:1rpx dashed #7ea28e;border-radius:12rpx;background:#fff;color:#28624a;font-size:26rpx}.total-card{padding:24rpx;border-radius:16rpx;background:#eaf4ee;color:#244839;font-size:29rpx;font-weight:850}.amount{font-size:34rpx}.textarea{min-height:120rpx;padding-top:18rpx}.primary,.secondary{min-height:76rpx;margin:0;border-radius:12rpx;font-size:26rpx}.primary{background:#28624a;color:#fff}.secondary{border:1rpx solid #cbd8d1;background:#fff;color:#315844}.submit{margin-top:2rpx}.error,.shortage{padding:18rpx;border-radius:10rpx;color:#b42318;background:#fff4f1;font-size:24rpx}.ready{color:#28624a}.filters{padding:18rpx;background:#fafcfb;border-radius:12rpx}.date-presets,.date-range,.filter-actions,.page-actions,.page-jump{display:flex;gap:12rpx}.date-range picker,.filter-actions button,.page-actions button{flex:1}.chip{min-height:56rpx;margin:0;padding:0 14rpx;border:1rpx solid #d4ded8;border-radius:30rpx;background:#fff;font-size:22rpx}.chip.active{background:#e6f2eb;color:#28624a}.compact{min-height:60rpx}.request,.package{padding:20rpx;border:1rpx solid #e2e8e4;border-radius:12rpx}.package{background:#f8faf9}.status{color:#28624a;font-weight:800}.pagination{display:flex;flex-direction:column;gap:14rpx}.page-current{display:flex;align-items:center}.page-jump{align-items:center}.page-jump picker{flex:1}.jump-input{width:120rpx;min-height:60rpx;border:1rpx solid #d5ddd8;border-radius:8rpx;text-align:center}.overlay{position:fixed;inset:0;z-index:1110;display:flex;align-items:flex-end;background:rgba(16,28,22,.48)}.recipient-sheet{width:100%;max-height:82vh;padding:28rpx 28rpx calc(24rpx + env(safe-area-inset-bottom));border-radius:24rpx 24rpx 0 0;box-sizing:border-box;background:#fff}.sheet-title,.sheet-subtitle{display:block}.sheet-title{font-size:32rpx;font-weight:850;color:#173126}.sheet-subtitle{margin-top:6rpx;color:#7a8880;font-size:22rpx}.sheet-close{padding:12rpx;color:#607268}.search-input{margin:18rpx 0}.recipient-list{height:46vh}.recipient-row{padding:20rpx 8rpx;border-bottom:1rpx solid #edf1ee}.recipient-copy{display:flex;flex:1;flex-direction:column;gap:8rpx}.recipient-name{font-size:28rpx;font-weight:800;color:#213b2f}.recipient-address{color:#53655b;font-size:24rpx}.badge{padding:3rpx 10rpx;border-radius:999rpx;background:#e6f3eb;color:#28624a;font-size:20rpx}.empty{display:block;padding:70rpx 20rpx;color:#7d8982;text-align:center}
 .shortage-detail{display:flex;flex-direction:column;gap:8rpx;padding:18rpx;border-radius:10rpx;color:#b42318;background:#fff4f1;font-size:24rpx}

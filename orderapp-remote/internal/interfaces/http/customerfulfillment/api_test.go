@@ -31,7 +31,7 @@ func (f *fakeSharedProcessingService) CreateProcessingRequestForCustomer(_ conte
 
 func (f *fakeSharedProcessingService) PreviewProcessingRequestForCustomer(_ context.Context, cmd customerportalapp.CreateProcessingRequestCommand) (customerportalapp.ProcessingRequestPreview, error) {
 	f.previewCmd = cmd
-	return customerportalapp.ProcessingRequestPreview{ConfigurationValid: true, MaterialsReady: true, CanSubmit: true, Items: []customerportalapp.ProcessingRequestItem{{ProductID: 943, BomSpecID: 501, Qty: 80, MaxProducibleQty: 80}}}, nil
+	return customerportalapp.ProcessingRequestPreview{PricingQuote: &salesapp.ProcessingQuote{TotalAmount: 117}, ConfigurationValid: true, MaterialsReady: true, CanSubmit: true, Items: []customerportalapp.ProcessingRequestItem{{ProductID: 943, BomSpecID: 501, Qty: 80, MaxProducibleQty: 80}}}, nil
 }
 
 func (f *fakeSharedProcessingService) ListProcessingRequestsForCustomer(_ context.Context, _ int64, _ int) ([]customerportalapp.ProcessingRequest, error) {
@@ -45,7 +45,7 @@ func (f *fakeSharedProcessingService) ListProcessingCatalogTargetsForCustomer(_ 
 
 func TestERPProcessingRequestUsesSharedPreviewAndSubmitContract(t *testing.T) {
 	svc := &fakeCustomerFulfillmentService{
-		customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149, CustomerName: "代加工客户"},
+		customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149, CustomerName: "代加工客户", Capabilities: []string{"processing"}},
 		portalOptionsResult:    app.CustomerFulfillmentOptions{CustomerSKUs: []app.CustomerSKUOption{{ProductID: 943, BaseProductID: 900, ProductName: "客户别名"}}},
 	}
 	shared := &fakeSharedProcessingService{}
@@ -74,6 +74,14 @@ func TestERPProcessingRequestUsesSharedPreviewAndSubmitContract(t *testing.T) {
 	preview := request(http.MethodPost, "/api/customer-processing/portal/processing-requests/preview", payload)
 	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"max_producible_qty":80`) {
 		t.Fatalf("preview status=%d body=%s", preview.Code, preview.Body.String())
+	}
+	if strings.Contains(preview.Body.String(), "pricing_quote") {
+		t.Fatal("customer without settlement permission can read work order pricing")
+	}
+	svc.customerOverviewResult.Capabilities = append(svc.customerOverviewResult.Capabilities, "settlement")
+	withFees := request(http.MethodPost, "/api/customer-processing/portal/processing-requests/preview", payload)
+	if !strings.Contains(withFees.Body.String(), `"total_amount":117`) {
+		t.Fatalf("settlement customer cannot verify price: %s", withFees.Body.String())
 	}
 	submit := request(http.MethodPost, "/api/customer-processing/portal/processing-requests", payload)
 	if submit.Code != http.StatusOK || !strings.Contains(submit.Body.String(), `"request_no":"PJ-88"`) {

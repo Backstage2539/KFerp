@@ -21,12 +21,20 @@ import (
 )
 
 type processingAvailabilitySource struct {
-	WarehouseCode    string
-	WarehouseKind    string
-	OwnerType        string
-	SourceCustomerID int64
-	AvailableG       int64
-	AvailableUnits   int64
+	WarehouseCode      string
+	WarehouseKind      string
+	OwnerType          string
+	SourceCustomerID   int64
+	Grounded           bool
+	SupplierItemID     int64
+	SupplierProductID  int64
+	SupplierSpecID     int64
+	SupplierVariantID  int64
+	BoundWarehouse     bool
+	StockInputType     string
+	SupplierUnitFactor float64
+	AvailableG         int64
+	AvailableUnits     int64
 }
 
 type preparedProcessingRequest struct {
@@ -39,14 +47,17 @@ type preparedProcessingRequest struct {
 
 func processingRequestHash(cmd customerportalapp.CreateProcessingRequestCommand) (string, error) {
 	type itemHash struct {
-		ProductID int64 `json:"product_id"`
-		BomSpecID int64 `json:"bom_spec_id,omitempty"`
-		SpecG     int64 `json:"spec_g,omitempty"`
-		Qty       int64 `json:"qty"`
+		ProductID        int64                                    `json:"product_id"`
+		BomSpecID        int64                                    `json:"bom_spec_id,omitempty"`
+		SpecG            int64                                    `json:"spec_g,omitempty"`
+		Qty              int64                                    `json:"qty"`
+		OperationStepIDs []int64                                  `json:"operation_step_ids,omitempty"`
+		StockSource      *customerportalapp.ProcessingStockSource `json:"stock_source,omitempty"`
+		StockAction      string                                   `json:"stock_action,omitempty"`
 	}
 	items := make([]itemHash, 0, len(cmd.Items))
 	for _, item := range cmd.Items {
-		items = append(items, itemHash{ProductID: item.ProductID, BomSpecID: item.BomSpecID, SpecG: item.SpecG, Qty: item.Qty})
+		items = append(items, itemHash{ProductID: item.ProductID, BomSpecID: item.BomSpecID, SpecG: item.SpecG, Qty: item.Qty, OperationStepIDs: item.OperationStepIDs, StockSource: item.StockSource, StockAction: item.StockAction})
 	}
 	raw, err := json.Marshal(struct {
 		Items                  []itemHash `json:"items"`
@@ -113,6 +124,14 @@ func isCustomerProcessingFinishedWarehouseKind(kind string) bool {
 
 func processingNeedKey(componentType string, materialID, componentSpecG int64) string {
 	return fmt.Sprintf("%s:%d:%d", firstNonEmpty(strings.TrimSpace(componentType), "material"), materialID, componentSpecG)
+}
+
+func processingComponentKey(kind string, id, legacyG, specID int64) string {
+	key := processingNeedKey(kind, id, legacyG)
+	if specID > 0 {
+		return fmt.Sprintf("%s:%d", key, specID)
+	}
+	return key
 }
 
 func (r Repository) PreviewProcessingRequest(ctx context.Context, cmd customerportalapp.CreateProcessingRequestCommand) (customerportalapp.ProcessingRequestPreview, error) {
@@ -229,6 +248,10 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	}
 
 	for _, item := range prepared.Resolved {
+		operationSnapshot, err := json.Marshal(prepared.Preview.Items[item.LineNo-1].Operations)
+		if err != nil {
+			return customerportalapp.ProcessingRequest{}, err
+		}
 		identity := prepared.Identities[item.LineNo]
 		var requestItemID int64
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`
@@ -236,14 +259,14 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 				request_id,line_no,product_id,parent_product_id,bom_spec_id,bom_variant_id,
 				product_name,spec_name,inventory_unit,spec_g,target_qty,need_g,
 				target_warehouse,bom_version_id,bom_version_no,bom_source_product_id,bom_inherited,
-				material_snapshot_json,status,created_at,updated_at
+				material_snapshot_json,operation_selection,status,created_at,updated_at
 			)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,'awaiting_schedule',now(),now())
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,'awaiting_schedule',now(),now())
 			RETURNING id
 		`, r.schema), requestID, item.LineNo, item.ProductID, item.ParentProductID, identity.BomSpecID, identity.BomVariantID,
 			item.ProductName, identity.SpecName, identity.InventoryUnit, item.SpecG, item.Qty, item.NeedG,
 			prepared.Warehouse, item.BomVersionID, item.BomVersionNo,
-			item.BomSourceProductID, item.BomInherited, item.MaterialSnapshot).Scan(&requestItemID); err != nil {
+			item.BomSourceProductID, item.BomInherited, item.MaterialSnapshot, operationSnapshot).Scan(&requestItemID); err != nil {
 			return customerportalapp.ProcessingRequest{}, err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -258,29 +281,12 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 			item.SpecG, item.Qty, item.NeedG, prepared.Warehouse); err != nil {
 			return customerportalapp.ProcessingRequest{}, err
 		}
-		for _, need := range item.Materials {
-			key := processingNeedKey(need.ComponentType, need.MaterialID, need.ComponentSpecG)
-			allocations, remaining, ok := allocateProcessingSources(prepared.SourcesByKey[key], need.RequiredG, need.RequiredUnits)
-			if !ok {
-				return customerportalapp.ProcessingRequest{}, &customerportalapp.ProcessingMaterialsUnavailableError{Preview: prepared.Preview}
-			}
-			prepared.SourcesByKey[key] = remaining
-			for _, allocation := range allocations {
-				if _, err := tx.Exec(ctx, fmt.Sprintf(`
-					INSERT INTO %s.customer_processing_material_reservations(
-						request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
-						component_spec_g,required_g,required_units,reserved_g,reserved_units,
-						source_owner_type,source_customer_id,source_warehouse_code,status,created_at,updated_at
-					)
-					VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9,$10,$11,$12,'reserved',now(),now())
-				`, r.schema), requestID, requestItemID, cmd.CustomerID, need.MaterialID,
-					firstNonEmpty(need.ComponentType, "material"), need.ComponentProductID, need.ComponentSpecG,
-					allocation.AvailableG, allocation.AvailableUnits, allocation.OwnerType,
-					allocation.SourceCustomerID, allocation.WarehouseCode); err != nil {
-					return customerportalapp.ProcessingRequest{}, err
-				}
-			}
+		if err := r.reserveProcessingItemTx(ctx, tx, cmd.CustomerID, requestID, requestItemID, item, prepared); err != nil {
+			return customerportalapp.ProcessingRequest{}, err
 		}
+	}
+	if err := r.refreshProcessingRequestQuoteTx(ctx, tx, cmd.CustomerID, requestID, prepared); err != nil {
+		return customerportalapp.ProcessingRequest{}, err
 	}
 	actor := strings.TrimSpace(cmd.CreatedBy)
 	if actor == "" {
@@ -306,6 +312,8 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	}
 	resolved := make([]postgresproduction.CustomerProcessingResolvedItem, 0, len(cmd.Items))
 	identities := make(map[int]portalProcessingOutputIdentity, len(cmd.Items))
+	bindings := map[string]processingStockBinding{}
+	intermediate := int64(0)
 	for index, item := range cmd.Items {
 		identity, err := r.resolveProcessingOutputIdentityTx(ctx, tx, cmd.CustomerID, item)
 		if err != nil {
@@ -343,6 +351,27 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			}
 			row = legacy[0]
 		}
+		if item.StockSource != nil || item.StockAction != "" {
+			if len(cmd.Items) != 1 || item.StockSource == nil || !identity.Canonical {
+				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
+			}
+			valid, err := r.processingStockSourceVisibleTx(ctx, tx, cmd.CustomerID, *item.StockSource)
+			if err != nil {
+				return preparedProcessingRequest{}, err
+			}
+			if !valid {
+				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
+			}
+			binding, err := r.processingStockBindingTx(ctx, tx, cmd.CustomerID, *item.StockSource, item.StockAction, identity, &row)
+			if err != nil {
+				return preparedProcessingRequest{}, err
+			}
+			need := stockBoundComponent(row)
+			bindings[processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBomSpecID)] = binding
+			if binding.Grounded {
+				intermediate = need.MaterialID
+			}
+		}
 		row.LineNo = index + 1
 		resolved = append(resolved, row)
 		identities[row.LineNo] = identity
@@ -353,6 +382,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	}
 
 	type aggregateNeed struct {
+		ComponentBOMSpecID int64
 		Name               string
 		Unit               string
 		ComponentType      string
@@ -365,10 +395,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	keys := make([]string, 0)
 	for _, item := range resolved {
 		for _, need := range item.Materials {
-			key := processingNeedKey(need.ComponentType, need.MaterialID, need.ComponentSpecG)
+			key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
 			current, exists := aggregated[key]
 			if !exists {
-				current = aggregateNeed{Name: need.MaterialName, Unit: need.Unit, ComponentType: need.ComponentType, ComponentProductID: need.ComponentProductID, ComponentSpecG: need.ComponentSpecG}
+				current = aggregateNeed{ComponentBOMSpecID: need.ComponentBOMSpecID, Name: need.MaterialName, Unit: need.Unit, ComponentType: need.ComponentType, ComponentProductID: need.ComponentProductID, ComponentSpecG: need.ComponentSpecG}
 				keys = append(keys, key)
 			}
 			current.RequiredG += need.RequiredG
@@ -380,16 +410,42 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	previewByKey := map[string]customerportalapp.ProcessingMaterialPreview{}
 	sourcesByKey := map[string][]processingAvailabilitySource{}
 	materialsReady := true
+	var stockInput *customerportalapp.ProcessingStockInputPreview
 	materials := make([]customerportalapp.ProcessingMaterialPreview, 0, len(keys))
+
+	requiresSelection, err := r.customerHasProcessingTemplateTx(ctx, tx, cmd.CustomerID)
+	if err != nil {
+		return preparedProcessingRequest{}, err
+	}
+
+	basketSupply := processingPreviewBudget{}
 	for _, key := range keys {
 		need := aggregated[key]
 		parts := strings.Split(key, ":")
 		materialID := int64(0)
 		_, _ = fmt.Sscan(parts[1], &materialID)
-		sources, preview, err := r.processingAvailabilityTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentSpecG, lock)
+		var sources []processingAvailabilitySource
+		var preview customerportalapp.ProcessingMaterialPreview
+		var err error
+		if binding, bound := bindings[key]; bound {
+			sources, preview, err = r.processingStockSupplyTx(ctx, tx, cmd.CustomerID, postgresproduction.CustomerProcessingNeed{
+				MaterialID: materialID, ComponentType: need.ComponentType, ComponentBOMSpecID: need.ComponentBOMSpecID, ComponentSpecG: need.ComponentSpecG,
+			}, binding, lock)
+		} else if requiresSelection || len(bindings) > 0 || need.ComponentBOMSpecID > 0 {
+			sources, preview, err = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock)
+		} else {
+			sources, preview, err = r.processingAvailabilityTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentSpecG, lock)
+		}
 		if err != nil {
 			return preparedProcessingRequest{}, err
 		}
+		lg, ln, vg, vn := basketSupply.available(sources, materialID, need.ComponentBOMSpecID, need.ComponentType, need.RequiredG, need.RequiredUnits)
+		preview.AvailableG -= lg
+		preview.AvailableUnits -= ln
+		preview.VirtualAvailableG -= vg
+		preview.VirtualAvailableUnits -= vn
+		preview.CustomerInventoryG -= lg - vg
+		preview.CustomerInventoryUnits -= ln - vn
 		preview.MaterialID = materialID
 		preview.MaterialName = need.Name
 		preview.Unit = need.Unit
@@ -398,6 +454,12 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		preview.ComponentSpecG = need.ComponentSpecG
 		preview.RequiredG = need.RequiredG
 		preview.RequiredUnits = need.RequiredUnits
+		if binding, ok := bindings[key]; ok {
+			stockInput = &customerportalapp.ProcessingStockInputPreview{
+				RequiredG:  int64(math.Ceil(float64(need.RequiredG)/binding.Factor - 1e-8)),
+				AvailableG: int64(math.Floor(float64(preview.AvailableG)/binding.Factor + 1e-8)),
+			}
+		}
 		preview.ShortageG = nonnegativeInt64(need.RequiredG - preview.AvailableG)
 		preview.ShortageUnits = nonnegativeInt64(need.RequiredUnits - preview.AvailableUnits)
 		if preview.ShortageG > 0 || preview.ShortageUnits > 0 {
@@ -408,6 +470,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		materials = append(materials, preview)
 	}
 
+	physicalByKey := map[string]int64{}
+	for key, m := range previewByKey {
+		physicalByKey[key] = m.AvailableG - m.VirtualAvailableG
+	}
 	items := make([]customerportalapp.ProcessingRequestItem, 0, len(resolved))
 	for _, item := range resolved {
 		identity := identities[item.LineNo]
@@ -420,8 +486,58 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			BomSourceProductID: item.BomSourceProductID, BomInherited: item.BomInherited,
 			MaterialSnapshot: item.MaterialSnapshot, Status: "awaiting_schedule", MaxProducibleQty: math.MaxInt64,
 		}
+		selection := cmd.Items[item.LineNo-1].OperationStepIDs
+		if requiresSelection || len(selection) > 0 || len(bindings) > 0 {
+			options, e := postgresproduction.OrderOperationOptionsTx(ctx, tx, r.schema, item.ProductID, identity.BomSpecID, identity.BomVariantID)
+			if e != nil {
+				return preparedProcessingRequest{}, e
+			}
+			requiredIntermediates := map[int64]bool{}
+			if len(bindings) > 0 {
+				var ready bool
+				selection, ready = processingStockOperationIDs(options, item.ProductID, identity.BomSpecID, intermediate)
+				if !ready {
+					return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
+				}
+			}
+			for _, need := range item.Materials {
+				key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
+				if need.ComponentType == "material" && need.RequiredG > physicalByKey[key] && previewByKey[key].VirtualAvailableG > 0 {
+					requiredIntermediates[need.MaterialID] = true
+				}
+				physicalByKey[key] = nonnegativeInt64(physicalByKey[key] - need.RequiredG)
+			}
+			row.Operations, e = selectProcessingOperationsWithIntermediates(options, selection, requiresSelection, requiredIntermediates)
+			if e != nil {
+				return preparedProcessingRequest{}, e
+			}
+			if requiresSelection {
+				rootSelected := false
+				for _, op := range row.Operations {
+					if op.OutputType == "product" && op.OutputID == item.ProductID && op.BomSpecID == identity.BomSpecID {
+						rootSelected = true
+						break
+					}
+				}
+				if !rootSelected {
+					return preparedProcessingRequest{}, fmt.Errorf("请选择目标商品本身的加工工序")
+				}
+			}
+			if intermediate > 0 {
+				// The catalog lists the selected output first. Show the required
+				// grinding stage before the finished product on this stock path.
+				sort.SliceStable(row.Operations, func(i, j int) bool {
+					left, right := row.Operations[i], row.Operations[j]
+					return left.OutputType == "material" && left.OutputID == intermediate &&
+						(right.OutputType != "material" || right.OutputID != intermediate)
+				})
+			}
+			for _, op := range row.Operations {
+				row.OperationStepIDs = append(row.OperationStepIDs, op.StepID)
+			}
+		}
 		for _, need := range item.Materials {
-			key := processingNeedKey(need.ComponentType, need.MaterialID, need.ComponentSpecG)
+			key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
 			material := previewByKey[key]
 			material.RequiredG = need.RequiredG
 			material.RequiredUnits = need.RequiredUnits
@@ -440,10 +556,11 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		}
 		items = append(items, row)
 	}
-	return preparedProcessingRequest{
-		Preview:  customerportalapp.ProcessingRequestPreview{ConfigurationValid: true, MaterialsReady: materialsReady, CanSubmit: materialsReady, Items: items, Materials: materials},
+	prepared := preparedProcessingRequest{
+		Preview:  customerportalapp.ProcessingRequestPreview{ConfigurationValid: true, MaterialsReady: materialsReady, CanSubmit: materialsReady, Items: items, Materials: materials, StockInput: stockInput},
 		Resolved: resolved, Identities: identities, Warehouse: warehouse, SourcesByKey: sourcesByKey,
-	}, nil
+	}
+	return r.pricePreparedProcessingRequestTx(ctx, tx, cmd, prepared)
 }
 
 func (r Repository) processingAvailabilityTx(ctx context.Context, tx pgx.Tx, customerID, materialID int64, componentType string, componentSpecG int64, lock bool) ([]processingAvailabilitySource, customerportalapp.ProcessingMaterialPreview, error) {
@@ -717,7 +834,7 @@ func (r Repository) ListProcessingRequests(ctx context.Context, customerID int64
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote'
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -735,7 +852,7 @@ func (r Repository) ListProcessingRequests(ctx context.Context, customerID int64
 		var row customerportalapp.ProcessingRequest
 		if err := rows.Scan(&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 			&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID); err != nil {
+			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -764,7 +881,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote'
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -773,7 +890,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 	`, r.schema, r.schema, r.schema, r.schema), customerID, requestID).Scan(
 		&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 		&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID,
+		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("processing request not found")
@@ -806,7 +923,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		SELECT i.request_id,i.id,i.line_no,i.product_id,i.parent_product_id,i.bom_spec_id,i.bom_variant_id,
 		       i.product_name,i.spec_name,i.inventory_unit,i.spec_g,i.target_qty,i.need_g,
 		       i.target_warehouse,i.bom_version_id,i.bom_version_no,i.bom_source_product_id,i.bom_inherited,
-		       COALESCE(i.material_snapshot_json,'[]'::jsonb)::text,
+		       COALESCE(i.material_snapshot_json,'[]'::jsonb)::text,COALESCE(i.operation_selection,'[]'::jsonb)::text,
 		       i.production_plan_id,i.production_plan_item_id,i.linked_work_order_id,COALESCE(wo.work_order_no,''),
 		       COALESCE(receipt.actual_inbound_qty,0)::float8,
 		       COALESCE(to_char(wo.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),''),
@@ -841,7 +958,9 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		) progress ON true
 		LEFT JOIN LATERAL (
 			SELECT SUM(CASE WHEN si.qty_units<>0 THEN si.qty_units::numeric
-			                    WHEN si.spec_g>0 THEN si.qty_g::numeric/si.spec_g ELSE 0 END) AS actual_inbound_qty,
+			                    WHEN lower(i.inventory_unit) IN ('kg','千克','公斤') THEN si.qty_g::numeric/1000
+                                WHEN lower(i.inventory_unit) IN ('g','克') THEN si.qty_g
+                                WHEN si.spec_g>0 THEN si.qty_g::numeric/si.spec_g ELSE 0 END) AS actual_inbound_qty,
 			       MAX(COALESCE(se.submitted_at,se.created_at)) AS completed_at
 			FROM %s.stock_entries se
 			JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id
@@ -894,11 +1013,11 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 	for rows.Next() {
 		var requestID int64
 		var row customerportalapp.ProcessingRequestItem
-		var relatedOrdersJSON string
+		var relatedOrdersJSON, operationJSON string
 		if err := rows.Scan(&requestID, &row.ID, &row.LineNo, &row.ProductID, &row.ParentProductID, &row.BomSpecID, &row.BomVariantID,
 			&row.ProductName, &row.SpecName, &row.InventoryUnit, &row.SpecG, &row.Qty, &row.NeedG,
 			&row.TargetWarehouse, &row.BomVersionID, &row.BomVersionNo,
-			&row.BomSourceProductID, &row.BomInherited, &row.MaterialSnapshot,
+			&row.BomSourceProductID, &row.BomInherited, &row.MaterialSnapshot, &operationJSON,
 			&row.ProductionPlanID, &row.ProductionPlanItemID, &row.LinkedWorkOrderID, &row.WorkOrderNo, &row.ActualInboundQty,
 			&row.AcceptedAt, &row.StartedAt, &row.CompletedAt, &row.CurrentOperation, &row.MaterialReservedG, &row.MaterialReservedUnits,
 			&row.OutputReservedQty, &row.OutputConvertedQty, &row.OutputReleasedQty, &row.OutputShortfallQty,
@@ -908,10 +1027,21 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		if err := json.Unmarshal([]byte(relatedOrdersJSON), &row.RelatedOrders); err != nil {
 			return nil, err
 		}
+		if err := json.Unmarshal([]byte(operationJSON), &row.Operations); err != nil {
+			return nil, err
+		}
+		for _, op := range row.Operations {
+			row.OperationStepIDs = append(row.OperationStepIDs, op.StepID)
+		}
+		row.CanIncrease = row.StartedAt == "" && row.Status != "cancelled" && row.Status != "completed" && row.ActualInboundQty == 0
 		row.WorkOrderID = row.LinkedWorkOrderID
 		out[requestID] = append(out[requestID], row)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, r.attachProcessingSupplyLinks(ctx, customerID, requestIDs, out)
 }
 
 func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingRequest) {
@@ -954,6 +1084,8 @@ func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingReques
 		if item.Status != "cancelled" {
 			satisfied := item.Qty > 0 && item.ActualInboundQty >= float64(item.Qty)
 			switch {
+			case item.Status == "completed" && len(item.Operations) > 0:
+				// A closed job may have a measured yield below its target.
 			case satisfied:
 				item.Status = "completed"
 			case item.Status == "completed" && item.ActualInboundQty > 0:
@@ -980,6 +1112,47 @@ func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingReques
 	if row.Status != "completed" {
 		row.CompletedAt = ""
 	}
-	activeReserved := float64(nonnegativeInt64(row.OutputReservedQty - row.OutputConvertedQty - row.OutputReleasedQty))
-	row.RemainingReservableQty = math.Max(0, float64(row.RequestedQty)-row.ActualInboundQty-activeReserved)
+	row.RemainingReservableQty = 0
+	for _, item := range row.Items {
+		if item.Status != "completed" && item.Status != "cancelled" {
+			active := nonnegativeInt64(item.OutputReservedQty - item.OutputConvertedQty - item.OutputReleasedQty)
+			row.RemainingReservableQty += math.Max(0, float64(item.Qty)-item.ActualInboundQty-float64(active)-item.SupplyReservedQty)
+		}
+	}
+	if row.Status == "completed" || row.Status == "cancelled" {
+		row.RemainingReservableQty = 0
+	}
+}
+
+func (r Repository) reserveProcessingItemTx(ctx context.Context, tx pgx.Tx, customerID, requestID, requestItemID int64, item postgresproduction.CustomerProcessingResolvedItem, prepared preparedProcessingRequest) error {
+	for _, need := range item.Materials {
+		key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
+		allocations, remaining, ok := allocateProcessingSources(prepared.SourcesByKey[key], need.RequiredG, need.RequiredUnits)
+		if !ok {
+			return &customerportalapp.ProcessingMaterialsUnavailableError{Preview: prepared.Preview}
+		}
+		prepared.SourcesByKey[key] = remaining
+		for _, allocation := range allocations {
+			if allocation.SupplierItemID > 0 || allocation.Grounded {
+				if err := r.reserveProcessingVirtualSourceTx(ctx, tx, customerID, requestItemID, need, allocation); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+					INSERT INTO %s.customer_processing_material_reservations(
+						request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
+						component_bom_spec_id,bom_spec_id,bom_variant_id,component_spec_g,required_g,required_units,reserved_g,reserved_units,
+						source_owner_type,source_customer_id,source_warehouse_code,status,created_at,updated_at
+					)
+					VALUES($1,$2,$3,$4,$5,$6,$13,$13,$14,$7,$8,$9,$8,$9,$10,$11,$12,'reserved',now(),now())
+				`, r.schema), requestID, requestItemID, customerID, need.MaterialID,
+				firstNonEmpty(need.ComponentType, "material"), need.ComponentProductID, need.ComponentSpecG,
+				allocation.AvailableG, allocation.AvailableUnits, allocation.OwnerType,
+				allocation.SourceCustomerID, allocation.WarehouseCode, need.ComponentBOMSpecID, need.ComponentBOMVariantID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

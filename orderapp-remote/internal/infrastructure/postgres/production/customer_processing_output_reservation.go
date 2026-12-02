@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"time"
 
+	"orderapp/internal/domain/inventory"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 
 	"github.com/jackc/pgx/v5"
@@ -24,18 +27,35 @@ type customerProcessingOutputReservationRow struct {
 	BomVariantID            int64
 	SpecG                   int64
 	ReservedQty             int64
+	CreatedAt               time.Time
+	ConvertedNativeQty      float64
 	ConvertedQty            int64
 	ReleasedQty             int64
 }
 
+type processingWeightedTake struct{ quantity, grams, units int64 }
+
+// Track grams across receipts. Only whole ordered units count as converted
+// quantities, while every measured gram retains its actual stock batch.
+func processingOutputTake(total, converted, previousGrams, availableG, factor int64) processingWeightedTake {
+	if factor <= 0 || total <= 0 || total > math.MaxInt64/factor || availableG <= 0 {
+		return processingWeightedTake{}
+	}
+	previousGrams = max(previousGrams, converted*factor)
+	grams := min(availableG, max(int64(0), total*factor-previousGrams))
+	return processingWeightedTake{quantity: (previousGrams+grams)/factor - converted, grams: grams}
+}
 func allocateCustomerProcessingOutputReservationsTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	schema string,
 	runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty int64,
-	batchCode, warehouse, operator string,
+	batchCode, warehouse, operator string, producedGrams ...int64,
 ) error {
-	if producedQty <= 0 || runningItemID <= 0 {
+	return allocateProcessingBatchTx(ctx, tx, schema, runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty, batchCode, warehouse, operator, nil, producedGrams...)
+}
+func allocateProcessingBatchTx(ctx context.Context, tx pgx.Tx, schema string, runningItemID, productID, bomSpecID, bomVariantID, specG, producedQty int64, batchCode, warehouse, operator string, recoveryCutoff *time.Time, producedGrams ...int64) error {
+	if (producedQty <= 0 && (len(producedGrams) == 0 || producedGrams[0] <= 0)) || runningItemID <= 0 {
 		return nil
 	}
 	hasReservations, err := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_output_reservations", "id")
@@ -48,40 +68,59 @@ func allocateCustomerProcessingOutputReservationsTx(
 		FROM %s.customer_processing_production_demands d
 		WHERE d.linked_running_item_id=$1 AND d.product_id=$2
 		  AND COALESCE(d.bom_spec_id,0)=$3 AND d.spec_g=$4
-		  AND d.request_item_id>0
+		  AND COALESCE((to_jsonb(d)->>'bom_variant_id')::bigint,$5)=$5 AND d.request_item_id>0
 		ORDER BY d.id LIMIT 1
-	`, schema), runningItemID, productID, bomSpecID, specG).Scan(&processingRequestItemID, &customerID)
+	`, schema), runningItemID, productID, bomSpecID, specG, bomVariantID).Scan(&processingRequestItemID, &customerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	var nativeFactor, sourceWorkID int64
+	if bomSpecID > 0 && len(producedGrams) > 0 && producedGrams[0] > 0 {
+		var unit string
+		if e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(to_jsonb(i)->>'inventory_unit',''),COALESCE((to_jsonb(i)->>'linked_work_order_id')::bigint,0) FROM %s.processing_job_request_items i WHERE id=$1`, schema), processingRequestItemID).Scan(&unit, &sourceWorkID); e != nil {
+			return e
+		}
+		nativeFactor = inventory.BulkWeightUnitGrams(unit)
+	}
+	if producedQty <= 0 && nativeFactor == 0 {
+		return nil
+	}
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", customerID)); err != nil {
+		return err
+	}
 	var batchID, batchOwnerCustomerID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT id,COALESCE(owner_customer_id,0)
-		FROM %s.stock_batches
+		FROM %s.stock_batches b
 		WHERE batch_code=$1 AND item_type='finished_product' AND item_id=$2
-		  AND COALESCE(bom_spec_id,0)=$3 AND spec_g=$4
+		  AND COALESCE(bom_spec_id,0)=$3 AND spec_g=$4 AND COALESCE((to_jsonb(b)->>'bom_variant_id')::bigint,$5)=$5
 		ORDER BY id DESC LIMIT 1
-	`, schema), batchCode, productID, bomSpecID, specG).Scan(&batchID, &batchOwnerCustomerID); err != nil {
+	`, schema), batchCode, productID, bomSpecID, specG, bomVariantID).Scan(&batchID, &batchOwnerCustomerID); err != nil {
 		return err
 	}
 	if customerID <= 0 || batchOwnerCustomerID != customerID {
 		return fmt.Errorf("customer processing output owner mismatch")
 	}
+	eligibility := ""
+	if recoveryCutoff != nil {
+		eligibility = fmt.Sprintf(` AND EXISTS(SELECT 1 FROM %s.orders o WHERE o.id=r.order_id AND NOT o.is_void AND o.customer_id=r.customer_id) `, schema)
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id,customer_id,request_id,request_item_id,order_id,order_item_id,
 		       processing_request_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,
-		       reserved_qty,converted_qty,released_qty
-		FROM %s.customer_processing_output_reservations
+		       reserved_qty,converted_qty,released_qty,COALESCE((to_jsonb(r)->>'converted_native_qty')::float8,0),created_at
+		FROM %s.customer_processing_output_reservations r
 		WHERE processing_request_item_id=$1 AND customer_id=$2
 		  AND product_id=$3 AND bom_spec_id=$4 AND spec_g=$5
-		  AND status IN ('reserved','partially_converted')
+		  AND bom_variant_id=$6 AND (status IN ('reserved','partially_converted') OR ($7::timestamptz IS NOT NULL AND status='shortfall'))
+          AND ($7::timestamptz IS NULL OR created_at<=$7) %s
 		  AND reserved_qty>converted_qty+released_qty
 		ORDER BY created_at,id
 		FOR UPDATE
-	`, schema), processingRequestItemID, customerID, productID, bomSpecID, specG)
+	`, schema, eligibility), processingRequestItemID, customerID, productID, bomSpecID, specG, bomVariantID, recoveryCutoff)
 	if err != nil {
 		return err
 	}
@@ -90,7 +129,7 @@ func allocateCustomerProcessingOutputReservationsTx(
 		var row customerProcessingOutputReservationRow
 		if err := rows.Scan(&row.ID, &row.CustomerID, &row.RequestID, &row.RequestItemID, &row.OrderID, &row.OrderItemID,
 			&row.ProcessingRequestItemID, &row.ProductID, &row.BomSpecID, &row.BomVariantID, &row.SpecG,
-			&row.ReservedQty, &row.ConvertedQty, &row.ReleasedQty); err != nil {
+			&row.ReservedQty, &row.ConvertedQty, &row.ReleasedQty, &row.ConvertedNativeQty, &row.CreatedAt); err != nil {
 			rows.Close()
 			return err
 		}
@@ -102,6 +141,10 @@ func allocateCustomerProcessingOutputReservationsTx(
 	}
 	rows.Close()
 	remaining := producedQty
+	if nativeFactor > 0 {
+		remaining = producedGrams[0]
+	}
+
 	orderNos := map[string]bool{}
 	for _, reservation := range reservations {
 		if remaining <= 0 {
@@ -109,7 +152,40 @@ func allocateCustomerProcessingOutputReservationsTx(
 		}
 		outstanding := reservation.ReservedQty - reservation.ConvertedQty - reservation.ReleasedQty
 		take := minInt64(outstanding, remaining)
-		if take <= 0 {
+		allocatedG, allocatedUnits := take*specG, int64(0)
+		if bomSpecID > 0 {
+			allocatedG, allocatedUnits = 0, take
+		}
+		credit := take
+		if nativeFactor > 0 {
+			// Earlier grinding commitments and earlier sales share this receipt
+			// in booking order, including when production falls short.
+			if err = recordCustomerProcessingSupplyBeforeTx(ctx, tx, schema, sourceWorkID, batchID, customerID, warehouse, &reservation.CreatedAt); err != nil {
+				return err
+			}
+
+			var freeG int64
+			if err = tx.QueryRow(ctx, fmt.Sprintf(`
+        SELECT greatest(0,b.qty_g
+            - COALESCE((SELECT sum(a.allocated_g) FROM %[1]s.order_stock_batch_allocations a WHERE a.batch_id=b.id),0)
+            - COALESCE((SELECT sum(h.source_g) FROM %[1]s.customer_processing_supply_batch_holds h
+                  JOIN %[1]s.customer_processing_supply_reservations s ON s.id=h.reservation_id
+                  WHERE h.stock_batch_id=b.id AND s.status<>'released'),0))::bigint
+        FROM %[1]s.stock_batches b WHERE b.id=$1 FOR UPDATE OF b
+        `, schema), batchID).Scan(&freeG); err != nil {
+				return err
+			}
+			remaining = min(remaining, freeG)
+
+			weighted := processingOutputTake(reservation.ReservedQty-reservation.ReleasedQty, reservation.ConvertedQty, int64(math.Round(reservation.ConvertedNativeQty*float64(nativeFactor))), remaining, nativeFactor)
+			take, allocatedG, allocatedUnits, credit = weighted.quantity, weighted.grams, 0, weighted.grams
+			if credit > 0 {
+				if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_output_reservations SET converted_native_qty=greatest(converted_native_qty,converted_qty)+$2::numeric/$3 WHERE id=$1`, schema), reservation.ID, allocatedG, nativeFactor); err != nil {
+					return err
+				}
+			}
+		}
+		if credit <= 0 {
 			continue
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -135,9 +211,10 @@ func allocateCustomerProcessingOutputReservationsTx(
 		`, schema), reservation.ID, newConverted, batchID, batchCode, status); err != nil {
 			return err
 		}
-		allocatedG, allocatedUnits := take*specG, int64(0)
-		if bomSpecID > 0 {
-			allocatedG, allocatedUnits = 0, take
+		if recoveryCutoff != nil {
+			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_output_reservations SET shortfall_qty=greatest(0,reserved_qty-converted_qty-released_qty),shortfall_reason=CASE WHEN converted_qty+released_qty>=reserved_qty THEN '' ELSE '完工数量不足承诺' END,status=CASE WHEN converted_qty+released_qty>=reserved_qty THEN 'converted' ELSE 'shortfall' END WHERE id=$1`, schema), reservation.ID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.order_stock_batch_allocations(
@@ -170,11 +247,11 @@ func allocateCustomerProcessingOutputReservationsTx(
 		if err := postgresinfra.AuditInsertTx(ctx, tx, schema, operator, "customer_processing_output_reservation", &reservation.ID, "processing_output_convert", postgresinfra.StrPtr("status"), nil, postgresinfra.StrPtr(status), postgresinfra.AuditMeta{
 			"customer_id": customerID, "processing_request_item_id": processingRequestItemID,
 			"order_id": reservation.OrderID, "order_item_id": reservation.OrderItemID,
-			"stock_batch_id": batchID, "batch_code": batchCode, "converted_qty": take,
+			"stock_batch_id": batchID, "batch_code": batchCode, "converted_qty": take, "allocated_g": allocatedG,
 		}); err != nil {
 			return err
 		}
-		remaining -= take
+		remaining -= credit
 	}
 	keys := make([]string, 0, len(orderNos))
 	for orderNo := range orderNos {
@@ -193,6 +270,19 @@ func markCustomerProcessingOutputShortfallsTx(ctx context.Context, tx pgx.Tx, sc
 	hasReservations, err := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_output_reservations", "id")
 	if err != nil || !hasReservations {
 		return err
+	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "source_received_qty"); e != nil {
+		return e
+	} else if has {
+		var workID int64
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(MAX(id),0) FROM %s.work_orders WHERE running_item_id=$1`, schema), runningItemID).Scan(&workID); e != nil {
+			return e
+		}
+		if workID > 0 {
+			if e = closeCustomerProcessingSupplyTx(ctx, tx, schema, workID, operator); e != nil {
+				return e
+			}
+		}
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_output_reservations r
@@ -245,6 +335,17 @@ func guardCustomerProcessingPromisedOutputTx(ctx context.Context, tx pgx.Tx, sch
 	hasReservations, err := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_output_reservations", "id")
 	if err != nil || !hasReservations {
 		return err
+	}
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "customer_processing_supply_reservations", "id"); e != nil {
+		return e
+	} else if has {
+		var active bool
+		if e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.customer_processing_supply_reservations s JOIN %[1]s.processing_job_request_items i ON i.id=s.supplier_request_item_id WHERE i.linked_work_order_id=$1 AND s.status IN ('reserved','partially_converted'))`, schema), workOrderID).Scan(&active); e != nil {
+			return e
+		}
+		if active {
+			return fmt.Errorf("该工单的预计产出已被下游加工工单预订")
+		}
 	}
 	var promised bool
 	err = tx.QueryRow(ctx, fmt.Sprintf(`

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
-import { fetchProcessingRequestDetail, type ProcessingRequest } from '../../api/customerPortal'
+import CustomerProcessingQuote from '../../components/CustomerProcessingQuote.vue'
+import { increaseProcessingRequest, fetchProcessingRequestDetail, type ProcessingRequest } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -45,6 +46,21 @@ async function load() {
   try { request.value = (await fetchProcessingRequestDetail(session.token, requestID.value)).request }
   catch (error) { errorMessage.value = error instanceof Error ? error.message : '生产工单详情加载失败' }
   finally { loading.value = false }
+}
+const quantities=ref<Record<number,string>>({})
+const increasing=ref(false)
+async function increase(item:NonNullable<ProcessingRequest['items']>[number]) {
+  if(increasing.value || !item.id || !item.can_increase) return
+  const total=Number(quantities.value[item.id])
+  if(!Number.isSafeInteger(total) || total<=item.qty) {uni.showToast({title:'新总量须大于原数量',icon:'none'});return}
+  increasing.value=true
+  try {
+    await increaseProcessingRequest(session.token,requestID.value,item.id,item.qty,total)
+    delete quantities.value[item.id]
+    await load()
+    uni.showToast({title:'原工单已更新',icon:'success'})
+  } catch(e) { uni.showToast({title:e instanceof Error?e.message:'更新失败',icon:'none'}) }
+  finally {increasing.value=false}
 }
 function openOrder(orderNo: string) { uni.navigateTo({ url: customerDestinationURL('orders', { q: orderNo }) }) }
 function continueOrder() {
@@ -91,11 +107,20 @@ onShareTimeline(defaultMiniappTimelineShare)
         <view><text>申请数量</text><strong>{{ progress.requestedQty }}</strong></view><view><text>累计入库</text><strong>{{ progress.inboundQty }}</strong></view><view><text>有效预订</text><strong>{{ progress.activeReservedQty }}</strong></view><view><text>剩余可预订</text><strong>{{ progress.remainingReservableQty }}</strong></view>
       </view>
       <view class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
+      <CustomerProcessingQuote :quote="request.pricing_quote" />
       <button class="continue-order" @tap="continueOrder">使用现货或在制产出继续下单</button>
       <view v-for="item in request.items || []" :key="item.id || item.line_no" class="card">
         <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status) }}</text></view>
         <text class="hint">{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
         <view class="line-grid"><text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text><text>入库 {{ item.actual_inbound_qty || 0 }}</text><text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text><text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text></view>
+        <text v-for="op in item.operations || []" :key="op.step_id" class="hint">{{ op.operation_name }} · {{ op.output_name }}</text>
+        <view v-if="item.can_increase && item.id" class="order"><input v-model="quantities[item.id]" type="number" placeholder="加单后的总量"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
+        <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
+          <text class="product">{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</text>
+          <text class="hint">预订 {{ link.required }} {{ link.unit }} · 实际交付 {{ link.converted }} {{ link.unit }}</text>
+          <text v-if="link.shortfall" class="hint">缺 {{ link.shortfall }} {{ link.unit }}，待工厂处理</text>
+        </view></view>
         <view v-for="order in item.related_orders || []" :key="order.order_id" class="order" @tap="openOrder(order.order_no)"><view><text class="product">{{ order.order_no }}</text><text class="hint">预订 {{ order.reserved_qty }} · 已转库存 {{ order.converted_qty }} · 缺口 {{ order.shortfall_qty }}</text></view><text>查看 ›</text></view>
       </view>
     </template>

@@ -156,7 +156,7 @@ func (r Repository) completeMaterialOutputWorkOrder(ctx context.Context, known p
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1`, r.schema), wo.OutputMaterialID).Scan(&materialOwner); err != nil {
 		return productionapp.WorkOrderCompleteResult{}, err
 	}
-	if ownerCustomerID != materialOwner && !(ownerCustomerID == 0 && warehouse == stockdomain.WarehouseWIP) {
+	if !materialReceiptWarehouseMatches(warehouse, ownerCustomerID, materialOwner) {
 		return productionapp.WorkOrderCompleteResult{}, fmt.Errorf("入库仓与产出物料货主不匹配")
 	}
 	ownerCustomerID = materialOwner
@@ -372,6 +372,9 @@ func (r Repository) completeMaterialOutputWorkOrder(ctx context.Context, known p
 		if err := completeWorkOrderForRunningItemTx(ctx, tx, r.schema, run.ID, cumulativeCost, previousInput+actualInputG, previousG+finishedG, cmd.Operator); err != nil {
 			return productionapp.WorkOrderCompleteResult{}, err
 		}
+		if err := closeCustomerProcessingSupplyTx(ctx, tx, r.schema, wo.ID, cmd.Operator); err != nil {
+			return productionapp.WorkOrderCompleteResult{}, err
+		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.produce_running_items SET status='done',finished_by=$2,finished_at=$3 WHERE id=$1`, r.schema), run.ID, cmd.Operator, time.Now()); err != nil {
 			return productionapp.WorkOrderCompleteResult{}, err
 		}
@@ -420,16 +423,25 @@ func materialOutputUnitCost(actualCost float64, outputUnit string, finishedG, fi
 
 func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pgx.Tx, schema string, upstreamWorkOrderID, materialID, materialBatchID int64, batchCode string, producedG, producedUnits int64) error {
 	var warehouse string
-	var ownerCustomerID int64
+	var ownerCustomerID, batchG, batchUnits int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		SELECT location.warehouse,COALESCE(batch.owner_customer_id,0)
+		SELECT location.warehouse,COALESCE(batch.owner_customer_id,0),batch.qty_g,batch.qty_units
 		FROM %s.material_batches batch
 		JOIN %s.material_batch_locations location ON location.material_batch_id=batch.id
-		WHERE batch.id=$1
-		ORDER BY location.updated_at DESC LIMIT 1
-	`, schema, schema), materialBatchID).Scan(&warehouse, &ownerCustomerID); err != nil {
+		WHERE batch.id=$1 AND batch.material_id=$2
+		ORDER BY location.updated_at DESC LIMIT 1 FOR UPDATE OF batch
+	`, schema, schema), materialBatchID, materialID).Scan(&warehouse, &ownerCustomerID, &batchG, &batchUnits); err != nil {
 		return err
 	}
+	var boundG, boundUnits int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT COALESCE(SUM(reserved_g),0)::bigint,COALESCE(SUM(reserved_units),0)::bigint
+		FROM %s.work_order_material_reservation_batches WHERE material_batch_id=$1
+	`, schema), materialBatchID).Scan(&boundG, &boundUnits); err != nil {
+		return err
+	}
+	remainingG := minInt64(producedG, nonnegativeQuantity(batchG-boundG))
+	remainingUnits := minInt64(producedUnits, nonnegativeQuantity(batchUnits-boundUnits))
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT reservation.id,reservation.required_g,reservation.required_units,reservation.reserved_g,reservation.reserved_units,dependency.id,GREATEST(0,dependency.required_g-dependency.delivered_g),GREATEST(0,dependency.required_units-dependency.delivered_units)
 		FROM %s.work_order_dependencies dependency
@@ -438,9 +450,15 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		 AND reservation.material_id=dependency.material_id
 		 AND reservation.status='reserved'
 		WHERE dependency.depends_on_work_order_id=$1 AND dependency.material_id=$2
+		  AND (reservation.source_owner_customer_id=$3 OR (
+		    reservation.source_owner_customer_id=0 AND $3>0 AND EXISTS(
+		      SELECT 1 FROM %s.work_orders consumer
+		      WHERE consumer.id=dependency.work_order_id AND consumer.customer_id=$3
+		    )
+		  ))
 		ORDER BY dependency.work_order_id,reservation.id
 		FOR UPDATE OF reservation
-	`, schema, schema), upstreamWorkOrderID, materialID)
+	`, schema, schema, schema), upstreamWorkOrderID, materialID, ownerCustomerID)
 	if err != nil {
 		return err
 	}
@@ -461,7 +479,6 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		return err
 	}
 	rows.Close()
-	remainingG, remainingUnits := producedG, producedUnits
 	for _, row := range reservations {
 		addG := minInt64(minInt64(nonnegativeQuantity(row.requiredG-row.reservedG), remainingG), row.undeliveredG)
 		addUnits := minInt64(minInt64(nonnegativeQuantity(row.requiredUnits-row.reservedUnits), remainingUnits), row.undeliveredUnits)
@@ -470,9 +487,11 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			UPDATE %s.work_order_material_reservations
-			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,updated_at=now()
+			SET reserved_g=reserved_g+$2,reserved_units=reserved_units+$3,
+			    source_owner_customer_id=CASE WHEN source_owner_customer_id=0 THEN $4 ELSE source_owner_customer_id END,
+			    source_warehouse=COALESCE(NULLIF(source_warehouse,''),$5),updated_at=now()
 			WHERE id=$1
-		`, schema), row.id, addG, addUnits); err != nil {
+		`, schema), row.id, addG, addUnits, ownerCustomerID, warehouse); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -498,7 +517,7 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		remainingG -= addG
 		remainingUnits -= addUnits
 	}
-	return nil
+	return refreshCustomerProcessingMaterialSupplyTx(ctx, tx, schema, upstreamWorkOrderID, false)
 }
 
 // Each receipt owns only its incremental cost; earlier batches remain immutable.

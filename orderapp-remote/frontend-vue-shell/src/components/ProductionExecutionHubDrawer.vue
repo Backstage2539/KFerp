@@ -22,6 +22,8 @@
           <span class="status-pill" :class="statusTone(header.status)">{{ statusLabel(header.status) }}</span>
         </section>
 
+        <button v-if="showOutputReconciliation" type="button" class="secondary" :disabled="reconciling" @click="reconcileOutput">{{ reconciling ? '正在核对…' : '核对代发预约' }}</button>
+
         <section v-if="customerProcessingRequest" class="customer-processing-trace">
           <div class="trace-head"><div><span>客户生产申请</span><strong>{{ customerProcessingRequest.request_no }}</strong><small>{{ customerProcessingRequest.customer_name || `客户 #${header.customer_id}` }} · {{ customerProcessingStatusLabel(customerProcessingRequest.status) }}</small></div><button class="secondary" type="button" @click="openCustomerRequest">查看客户申请</button></div>
           <div class="trace-summary"><div><span>生产计划</span><strong>{{ customerProcessingItem.production_plan_id || '-' }}</strong></div><div><span>目标仓库 / 货权</span><strong>{{ customerProcessingItem.target_warehouse || header.target_warehouse || '-' }}</strong></div><div><span>申请 / 入库</span><strong>{{ customerProgress.requestedQty }} / {{ customerProgress.inboundQty }}</strong></div><div><span>订单占用 / 可预订</span><strong>{{ customerProgress.orderOccupiedQty }} / {{ customerProgress.remainingReservableQty }}</strong></div></div>
@@ -122,7 +124,7 @@ import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { executionHubOutputLabel } from '../lib/production-execution-hub'
 import { frozenWorkOrderDetails, workstationTodoTarget, executionBatchProgress, workOrderCostDetails, snapshotMaterialQuantity, operationExecutionStatus } from '../lib/work-order-detail-card'
-import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
+import { canReconcileProcessingOutput, customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 
 const props = defineProps({ open: { type: Boolean, default: false }, workOrderId: { type: Number, default: 0 }, focus: { type: String, default: '' }, viewParams: { type: Object, default: () => ({}) } })
 const emit = defineEmits(['close', 'updated'])
@@ -130,6 +132,9 @@ const loading = ref(false)
 const error = ref('')
 const message = ref('')
 const detail = ref({})
+const actor = ref(null)
+const reconciling = ref(false)
+const showOutputReconciliation = computed(() => canReconcileProcessingOutput(header.value, hub.value.finished_receipts, actor.value))
 const customerProcessingRequest = ref(null)
 const batchProgress = ref({})
 let loadRevision = 0
@@ -200,6 +205,28 @@ function runTodo(todo) {
   if (link?.view) { navigate(link.view, link.params || {}); return }
   enterFirstWorkstation()
 }
+async function reconcileOutput() {
+  if (!showOutputReconciliation.value || reconciling.value) return
+  const id = props.workOrderId
+  reconciling.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const result = await apiSend(`/api/produce/work-orders/${id}/reconcile-processing-output`)
+    if (!props.open || props.workOrderId !== id) return
+    await load()
+    if (!props.open || props.workOrderId !== id) return
+    message.value = Number(result.converted_qty) > 0
+      ? `本次为代发预约转入实物 ${result.converted_qty} ${header.value.output_unit || ''}`
+      : '已核对代发预约，本次新增转实量为 0。'
+    emit('updated')
+  } catch (err) {
+    if (props.open && props.workOrderId === id) error.value = err.message || '核对代发预约失败'
+  } finally {
+    reconciling.value = false
+  }
+}
+
 async function load() {
   if (!props.workOrderId) return
   const revision = ++loadRevision
@@ -209,6 +236,11 @@ async function load() {
     const result = await apiGet(`/api/produce/work-orders/${workOrderId}`)
     if (revision !== loadRevision) return
     detail.value = result
+    if (result.work_order?.status === 'completed' && result.work_order?.processing_request_item_id > 0) {
+      const currentActor = await apiGet('/api/auth/me').catch(() => null)
+      if (revision !== loadRevision) return
+      actor.value = currentActor
+    }
     const batchResults = await Promise.allSettled(operations.value.map(async row => [row.job_card_id, executionBatchProgress(await apiGet(`/api/job-cards/${row.job_card_id}/execution-batches`))]))
     if (revision !== loadRevision) return
     batchProgress.value = Object.fromEntries(batchResults.filter(item => item.status === 'fulfilled' && item.value[1]).map(item => item.value))
@@ -220,7 +252,7 @@ async function load() {
     if (props.focus === 'assignment') openRoster()
   } catch (err) { error.value = err.message || '加载工单详情失败' } finally { if (revision === loadRevision) loading.value = false }
 }
-watch(() => [props.open, props.workOrderId], ([isOpen]) => { if (isOpen) load(); else loadRevision++ }, { immediate: true })
+watch(() => [props.open, props.workOrderId], ([isOpen]) => { message.value = ''; actor.value = null; if (isOpen) load(); else loadRevision++ }, { immediate: true })
 </script>
 
 <style scoped>

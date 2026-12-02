@@ -20,7 +20,7 @@ func TestProductionPickingProductBatchPreservesUnknownCost(t *testing.T) {
 	repo := NewRepository(pool, schema)
 	detail := stockapp.StockDocumentDetail{StockDocumentRow: stockapp.StockDocumentRow{ID: 9, WorkOrderID: 88, EntryNo: "TEST"}}
 	item := stockapp.StockDocumentItemRow{ID: 9, ProductID: 9, ItemName: "测试熟豆", SpecG: 1000, QtyUnits: 1, FromWarehouse: "finished_goods", ToWarehouse: "wip", BatchCode: "PICK-UNKNOWN"}
-	if err = repo.postPickingProductTransferTx(ctx, tx, detail, item, "test", 1); err != nil {
+	if err = repo.postSelectedProductTransferTx(ctx, tx, detail, &item, "test", 1); err != nil {
 		t.Fatal(err)
 	}
 	var unavailable bool
