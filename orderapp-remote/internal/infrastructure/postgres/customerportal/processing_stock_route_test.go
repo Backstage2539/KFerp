@@ -178,7 +178,7 @@ func TestProcessingStockPackAndDripUseTheChosenLooseBean(t *testing.T) {
 	for _, tc := range tests {
 		p, err := repo.PreviewProcessingRequest(ctx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, Items: []app.ProcessingRequestItemCommand{tc.line}})
 		if err != nil || p.CanSubmit != tc.want || p.StockInput == nil || p.StockInput.RequiredG != tc.required || p.StockInput.AvailableG != 2000 {
-			t.Fatalf("%s %d: %+v %v", tc.line.StockAction, tc.line.Qty, p, err)
+			t.Fatalf("%s %v: %+v %v", tc.line.StockAction, tc.line.Qty, p, err)
 		}
 		if tc.line.StockAction == "drip" {
 			operations := p.Items[0].Operations

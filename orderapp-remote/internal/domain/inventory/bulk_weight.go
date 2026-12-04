@@ -12,3 +12,15 @@ func BulkWeightUnitGrams(unit string) int64 {
 	}
 	return 0
 }
+
+// Loose roasted beans are an intermediate material until a packed specification is received.
+func IsLooseRoastedStock(productKind, unit string) bool {
+	if BulkWeightUnitGrams(unit) == 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(productKind)) {
+	case "roasted", "roasted_bean", "熟豆":
+		return true
+	}
+	return false
+}

@@ -55,6 +55,9 @@ func customerInventoryWarehouseCodes(scope app.CustomerInventoryScope) []string 
 	return codes
 }
 func customerInventoryScopeAllowsType(scope app.CustomerInventoryScope, key string) bool {
+	if key == "raw_material" {
+		key = "green_bean"
+	}
 	for _, value := range scope.InventoryTypes {
 		if value == key {
 			return true

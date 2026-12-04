@@ -105,12 +105,15 @@ func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pg
 	return identity, nil
 }
 
-func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx.Tx, identity portalProcessingOutputIdentity, qty int64) (postgresproduction.CustomerProcessingResolvedItem, error) {
+func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx.Tx, identity portalProcessingOutputIdentity, qty float64) (postgresproduction.CustomerProcessingResolvedItem, error) {
 	if !identity.Canonical || qty <= 0 {
 		return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("invalid BOM spec processing target")
 	}
+	if err := validateProcessingQuantity(qty, identity.InventoryUnit); err != nil {
+		return postgresproduction.CustomerProcessingResolvedItem{}, err
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT item.material_id,COALESCE(component.name,material.name,''),COALESCE(NULLIF(component_variant.inventory_unit,''),spec.inventory_unit,NULLIF(material.unit,''),'g'),
+        SELECT item.material_id,COALESCE(component.name,material.name,''),COALESCE(NULLIF(component_variant.inventory_unit,''),spec.inventory_unit,NULLIF(material.unit,''),'g'),
 		       COALESCE(NULLIF(item.component_type,''),'material'),COALESCE(item.component_product_id,0),
 		       COALESCE(item.component_bom_spec_id,0),COALESCE(component_variant.id,0),COALESCE(item.component_spec_g,0),
 		       COALESCE(NULLIF(item.consume_unit,''),'ratio_pct'),COALESCE(item.qty_per_unit,0)::float8,
@@ -161,7 +164,11 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		if row.MaterialID <= 0 || strings.TrimSpace(row.MaterialName) == "" {
 			return postgresproduction.CustomerProcessingResolvedItem{}, fmt.Errorf("production BOM version has invalid material line: %s", identity.ProductName)
 		}
-		requiredG, requiredUnits, err := portalProcessingFixedMaterialNeed(row, qty)
+		gramsPerOutput, unitsPerOutput, err := processingMaterialRates(row)
+		if err != nil {
+			return postgresproduction.CustomerProcessingResolvedItem{}, err
+		}
+		requiredG, requiredUnits, err := processingMaterialNeedFromRates(gramsPerOutput, unitsPerOutput, qty)
 		if err != nil {
 			return postgresproduction.CustomerProcessingResolvedItem{}, err
 		}
@@ -170,7 +177,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		}
 		needs = append(needs, postgresproduction.CustomerProcessingNeed{
 			MaterialID: row.MaterialID, MaterialName: strings.TrimSpace(row.MaterialName), Unit: strings.TrimSpace(row.Unit),
-			RequiredG: requiredG, RequiredUnits: requiredUnits, ComponentType: row.ComponentType, ComponentProductID: row.ComponentProductID, ComponentBOMSpecID: row.ComponentBomSpecID, ComponentBOMVariantID: row.ComponentBomVariantID, ComponentSpecG: row.ComponentSpecG,
+			RequiredG: requiredG, RequiredUnits: requiredUnits, GramsPerOutput: gramsPerOutput, UnitsPerOutput: unitsPerOutput, ComponentType: row.ComponentType, ComponentProductID: row.ComponentProductID, ComponentBOMSpecID: row.ComponentBomSpecID, ComponentBOMVariantID: row.ComponentBomVariantID, ComponentSpecG: row.ComponentSpecG,
 		})
 		snapshot = append(snapshot, row)
 	}
@@ -188,49 +195,51 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 	return postgresproduction.CustomerProcessingResolvedItem{
 		ProductID: identity.ProductID, ParentProductID: identity.ProductID, ProductName: identity.ProductName,
 		Qty: qty, BomVersionID: identity.BomVersionID, BomVersionNo: identity.BomVersionNo,
-		BomSourceProductID: identity.ProductID, MaterialSnapshot: string(raw), Materials: needs, NeedG: int64(math.Ceil(float64(qty) * portalProcessingWeightUnitGrams(identity.InventoryUnit))),
+		BomSourceProductID: identity.ProductID, MaterialSnapshot: string(raw), Materials: needs, NeedG: int64(math.Ceil(qty*portalProcessingWeightUnitGrams(identity.InventoryUnit) - 1e-8)),
 	}, nil
 }
 
-func portalProcessingFixedMaterialNeed(row portalProcessingMaterialSnapshotRow, outputQty int64) (int64, int64, error) {
-	consumeUnit := strings.ToLower(strings.TrimSpace(row.ConsumeUnit))
-	if consumeUnit == "ratio_pct" {
-		factor := portalProcessingWeightUnitGrams(row.OutputUnit)
-		if factor == 0 {
-			factor = row.OutputGrams
+func portalProcessingFixedMaterialNeed(row portalProcessingMaterialSnapshotRow, outputQty float64) (int64, int64, error) {
+	grams, units, err := processingMaterialRates(row)
+	if err != nil {
+		return 0, 0, err
+	}
+	return processingMaterialNeedFromRates(grams, units, outputQty)
+}
+
+func processingMaterialNeedFromRates(grams, units, qty float64) (int64, int64, error) {
+	g := math.Ceil(grams*qty - 1e-9)
+	n := math.Ceil(units*qty - 1e-9)
+	if g >= math.MaxInt64 || n >= math.MaxInt64 || math.IsNaN(g) || math.IsNaN(n) {
+		return 0, 0, customerportalapp.ProcessingQuantityError("加工数量超出范围")
+	}
+	return int64(g), int64(n), nil
+}
+
+func processingMaterialRates(row portalProcessingMaterialSnapshotRow) (float64, float64, error) {
+	consume := strings.ToLower(strings.TrimSpace(row.ConsumeUnit))
+	if consume == "ratio_pct" {
+		weight := portalProcessingWeightUnitGrams(row.OutputUnit)
+		if weight == 0 {
+			weight = row.OutputGrams
 		}
-		if factor <= 0 || row.MaterialLossRate < 0 || row.MaterialLossRate >= 1 || row.RatioPct <= 0 || row.RatioPct > 100 {
+		if weight <= 0 || row.MaterialLossRate < 0 || row.MaterialLossRate >= 1 || row.RatioPct <= 0 || row.RatioPct > 100 {
 			return 0, 0, fmt.Errorf("比例配方缺少有效的产出重量或损耗配置")
 		}
-		grams := math.Ceil(float64(outputQty)*factor*row.RatioPct/100/(1-row.MaterialLossRate) - 1e-9)
-		if grams >= math.MaxInt64 {
-			return 0, 0, fmt.Errorf("加工数量超出范围")
-		}
-		return int64(grams), 0, nil
+		return weight * row.RatioPct / 100 / (1 - row.MaterialLossRate), 0, nil
 	}
-	if row.QtyPerUnit <= 0 || outputQty <= 0 {
+	if row.QtyPerUnit <= 0 {
 		return 0, 0, nil
 	}
-	materialFactor := portalProcessingWeightUnitGrams(row.Unit)
-	if materialFactor > 0 {
-		consumeFactor := portalProcessingWeightUnitGrams(consumeUnit)
-		if consumeUnit == "g_per_bag" {
-			consumeFactor = 1
+	if factor := portalProcessingWeightUnitGrams(row.Unit); factor > 0 {
+		if consume == "g_per_bag" {
+			factor = 1
+		} else if from := portalProcessingWeightUnitGrams(consume); from > 0 {
+			factor = from
 		}
-		if consumeFactor <= 0 {
-			consumeFactor = materialFactor
-		}
-		grams := row.QtyPerUnit * float64(outputQty) * consumeFactor
-		if grams >= math.MaxInt64 {
-			return 0, 0, fmt.Errorf("加工数量超出范围")
-		}
-		return int64(math.Ceil(grams - 1e-8)), 0, nil
+		return row.QtyPerUnit * factor, 0, nil
 	}
-	count := row.QtyPerUnit * float64(outputQty)
-	if count >= math.MaxInt64 {
-		return 0, 0, fmt.Errorf("加工数量超出范围")
-	}
-	return 0, int64(math.Ceil(count - 1e-8)), nil
+	return 0, row.QtyPerUnit, nil
 }
 
 func portalProcessingWeightUnitGrams(unit string) float64 {

@@ -57,7 +57,7 @@ onBeforeUnmount(() => { generation++ })
 <template>
  <view class="workspace">
   <view class="panel">
-   <view class="head"><text class="title">费用中心</text><button class="small" @tap="load">刷新</button></view>
+   <view class="head"><text class="title">履约结算单</text><button class="small" @tap="load">刷新</button></view>
    <view class="chips"><button v-for="item in [{key:'all',label:'所有'},{key:'month',label:'按月'},{key:'week',label:'按周'},{key:'custom',label:'起止日期'}]" :key="item.key" :class="{active:period===item.key}" @tap="setPeriod(item.key)">{{item.label}}</button></view>
    <view v-if="period==='month' || period==='week'" class="dates"><picker mode="date" :fields="period==='month' ? 'month' : 'day'" :value="anchor" @change="setDate('anchor',$event)"><view class="date">{{period==='month' ? anchor.slice(0,7) : anchor}}</view></picker><text>{{range.date_from}} 至 {{range.date_to}}</text></view>
    <view v-if="period==='custom'" class="dates"><picker mode="date" :value="from" @change="setDate('from',$event)"><view class="date">{{from}}</view></picker><text>至</text><picker mode="date" :value="to" @change="setDate('to',$event)"><view class="date">{{to}}</view></picker></view>
@@ -65,7 +65,7 @@ onBeforeUnmount(() => { generation++ })
    <view class="chips"><button :class="{active:status===''}" @tap="setStatus('')">全部</button><button :class="{active:status==='unpaid'}" @tap="setStatus('unpaid')">未付</button><button :class="{active:status==='paid'}" @tap="setStatus('paid')">已付</button></view>
    <view class="summary"><view><text>出账金额</text><strong>¥{{money(data.summary.total_amount_cents)}}</strong></view><view><text>账后已付</text><strong>¥{{money(data.summary.received_cents)}}</strong></view><view><text>当前未付</text><strong>¥{{money(data.summary.due_amount_cents)}}</strong></view><view><text>调整</text><strong>¥{{money(data.summary.adjustment_cents)}}</strong></view></view>
   </view>
-  <view class="panel"><text class="title">已出账账单（{{data.total}}）</text>
+  <view class="panel"><text class="title">履约已出账账单（{{data.total}}）</text>
    <view v-for="bill in data.rows" :key="bill.batch_id" class="bill">
     <view class="head" @tap="toggle(bill)"><text class="name">{{bill.settlement_no}}</text><text class="amount">¥{{money(bill.total_amount_cents)}}</text></view>
     <text class="hint" @tap="toggle(bill)">出账 {{bill.issued_at || '未记录'}} · {{bill.current_due_amount_cents > 0 ? '未付 ¥'+money(bill.current_due_amount_cents) : '已付'}} · {{expanded===bill.batch_id ? '收起' : '展开'}}</text>
@@ -76,7 +76,7 @@ onBeforeUnmount(() => { generation++ })
     </view>
    </view>
    <view v-if="pages>1" class="actions"><button :disabled="page<=1 || loading" @tap="changePage(page-1)">上一页</button><text>第 {{page}} / {{pages}} 页</text><button :disabled="page>=pages || loading" @tap="changePage(page+1)">下一页</button></view>
-   <text v-if="loading" class="hint">加载中…</text><text v-else-if="!error && !data.rows.length" class="hint">当前范围暂无账单</text><text v-if="error" class="error">{{error}}</text>
+   <text v-if="loading" class="hint">加载中…</text><text v-else-if="!error && !data.rows.length" class="hint">当前范围暂无履约结算单</text><text v-if="error" class="error">{{error}}</text>
   </view>
  </view>
 </template>

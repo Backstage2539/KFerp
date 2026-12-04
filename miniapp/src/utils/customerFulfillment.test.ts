@@ -192,3 +192,10 @@ describe('customer fulfillment helpers', () => {
     expect(processingPreviewErrorMessage(new Error('invalid request'))).toBe('BOM 试算请求无效，请检查商品、数量和期望完成日期')
   })
 })
+
+it('keeps gram-precision targets and refuses partial bags or sub-gram quantities', () => {
+  const line={product_id:4,bom_spec_id:5,bom_variant_id:6,spec_g:0,inventory_unit:'kg',qty:0.5}
+  expect(processingPreviewValidationError([line],'2026-12-31')).toBe('')
+  expect(processingPreviewValidationError([{...line,qty:0.0005}],'2026-12-31')).toContain('三位')
+  expect(processingPreviewValidationError([{...line,inventory_unit:'袋'}],'2026-12-31')).toContain('整数')
+})

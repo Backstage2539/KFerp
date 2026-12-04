@@ -33,7 +33,7 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 			return empty, err
 		}
 	}
-	var previousOld, previousNew int64
+	var previousOld, previousNew float64
 	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT old_qty,new_qty FROM %s.customer_processing_increases WHERE customer_id=$1 AND item_id=$2 AND request_key=$3`, r.schema), cmd.CustomerID, cmd.ItemID, cmd.IdempotencyKey).Scan(&previousOld, &previousNew)
 	if err == nil {
 		if previousOld != cmd.ExpectedQty || previousNew != cmd.Qty {
@@ -88,8 +88,11 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 			if v.Status == "cancelled" || v.Status == "completed" {
 				return empty, fmt.Errorf("工单已结束")
 			}
+			if err := validateProcessingQuantity(cmd.Qty, v.InventoryUnit); err != nil {
+				return empty, err
+			}
 			v.Qty = cmd.Qty
-			v.NeedG = int64(math.Ceil(float64(v.NeedG) * float64(v.Qty) / float64(oldQty)))
+			v.NeedG = int64(math.Ceil(float64(v.NeedG)*float64(v.Qty)/float64(oldQty) - 1e-8))
 			target = v
 		}
 		full := prod.CustomerProcessingResolvedItem{ProductID: v.ProductID, LineNo: v.LineNo, Qty: v.Qty, NeedG: v.NeedG}

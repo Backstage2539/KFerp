@@ -4,6 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 const view = fs.readFileSync(path.resolve('src/views/OutsourceSettingsView.vue'), 'utf8')
+const billing = fs.readFileSync(path.resolve('src/views/ProcessingBillingView.vue'), 'utf8')
+const basis = fs.readFileSync(path.resolve('src/lib/processing-fee-basis.js'), 'utf8')
 const app = fs.readFileSync(path.resolve('src/App.vue'), 'utf8')
 const menu = fs.readFileSync(path.resolve('src/lib/menu-ia.js'), 'utf8')
 
@@ -18,7 +20,7 @@ test('outsource settings edits immutable processing billing rules for all suppor
     '保存并发布新版本',
     '当前发布版本',
   ]) {
-    assert.match(view, new RegExp(marker))
+    assert.match(view + basis, new RegExp(marker))
   }
 })
 
@@ -32,28 +34,23 @@ test('outsource settings previews and confirms completed customer work order bil
     '预览账单',
     '确认生成并推送账单',
   ]) {
-    assert.match(view, new RegExp(marker))
+    assert.match(billing, new RegExp(marker))
   }
   assert.match(view, /async function loadTemplates\(\)[\s\S]*apiGet\('\/api\/outsource\/templates'\)/)
-  assert.match(view, /async function loadBillingOptions\(\)[\s\S]*apiGet\('\/api\/finance\/customer-processing-billing\/options'\)/)
-  assert.doesNotMatch(view, /\/api\/customer-fulfillment\/customers/)
+  assert.match(billing, /async function loadBillingOptions\(\)[\s\S]*apiGet\('\/api\/finance\/customer-processing-billing\/options'\)/)
+  assert.doesNotMatch(billing, /\/api\/customer-fulfillment\/customers/)
 })
 
 test('template maintenance and finance billing permissions fail independently', () => {
-  for (const marker of [
-    'templateAccessDenied',
-    'billingAccessDenied',
-    '当前账号没有代加工模板维护权限',
-    '当前账号没有代加工账单查看权限',
-    "err.status === 403",
-    'Promise.all([loadTemplates(), loadBillingOptions()])',
-  ]) {
-    assert.match(view, new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-  }
+  assert.match(view, /当前账号没有代加工模板维护权限/)
+  assert.doesNotMatch(view, /api\/finance\/customer-processing-billing/)
+  assert.match(billing, /当前账号没有代加工账单查看权限/)
+  assert.doesNotMatch(billing, /api\/outsource\/templates/)
+  for (const source of [view, billing]) assert.match(source, /err.status === 403/)
 })
 
 test('finance users can reach processing billing without the settings-only view gate', () => {
-  assert.match(app, /processingBilling:\s*OutsourceSettingsView/)
+  assert.match(app, /processingBilling:\s*ProcessingBillingView/)
   assert.match(menu, /key:\s*'processingBilling',\s*label:\s*'代加工账单'/)
 })
 
@@ -72,6 +69,6 @@ test('outsource settings manages confirmed processing bill payment reversal and 
     'labor',
     'material',
   ]) {
-    assert.match(view, new RegExp(marker))
+    assert.match(billing, new RegExp(marker))
   }
 })

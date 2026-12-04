@@ -31,6 +31,7 @@ export const menuGroups = [
     name: '生产管理',
     items: [
       { key: 'workstationView', label: '工位视图', title: '工位视图' },
+      { key: 'outsourceSettings', label: '代加工费用模板', title: '代加工费用模板' },
       { key: 'productionConfig', label: '生产配置', title: '生产配置' },
       { key: 'productionFlow', label: '生产流程', title: '生产流程' },
       { key: 'productionSchedule', label: '生产排班', title: '生产排班' },
@@ -128,7 +129,6 @@ export const hiddenViewTitles = {
   manufacturingWorkstations: '工位/设备',
   bom: '生产 BOM',
   productionCosts: '生产成本',
-  outsourceSettings: '代加工模板设置',
   machines: '设备产能配置',
   salesOrderSettings: '销售单设置',
   logisticsSettings: '物流设置',

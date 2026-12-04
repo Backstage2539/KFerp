@@ -41,6 +41,20 @@ func TestMiniDirectShipCatalogUsesPublishedBOMSpecNamesDefaultsAndOrder(t *testi
 	}
 }
 
+func TestMiniDirectShipCatalogHidesIntermediateFromOnDemandButAllowsOrdinarySale(t *testing.T) {
+	products := []salesapp.ProductOption{{ID: 91, Name: "散装熟豆", ProductKind: "roasted_bean", Tiers: []salesapp.ProductTierOption{{EffectiveSalesSpec: map[string]any{"bom_spec_id": float64(802), "bom_variant_id": float64(902)}, SalesUnit: "kg", MinQty: 1, UnitPrice: 31}}}}
+	specs := []salesapp.ProductBOMSpecOption{{ParentProductID: 91, BomSpecID: 802, BomVariantID: 902, InventoryUnit: "kg", Published: true}}
+	for _, test := range []struct {
+		usage, mode string
+		families    int
+	}{{"direct_ship", "on_demand", 0}, {"product_order", "", 1}} {
+		got := miniDirectShipCatalogFromSales(MiniDirectShipCatalogQuery{CustomerID: 7, UsageCode: test.usage, FulfillmentMode: test.mode}, nil, products, specs)
+		if len(got.ProductFamilies) != test.families {
+			t.Errorf("%s %s: %d sellable families", test.usage, test.mode, len(got.ProductFamilies))
+		}
+	}
+}
+
 func TestMiniOrderPriceTablePreviewReturnsReadOnlyPublishedTierRows(t *testing.T) {
 	maxSeven := float64(7)
 	products := []salesapp.ProductOption{{

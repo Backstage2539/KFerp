@@ -15,6 +15,7 @@ test('customer processing trace uses customer request as source and preserves qu
     output_reserved_qty: 20,
     output_converted_qty: 10,
   }), {
+    completedShortfallQty: 0,
     requestedQty: 100,
     inboundQty: 10,
     orderOccupiedQty: 10,
@@ -28,6 +29,7 @@ test('customer processing trace uses customer request as source and preserves qu
     output_converted_qty: 10,
     output_released_qty: 5,
   }), {
+    completedShortfallQty: 0,
     requestedQty: 100,
     inboundQty: 10,
     orderOccupiedQty: 5,
@@ -62,7 +64,7 @@ test('customer processing receipt result separates this receipt, occupied stock 
       },
     },
     request: {
-      request_no: 'CPR-0000000067',
+      id:67, request_no: 'CPR-0000000067',
       items: [{
         id: 6671,
         actual_inbound_qty: 100,
@@ -80,7 +82,7 @@ test('customer processing receipt result separates this receipt, occupied stock 
     stockEntryNo: 'SE-0000000701',
     workOrderID: 88,
     workOrderNo: 'WO-0000000088',
-    requestNo: 'CPR-0000000067',
+    requestID:67, requestNo: 'CPR-0000000067',
     receiptQty: 10,
     inboundQty: 100,
     occupiedQty: 20,

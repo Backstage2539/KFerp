@@ -76,11 +76,33 @@ export function mergeProcessingTargetLines(lines: ProcessingTargetLine[] = []): 
   return Array.from(merged.values())
 }
 
+const processingWeightFactors: Record<string,number> = {
+  kg:1000, kilogram:1000, kilograms:1000, 公斤:1000, 千克:1000,
+  g:1, gram:1, grams:1, 克:1, lb:453.59237, lbs:453.59237, pound:453.59237, pounds:453.59237, 磅:453.59237,
+  oz:28.349523125, ounce:28.349523125, ounces:28.349523125, 盎司:28.349523125,
+}
+export function processingQuantityStep(unit?: string) {
+  return processingWeightFactors[String(unit || '').trim().toLowerCase()] > 1 ? 0.001 : 1
+}
+export function validProcessingQuantity(quantity: number, unit?: string) {
+  const steps = Number(quantity) * (processingQuantityStep(unit) === 1 ? 1 : 1000)
+  return steps >= 1 && Number.isSafeInteger(Math.round(steps)) && Math.abs(steps - Math.round(steps)) < 1e-8
+}
+
+export function processingMaterialAmount(item: import('../api/customerPortal').ProcessingMaterialPreview, key: 'required' | 'reserved' | 'shortage' | 'factory_inventory' | 'factory_wip' | 'customer_inventory' | 'customer_wip' | 'virtual_available'): string {
+  const factor=processingWeightFactors[String(item.unit || '').trim().toLowerCase()]
+  const grams=item.required_g>0 || (!item.required_units && !!factor)
+  const value=grams ? (item[`${key}_g`] || 0)/(factor || 1) : item[`${key}_units`] || 0
+  return Number(value.toFixed(6))+' '+(grams && !factor ? 'g' : item.unit || '件')
+}
+
 export function processingPreviewValidationError(
   lines: ProcessingTargetLine[] = [],
   expectedCompletionDate = '',
   { requireCompletionDate = true }: { requireCompletionDate?: boolean } = {},
 ): string {
+  const invalid=lines.find(line=>line.product_id && Number(line.qty)>0 && !validProcessingQuantity(Number(line.qty),line.inventory_unit))
+  if(invalid) return processingQuantityStep(invalid.inventory_unit)===1 ? '该规格须填写整数数量' : '重量最多可填三位小数'
   const items = mergeProcessingTargetLines(lines)
   if (!items.length) return '请选择至少一个目标商品规格'
   if (requireCompletionDate && !String(expectedCompletionDate || '').trim()) return '请填写期望完成日期'
@@ -161,7 +183,7 @@ export function processingRequestProgress(request: { items?: ProcessingProgressI
     result.requestedQty += requested
     result.inboundQty += inbound
     result.activeReservedQty += Math.max(0, reserved - converted - released)
-    if (!['completed','cancelled'].includes(item.status || '')) result.remainingReservableQty += Math.max(0, requested - inbound - Math.max(0, reserved - converted - released) - Number(item.supply_reserved_qty || 0))
+    if (!['completed','cancelled','stopped'].includes(item.status || '')) result.remainingReservableQty += Math.max(0, requested - inbound - Math.max(0, reserved - converted - released) - Number(item.supply_reserved_qty || 0))
     return result
   }, { requestedQty: 0, inboundQty: 0, activeReservedQty: 0, remainingReservableQty: 0 })
 }

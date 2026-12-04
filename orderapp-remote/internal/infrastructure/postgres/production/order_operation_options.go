@@ -28,6 +28,7 @@ func OrderOperationOptionsTx(ctx context.Context, tx pgx.Tx, schema string, prod
 	start := output{kind: "product", id: productID, spec: bomSpecID, variant: bomVariantID, version: root.BomVersionID, route: root.ProcessRouteID, name: root.ProductName}
 	result := []salesapp.OrderOperationOption{}
 	visiting, visited, seen := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var productionOrder int
 	var walk func(output) error
 	walk = func(node output) error {
 		key := fmt.Sprintf("%s:%d:%d", node.kind, node.id, node.spec)
@@ -41,6 +42,7 @@ func OrderOperationOptionsTx(ctx context.Context, tx pgx.Tx, schema string, prod
 			return fmt.Errorf("制造依赖层级过多，请核对 BOM")
 		}
 		visiting[key] = true
+		routeStart := len(result)
 		if node.route > 0 {
 			rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT pro.id,pro.operation_id,COALESCE(NULLIF(mo.name,''),pro.operation) FROM %[1]s.process_route_operations pro JOIN %[1]s.process_routes route ON route.id=pro.route_id AND route.status='active' LEFT JOIN %[1]s.manufacturing_operations mo ON mo.id=pro.operation_id WHERE pro.route_id=$1 AND pro.operation_id>0 ORDER BY pro.seq,pro.id`, schema), node.route)
 			if e != nil {
@@ -64,6 +66,7 @@ func OrderOperationOptionsTx(ctx context.Context, tx pgx.Tx, schema string, prod
 				return e
 			}
 		}
+		routeEnd := len(result)
 		rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT CASE WHEN component_type IN ('product','finished_product') THEN 'product' ELSE 'material' END,CASE WHEN component_type IN ('product','finished_product') THEN component_product_id ELSE material_id END,COALESCE(component_bom_spec_id,0) FROM %s.production_bom_version_items WHERE version_id=$1 AND COALESCE(variant_id,0)=$2 AND (qty_per_unit>0 OR ratio_pct>0) ORDER BY id`, schema), node.version, node.variant)
 		if e != nil {
 			return e
@@ -110,6 +113,11 @@ func OrderOperationOptionsTx(ctx context.Context, tx pgx.Tx, schema string, prod
 			if e = walk(child); e != nil {
 				return e
 			}
+		}
+		// Each dependency must finish before this output can be made.
+		for i := routeStart; i < routeEnd; i++ {
+			productionOrder++
+			result[i].ProductionOrder = productionOrder
 		}
 		delete(visiting, key)
 		visited[key] = true

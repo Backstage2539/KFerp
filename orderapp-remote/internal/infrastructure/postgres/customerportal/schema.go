@@ -324,7 +324,7 @@ CREATE TABLE IF NOT EXISTS %s.processing_job_requests (
 	input_qty_g BIGINT NOT NULL DEFAULT 0,
 	target_product_id BIGINT NOT NULL DEFAULT 0,
 	target_spec_g BIGINT NOT NULL DEFAULT 0,
-	target_qty INTEGER NOT NULL DEFAULT 0,
+	target_qty NUMERIC NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'submitted',
 	note TEXT NOT NULL DEFAULT '',
 	expected_completion_date DATE NULL,
@@ -357,7 +357,7 @@ CREATE TABLE IF NOT EXISTS %s.customer_processing_production_demands (
 	spec_name TEXT NOT NULL DEFAULT '',
 	inventory_unit TEXT NOT NULL DEFAULT '',
 	spec_g BIGINT NOT NULL DEFAULT 0,
-	target_qty BIGINT NOT NULL DEFAULT 0,
+	target_qty NUMERIC NOT NULL DEFAULT 0,
 	need_g BIGINT NOT NULL DEFAULT 0,
 	target_warehouse TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'planned',
@@ -490,7 +490,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.processing_job_request_items (
 	spec_name TEXT NOT NULL DEFAULT '',
 	inventory_unit TEXT NOT NULL DEFAULT '',
 	spec_g BIGINT NOT NULL DEFAULT 0,
-	target_qty BIGINT NOT NULL DEFAULT 0,
+	target_qty NUMERIC NOT NULL DEFAULT 0,
 	need_g BIGINT NOT NULL DEFAULT 0,
 	target_warehouse TEXT NOT NULL DEFAULT '',
 	bom_version_id BIGINT NOT NULL DEFAULT 0,
@@ -533,9 +533,21 @@ CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_supply_batch_holds (
 CREATE INDEX IF NOT EXISTS customer_processing_supply_supplier_idx ON %[1]s.customer_processing_supply_reservations(supplier_request_item_id,status);
 CREATE INDEX IF NOT EXISTS customer_processing_supply_consumer_idx ON %[1]s.customer_processing_supply_reservations(consumer_request_item_id,status);
 CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_increases (
- customer_id bigint NOT NULL,item_id bigint NOT NULL,request_key text NOT NULL,old_qty bigint NOT NULL,new_qty bigint NOT NULL,
+ customer_id bigint NOT NULL,item_id bigint NOT NULL,request_key text NOT NULL,old_qty numeric NOT NULL,new_qty numeric NOT NULL,
  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(customer_id,item_id,request_key)
 );
+-- Widen counts on older installations to retain whole grams on kilogram requests.
+DO $quantity$
+DECLARE col record;
+BEGIN
+ FOR col IN SELECT table_name,column_name FROM information_schema.columns
+    WHERE table_schema='%[1]s' AND data_type IN ('integer','bigint') AND
+    ((table_name IN ('processing_job_requests','processing_job_request_items','customer_processing_production_demands') AND column_name='target_qty')
+     OR (table_name='customer_processing_increases' AND column_name IN ('old_qty','new_qty')))
+ LOOP
+   EXECUTE format('ALTER TABLE %%I.%%I ALTER COLUMN %%I TYPE numeric','%[1]s',col.table_name,col.column_name);
+ END LOOP;
+END $quantity$;
 CREATE INDEX IF NOT EXISTS processing_job_request_items_request_idx
 	ON %[1]s.processing_job_request_items(request_id, line_no, id);
 CREATE INDEX IF NOT EXISTS processing_job_request_items_work_order_idx
@@ -570,7 +582,7 @@ INSERT INTO %[1]s.processing_job_request_items(
 	linked_work_order_id,status,created_at,updated_at
 )
 SELECT r.id,1,r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
-	GREATEST(0,r.target_spec_g*r.target_qty::bigint),COALESCE(d.target_warehouse,''),
+	GREATEST(0,ceil(r.target_spec_g*r.target_qty)::bigint),COALESCE(d.target_warehouse,''),
 	GREATEST(COALESCE(d.linked_work_order_id,0),COALESCE(r.linked_work_order_id,0)),
 	CASE
 		WHEN COALESCE(d.status,'')='done' THEN 'completed'

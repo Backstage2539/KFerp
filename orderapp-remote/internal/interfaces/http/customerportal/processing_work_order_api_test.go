@@ -151,3 +151,19 @@ func TestMiniStockProcessingRejectsUnavailableSourceWithAnActionableMessage(t *t
 		t.Fatalf("response=%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProcessingAPIKeepsFractionalKilograms(t *testing.T) {
+	var cmd customerportalapp.CreateProcessingRequestCommand
+	e := echo.New()
+	RegisterRoutes(e, Dependencies{CustomerPortal: fakeService{processingCmd: &cmd}})
+	for _, path := range []string{"/api/mini/processing-requests/preview", "/api/mini/processing-requests"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"items":[{"product_id":101,"bom_spec_id":501,"qty":0.5}]}`))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		req.Header.Set(echo.HeaderAuthorization, "Bearer mini-token")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != 200 || len(cmd.Items) != 1 || float64(cmd.Items[0].Qty) != 0.5 {
+			t.Fatalf("%s: %d %s quantity=%+v", path, rec.Code, rec.Body.String(), cmd.Items)
+		}
+	}
+}

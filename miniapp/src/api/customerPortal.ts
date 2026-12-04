@@ -470,7 +470,7 @@ export type ProcessingRequest = {
     output_released_qty?: number
     output_shortfall_qty?: number
     supply_reserved_qty?: number
-    supply_links?: Array<{ id: number; source_request_no: string; source_warehouse: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
+    supply_links?: Array<{ replenishment_plans?: Array<{ plan_no:string; status:string }>; id: number; source_request_no: string; source_warehouse: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
     related_orders?: Array<{
       order_id: number
       order_no: string
@@ -554,12 +554,14 @@ export type CreateDirectShipBatchPayload = {
   note?: string
 }
 
+export type ProcessingExecutionStep = {work_order_id:number; work_order_no:string; sequence:number; operation:string; status:string; actual_input_qty:number|null; input_unit?:string; actual_output_qty:number|null; output_unit?:string}
 export type ProcessingOperation = { step_id: number; operation_id: number; operation_name: string; output_name: string }
 export type ProcessingTargetItem = OrderWeightSnapshot & {
   stock_source?: import('../utils/processingStockRoute').ProcessingStockSource
   stock_action?: import('../utils/processingStockRoute').ProcessingStockAction
   operation_step_ids?: number[]
   operations?: ProcessingOperation[]
+  production_steps?: ProcessingExecutionStep[]
   can_increase?: boolean
   product_id: number
   bom_spec_id?: number
@@ -747,6 +749,10 @@ export type DirectShipPackage = {
   }>
 }
 
+export function fetchOrderShippingPackages(token: string, orderID: number) {
+  return miniRequest<{ packages: DirectShipPackage[] }>(`/api/mini/orders/${orderID}/packages`, { token })
+}
+
 export type DirectShipRequest = {
  freight?:FreightSnapshot
   fulfillment_mode?: FulfillmentMode
@@ -927,7 +933,7 @@ export type CustomerAssetInventory = {
   physical_available_qty?: number
   pending_inbound_qty?: number
   pending_reserved_qty?: number
-  inventory_type: 'finished_product' | 'green_bean' | 'packaging' | 'semi_finished'
+  inventory_type: 'finished_product' | 'green_bean' | 'raw_material' | 'packaging' | 'semi_finished'
   item_id: number
   product_id?: number
   bom_spec_id?: number
@@ -949,6 +955,7 @@ export type CustomerAssetInventory = {
 }
 
 export type CustomerAssetInventoryLedgerEntry = {
+  balance_after?: number
   id: number
   occurred_at: string
   movement_type: string

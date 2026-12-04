@@ -45,7 +45,7 @@ func TestFinishedReceiptQueriesIncludeWorkOrderCompletionCompatibility(t *testin
 func TestCustomerMaterialAssetTypeDoesNotMisclassifyOtherMaterialsAsGreenBeans(t *testing.T) {
 	for input, want := range map[string]string{
 		"bean": "green_bean", "green_bean": "green_bean", "pack": "packaging", "packaging": "packaging",
-		"other": "", "cleaning": "", "": "",
+		"other": "raw_material", "cleaning": "", "": "",
 	} {
 		if got := customerMaterialAssetType(input, false); got != want {
 			t.Fatalf("customerMaterialAssetType(%q)=%q, want %q", input, got, want)

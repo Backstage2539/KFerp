@@ -50,7 +50,7 @@ func processingRequestHash(cmd customerportalapp.CreateProcessingRequestCommand)
 		ProductID        int64                                    `json:"product_id"`
 		BomSpecID        int64                                    `json:"bom_spec_id,omitempty"`
 		SpecG            int64                                    `json:"spec_g,omitempty"`
-		Qty              int64                                    `json:"qty"`
+		Qty              float64                                  `json:"qty"`
 		OperationStepIDs []int64                                  `json:"operation_step_ids,omitempty"`
 		StockSource      *customerportalapp.ProcessingStockSource `json:"stock_source,omitempty"`
 		StockAction      string                                   `json:"stock_action,omitempty"`
@@ -342,7 +342,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			if err := validateProcessingTargetSpecG(item.ProductID, item.SpecG, authoritativeSpecG); err != nil {
 				return preparedProcessingRequest{}, err
 			}
-			legacy, err := postgresproduction.ResolveCustomerProcessingTargetsTx(ctx, tx, r.schema, []postgresproduction.CustomerProcessingTarget{{ProductID: item.ProductID, SpecG: item.SpecG, Qty: item.Qty}})
+			if err := validateProcessingQuantity(item.Qty, "件"); err != nil {
+				return preparedProcessingRequest{}, err
+			}
+			legacy, err := postgresproduction.ResolveCustomerProcessingTargetsTx(ctx, tx, r.schema, []postgresproduction.CustomerProcessingTarget{{ProductID: item.ProductID, SpecG: item.SpecG, Qty: int64(item.Qty)}})
 			if err != nil {
 				return preparedProcessingRequest{}, err
 			}
@@ -523,15 +526,6 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 					return preparedProcessingRequest{}, fmt.Errorf("请选择目标商品本身的加工工序")
 				}
 			}
-			if intermediate > 0 {
-				// The catalog lists the selected output first. Show the required
-				// grinding stage before the finished product on this stock path.
-				sort.SliceStable(row.Operations, func(i, j int) bool {
-					left, right := row.Operations[i], row.Operations[j]
-					return left.OutputType == "material" && left.OutputID == intermediate &&
-						(right.OutputType != "material" || right.OutputID != intermediate)
-				})
-			}
 			for _, op := range row.Operations {
 				row.OperationStepIDs = append(row.OperationStepIDs, op.StepID)
 			}
@@ -545,10 +539,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			material.ShortageUnits = nonnegativeInt64(need.RequiredUnits - material.AvailableUnits)
 			row.Materials = append(row.Materials, material)
 			if need.RequiredG > 0 {
-				row.MaxProducibleQty = minPositiveInt64(row.MaxProducibleQty, safeProductionQty(material.AvailableG, item.Qty, need.RequiredG))
+				row.MaxProducibleQty = math.Min(row.MaxProducibleQty, maxProcessingQuantity(material.AvailableG, item.Qty, need.RequiredG, row.InventoryUnit, need.GramsPerOutput))
 			}
 			if need.RequiredUnits > 0 {
-				row.MaxProducibleQty = minPositiveInt64(row.MaxProducibleQty, safeProductionQty(material.AvailableUnits, item.Qty, need.RequiredUnits))
+				row.MaxProducibleQty = math.Min(row.MaxProducibleQty, maxProcessingQuantity(material.AvailableUnits, item.Qty, need.RequiredUnits, row.InventoryUnit, need.UnitsPerOutput))
 			}
 		}
 		if row.MaxProducibleQty == math.MaxInt64 {
@@ -795,23 +789,6 @@ func allocateProcessingSources(sources []processingAvailabilitySource, requiredG
 	return allocations, remaining, needG <= 0 && needUnits <= 0
 }
 
-func safeProductionQty(available, requestedQty, required int64) int64 {
-	if available <= 0 || requestedQty <= 0 || required <= 0 {
-		return 0
-	}
-	if available > math.MaxInt64/requestedQty {
-		return math.MaxInt64
-	}
-	return available * requestedQty / required
-}
-
-func minPositiveInt64(current, candidate int64) int64 {
-	if candidate < current {
-		return candidate
-	}
-	return current
-}
-
 func minInt64(left, right int64) int64 {
 	if left < right {
 		return left
@@ -940,7 +917,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		         WHEN COALESCE(wo.status,'')='running' AND progress.started_at IS NOT NULL THEN 'running'
 		         WHEN COALESCE(wo.status,'') IN ('running','paused') THEN 'released'
 		         WHEN COALESCE(wo.status,'')='released' THEN 'released'
-		         WHEN COALESCE(wo.status,'')='cancelled' THEN 'cancelled'
+		         WHEN COALESCE(wo.status,'') IN ('cancelled','stopped') THEN 'cancelled'
 		         WHEN COALESCE(pp.status,'')='cancelled' OR i.status='cancelled' THEN 'cancelled'
 		         WHEN i.production_plan_item_id>0 THEN 'planned'
 		         ELSE 'awaiting_schedule'
@@ -1030,6 +1007,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		if err := json.Unmarshal([]byte(operationJSON), &row.Operations); err != nil {
 			return nil, err
 		}
+		sortProcessingOperations(row.Operations)
 		for _, op := range row.Operations {
 			row.OperationStepIDs = append(row.OperationStepIDs, op.StepID)
 		}
@@ -1052,7 +1030,7 @@ func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingReques
 	row.TargetProductID = first.ProductID
 	row.TargetProductName = first.ProductName
 	row.TargetSpecG = first.SpecG
-	row.TargetQty = int(first.Qty)
+	row.TargetQty = first.Qty
 	row.LinkedWorkOrderID = first.LinkedWorkOrderID
 	priority := map[string]int{"cancelled": 0, "awaiting_schedule": 1, "planned": 2, "released": 3, "paused": 4, "running": 5, "partially_completed": 6, "completed": 7}
 	bestStatus, bestPriority := "awaiting_schedule", -1
@@ -1084,7 +1062,7 @@ func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingReques
 		if item.Status != "cancelled" {
 			satisfied := item.Qty > 0 && item.ActualInboundQty >= float64(item.Qty)
 			switch {
-			case item.Status == "completed" && len(item.Operations) > 0:
+			case item.Status == "completed" && (item.LinkedWorkOrderID > 0 || len(item.Operations) > 0):
 				// A closed job may have a measured yield below its target.
 			case satisfied:
 				item.Status = "completed"

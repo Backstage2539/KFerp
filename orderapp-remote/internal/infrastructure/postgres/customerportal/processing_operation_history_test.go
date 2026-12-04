@@ -54,6 +54,26 @@ func TestProcessingOperationHistoryReportsCardUnitsAndActualStarts(t *testing.T)
 			}
 		}
 	}
+	id, err := repo.ProcessingRequestIDByWorkOrder(ctx, 7310, 71)
+	if err != nil || id != 77 {
+		t.Fatalf("linked request = %d %v", id, err)
+	}
+	id, err = repo.ProcessingRequestIDByWorkOrder(ctx, 9999, 71)
+	if err != nil || id != 0 {
+		t.Fatalf("foreign request = %d %v", id, err)
+	}
+	detail := app.ProcessingRequest{ID: 77, CustomerID: 7310, Items: []app.ProcessingRequestItem{{ID: 55, LinkedWorkOrderID: 71}}}
+	if err := repo.LoadProcessingExecutionSteps(ctx, &detail); err != nil {
+		t.Fatal(err)
+	}
+	steps := detail.Items[0].ProductionSteps
+	if len(steps) != 3 || steps[0].Operation != "烘焙" || steps[0].ActualInputQty == nil || *steps[0].ActualInputQty != 11.765 || steps[0].ActualOutputQty != nil || steps[1].OutputUnit != "袋" || steps[1].ActualOutputQty == nil || *steps[1].ActualOutputQty != 200 || steps[2].ActualInputQty != nil {
+		t.Fatalf("scoped operational detail: %+v", steps)
+	}
+	foreign := app.ProcessingRequest{ID: 77, CustomerID: 9900, Items: []app.ProcessingRequestItem{{ID: 55, LinkedWorkOrderID: 71}}}
+	if err := repo.LoadProcessingExecutionSteps(ctx, &foreign); err != nil || len(foreign.Items[0].ProductionSteps) != 0 {
+		t.Fatalf("foreign steps returned: %+v %v", foreign.Items, err)
+	}
 	sheets, err := repo.ProcessingHistoryExport(ctx, 7310, q, []string{"operations"})
 	if err != nil || len(sheets) != 1 || fmt.Sprint(sheets[0].Rows) != fmt.Sprint(page.Rows) {
 		t.Fatalf("export mismatch: %+v %v", sheets, err)

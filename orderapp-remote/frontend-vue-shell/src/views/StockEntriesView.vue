@@ -863,9 +863,9 @@ async function loadCompletionResult(document = {}) {
     const customerID = Number(header.customer_id || workOrderRow.customer_id || document.items?.[0]?.owner_customer_id || 0)
     const processingRequestItemID = Number(header.processing_request_item_id || workOrderRow.processing_request_item_id || 0)
     let request = null
-    if (customerID > 0 && processingRequestItemID > 0) {
-      const requestData = await apiGet(`/api/customer-processing/internal/${customerID}/processing-requests?limit=100`)
-      request = (requestData.rows || []).find((candidate) => (candidate.items || []).some((item) => Number(item.id || 0) === processingRequestItemID)) || null
+    if (customerID > 0) {
+      const requestData=await apiGet(`/api/customer-processing/internal/${customerID}/work-orders/${Number(document.work_order_id)}/processing-request`)
+      request=requestData.request
     }
     const summary = customerProcessingReceiptResult({ document, workOrder, request: request || {}, processingRequestItemID })
     let inventoryTotalQty = summary.inboundQty
@@ -1309,7 +1309,7 @@ function openCompletionWorkOrder() {
 }
 
 function openCompletionRequest() {
-  navigateFromCompletion('customerProcessing', { customer_id: completionResult.value?.customerID, processing_request_no: completionResult.value?.requestNo })
+  navigateFromCompletion('customerFulfillment', { customer_id: completionResult.value?.customerID, tab:'orders', processing_request_id:completionResult.value?.requestID, processing_request_no: completionResult.value?.requestNo })
 }
 
 function openCompletionOrder(order) {

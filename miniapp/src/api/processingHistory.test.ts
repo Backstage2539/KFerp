@@ -15,3 +15,9 @@ it('shows the frozen work order number beside each billed service and marks miss
   expect(processingBillLines({ work_orders: null, lines: bill.lines })[0].work_order_no).toBe('未记录')
   expect(processingBillLines({ work_orders: null, lines: null })).toEqual([])
 })
+
+it('queries actual processing fees by request and never paginates a monetary total', async () => {
+  const {historyPath} = await import('./processingHistory')
+  expect(historyPath('charges',{request_no:'PJ-8'})).toBe('/api/mini/processing-history/charges?request_no=PJ-8')
+  expect(historyPath('charges')).toBe('/api/mini/processing-history/charges')
+})

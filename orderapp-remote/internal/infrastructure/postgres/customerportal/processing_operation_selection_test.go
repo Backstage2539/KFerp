@@ -37,7 +37,7 @@ func TestProcessingRecipeWeightIncludesRoastLossOnce(t *testing.T) {
 func TestProcessingOperationSelectionAddsOnlyNeededIntermediate(t *testing.T) {
 	options := []salesapp.OrderOperationOption{{StepID: 10, OutputType: "product", OutputID: 100}, {StepID: 9, OutputType: "material", OutputID: 99}, {StepID: 8, OutputType: "product", OutputID: 98}}
 	got, err := selectProcessingOperationsWithIntermediates(options, []int64{10}, true, map[int64]bool{99: true})
-	if err != nil || len(got) != 2 || got[1].StepID != 9 {
+	if err != nil || len(got) != 2 || got[0].StepID != 9 || got[1].StepID != 10 {
 		t.Fatalf("drip needs grinding: %+v %v", got, err)
 	}
 	got, err = selectProcessingOperationsWithIntermediates(options, []int64{10}, true, nil)

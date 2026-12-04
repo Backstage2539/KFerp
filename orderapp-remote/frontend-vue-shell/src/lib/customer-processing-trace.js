@@ -24,8 +24,9 @@ export function customerProcessingProgress(item = {}) {
   return {
     requestedQty,
     inboundQty,
+    completedShortfallQty: item.status === 'completed' ? Math.max(0, requestedQty - inboundQty) : 0,
     orderOccupiedQty,
-    remainingReservableQty: ['completed', 'cancelled'].includes(item.status) ? 0 : Math.max(0, requestedQty - inboundQty - orderOccupiedQty - Number(item.supply_reserved_qty || 0)),
+    remainingReservableQty: ['completed', 'cancelled', 'stopped'].includes(item.status) ? 0 : Math.max(0, requestedQty - inboundQty - orderOccupiedQty - Number(item.supply_reserved_qty || 0)),
   }
 }
 
@@ -58,6 +59,7 @@ export function customerProcessingReceiptResult({ document = {}, workOrder = {},
     stockEntryNo: String(document.entry_no || '').trim(),
     workOrderID: Number(header.work_order_id || document.work_order_id || 0),
     workOrderNo: String(header.work_order_no || document.work_order_no || '').trim(),
+    requestID: Number(request.id || 0),
     requestNo: String(request.request_no || '').trim(),
     receiptQty,
     inboundQty,

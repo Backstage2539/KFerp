@@ -34,7 +34,7 @@ type CustomerInventoryIdentity = Pick<CustomerInventorySummary, 'product_id' | '
 
 const inventoryTypeOptions = [
   { key: 'finished_product', label: '成品' },
-  { key: 'green_bean', label: '生豆' },
+  { key: 'green_bean', label: '原料' },
   { key: 'packaging', label: '包材' },
   { key: 'semi_finished', label: '半成品' },
 ]

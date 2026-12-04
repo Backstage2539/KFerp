@@ -28,8 +28,8 @@ test('PR-667 ERP delivery keeps product, demand, work-order and receipt trace sc
   for (const label of ['完工入库结果', '订单占用', '现货可用', '成品批次', '查看客户申请']) {
     assert.match(receipt, new RegExp(label))
   }
-  assert.match(workOrder, /navigate\('customerProcessing',[\s\S]*processing_request_id/)
-  assert.match(receipt, /navigateFromCompletion\('customerProcessing',[\s\S]*processing_request_no/)
+  assert.match(workOrder, /processingRequestDestination\(header\.value\.customer_id, customerProcessingRequest\.value\?\.id\)/)
+  assert.match(receipt, /navigateFromCompletion\('customerFulfillment',[\s\S]*processing_request_id[\s\S]*processing_request_no/)
   assert.match(receipt, /@click="openExisting\(row\)"/)
   assert.doesNotMatch(receipt, /v-if="!row\.legacy" class="link" type="button" @click="openExisting\(row\)"/)
   assert.match(receipt, /const stockEntryID = Number\(params\.stock_entry_id \|\| 0\)/)

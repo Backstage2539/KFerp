@@ -7,9 +7,12 @@ import {
   refreshMiniappShareMenu,
 } from '../../utils/miniappShare'
 import {
+  fetchCustomerAssetInventory,
   fetchCustomerInventory,
   fetchCustomerInventoryBatches,
   fetchProcessingRequests,
+  type CustomerAssetInventory,
+  type CustomerStockAction,
   type CustomerInventoryBatch,
   type CustomerInventorySummary,
   type ProcessingRequest,
@@ -18,12 +21,10 @@ import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
 import { useProcessingPrefillStore } from '../../stores/processingPrefill'
-import { useCustomerOrderDraftStore } from '../../stores/customerOrderDraft'
+import { useInventoryShipPrefillStore } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { matchesCustomerInventoryIdentity } from '../../utils/customerInventory'
 import { customerDestinationURL } from '../../utils/customerNavigation'
-import { createDirectShipDraftLine } from '../../utils/directShipDraft'
-import { shanghaiToday } from '../../utils/employeeOrder'
 import { processingRequestProgress, productionStatusLabel } from '../../utils/customerFulfillment'
 
 const session = useSessionStore()
@@ -35,7 +36,9 @@ const {
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
 const processingPrefill = useProcessingPrefillStore()
-const orderDraft = useCustomerOrderDraftStore()
+const inventoryShipPrefill = useInventoryShipPrefillStore()
+const asset = ref<CustomerAssetInventory | null>(null)
+const actionLabels: Record<CustomerStockAction, string> = { pack:'分装成袋', drip:'做成挂耳', roast:'申请烘焙', dispatch:'寄给收件人', repeat:'再做一批' }
 const productID = ref(0)
 const specG = ref(0)
 const bomSpecID = ref(0)
@@ -103,13 +106,14 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
-    const [inventoryResponse, batchResponse, processingResponse] = await Promise.all([
+    const [inventoryResponse, batchResponse, processingResponse, assetResponse] = await Promise.all([
       fetchCustomerInventory(token),
       fetchCustomerInventoryBatches(token, requestedProductID, requestedCanonical ? {
         bom_spec_id: requestedBomSpecID,
         bom_variant_id: requestedBomVariantID,
       } : requestedSpecG),
       fetchProcessingRequests(token),
+      fetchCustomerAssetInventory(token),
     ])
     if (
       version !== loadVersion
@@ -133,6 +137,9 @@ async function load() {
       errorMessage.value = '当前库存已变化，请返回库存列表刷新'
       return
     }
+    asset.value = (assetResponse.rows || []).find(row => matchesCustomerInventoryIdentity({
+      product_id: Number(row.product_id || 0), spec_g: Number(row.spec_g || 0), bom_spec_id: row.bom_spec_id,
+    }, requestedIdentity)) || null
     summary.value = currentSummary
     batches.value = (batchResponse.rows || []).filter((item) => matchesCustomerInventoryIdentity(item, requestedIdentity))
     processingRequests.value = processingResponse.rows || []
@@ -150,54 +157,44 @@ function productionDate(item: CustomerInventoryBatch): string {
   return item.production_date
 }
 
-function addProductionOrder() {
+function startStockAction(action: CustomerStockAction) {
   if (navigating.value) return
-  if (session.currentCustomerID <= 0) {
-    uni.showToast({ title: '客户信息尚未加载，请稍后重试', icon: 'none' })
-    return
+  const item = asset.value
+  if (!item || !item.stock_actions?.includes(action) || session.currentCustomerID <= 0) return
+  const product = {
+    product_id: Number(item.product_id || 0), bom_spec_id: item.bom_spec_id, bom_variant_id: item.bom_variant_id,
+    spec_g: Number(item.spec_g || 0), inventory_unit: item.unit, product_name: item.item_name,
+  }
+  let path = '/pages/processing-request-create/processing-request-create'
+  if (action === 'dispatch') {
+    if (!item.dispatch_available_qty) return
+    inventoryShipPrefill.stage(session.currentCustomerID, {
+      ...product, available_qty: item.dispatch_available_qty, spec_label: item.spec || '',
+    })
+    path = '/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1'
+  } else if (action === 'repeat') {
+    const target = item.processing_routes?.find(route => route.action === action)
+    if (!target) return
+    processingPrefill.stage(session.currentCustomerID, [{ ...product, ...target }])
+  } else {
+    if (item.inventory_type === 'packaging' || item.inventory_type === 'raw_material') return
+    const routes = (item.processing_routes || []).filter(route => route.action === action)
+    if (!routes.length) return
+    processingPrefill.stageSource(session.currentCustomerID, {
+      source: { ...product, inventory_type: item.inventory_type, item_id: item.item_id },
+      action, name: item.item_name, routes,
+    })
   }
   navigating.value = true
-  processingPrefill.stage(session.currentCustomerID, [{
-    product_id: productID.value,
-    bom_spec_id: bomSpecID.value,
-    bom_variant_id: bomVariantID.value,
-    spec_g: specG.value,
-    spec_name: summary.value?.bom_spec_name || firstBatch.value?.bom_spec_name,
-    inventory_unit: inventoryUnit.value || summary.value?.inventory_unit || firstBatch.value?.inventory_unit,
-    product_name: productName.value,
-    sku_code: skuCode.value,
-  }])
   uni.navigateTo({
-    url: '/pages/processing-request-create/processing-request-create',
+    url: path,
     fail: () => {
-      processingPrefill.clear()
+      if (action === 'dispatch') inventoryShipPrefill.clear()
+      else processingPrefill.clear()
       navigating.value = false
     },
-    success: () => {
-      navigationUnlockTimer = setTimeout(() => { navigating.value = false }, 800)
-    },
+    success: () => { navigationUnlockTimer = setTimeout(() => { navigating.value = false }, 800) },
   })
-}
-
-function useSpotStock() {
-  const line = {
-    ...createDirectShipDraftLine(),
-    product_family_key: `inventory:${productID.value}`,
-    product_id: productID.value,
-    bom_spec_id: bomSpecID.value || undefined,
-    bom_variant_id: bomVariantID.value || undefined,
-    product_name: productName.value,
-    spec_g: bomSpecID.value > 0 ? 0 : specG.value,
-    spec_label: specLabel.value,
-    inventory_unit: inventoryUnit.value || summary.value?.inventory_unit,
-    qty: 1,
-  }
-  orderDraft.saveDraft(session.currentCustomerID, 'direct_ship', {
-    order_date: shanghaiToday(), recipient: null, note: '', lines: [line],
-    idempotency_key: `inventory-direct-ship-${Date.now()}`,
-    fulfillment_mode: 'stock',
-  })
-  uni.navigateTo({ url: '/pages/service/service?key=directShip&fulfillment_mode=stock' })
 }
 
 function openProcessingRequest(id: number) {
@@ -248,18 +245,18 @@ onShow(() => { void refreshMiniappShareMenu() })
             <text class="title">{{ productName }}</text>
             <text class="hint">{{ skuCode }} · 规格 {{ specLabel }}</text>
           </view>
-          <text class="available">可用 {{ summary?.available_qty || 0 }}</text>
+          <text class="available">可用 {{ asset?.physical_available_qty ?? summary?.available_qty ?? 0 }}</text>
         </view>
         <view class="summary-grid">
-          <view><text class="label">库存总数</text><text>{{ summary?.total_qty || 0 }}</text></view>
+          <view><text class="label">库存总数</text><text>{{ asset?.total_qty ?? summary?.total_qty ?? 0 }}</text></view>
           <view><text class="label">订单占用</text><text>{{ summary?.reserved_qty || 0 }}</text></view>
-          <view><text class="label">实物可用</text><text>{{ summary?.physical_available_qty ?? summary?.available_qty ?? 0 }}</text></view>
+          <view><text class="label">实物可用</text><text>{{ asset?.physical_available_qty ?? summary?.physical_available_qty ?? summary?.available_qty ?? 0 }}</text></view>
           <view><text class="label">购货待入库</text><text>{{ summary?.pending_inbound_qty || 0 }}</text></view>
           <view><text class="label">待入库已预订</text><text>{{ summary?.pending_reserved_qty || 0 }}</text></view>
           <view><text class="label">加工未入库可预订</text><text>{{ incompleteReservableQty }}</text></view>
           <view class="wide"><text class="label">所在仓库</text><text>{{ warehouses.join('、') || '暂无记录' }}</text></view>
         </view>
-        <view v-if="summary" class="action-row"><button class="primary" @tap="useSpotStock">使用客户库存代发</button><button class="secondary" :disabled="navigating" @tap="addProductionOrder">{{ navigating ? '打开中...' : '提交生产工单' }}</button></view>
+        <view v-if="asset?.stock_actions?.length" class="action-row"><button v-for="(action, index) in asset.stock_actions" :key="action" :class="index === 0 ? 'primary' : 'secondary'" :disabled="navigating" @tap="startStockAction(action)">{{ actionLabels[action] }}</button></view>
       </view>
 
       <view class="section">

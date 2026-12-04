@@ -243,3 +243,48 @@ test('账单部分收款明确分配明细并可撤销最近一笔', async () =>
   const requests=calls.filter(([path])=>path.endsWith('/payment'));assert.equal(requests.length,2);assert.equal(JSON.parse(requests[1][1].body).action,'reverse');assert.match(drawer.textContent,/收款已撤销/)
  }finally{app.unmount();window.confirm=oldConfirm;globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
+
+test('客户按申请查看正式加工金额、报价差额、工单和账单', async () => {
+ const {component} = await loadComponent('../components/ProcessingCharges.vue')
+ const requests=[]
+ const previous = globalThis.fetch
+ globalThis.fetch = async (url) => {
+   requests.push(String(url))
+   return response({net_cents:169920,received_cents:6720,direct_ship_cents:900,freight_cents:1800,
+     bills:[{id:5,number:'CPB-0005',status:'已收款',amount_cents:6720,lines:[{work_order:'WO-76',service:'烘焙',quantity:9.6,unit:'kg',unit_price:7,amount_cents:6720}]},
+       {id:6,number:'CPB-0006',status:'已确认',amount_cents:163200,lines:[{work_order:'WO-77',service:'制袋',quantity:960,unit:'袋',unit_price:1.7,tier_min_quantity:900,amount_cents:163200}]}]})
+ }
+ const app=createApp(component,{customerId:74,customerPortal:true,requestNo:'PJ-8',estimate:1734.60})
+ try {
+   app.mount(document.querySelector('#app'));await flush()
+   assert.equal(new URL(requests[0]).pathname+new URL(requests[0]).search,'/api/customer-processing/portal/history/charges?request_no=PJ-8')
+   const body=document.querySelector('#app').textContent
+   for(const fragment of ['实际加工费','1699.20','比预估少','35.40','CPB-0005','CPB-0006','960 袋','900 袋起','WO-77','下载账单']) assert.ok(body.includes(fragment),fragment)
+ } finally {app.unmount();globalThis.fetch=previous}
+})
+test('客户和员工从订单详情逐票核对实际数量和运单', async () => {
+ const { component } = await loadComponent('../components/FulfillmentOrderPackages.vue')
+ const packages = [300, 200].map((qty, i) => ({
+   id: i + 1, carrier_name: '顺丰', tracking_no: 'SF-TEST-' + (i + 1),
+   shipped_at: '2026-12-03 12:30', shipped_items: [{name:'挂耳 A', spec:'10 g', qty, unit:'袋'}],
+   events: [{time:'2026-12-03 18:00', description: i ? '运输中' : '已签收'}],
+ }))
+ const original = globalThis.fetch
+ try {
+   for (const customerPortal of [true, false]) {
+     const calls = []
+     globalThis.fetch = async url => { calls.push(String(url)); return response({packages}) }
+     const app = createApp(component, {customerId:310, orderId:1642, customerPortal})
+     try {
+       app.mount(document.querySelector('#app'))
+       await flush()
+       assert.equal(calls.length, 1)
+       assert.ok(calls[0].includes(customerPortal ? '/api/customer-processing/portal/orders/1642/packages' : '/api/customer-fulfillment/310/orders/1642/packages'))
+       const articles = document.querySelectorAll('article')
+       assert.equal(articles.length, 2)
+       assert.match(articles[0].textContent, /SF-TEST-1.*300 袋.*已签收/)
+       assert.match(articles[1].textContent, /SF-TEST-2.*200 袋.*运输中/)
+     } finally { app.unmount() }
+   }
+ } finally { globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' }
+})

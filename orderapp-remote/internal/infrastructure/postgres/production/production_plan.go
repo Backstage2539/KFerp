@@ -533,7 +533,8 @@ func chooseCustomerProcessingPlanBasis(processingRequestItemID int64, current, f
 
 func loadCustomerProcessingPlanBasisTx(ctx context.Context, tx pgx.Tx, schema string, requestItemID int64, group startRunGroup) (customerProcessingPlanBasis, error) {
 	var basis customerProcessingPlanBasis
-	var productID, parentProductID, bomSpecID, bomVariantID, sourceProductID, specG, needG, targetQty int64
+	var productID, parentProductID, bomSpecID, bomVariantID, sourceProductID, specG, needG int64
+	var targetQty float64
 	var productName, specName, inventoryUnit string
 	err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT i.product_id,i.parent_product_id,
@@ -541,7 +542,7 @@ func loadCustomerProcessingPlanBasisTx(ctx context.Context, tx pgx.Tx, schema st
 		       COALESCE(NULLIF(to_jsonb(i)->>'bom_variant_id','')::bigint,0),
 		       i.bom_source_product_id,i.product_name,
 		       COALESCE(to_jsonb(i)->>'spec_name',''),COALESCE(to_jsonb(i)->>'inventory_unit',''),
-		       i.spec_g,COALESCE(NULLIF(to_jsonb(i)->>'target_qty','')::bigint,0),i.need_g,
+		       i.spec_g,COALESCE(NULLIF(to_jsonb(i)->>'target_qty','')::numeric,0),i.need_g,
 		       i.bom_version_id,COALESCE(i.material_snapshot_json,'[]'::jsonb)::text,
 		       pb.id,COALESCE(pb.code,''),COALESCE(pb.name,''),
 		       COALESCE(v.version_no,''),COALESCE(v.process_route_id,0),COALESCE(pr.name,''),

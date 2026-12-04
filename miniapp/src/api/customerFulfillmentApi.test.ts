@@ -22,6 +22,7 @@ import {
   createProcessingRequest,
   fetchCustomerBillDetail,
   fetchCustomerBills,
+  fetchOrderShippingPackages,
   fetchCustomerAccount,
   fetchCustomerInventory,
   fetchCustomerInventoryBatches,
@@ -40,6 +41,12 @@ vi.mock('./client', () => ({ miniRequest: vi.fn() }))
 beforeEach(() => vi.mocked(miniRequest).mockReset())
 
 describe('customer fulfillment API', () => {
+  it('loads the selected order parcels under the current customer session', async () => {
+    const parcels = [300, 200].map((qty, i) => ({ id: i + 1, shipped_items: [{ qty, unit: '袋' }] }))
+    vi.mocked(miniRequest).mockResolvedValue({ packages: parcels })
+    expect(await fetchOrderShippingPackages('customer-session', 1642)).toEqual({ packages: parcels })
+    expect(miniRequest).toHaveBeenCalledWith('/api/mini/orders/1642/packages', { token: 'customer-session' })
+  })
   it('uses customer-safe catalog, inventory and detail routes', () => {
     expect(buildDirectShipCatalogPath()).toBe('/api/mini/direct-ship/catalog')
     expect(buildDirectShipRequestsPath()).toBe('/api/mini/direct-ship/requests')

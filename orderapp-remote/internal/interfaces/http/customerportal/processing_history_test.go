@@ -13,9 +13,16 @@ import (
 
 type historyFake struct {
 	fakeService
-	customer int64
-	query    app.ProcessingHistoryQuery
-	sections []string
+	customer  int64
+	query     app.ProcessingHistoryQuery
+	sections  []string
+	requestNo string
+}
+
+func (f *historyFake) ProcessingCharges(_ context.Context, id int64, requestNo string) (app.ProcessingCharges, error) {
+	f.customer = id
+	f.requestNo = requestNo
+	return app.ProcessingCharges{NetCents: 169920}, nil
 }
 
 func (f *historyFake) ProcessingHistory(_ context.Context, customer int64, q app.ProcessingHistoryQuery) (app.ProcessingHistoryPage, error) {
@@ -53,11 +60,18 @@ func TestProcessingHistoryCustomerScopeAndExportCapabilities(t *testing.T) {
 	if got := call("expected"); got != 200 || !f.query.IncludeShipping {
 		t.Fatalf("有代发权限缺少代发预约：%d %+v", got, f.query)
 	}
+	if got := call("charges?request_no=PJ-8&customer_id=999"); got != 403 || f.requestNo != "" {
+		t.Fatalf("read charges without settlement: %d", got)
+	}
 	if got := call("fees"); got != 403 {
 		t.Fatalf("fees without settlement = %d", got)
 	}
 	if got := call("bill/10.xlsx"); got != 403 {
 		t.Fatalf("bill without settlement = %d", got)
+	}
+	f.me.Capabilities = append(f.me.Capabilities, app.Capability{Code: "settlement", Enabled: true})
+	if got := call("charges?request_no=PJ-8&customer_id=999"); got != 200 || f.requestNo != "PJ-8" || f.customer != 74 {
+		t.Fatalf("scoped charges: %d %s %d", got, f.requestNo, f.customer)
 	}
 	if got := call("production?date_from=2026-11-15&date_to=2026-11-01"); got != 400 {
 		t.Fatalf("reverse dates = %d", got)

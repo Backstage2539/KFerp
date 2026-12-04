@@ -357,6 +357,12 @@ func configurePR703StockFees(t *testing.T, pool *pgxpool.Pool, schema string, bo
 func seedMiniDirectShipCanonicalStock(t *testing.T, pool *pgxpool.Pool, schema string) {
 	t.Helper()
 	seedMiniDirectShipStock(t, pool, schema)
+	publishMiniDirectShipCanonicalStock(t, pool, schema)
+}
+
+// Mirror the published 1 kg bag and its existing batches in an isolated test schema.
+func publishMiniDirectShipCanonicalStock(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
 	ctx := context.Background()
 	_, e := pool.Exec(ctx, fmt.Sprintf(`
  UPDATE %[1]s.products SET parent_product_id=0,base_product_id=0,sku_code='FIFO-PARENT-911',is_processing_product=true,name='萨其姆',sku_name='萨其姆' WHERE id=911;

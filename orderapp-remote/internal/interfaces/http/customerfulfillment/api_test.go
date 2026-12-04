@@ -43,6 +43,21 @@ func (f *fakeSharedProcessingService) ListProcessingCatalogTargetsForCustomer(_ 
 	return []customerportalapp.ProcessingCatalogTarget{{ProductID: 943, BomSpecID: 501, BomVariantID: 601, SpecName: "227g", InventoryUnit: "bag", IsDefault: true}}, nil
 }
 
+func (f *fakeSharedProcessingService) ProcessingRequestByWorkOrder(ctx context.Context, customerID, workID int64) (*customerportalapp.ProcessingRequest, error) {
+	if customerID != 149 || workID != 230 {
+		return nil, nil
+	}
+	row, err := f.GetProcessingRequestForCustomer(ctx, customerID, 921)
+	return &row, err
+}
+
+func (f *fakeSharedProcessingService) GetProcessingRequestForCustomer(_ context.Context, customerID, requestID int64) (customerportalapp.ProcessingRequest, error) {
+	if customerID != 149 || requestID != 921 {
+		return customerportalapp.ProcessingRequest{}, errors.New("processing request not found")
+	}
+	return customerportalapp.ProcessingRequest{ID: 921, CustomerID: 149, RequestNo: "PJ-921"}, nil
+}
+
 func TestERPProcessingRequestUsesSharedPreviewAndSubmitContract(t *testing.T) {
 	svc := &fakeCustomerFulfillmentService{
 		customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149, CustomerName: "代加工客户", Capabilities: []string{"processing"}},
@@ -65,6 +80,14 @@ func TestERPProcessingRequestUsesSharedPreviewAndSubmitContract(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
 		return rec
+	}
+	detail := request(http.MethodGet, "/api/customer-processing/portal/processing-requests/921?customer_id=200", "")
+	if detail.Code != 200 || !strings.Contains(detail.Body.String(), "PJ-921") {
+		t.Fatalf("bound request detail = %d %s", detail.Code, detail.Body.String())
+	}
+	other := request(http.MethodGet, "/api/customer-processing/portal/processing-requests/923", "")
+	if other.Code != 404 {
+		t.Fatalf("foreign request detail = %d", other.Code)
 	}
 	catalog := request(http.MethodGet, "/api/customer-processing/portal/processing-catalog", "")
 	if catalog.Code != http.StatusOK || !strings.Contains(catalog.Body.String(), `"product_name":"客户别名"`) || !strings.Contains(catalog.Body.String(), `"bom_spec_id":501`) {

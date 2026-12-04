@@ -38,7 +38,7 @@ const customerWarehouseLine = computed(() => [props.customerName, authorizedWare
 
 const categoryLabels: Record<string, string> = {
   bagged_coffee: '袋装成品', drip_bag: '挂耳成品', finished_product: '成品',
-  green_bean: '生豆原料', semi_finished: '半成品原料', packaging: '包材',
+  green_bean: '生豆原料', raw_material: '客户原料', semi_finished: '半成品原料', packaging: '包材',
 }
 const actionLabels: Record<CustomerStockAction, string> = {
   dispatch: '寄给收件人', pack: '分装成袋', drip: '做成挂耳', roast: '申请烘焙', repeat: '再做一批',
@@ -162,7 +162,7 @@ function startStockAction(item: CustomerAssetInventory, action: CustomerStockAct
     goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
   } else {
     const inventoryType = item.inventory_type
-    if (inventoryType === 'packaging') return
+    if (inventoryType === 'packaging' || inventoryType === 'raw_material') return
     processingPrefill.stageSource(props.customerId, {
       source: { ...product, inventory_type: inventoryType, item_id: item.item_id },
       action,
@@ -230,8 +230,8 @@ onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
         <text v-else-if="ledgerError" class="error">{{ ledgerError }}</text>
         <text v-else-if="!ledger.length" class="hint">暂无流水</text>
         <view v-for="entry in ledger" :key="entry.id" class="detail-row">
-          <text>{{ entry.occurred_at }} {{ entry.source_no || entry.batch_no || '' }}</text>
-          <text>{{ entry.quantity_delta > 0 ? '+' : '' }}{{ quantity(entry.quantity_delta, entry.unit) }}</text>
+          <text>{{ entry.occurred_at }} · 单号 {{ entry.source_no || '未记录' }}{{ entry.batch_no ? ' · 批次 ' + entry.batch_no : '' }}</text>
+          <text>{{ entry.quantity_delta > 0 ? '+' : '' }}{{ quantity(entry.quantity_delta, entry.unit) }} · 结存 {{ entry.balance_after == null ? '未记录' : quantity(entry.balance_after, entry.unit) }}</text>
         </view>
         <button v-if="item.product_id && (item.bom_spec_id || item.spec_g)" class="stock-action quiet"
           @tap="goTo(customerInventoryDetailPath({ ...item, product_id: item.product_id, spec_g: item.spec_g || 0, inventory_unit: item.unit }))">查看生产及关联单据 ›</button>

@@ -831,7 +831,7 @@ type ProcessingRequest struct {
 	TargetProductID        int64                     `json:"target_product_id"`
 	TargetProductName      string                    `json:"target_product_name"`
 	TargetSpecG            int64                     `json:"target_spec_g"`
-	TargetQty              int                       `json:"target_qty"`
+	TargetQty              float64                   `json:"target_qty"`
 	Status                 string                    `json:"status"`
 	Note                   string                    `json:"note"`
 	ExpectedCompletionDate string                    `json:"expected_completion_date,omitempty"`
@@ -839,7 +839,7 @@ type ProcessingRequest struct {
 	AcceptedAt             string                    `json:"accepted_at"`
 	StartedAt              string                    `json:"started_at,omitempty"`
 	CompletedAt            string                    `json:"completed_at,omitempty"`
-	RequestedQty           int64                     `json:"requested_qty"`
+	RequestedQty           float64                   `json:"requested_qty"`
 	ActualInboundQty       float64                   `json:"actual_inbound_qty"`
 	OutputReservedQty      int64                     `json:"output_reserved_qty"`
 	OutputConvertedQty     int64                     `json:"output_converted_qty"`
@@ -850,19 +850,37 @@ type ProcessingRequest struct {
 	Items                  []ProcessingRequestItem   `json:"items,omitempty"`
 }
 
-type ProcessingSupplyLink struct {
-	ID                int64   `json:"id"`
-	SourceRequestNo   string  `json:"source_request_no"`
-	ConsumerRequestNo string  `json:"consumer_request_no"`
-	SourceWarehouse   string  `json:"source_warehouse"`
-	ComponentName     string  `json:"component_name"`
-	Unit              string  `json:"unit"`
-	Required          float64 `json:"required"`
-	Converted         float64 `json:"converted"`
-	Shortfall         float64 `json:"shortfall"`
-	Status            string  `json:"status"`
+type ProcessingReplenishmentPlan struct {
+	PlanNo string `json:"plan_no"`
+	Status string `json:"status"`
 }
+type ProcessingSupplyLink struct {
+	ReplenishmentPlans []ProcessingReplenishmentPlan `json:"replenishment_plans,omitempty"`
+	ID                 int64                         `json:"id"`
+	SourceRequestNo    string                        `json:"source_request_no"`
+	ConsumerRequestNo  string                        `json:"consumer_request_no"`
+	SourceWarehouse    string                        `json:"source_warehouse"`
+	ComponentName      string                        `json:"component_name"`
+	Unit               string                        `json:"unit"`
+	Required           float64                       `json:"required"`
+	Converted          float64                       `json:"converted"`
+	Shortfall          float64                       `json:"shortfall"`
+	Status             string                        `json:"status"`
+}
+type ProcessingExecutionStep struct {
+	WorkOrderID     int64    `json:"work_order_id"`
+	WorkOrderNo     string   `json:"work_order_no"`
+	Sequence        int      `json:"sequence"`
+	Operation       string   `json:"operation"`
+	Status          string   `json:"status"`
+	ActualInputQty  *float64 `json:"actual_input_qty"`
+	InputUnit       string   `json:"input_unit,omitempty"`
+	ActualOutputQty *float64 `json:"actual_output_qty"`
+	OutputUnit      string   `json:"output_unit,omitempty"`
+}
+
 type ProcessingRequestItem struct {
+	ProductionSteps       []ProcessingExecutionStep       `json:"production_steps,omitempty"`
 	SupplyReservedQty     float64                         `json:"supply_reserved_qty,omitempty"`
 	SupplyLinks           []ProcessingSupplyLink          `json:"supply_links,omitempty"`
 	Operations            []salesapp.OrderOperationOption `json:"operations,omitempty"`
@@ -878,7 +896,7 @@ type ProcessingRequestItem struct {
 	SpecName              string                          `json:"spec_name,omitempty"`
 	InventoryUnit         string                          `json:"inventory_unit,omitempty"`
 	SpecG                 int64                           `json:"spec_g"`
-	Qty                   int64                           `json:"qty"`
+	Qty                   float64                         `json:"qty"`
 	NeedG                 int64                           `json:"need_g"`
 	TargetWarehouse       string                          `json:"target_warehouse"`
 	BomVersionID          int64                           `json:"bom_version_id"`
@@ -904,7 +922,7 @@ type ProcessingRequestItem struct {
 	OutputShortfallQty    int64                           `json:"output_shortfall_qty"`
 	RelatedOrders         []ProcessingRelatedOrder        `json:"related_orders,omitempty"`
 	Status                string                          `json:"status"`
-	MaxProducibleQty      int64                           `json:"max_producible_qty,omitempty"`
+	MaxProducibleQty      float64                         `json:"max_producible_qty"`
 	Materials             []ProcessingMaterialPreview     `json:"materials,omitempty"`
 }
 
@@ -1095,7 +1113,7 @@ type ProcessingRequestItemCommand struct {
 	BomSpecID        int64                  `json:"bom_spec_id,omitempty"`
 	BomVariantID     int64                  `json:"bom_variant_id,omitempty"`
 	SpecG            int64                  `json:"spec_g"`
-	Qty              int64                  `json:"qty"`
+	Qty              float64                `json:"qty"`
 }
 
 // ProcessingCatalogTarget is the authoritative selectable output identity for
@@ -3247,16 +3265,46 @@ func (s *Service) GetProcessingRequest(ctx context.Context, token string, reques
 	if err != nil {
 		return ProcessingRequest{}, err
 	}
-	if requestID <= 0 {
+	result, err := s.GetProcessingRequestForCustomer(ctx, current.CurrentCustomerID, requestID)
+	visible := current.HasCapability(CapabilitySettlement)
+	return result.WithFeeVisibility(visible), ProcessingResultError(err, visible)
+}
+
+func (s *Service) ProcessingRequestByWorkOrder(ctx context.Context, customerID, workID int64) (*ProcessingRequest, error) {
+	reader, ok := s.repo.(interface {
+		ProcessingRequestIDByWorkOrder(context.Context, int64, int64) (int64, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("processing request reader unavailable")
+	}
+	id, err := reader.ProcessingRequestIDByWorkOrder(ctx, customerID, workID)
+	if err != nil || id == 0 {
+		return nil, err
+	}
+	row, err := s.GetProcessingRequestForCustomer(ctx, customerID, id)
+	return &row, err
+}
+
+func (s *Service) GetProcessingRequestForCustomer(ctx context.Context, customerID, requestID int64) (ProcessingRequest, error) {
+	if customerID <= 0 || requestID <= 0 {
 		return ProcessingRequest{}, fmt.Errorf("processing_request required")
 	}
 	repo, ok := s.repo.(processingRequestReader)
 	if !ok {
 		return ProcessingRequest{}, fmt.Errorf("processing request reader unavailable")
 	}
-	result, err := repo.GetProcessingRequest(ctx, current.CurrentCustomerID, requestID)
-	visible := current.HasCapability(CapabilitySettlement)
-	return result.WithFeeVisibility(visible), ProcessingResultError(err, visible)
+	row, err := repo.GetProcessingRequest(ctx, customerID, requestID)
+	if err != nil {
+		return ProcessingRequest{}, err
+	}
+	if reader, ok := s.repo.(interface {
+		LoadProcessingExecutionSteps(context.Context, *ProcessingRequest) error
+	}); ok {
+		if err = reader.LoadProcessingExecutionSteps(ctx, &row); err != nil {
+			return ProcessingRequest{}, err
+		}
+	}
+	return row, nil
 }
 
 // FilterProcessingCatalogProductIDs authorizes the customer and applies the

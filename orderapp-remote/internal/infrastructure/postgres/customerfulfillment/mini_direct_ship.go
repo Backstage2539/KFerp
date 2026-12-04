@@ -25,6 +25,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var errLooseRoastedDispatch = errors.New("散装熟豆须先分装或做成挂耳，成品入库后可代发")
+
 type miniDirectShipQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -280,7 +282,7 @@ func (r *Repository) MiniDirectShipCatalog(ctx context.Context, query app.MiniDi
 			continue
 		}
 		row, ok := meta[inventory.ProductID]
-		if !ok {
+		if !ok || query.UsageCode != "product_order" && inventorydomain.IsLooseRoastedStock(row.ProductKind, inventory.InventoryUnit) {
 			continue
 		}
 		categoryKey := ""
@@ -389,7 +391,7 @@ func (r *Repository) PreviewMiniDirectShip(ctx context.Context, cmd app.MiniDire
 	if e := r.requireExplicitConfiguredMode(ctx, r.pool, cmd); e != nil {
 		return app.MiniDirectShipPreview{}, e
 	}
-	items, err := r.resolveMiniDirectShipItems(ctx, r.pool, cmd.Items, cmd.FulfillmentMode)
+	items, err := r.resolveMiniDirectShipItems(ctx, r.pool, cmd.Items, cmd.FulfillmentMode, cmd.UsageCode)
 	if err != nil {
 		return app.MiniDirectShipPreview{}, err
 	}
@@ -1325,7 +1327,7 @@ type miniDirectShipProductSnapshot struct {
 	IsProcessingProduct bool
 }
 
-func (r *Repository) resolveMiniDirectShipItems(ctx context.Context, q miniDirectShipQuerier, items []app.MiniDirectShipItemCommand, mode ...string) ([]app.MiniDirectShipItemCommand, error) {
+func (r *Repository) resolveMiniDirectShipItems(ctx context.Context, q miniDirectShipQuerier, items []app.MiniDirectShipItemCommand, mode, usage string) ([]app.MiniDirectShipItemCommand, error) {
 	out := append([]app.MiniDirectShipItemCommand(nil), items...)
 	for idx := range out {
 		item := &out[idx]
@@ -1337,7 +1339,7 @@ func (r *Repository) resolveMiniDirectShipItems(ctx context.Context, q miniDirec
 		variant := item.BomVariantID
 		// Owned inventory and pending rights keep stable spec identity across publication versions.
 		// Source entitlements and physical allocations separately retain their actual frozen variant.
-		if len(mode) > 0 && mode[0] == "stock" {
+		if mode == "stock" {
 			variant = 0
 		}
 		identity, err := resolveCustomerFulfillmentBOMSpecIdentityTx(ctx, q, r.schema, item.ProductID, item.BomSpecID, variant)
@@ -1346,6 +1348,9 @@ func (r *Repository) resolveMiniDirectShipItems(ctx context.Context, q miniDirec
 		}
 		if identity.ProductID <= 0 {
 			continue
+		}
+		if usage != "product_order" && inventorydomain.IsLooseRoastedStock(identity.ProductKind, identity.InventoryUnit) {
+			return nil, errLooseRoastedDispatch
 		}
 		item.ProductID = identity.ProductID
 		item.BomSpecID = identity.BomSpecID
@@ -1453,7 +1458,7 @@ func (r *Repository) PrepareMiniDirectShipOrder(ctx context.Context, cmd app.Min
 	if e := r.requireExplicitConfiguredMode(ctx, r.pool, cmd); e != nil {
 		return app.PreparedMiniDirectShipOrder{}, e
 	}
-	items, err := r.resolveMiniDirectShipItems(ctx, r.pool, cmd.Items, cmd.FulfillmentMode)
+	items, err := r.resolveMiniDirectShipItems(ctx, r.pool, cmd.Items, cmd.FulfillmentMode, cmd.UsageCode)
 	if err != nil {
 		return app.PreparedMiniDirectShipOrder{}, err
 	}
@@ -1863,7 +1868,7 @@ func (r *Repository) SubmitMiniDirectShip(ctx context.Context, cmd app.MiniDirec
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", cmd.CustomerID)); err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
-	items, err := r.resolveMiniDirectShipItems(ctx, tx, cmd.Items, cmd.FulfillmentMode)
+	items, err := r.resolveMiniDirectShipItems(ctx, tx, cmd.Items, cmd.FulfillmentMode, cmd.UsageCode)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
@@ -2355,91 +2360,9 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 		}
 	}
 
-	effectiveShipmentTime := miniDirectShipEffectiveShipmentTimeSQL(
-		r.schema,
-		"o.id",
-		relationExists(ctx, q, fmt.Sprintf("%s.order_shipment_orders", r.schema)),
-		relationExists(ctx, q, fmt.Sprintf("%s.order_shipping_trackings", r.schema)),
-	)
-	shipmentJoin := fmt.Sprintf("LEFT JOIN LATERAL (SELECT %s AS shipped_at) shipment ON true", effectiveShipmentTime)
-	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
-	carrierExpr := "COALESCE(o.ship_method,'')"
-	if hasParcels {
-		carrierExpr = fmt.Sprintf(`COALESCE((SELECT NULLIF(to_jsonb(p)->>'carrier_name','') FROM %s.customer_processing_parcels p WHERE p.order_id=o.id AND p.customer_id=o.customer_id AND p.tracking_no=tracking.tracking_no),o.ship_method,'')`, r.schema)
-	}
-	packageRows, err := q.Query(ctx, fmt.Sprintf(`
-		SELECT CASE WHEN tracking.id IS NULL THEN ro.id ELSE -tracking.id END,
-		       ro.order_id,ro.order_no,ro.warehouse_code,ro.status,
-		       COALESCE(ops.name,''),COALESCE(ss.name,''),
-		       %s,
-		       COALESCE(NULLIF(tracking.tracking_no,''),NULLIF(o.ship_tracking_no,''),''),
-		       COALESCE(to_char(COALESCE(tracking.created_at,shipment.shipped_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'')
-		FROM %s.customer_direct_ship_request_orders ro
-		JOIN %s.orders o ON o.id=ro.order_id
-		LEFT JOIN %s.order_process_statuses ops ON ops.id=o.process_status_id
-		LEFT JOIN %s.ship_statuses ss ON ss.id=o.ship_status_id
-		LEFT JOIN %s.order_shipping_trackings tracking ON tracking.order_id=o.id
-		%s
-		WHERE ro.request_id=$1 ORDER BY ro.id,tracking.id
-	`, carrierExpr, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID)
+	out.Packages, err = r.loadOrderPackages(ctx, q, customerID, requestID, 0)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
-	}
-	out.Packages = make([]app.MiniDirectShipPackage, 0)
-	for packageRows.Next() {
-		var pkg app.MiniDirectShipPackage
-		if err := packageRows.Scan(&pkg.ID, &pkg.OrderID, &pkg.OrderNo, &pkg.Warehouse, &pkg.Status, &pkg.ProcessStatus, &pkg.ShipStatus, &pkg.CarrierName, &pkg.TrackingNo, &pkg.ShippedAt); err != nil {
-			packageRows.Close()
-			return app.MiniDirectShipRequest{}, err
-		}
-		if pkg.Status != "cancelled" && (pkg.ShippedAt != "" || pkg.TrackingNo != "") {
-			pkg.Status = "shipped"
-		}
-		out.Packages = append(out.Packages, pkg)
-	}
-	if err := packageRows.Err(); err != nil {
-		packageRows.Close()
-		return app.MiniDirectShipRequest{}, err
-	}
-	packageRows.Close()
-	progressIDs := []int64{}
-	for _, pkg := range out.Packages {
-		progressIDs = append(progressIDs, pkg.OrderID)
-	}
-	progress, err := progresspg.Load(ctx, q, r.schema, progressIDs)
-	if err != nil {
-		return app.MiniDirectShipRequest{}, err
-	}
-	for i := range out.Packages {
-		out.Packages[i].FulfillmentProgress = progress[out.Packages[i].OrderID]
-	}
-	orderCounts := map[int64]int{}
-	for _, p := range out.Packages {
-		orderCounts[p.OrderID]++
-	}
-
-	hasDeductions := relationExists(ctx, q, r.schema+".order_stock_deductions") && relationExists(ctx, q, r.schema+".order_shipment_orders")
-	for idx := range out.Packages {
-		p := &out.Packages[idx]
-		if p.Status == "shipped" || p.Status == "delivered" {
-			p.ShippedItems, err = r.parcelActuals(ctx, q, customerID, *p, orderCounts[p.OrderID] == 1, hasParcels, hasDeductions)
-		} else {
-			p.Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, p.OrderID)
-		}
-		if err != nil {
-			return app.MiniDirectShipRequest{}, err
-		}
-		out.Packages[idx].Events, err = r.loadMiniDirectShipTrackingEvents(ctx, q, out.Packages[idx])
-		if err != nil {
-			return app.MiniDirectShipRequest{}, err
-		}
-		for _, event := range out.Packages[idx].Events {
-			status := strings.ToLower(strings.TrimSpace(event.Status))
-			if strings.Contains(status, "delivered") || strings.Contains(status, "signed") || strings.Contains(event.Status, "签收") || strings.Contains(event.Status, "妥投") {
-				out.Packages[idx].DeliveredAt = event.Time
-				out.Packages[idx].Status = "delivered"
-			}
-		}
 	}
 	if len(out.Packages) > 0 {
 		out.OrderID = out.Packages[0].OrderID
@@ -2508,6 +2431,112 @@ func (r *Repository) loadMiniDirectShipRequest(ctx context.Context, q miniDirect
 	return out, nil
 }
 
+func (r *Repository) CustomerOrderPackages(ctx context.Context, customerID, orderID int64) ([]app.MiniDirectShipPackage, error) {
+	var requestID int64
+	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(ro.request_id,0) FROM %[1]s.orders o
+		LEFT JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id
+		WHERE o.customer_id=$1 AND o.id=$2`, r.schema), customerID, orderID).Scan(&requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, app.ErrMiniDirectShipRequestNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return r.loadOrderPackages(ctx, r.pool, customerID, requestID, orderID)
+}
+
+func (r *Repository) loadOrderPackages(ctx context.Context, q miniDirectShipQuerier, customerID, requestID, orderID int64) ([]app.MiniDirectShipPackage, error) {
+	effectiveShipmentTime := miniDirectShipEffectiveShipmentTimeSQL(
+		r.schema,
+		"o.id",
+		relationExists(ctx, q, fmt.Sprintf("%s.order_shipment_orders", r.schema)),
+		relationExists(ctx, q, fmt.Sprintf("%s.order_shipping_trackings", r.schema)),
+	)
+	shipmentJoin := fmt.Sprintf("LEFT JOIN LATERAL (SELECT %s AS shipped_at) shipment ON true", effectiveShipmentTime)
+	hasParcels := relationExists(ctx, q, r.schema+".customer_processing_parcels")
+	carrierExpr := "COALESCE(o.ship_method,'')"
+	if hasParcels {
+		carrierExpr = fmt.Sprintf(`COALESCE((SELECT NULLIF(to_jsonb(p)->>'carrier_name','') FROM %s.customer_processing_parcels p WHERE p.order_id=o.id AND p.customer_id=o.customer_id AND p.tracking_no=tracking.tracking_no),o.ship_method,'')`, r.schema)
+	}
+	packageRows, err := q.Query(ctx, fmt.Sprintf(`
+		SELECT CASE WHEN tracking.id IS NULL THEN COALESCE(ro.id,o.id) ELSE -tracking.id END,
+		       o.id,COALESCE(ro.order_no,o.order_no,''),COALESCE(ro.warehouse_code,''),COALESCE(ro.status,''),
+		       COALESCE(ops.name,''),COALESCE(ss.name,''),
+		       %s,
+		       COALESCE(NULLIF(tracking.tracking_no,''),NULLIF(o.ship_tracking_no,''),''),
+		       COALESCE(to_char(COALESCE(tracking.created_at,shipment.shipped_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'')
+		FROM %s.orders o
+		LEFT JOIN %s.customer_direct_ship_request_orders ro ON o.id=ro.order_id
+		LEFT JOIN %s.order_process_statuses ops ON ops.id=o.process_status_id
+		LEFT JOIN %s.ship_statuses ss ON ss.id=o.ship_status_id
+		LEFT JOIN %s.order_shipping_trackings tracking ON tracking.order_id=o.id
+		%s
+		WHERE o.customer_id=$2 AND ($1::bigint=0 OR ro.request_id=$1) AND ($3::bigint=0 OR o.id=$3)
+		  AND (ro.id IS NOT NULL OR tracking.id IS NOT NULL OR NULLIF(o.ship_tracking_no,'') IS NOT NULL)
+		ORDER BY ro.id,tracking.id
+	`, carrierExpr, r.schema, r.schema, r.schema, r.schema, r.schema, shipmentJoin), requestID, customerID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	packages := make([]app.MiniDirectShipPackage, 0)
+	for packageRows.Next() {
+		var pkg app.MiniDirectShipPackage
+		if err := packageRows.Scan(&pkg.ID, &pkg.OrderID, &pkg.OrderNo, &pkg.Warehouse, &pkg.Status, &pkg.ProcessStatus, &pkg.ShipStatus, &pkg.CarrierName, &pkg.TrackingNo, &pkg.ShippedAt); err != nil {
+			packageRows.Close()
+			return nil, err
+		}
+		if pkg.Status != "cancelled" && (pkg.ShippedAt != "" || pkg.TrackingNo != "") {
+			pkg.Status = "shipped"
+		}
+		packages = append(packages, pkg)
+	}
+	if err := packageRows.Err(); err != nil {
+		packageRows.Close()
+		return nil, err
+	}
+	packageRows.Close()
+	progressIDs := []int64{}
+	for _, pkg := range packages {
+		progressIDs = append(progressIDs, pkg.OrderID)
+	}
+	progress, err := progresspg.Load(ctx, q, r.schema, progressIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range packages {
+		packages[i].FulfillmentProgress = progress[packages[i].OrderID]
+	}
+	orderCounts := map[int64]int{}
+	for _, p := range packages {
+		orderCounts[p.OrderID]++
+	}
+
+	hasDeductions := relationExists(ctx, q, r.schema+".order_stock_deductions") && relationExists(ctx, q, r.schema+".order_shipment_orders")
+	for idx := range packages {
+		p := &packages[idx]
+		if p.Status == "shipped" || p.Status == "delivered" {
+			p.ShippedItems, err = r.parcelActuals(ctx, q, customerID, *p, orderCounts[p.OrderID] == 1, hasParcels, hasDeductions)
+		} else {
+			p.Items, err = r.loadMiniDirectShipPackageItems(ctx, q, requestID, p.OrderID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		packages[idx].Events, err = r.loadMiniDirectShipTrackingEvents(ctx, q, packages[idx], orderCounts[p.OrderID] == 1)
+		if err != nil {
+			return nil, err
+		}
+		for _, event := range packages[idx].Events {
+			status := strings.ToLower(strings.TrimSpace(event.Status))
+			if strings.Contains(status, "delivered") || strings.Contains(status, "signed") || strings.Contains(event.Status, "签收") || strings.Contains(event.Status, "妥投") {
+				packages[idx].DeliveredAt = event.Time
+				packages[idx].Status = "delivered"
+			}
+		}
+	}
+	return packages, nil
+}
+
 func (r *Repository) loadMiniDirectShipPackageItems(ctx context.Context, q miniDirectShipQuerier, requestID, orderID int64) ([]app.MiniDirectShipItemCommand, error) {
 	rows, err := q.Query(ctx, fmt.Sprintf(`
 		SELECT a.product_id,a.bom_spec_id,MAX(a.bom_variant_id),MAX(i.bom_spec_key),
@@ -2562,14 +2591,14 @@ func (r *Repository) loadMiniDirectShipPackageItems(ctx context.Context, q miniD
 	return out, fallback.Err()
 }
 
-func (r *Repository) loadMiniDirectShipTrackingEvents(ctx context.Context, q miniDirectShipQuerier, pkg app.MiniDirectShipPackage) ([]app.MiniDirectShipTrackingEvent, error) {
+func (r *Repository) loadMiniDirectShipTrackingEvents(ctx context.Context, q miniDirectShipQuerier, pkg app.MiniDirectShipPackage, onlyPackage bool) ([]app.MiniDirectShipTrackingEvent, error) {
 	out := make([]app.MiniDirectShipTrackingEvent, 0)
 	if relationExists(ctx, q, fmt.Sprintf("%s.order_shipping_tracking_events", r.schema)) {
 		rows, err := q.Query(ctx, fmt.Sprintf(`
 				SELECT to_char(event_time AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),status,description,location
 			FROM %s.order_shipping_tracking_events
-			WHERE order_id=$1 AND ($2='' OR tracking_no=$2 OR tracking_no='') ORDER BY event_time,id
-		`, r.schema), pkg.OrderID, pkg.TrackingNo)
+			WHERE order_id=$1 AND (tracking_no=$2 OR ($3 AND tracking_no='')) ORDER BY event_time,id
+		`, r.schema), pkg.OrderID, pkg.TrackingNo, onlyPackage)
 		if err != nil {
 			return nil, err
 		}

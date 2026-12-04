@@ -67,6 +67,20 @@ func RegisterProcessingHistory(e *echo.Echo, prefix string, source any, resolve 
 			return processingHistoryFile(c, fmt.Sprintf("processing-bill-%d.%s", id, kind), kind, data)
 		}
 		section := c.Param("section")
+		if section == "charges" {
+			if !slices.Contains(scope.Sections, "bills") {
+				return c.JSON(403, echo.Map{"error": "未开通客户结算"})
+			}
+			charges, ok := source.(app.ProcessingChargeReader)
+			if !ok {
+				return c.JSON(503, echo.Map{"error": "暂时无法读取加工费用"})
+			}
+			data, err := charges.ProcessingCharges(ctx, scope.ID, strings.TrimSpace(c.QueryParam("request_no")))
+			if err != nil {
+				return err
+			}
+			return c.JSON(200, data)
+		}
 		if section != "report.xlsx" && !slices.Contains(scope.Sections, section) {
 			return c.JSON(403, echo.Map{"error": "无权查看该报表"})
 		}

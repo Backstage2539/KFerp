@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+import CustomerProcessingCharges from '../../components/CustomerProcessingCharges.vue'
 import CustomerProcessingQuote from '../../components/CustomerProcessingQuote.vue'
-import { increaseProcessingRequest, fetchProcessingRequestDetail, type ProcessingRequest } from '../../api/customerPortal'
+import { increaseProcessingRequest, fetchDirectShipCatalog, fetchProcessingRequestDetail, type ProcessingRequest, type ProcessingExecutionStep } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -10,14 +11,20 @@ import { useSessionStore } from '../../stores/session'
 import { useCustomerOrderDraftStore } from '../../stores/customerOrderDraft'
 import { createDirectShipDraftLine } from '../../utils/directShipDraft'
 import { shanghaiToday } from '../../utils/employeeOrder'
-import { processingRequestProgress, processingRequestTimeline, productionStatusLabel } from '../../utils/customerFulfillment'
+import { processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 import { customerDestinationURL } from '../../utils/customerNavigation'
 
+function planStatusLabel(status:string) {
+  return ({draft:'草稿',submitted:'已提交工单',in_progress:'生产中',completed:'已完成',cancelled:'已取消',replanned:'已撤回重排'} as Record<string,string>)[status] || status
+}
 const session = useSessionStore()
 const orderDraft = useCustomerOrderDraftStore()
 const requestID = ref(0)
 const loading = ref(false)
+const dispatchableSpecs = ref(new Set<string>())
+type ProcessingItem = NonNullable<ProcessingRequest['items']>[number]
+const stockKey = (id:number,spec:number) => id + ':' + spec
 const errorMessage = ref('')
 const request = ref<ProcessingRequest | null>(null)
 const {
@@ -43,16 +50,39 @@ async function load() {
   if (!session.token || requestID.value <= 0) return
   loading.value = true
   errorMessage.value = ''
-  try { request.value = (await fetchProcessingRequestDetail(session.token, requestID.value)).request }
+  dispatchableSpecs.value = new Set()
+  const token = session.token, id = requestID.value, customer = session.currentCustomerID
+  try {
+    const showDispatch = session.capabilities.some(c => c.enabled && c.code === 'direct_ship') && session.fulfillmentModes.includes('stock')
+    const [detail, catalog] = await Promise.all([
+      fetchProcessingRequestDetail(token,id),
+      showDispatch ? fetchDirectShipCatalog(token,'stock').catch(() => null) : Promise.resolve(null),
+    ])
+    if (token !== session.token || customer !== session.currentCustomerID || id !== requestID.value) return
+    request.value = detail.request
+    dispatchableSpecs.value = new Set((catalog?.product_families || []).flatMap(f => (f.specs || [])
+      .filter(s => s.bom_spec_id && Number(s.available_qty) > 0).map(s => stockKey(s.product_id,Number(s.bom_spec_id)))))
+  }
   catch (error) { errorMessage.value = error instanceof Error ? error.message : '生产工单详情加载失败' }
   finally { loading.value = false }
 }
+const expandedWorkOrder=ref(0)
+function workOrders(item:NonNullable<ProcessingRequest['items']>[number]) {
+  const orders=new Map<number,{id:number;no:string;steps:ProcessingExecutionStep[]}>()
+  for(const step of item.production_steps||[]) {
+    if(!orders.has(step.work_order_id)) orders.set(step.work_order_id,{id:step.work_order_id,no:step.work_order_no,steps:[]})
+    orders.get(step.work_order_id)!.steps.push(step)
+  }
+  if(item.work_order_id && !orders.has(item.work_order_id)) orders.set(item.work_order_id,{id:item.work_order_id,no:item.work_order_no || String(item.work_order_id),steps:[]})
+  return [...orders.values()]
+}
+function executionQuantity(value:number|null,unit?:string){return value==null || !unit ? '未记录' : value+' '+unit}
 const quantities=ref<Record<number,string>>({})
 const increasing=ref(false)
 async function increase(item:NonNullable<ProcessingRequest['items']>[number]) {
   if(increasing.value || !item.id || !item.can_increase) return
   const total=Number(quantities.value[item.id])
-  if(!Number.isSafeInteger(total) || total<=item.qty) {uni.showToast({title:'新总量须大于原数量',icon:'none'});return}
+  if(!validProcessingQuantity(total,item.inventory_unit) || total<=item.qty) {uni.showToast({title:'新总量须大于原数量',icon:'none'});return}
   increasing.value=true
   try {
     await increaseProcessingRequest(session.token,requestID.value,item.id,item.qty,total)
@@ -63,11 +93,10 @@ async function increase(item:NonNullable<ProcessingRequest['items']>[number]) {
   finally {increasing.value=false}
 }
 function openOrder(orderNo: string) { uni.navigateTo({ url: customerDestinationURL('orders', { q: orderNo }) }) }
-function continueOrder() {
-  const item = request.value?.items?.[0]
-  if (!item) return
+function continueOrder(item: ProcessingItem) {
+  if (!dispatchableSpecs.value.has(stockKey(item.product_id,Number(item.bom_spec_id)))) return
   orderDraft.saveDraft(session.currentCustomerID, 'direct_ship', {
-    order_date: shanghaiToday(), recipient: null, note: `关联生产申请 ${request.value?.request_no || ''}`,
+    fulfillment_mode:'stock', order_date: shanghaiToday(), recipient: null, note: `关联生产申请 ${request.value?.request_no || ''}`,
     lines: [{
       ...createDirectShipDraftLine(),
       product_family_key: `processing:${item.product_id}`,
@@ -82,7 +111,7 @@ function continueOrder() {
     }],
     idempotency_key: `processing-direct-ship-${request.value?.id || 0}-${Date.now()}`,
   })
-  uni.navigateTo({ url: '/pages/service/service?key=directShip' })
+  uni.navigateTo({ url: '/pages/service/service?key=directShip&fulfillment_mode=stock' })
 }
 onLoad((query) => { requestID.value = Number(query?.id || 0) })
 onShow(() => { void load(); void refreshMiniappShareMenu() })
@@ -107,19 +136,29 @@ onShareTimeline(defaultMiniappTimelineShare)
         <view><text>申请数量</text><strong>{{ progress.requestedQty }}</strong></view><view><text>累计入库</text><strong>{{ progress.inboundQty }}</strong></view><view><text>有效预订</text><strong>{{ progress.activeReservedQty }}</strong></view><view><text>剩余可预订</text><strong>{{ progress.remainingReservableQty }}</strong></view>
       </view>
       <view class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
+      <CustomerProcessingCharges v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :token="session.token" :customer-id="session.currentCustomerID" :request-no="request.request_no" :estimate="request.pricing_quote?.total_amount" />
       <CustomerProcessingQuote :quote="request.pricing_quote" />
-      <button class="continue-order" @tap="continueOrder">使用现货或在制产出继续下单</button>
       <view v-for="item in request.items || []" :key="item.id || item.line_no" class="card">
+        <button v-if="dispatchableSpecs.has(stockKey(item.product_id,Number(item.bom_spec_id)))" class="continue-order" @tap="continueOrder(item)">使用现货或在制产出继续下单</button>
         <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status) }}</text></view>
         <text class="hint">{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
         <view class="line-grid"><text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text><text>入库 {{ item.actual_inbound_qty || 0 }}</text><text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text><text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text></view>
         <text v-for="op in item.operations || []" :key="op.step_id" class="hint">{{ op.operation_name }} · {{ op.output_name }}</text>
-        <view v-if="item.can_increase && item.id" class="order"><input v-model="quantities[item.id]" type="number" placeholder="加单后的总量"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <view v-for="order in workOrders(item)" :key="order.id" class="state-card">
+          <button size="mini" @tap="expandedWorkOrder=order.id">查看生产工单 {{ order.no }}</button>
+          <view v-if="expandedWorkOrder === order.id">
+            <text v-if="!order.steps.length" class="hint">尚无工序报工记录</text>
+            <view v-for="(step,index) in order.steps" :key="index" class="hint">{{ step.sequence }}. {{ step.operation }} · {{ productionStatusLabel(step.status) }} · 投入 {{ executionQuantity(step.actual_input_qty,step.input_unit) }} · 产出 {{ executionQuantity(step.actual_output_qty,step.output_unit) }}</view>
+            <button size="mini" @tap="expandedWorkOrder=0">返回申请 {{ request.request_no }}</button>
+          </view>
+        </view>
+        <view v-if="item.can_increase && item.id" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
         <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
         <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
           <text class="product">{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</text>
           <text class="hint">预订 {{ link.required }} {{ link.unit }} · 实际交付 {{ link.converted }} {{ link.unit }}</text>
-          <text v-if="link.shortfall" class="hint">缺 {{ link.shortfall }} {{ link.unit }}，待工厂处理</text>
+          <text v-if="link.shortfall" class="hint">缺 {{ link.shortfall }} {{ link.unit }}，{{ link.replenishment_plans?.length ? '已关联补产' : '待工厂处理' }}</text>
+          <text v-for="plan in link.replenishment_plans || []" :key="plan.plan_no" class="hint">补产单 {{ plan.plan_no }} · {{ planStatusLabel(plan.status) }}</text>
         </view></view>
         <view v-for="order in item.related_orders || []" :key="order.order_id" class="order" @tap="openOrder(order.order_no)"><view><text class="product">{{ order.order_no }}</text><text class="hint">预订 {{ order.reserved_qty }} · 已转库存 {{ order.converted_qty }} · 缺口 {{ order.shortfall_qty }}</text></view><text>查看 ›</text></view>
       </view>

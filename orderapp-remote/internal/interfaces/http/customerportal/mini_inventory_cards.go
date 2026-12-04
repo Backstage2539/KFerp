@@ -40,7 +40,7 @@ func buildMiniStockCards(ctx context.Context, principal portal.CurrentContext, p
 	for i, asset := range assets {
 		cards[i] = miniStockCard{CustomerAssetInventory: asset, DisplayCategory: asset.InventoryType, StockActions: []string{}}
 		sources[i] = portal.ProcessingStockSource{InventoryType: asset.InventoryType, ItemID: asset.ItemID, ProductID: asset.ProductID, BomSpecID: asset.BomSpecID, BomVariantID: asset.BomVariantID, SpecG: asset.SpecG}
-		if asset.InventoryType != "packaging" && inventory.BulkWeightUnitGrams(asset.Unit) > 0 {
+		if asset.InventoryType != "packaging" && asset.InventoryType != "raw_material" && inventory.BulkWeightUnitGrams(asset.Unit) > 0 {
 			eligibleSources = append(eligibleSources, sources[i])
 		}
 	}
@@ -128,8 +128,7 @@ func applyStockCardCategory(card *miniStockCard) {
 				return
 			}
 		}
-		switch kind {
-		case catalog.ProductKindRoasted, "roasted_bean", "熟豆":
+		if inventory.IsLooseRoastedStock(kind, card.Unit) {
 			card.DisplayCategory = "semi_finished"
 		}
 		return
