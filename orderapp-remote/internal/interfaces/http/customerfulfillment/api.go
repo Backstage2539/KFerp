@@ -222,6 +222,50 @@ func (a api) increaseSharedProcessingRequest(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
 }
 
+func (a api) processingRequestByWorkOrder(c echo.Context) error {
+	if a.sharedProcessing == nil {
+		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
+	}
+	scope, err := a.sharedProcessingScope(c)
+	if err != nil {
+		return err
+	}
+	id, err := parseID(c.Param("id"), "work order")
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	row, err := a.sharedProcessing.ProcessingRequestByWorkOrder(c.Request().Context(), scope.CustomerID, id)
+	if err != nil {
+		return customerPortalError(c, err)
+	}
+	if row == nil {
+		return c.JSON(http.StatusOK, map[string]any{"request": nil})
+	}
+	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+}
+
+func (a api) getSharedProcessingRequest(c echo.Context) error {
+	if a.sharedProcessing == nil {
+		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
+	}
+	scope, err := a.sharedProcessingScope(c)
+	if err != nil {
+		return err
+	}
+	id, err := parseID(c.Param("id"), "processing request")
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	result, err := a.sharedProcessing.GetProcessingRequestForCustomer(c.Request().Context(), scope.CustomerID, id)
+	if err != nil {
+		if err.Error() == "processing request not found" {
+			return customerFulfillmentError(c, http.StatusNotFound, err)
+		}
+		return customerPortalError(c, err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"request": result.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+}
+
 func (a api) listSharedProcessingRequests(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))

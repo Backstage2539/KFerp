@@ -9,12 +9,14 @@ import MainTabBar from '../components/MainTabBar.vue'
 import EnvironmentBadge from '../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../components/PullUpBrandFooter.vue'
 import Service from '../pages/service/service.vue'
+import ProcessingHistoryPanel from '../components/ProcessingHistoryPanel.vue'
+import CustomerProcessingCharges from '../components/CustomerProcessingCharges.vue'
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
 
 const hooks = vi.hoisted(() => ({ load: [] as Array<(query: Record<string, string>) => void>, show: [] as Array<() => void> }))
-const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn() }))
+const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn() }))
 vi.mock('@dcloudio/uni-app', () => ({
   onLoad: (callback: (query: Record<string, string>) => void) => hooks.load.push(callback),
   onShow: (callback: () => void) => hooks.show.push(callback),
@@ -27,7 +29,7 @@ vi.mock('../components/CustomerPricePreview.vue', async () => {
 })
 vi.mock('../api/customerPortal', async importOriginal => ({
   ...await importOriginal<typeof import('../api/customerPortal')>(),
-  fetchMe: api.me, fetchServicePage: api.services, fetchCustomerInventory: api.inventory,
+  fetchMe: api.me, fetchServicePage: api.services, fetchCustomerInventory: api.inventory, fetchCustomerAssetInventory: api.assets, fetchDirectShipCatalog: api.shipCatalog,
   fetchCustomerInventoryBatches: api.batches, fetchProcessingRequests: api.processing,
   fetchProcessingRequestDetail: api.processingDetail,
 }))
@@ -61,6 +63,8 @@ clientRender(MainTabBar, '../components/MainTabBar.vue')
 clientRender(EnvironmentBadge, '../components/EnvironmentBadge.vue')
 clientRender(PullUpBrandFooter, '../components/PullUpBrandFooter.vue')
 clientRender(Service, '../pages/service/service.vue')
+clientRender(ProcessingHistoryPanel, '../components/ProcessingHistoryPanel.vue')
+clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges.vue')
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
 clientRender(ProcessingDetail, '../pages/processing-request-detail/processing-request-detail.vue')
 
@@ -95,12 +99,32 @@ beforeEach(() => {
   api.me.mockResolvedValue({ mini_user_id: 10, current_customer_id: 901, account_type: 'customer', capabilities: [{ code: 'processing', enabled: true }, { code: 'settlement', enabled: true }] })
   api.services.mockResolvedValue({ key: 'orders', title: '旧订单标题', orders: [], has_more: false })
   api.inventory.mockResolvedValue({ rows: [{ product_id: 7, spec_g: 454, warehouses: ['CUSTOMER-901'] }] })
+  api.shipCatalog.mockResolvedValue({ product_families: [] })
+  api.assets.mockResolvedValue({ rows: [] })
   api.batches.mockResolvedValue({ rows: [{ product_id: 7, spec_g: 454, batch_id: 1, warehouse: 'CUSTOMER-901', related_orders: [{ order_id: 19, order_no: 'SO & 19', reserved_qty: 1 }] }] })
   api.processing.mockResolvedValue({ rows: [] })
   api.processingDetail.mockResolvedValue({ request: { id: 6, request_no: 'PR-6', status: 'pending', items: [{ id: 1, product_id: 7, spec_g: 454, related_orders: [{ order_id: 19, order_no: 'SO & 19', reserved_qty: 1 }] }] } })
 })
 
 describe('real customer navigation interactions', () => {
+  it.each([
+    { route: 'settlement', capabilities: ['processing'], bills: false, charges: false, history: '', denied: true },
+    { route: 'settlement', capabilities: ['settlement'], bills: true, charges: false, history: '', denied: false },
+    { route: 'settlement', capabilities: ['processing', 'settlement'], bills: true, charges: true, history: '加工账单与历史报表', denied: false },
+    { route: 'processing', capabilities: ['processing'], bills: false, charges: false, history: '代加工历史与报表', denied: false },
+  ])('gates the saved $route service entry with $capabilities', async ({route, capabilities, bills, charges, history, denied}) => {
+    const { app, root } = mount(Service, {}, capabilities)
+    try {
+      await openPage({ key: route })
+      const content = text(root)
+      expect(content.includes('费用账单')).toBe(bills)
+      expect(content.includes('累计费用')).toBe(charges)
+      expect(content.includes('当前客户未开通费用查看')).toBe(denied)
+      const reports = find(root, n => n.type === 'button' && /历史与?报表/.test(text(n)))
+      expect(reports.map(text)).toEqual(history ? [history + ' · 查看'] : [])
+    } finally { app.unmount() }
+  })
+
   it('does not let an older order error clear the latest loading state', async () => {
     let rejectOld!: (error: Error) => void
     let resolveNew!: (value: unknown) => void
@@ -213,6 +237,21 @@ describe('real customer navigation interactions', () => {
     finally { app.unmount() }
   })
 
+  it('allows only source-authorized actions when opening inventory via deep link', async () => {
+    const stock = { product_id: 7, item_id: 7, inventory_type: 'finished_product', bom_spec_id: 17, bom_variant_id: 18, item_name: '熟豆 A', unit: 'kg' }
+    api.inventory.mockResolvedValue({ rows: [{ ...stock, warehouses: ['客户仓'] }] })
+    api.assets.mockResolvedValue({ rows: [{ ...stock, display_category: 'semi_finished', stock_actions: ['pack'], processing_routes: [{ action: 'pack', product_id: 9, bom_spec_id: 19 }] }] })
+    const { app, root } = mount(InventoryDetail)
+    try {
+      await openPage({ product_id: '7', bom_spec_id: '17', bom_variant_id: '18' })
+      expect(find(root, n => n.type === 'button' && /代发|寄给收件人/.test(text(n)))).toHaveLength(0)
+      const pack = find(root, n => n.type === 'button' && text(n) === '分装成袋')[0]
+      expect(pack).toBeDefined()
+      click(pack)
+      expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/processing-request-create/processing-request-create' }))
+    } finally { app.unmount() }
+  })
+
   it('opens an inventory related order in official orders and preserves the encoded keyword', async () => {
     const { app, root } = mount(InventoryDetail)
     try {
@@ -220,6 +259,23 @@ describe('real customer navigation interactions', () => {
       const order = find(root, node => node.props.class === 'related-order')[0]
       expect(order).toBeDefined(); click(order)
       expect(uni.navigateTo).toHaveBeenCalledWith({ url: '/pages/service/service?key=orders&source=official&q=SO%20%26%2019' })
+    } finally { app.unmount() }
+  })
+
+  it('links only an available deliverable line from a mixed processing request', async () => {
+    api.processingDetail.mockResolvedValue({ request: { id: 6, request_no:'PR-6', items: [
+      {id:1,product_id:11,bom_spec_id:21,qty:3,product_name:'散装熟豆',inventory_unit:'kg'},
+      {id:2,product_id:12,bom_spec_id:22,qty:6,product_name:'袋装豆',inventory_unit:'袋'},
+    ] } })
+    api.shipCatalog.mockResolvedValue({ product_families:[{specs:[{product_id:12,bom_spec_id:22,available_qty:5}]}] })
+    const {app,root,session}=mount(ProcessingDetail,{},['processing','direct_ship'])
+    session.fulfillmentModes=['stock']
+    try {
+      await openPage({ id:'6' })
+      const buttons = find(root, n => n.type === 'button' && text(n).includes('使用现货'))
+      expect(buttons).toHaveLength(1)
+      click(buttons[0])
+      expect(uni.navigateTo).toHaveBeenCalledWith({url:'/pages/service/service?key=directShip&fulfillment_mode=stock'})
     } finally { app.unmount() }
   })
 

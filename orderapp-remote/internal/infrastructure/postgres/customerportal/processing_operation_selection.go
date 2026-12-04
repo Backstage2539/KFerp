@@ -3,6 +3,7 @@ package customerportal
 import (
 	"fmt"
 	salesapp "orderapp/internal/application/sales"
+	"sort"
 )
 
 // Return selections in route order even if the client selected steps in another order.
@@ -30,6 +31,7 @@ func selectProcessingOperations(options []salesapp.OrderOperationOption, ids []i
 	if len(wanted) > 0 {
 		return nil, fmt.Errorf("所选工序与当前商品和规格不匹配")
 	}
+	sortProcessingOperations(selected)
 	return selected, nil
 }
 
@@ -61,5 +63,24 @@ func selectProcessingOperationsWithIntermediates(options []salesapp.OrderOperati
 			delete(want, op.StepID)
 		}
 	}
+	sortProcessingOperations(selected)
 	return selected, nil
+}
+
+// New snapshots preserve the complete published dependency order. For older
+// snapshots retain route order within each output, with intermediate materials first.
+func sortProcessingOperations(steps []salesapp.OrderOperationOption) {
+	hasOrder := true
+	for _, step := range steps {
+		if step.ProductionOrder == 0 {
+			hasOrder = false
+			break
+		}
+	}
+	sort.SliceStable(steps, func(i, j int) bool {
+		if hasOrder {
+			return steps[i].ProductionOrder < steps[j].ProductionOrder
+		}
+		return steps[i].OutputType == "material" && steps[j].OutputType != "material"
+	})
 }

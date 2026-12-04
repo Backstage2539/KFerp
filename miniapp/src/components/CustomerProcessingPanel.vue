@@ -14,6 +14,8 @@ import {
 import {
   mergeProcessingTargetLines,
   processingPreviewErrorMessage,
+  processingQuantityStep,
+  processingMaterialAmount,
   processingPreviewValidationError,
   productionStatusLabel,
 } from '../utils/customerFulfillment'
@@ -331,9 +333,9 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
       <view v-for="(line, index) in lines" :key="`${line.product_id}:${line.bom_spec_id || 0}:${line.bom_variant_id || 0}:${line.spec_g}`" class="line">
         <view class="line-copy"><text class="line-name">{{ line.product_name }}</text><text class="hint">{{ line.spec_label }}</text></view>
         <view class="qty-stepper">
-          <text v-if="stockSource" class="hint">目标数量（{{ line.inventory_unit }}）</text>
+          <text class="hint">目标数量（{{ line.inventory_unit || '件' }}）</text>
           <button class="qty-button" :disabled="Number(line.qty || 0) <= 0" @tap="changeLineQty(index, -1)">−</button>
-          <input v-model.number="line.qty" class="qty" type="number" @input="schedulePreview" />
+          <input v-model.number="line.qty" class="qty" :type="processingQuantityStep(line.inventory_unit) === 1 ? 'number' : 'digit'" @input="schedulePreview" />
           <button class="qty-button" @tap="changeLineQty(index, 1)">+</button>
         </view>
         <button v-if="!stockSource" class="remove" @tap="removeLine(index)">删除</button>
@@ -363,10 +365,10 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
         <CustomerProcessingQuote :quote="preview.pricing_quote" />
         <text class="subtitle">汇总物料</text>
         <view v-for="item in preview.materials" :key="`${item.material_id}:${item.component_type}`" class="preview-row" :class="{ shortage: item.shortage_g > 0 || item.shortage_units > 0 }">
-          <text>{{ item.material_name }} · 需求 {{ item.required_g || item.required_units }}{{ item.required_g ? 'g' : item.unit }}</text>
-          <text v-if="!stockSource" class="hint">客户库存 {{ item.customer_inventory_g || item.customer_inventory_units }}；客户在制品 {{ item.customer_wip_g || item.customer_wip_units }} · 虚拟可用 {{ item.virtual_available_g || item.virtual_available_units || 0 }}</text>
-          <text v-if="!stockSource" class="hint">工厂库存 {{ item.factory_inventory_g || item.factory_inventory_units }}；工厂在制品 {{ item.factory_wip_g || item.factory_wip_units }}；已有预留 {{ item.reserved_g || item.reserved_units }}</text>
-          <text v-if="item.shortage_g > 0 || item.shortage_units > 0" class="danger">缺口 {{ item.shortage_g || item.shortage_units }}</text>
+          <text>{{ item.material_name }} · 需求 {{ processingMaterialAmount(item,'required') }}</text>
+          <text v-if="!stockSource" class="hint">客户库存 {{ processingMaterialAmount(item,'customer_inventory') }}；客户在制品 {{ processingMaterialAmount(item,'customer_wip') }} · 虚拟可用 {{ processingMaterialAmount(item,'virtual_available') }}</text>
+          <text v-if="!stockSource" class="hint">工厂库存 {{ processingMaterialAmount(item,'factory_inventory') }}；工厂在制品 {{ processingMaterialAmount(item,'factory_wip') }}；已有预留 {{ processingMaterialAmount(item,'reserved') }}</text>
+          <text v-if="item.shortage_g > 0 || item.shortage_units > 0" class="danger">缺口 {{ processingMaterialAmount(item,'shortage') }}</text>
         </view>
       </view>
       <text v-if="submissionBlock" class="submission-block">{{ submissionBlock }}</text>
@@ -382,7 +384,7 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
         <view v-for="target in item.items || []" :key="target.id || target.line_no" class="preview-row">
           <text>{{ target.product_name }} · {{ targetSpecLabel(target) }} · {{ targetQtyLabel(target) }}</text>
           <text class="hint">{{ productionStatusLabel(target.status) }}{{ target.work_order_no ? ` · ${target.work_order_no}` : '' }}</text>
-          <text class="hint">申请 {{ target.qty }} {{ target.inventory_unit || '件' }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ target.inventory_unit || '件' }}{{ Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty || 0) < Number(target.qty || 0) ? '（部分完成）' : '' }}</text>
+          <text class="hint">申请 {{ target.qty }} {{ target.inventory_unit || '件' }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ target.inventory_unit || '件' }}<template v-if="target.status === 'completed' && Number(target.actual_inbound_qty || 0) < target.qty">（已完工，少产 {{ Number((target.qty - Number(target.actual_inbound_qty || 0)).toFixed(3)) }} {{ target.inventory_unit || '件' }}）</template><template v-else-if="Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty) < target.qty">（部分完成）</template></text>
         </view>
       </view>
       <text v-if="!loading && !requests.length" class="hint">暂无生产工单</text>

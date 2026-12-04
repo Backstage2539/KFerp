@@ -26,7 +26,7 @@
 
         <section v-if="customerProcessingRequest" class="customer-processing-trace">
           <div class="trace-head"><div><span>客户生产申请</span><strong>{{ customerProcessingRequest.request_no }}</strong><small>{{ customerProcessingRequest.customer_name || `客户 #${header.customer_id}` }} · {{ customerProcessingStatusLabel(customerProcessingRequest.status) }}</small></div><button class="secondary" type="button" @click="openCustomerRequest">查看客户申请</button></div>
-          <div class="trace-summary"><div><span>生产计划</span><strong>{{ customerProcessingItem.production_plan_id || '-' }}</strong></div><div><span>目标仓库 / 货权</span><strong>{{ customerProcessingItem.target_warehouse || header.target_warehouse || '-' }}</strong></div><div><span>申请 / 入库</span><strong>{{ customerProgress.requestedQty }} / {{ customerProgress.inboundQty }}</strong></div><div><span>订单占用 / 可预订</span><strong>{{ customerProgress.orderOccupiedQty }} / {{ customerProgress.remainingReservableQty }}</strong></div></div>
+          <div class="trace-summary"><div><span>生产计划</span><strong>{{ customerProcessingItem.production_plan_id || '-' }}</strong></div><div><span>目标仓库 / 货权</span><strong>{{ customerProcessingItem.target_warehouse || header.target_warehouse || '-' }}</strong></div><div><span>申请 / 入库</span><strong>{{ customerProgress.requestedQty }} / {{ customerProgress.inboundQty }}</strong><small v-if="customerProgress.completedShortfallQty">完工少产 {{ customerProgress.completedShortfallQty }} {{ customerProcessingItem.inventory_unit }}</small></div><div><span>订单占用 / 可预订</span><strong>{{ customerProgress.orderOccupiedQty }} / {{ customerProgress.remainingReservableQty }}</strong></div></div>
           <div class="customer-timeline"><article v-for="step in customerTimeline" :key="step.key" :class="step.state"><i></i><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></div>
           <div class="trace-links"><span>BOM {{ customerProcessingItem.bom_version_no || header.bom_version_id || '-' }} · 物料预订 {{ customerProcessingItem.material_reserved_g || customerProcessingItem.material_reserved_units || 0 }}</span><button v-for="order in customerProcessingItem.related_orders || []" :key="order.order_id" class="secondary" type="button" @click="openRelatedOrder(order)">{{ order.order_no }} · 预订 {{ order.reserved_qty }} · 已转 {{ order.converted_qty }}</button></div>
         </section>
@@ -120,6 +120,7 @@
 </template>
 
 <script setup>
+import { optionalProcessingRequest, processingRequestDestination } from '../lib/customer-processing-workflow'
 import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { executionHubOutputLabel } from '../lib/production-execution-hub'
@@ -156,7 +157,7 @@ const currentOperationText = computed(() => operations.value.find((row) => !['co
 const finishedReceipts = computed(() => hub.value.finished_receipts || [])
 const materialRows = computed(() => hub.value.wip_status?.materials || [])
 const customerProcessingItem = computed(() => (customerProcessingRequest.value?.items || []).find((item) => Number(item.id || 0) === Number(header.value.processing_request_item_id || 0)) || {})
-const customerProgress = computed(() => customerProcessingProgress({ target_qty: customerProcessingItem.value.qty, actual_inbound_qty: customerProcessingItem.value.actual_inbound_qty, output_reserved_qty: customerProcessingItem.value.output_reserved_qty, output_converted_qty: customerProcessingItem.value.output_converted_qty }))
+const customerProgress = computed(() => customerProcessingProgress({ ...customerProcessingItem.value, status: header.value.status || customerProcessingItem.value.status }))
 const customerTimeline = computed(() => customerProcessingTimeline(customerProcessingRequest.value || {}))
 const receiptStatus = computed(() => header.value.status === 'completed' ? '已入库' : finishedReceipts.value.length ? '部分入库' : operations.value.length && completedOperations.value === operations.value.length ? '待入库' : '等待报工')
 const workOrderAwaitingReceipt = computed(() => workOrderHasNoPendingOperations.value && ['待入库', '部分入库'].includes(receiptStatus.value))
@@ -191,7 +192,10 @@ function enterWorkstation(row) { focusWorkstation({ work_order_id: Number(row.wo
 function focusWorkstation(params) { navigate('workstationView', params); queueMicrotask(() => window.dispatchEvent(new CustomEvent('kferp:focus-workstation-task', { detail: params }))) }
 function enterFirstWorkstation() { const row = operations.value.find((item) => !['completed', 'cancelled'].includes(item.status)); if (row) enterWorkstation(row) }
 function openRoster() { navigate('productionSchedule') }
-function openCustomerRequest() { navigate('customerProcessing', { customer_id: header.value.customer_id, processing_request_id: customerProcessingRequest.value?.id }) }
+function openCustomerRequest() {
+  const destination=processingRequestDestination(header.value.customer_id, customerProcessingRequest.value?.id)
+  navigate(destination.key, destination.params)
+}
 function openRelatedOrder(order) { navigate('customerOrders', { customer_id: order.customer_id || header.value.customer_id, q: order.order_no, order_id: order.order_id }) }
 
 function runTodo(todo) {
@@ -245,9 +249,10 @@ async function load() {
     if (revision !== loadRevision) return
     batchProgress.value = Object.fromEntries(batchResults.filter(item => item.status === 'fulfilled' && item.value[1]).map(item => item.value))
     customerProcessingRequest.value = null
-    if (Number(header.value.customer_id || 0) > 0 && Number(header.value.processing_request_item_id || 0) > 0) {
-      const requestData = await apiGet(`/api/customer-processing/internal/${header.value.customer_id}/processing-requests?limit=100`)
-      customerProcessingRequest.value = (requestData.rows || []).find((request) => (request.items || []).some((item) => Number(item.id || 0) === Number(header.value.processing_request_item_id || 0))) || null
+    if (Number(header.value.customer_id || 0) > 0) {
+      const request=await optionalProcessingRequest(apiGet(`/api/customer-processing/internal/${header.value.customer_id}/work-orders/${workOrderId}/processing-request`))
+      if (revision !== loadRevision) return
+      customerProcessingRequest.value=request
     }
     if (props.focus === 'assignment') openRoster()
   } catch (err) { error.value = err.message || '加载工单详情失败' } finally { if (revision === loadRevision) loading.value = false }

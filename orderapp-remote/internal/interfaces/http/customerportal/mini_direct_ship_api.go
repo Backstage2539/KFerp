@@ -336,6 +336,14 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		return c.JSON(http.StatusCreated, result)
 	})
 
+	e.GET("/api/mini/orders/:order_id/packages", func(c echo.Context) error {
+		current, allowed, err := requireMiniCustomerFulfillmentContext(c, portal, customerportalapp.CapabilityDirectShip, customerportalapp.CapabilityProcessing, customerportalapp.CapabilityShippingQuery)
+		if err != nil || !allowed {
+			return err
+		}
+		return supporthttp.RespondOrderPackages(c, fulfillment, current.CurrentCustomerID)
+	})
+
 	e.GET("/api/mini/direct-ship/requests", func(c echo.Context) error {
 		current, allowed, err := requireMiniCustomerFulfillmentContext(c, portal, customerportalapp.CapabilityDirectShip, customerportalapp.CapabilityProcessing)
 		if err != nil || !allowed {

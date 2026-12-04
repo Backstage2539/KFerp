@@ -341,6 +341,15 @@ func (r *Repository) QuoteFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, c ap
 	if _, e := r.ValidateCustomerFulfillmentModeTx(ctx, tx, c.CustomerID, strings.TrimSuffix(c.FulfillmentMode, "sale")); e != nil {
 		return out, e
 	}
+	if c.FulfillmentMode == "stock" || c.FulfillmentMode == "on_demand" {
+		candidates := make([]app.MiniDirectShipItemCommand, 0, len(c.Items))
+		for _, item := range c.Items {
+			candidates = append(candidates, app.MiniDirectShipItemCommand{ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID})
+		}
+		if _, err := r.resolveMiniDirectShipItems(ctx, tx, candidates, c.FulfillmentMode, "direct_ship"); err != nil {
+			return out, err
+		}
+	}
 	s, e := r.loadFulfillmentSettings(ctx, tx, c.CustomerID, true)
 	if e != nil {
 		return out, e

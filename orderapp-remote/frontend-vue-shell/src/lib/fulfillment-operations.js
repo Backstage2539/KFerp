@@ -5,6 +5,11 @@ export const fulfillmentModuleTabs = () => [
  { key: 'dispatch', label: '代发', description: '备货、收件信息与发货进度' },
  { key: 'fees', label: '费用', description: '核对费用、运费与结算进度' },
 ]
+export function fulfillmentInventoryTab(row) {
+ if (row.display_category === 'semi_finished') return 'semi_finished'
+ if (row.inventory_type === 'raw_material') return 'green_bean'
+ return row.inventory_type
+}
 export function fulfillmentStockQuantities(row) {
  return { physical: Math.max(0, Number(row.total_qty || 0) - Number(row.pending_inbound_qty || 0)), reserved: Math.max(0, Number(row.occupied_qty || 0) - Number(row.pending_reserved_qty || 0)), shippable: Number(row.physical_available_qty ?? row.available_qty ?? 0), pending: Number(row.pending_inbound_qty || 0), pendingReserved: Number(row.pending_reserved_qty || 0) }
 }

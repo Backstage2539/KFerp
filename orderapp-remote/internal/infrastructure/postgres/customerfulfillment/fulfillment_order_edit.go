@@ -12,6 +12,7 @@ import (
 	app "orderapp/internal/application/customerfulfillment"
 	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
+	inventorydomain "orderapp/internal/domain/inventory"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 	customerstock "orderapp/internal/infrastructure/postgres/customerstock"
 	freightpg "orderapp/internal/infrastructure/postgres/freight"
@@ -335,6 +336,15 @@ func (r *Repository) previewFulfillmentEditTx(ctx context.Context, tx pgx.Tx, v 
 			line = prev
 			line.Qty = in.Qty
 			if in.Qty != prev.Qty {
+				if in.Qty > prev.Qty && inventorydomain.BulkWeightUnitGrams(prev.InventoryUnit) > 0 {
+					var kind string
+					if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT product_kind FROM %s.products WHERE id=$1", r.schema), prev.ProductID).Scan(&kind); err != nil {
+						return fail(err)
+					}
+					if inventorydomain.IsLooseRoastedStock(kind, prev.InventoryUnit) {
+						return fail(errLooseRoastedDispatch)
+					}
+				}
 				if prev.DiscountAmount != 0 || prev.DiscountValue != 0 {
 					return fail(fmt.Errorf("该商品包含历史行折扣，修改数量前请先通过财务流程核对折扣"))
 				}
@@ -345,6 +355,9 @@ func (r *Repository) previewFulfillmentEditTx(ctx context.Context, tx pgx.Tx, v 
 			identity, e := resolveCustomerFulfillmentBOMSpecIdentityTx(ctx, tx, r.schema, in.ProductID, in.BomSpecID, in.BomVariantID)
 			if e != nil {
 				return fail(e)
+			}
+			if inventorydomain.IsLooseRoastedStock(identity.ProductKind, identity.InventoryUnit) {
+				return fail(errLooseRoastedDispatch)
 			}
 			line = app.FulfillmentOrderEditItem{ItemID: 0, RequestItemID: 0, ProductID: identity.ProductID, BomSpecID: identity.BomSpecID, BomVariantID: identity.BomVariantID, BomSpecKey: identity.BomSpecKey, ProductName: strings.TrimSpace(identity.ProductName + " " + identity.BomSpecName), SKUCode: identity.SpecCode, SpecName: identity.BomSpecName, SpecLabel: identity.BomSpecName, InventoryUnit: identity.InventoryUnit, SalesUnit: identity.InventoryUnit, Qty: in.Qty, PriceSourceJSON: `{"source":"prepaid_customer_stock"}`}
 			if v.FulfillmentMode == "on_demand" {
@@ -613,7 +626,7 @@ func (r *Repository) fulfillmentEditStockCatalog(ctx context.Context, tx pgx.Tx,
 	for _, k := range keys {
 		a := by[k]
 		identity, e := resolveCustomerFulfillmentBOMSpecIdentityTx(ctx, tx, r.schema, a.product, a.spec, 0)
-		if e != nil {
+		if e != nil || inventorydomain.IsLooseRoastedStock(identity.ProductKind, identity.InventoryUnit) {
 			continue
 		}
 		spec := map[string]any{"product_id": identity.ProductID, "bom_spec_id": identity.BomSpecID, "bom_variant_id": identity.BomVariantID, "bom_spec_key": identity.BomSpecKey, "spec_name": identity.BomSpecName, "spec_label": identity.BomSpecName, "inventory_unit": identity.InventoryUnit, "sales_unit": identity.InventoryUnit, "sku_code": identity.SpecCode, "spec_g": 0, "unit_price": 0, "stock_available_qty": a.physical, "production_available_qty": a.pending, "physical_available_qty": a.physical, "pending_inbound_qty": a.pending, "available_qty": a.physical + a.pending, "own_reserved_qty": own[k], "price_tiers": []map[string]any{}}

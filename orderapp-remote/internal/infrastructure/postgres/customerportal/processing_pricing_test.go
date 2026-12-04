@@ -36,7 +36,7 @@ func TestProcessingPriceBindingFreezesTierVersionForQuantityChange(t *testing.T)
 	if err := tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.processing_job_requests(customer_id,request_no) VALUES($1,'TEST-LOCK-PRICE') RETURNING id", schema), f.CustomerID).Scan(&requestID); err != nil {
 		t.Fatal(err)
 	}
-	preview := func(qty int64, edit bool) preparedProcessingRequest {
+	preview := func(qty float64, edit bool) preparedProcessingRequest {
 		t.Helper()
 		cmd := app.CreateProcessingRequestCommand{CustomerID: f.CustomerID}
 		if edit {

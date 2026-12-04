@@ -118,18 +118,36 @@ func TestMiniDirectShipCatalogExcludesPublicOtherCustomerFrozenAndReservedStock(
 	}
 	assertMiniCatalogAvailableQty(t, catalog, 911, 1000, 4)
 
+	// Historical quantity-only rows remain readable. A new reservation uses the
+	// same 1 kg packed spec with the published identity and the same batches.
+	publishMiniDirectShipCanonicalStock(t, pool, schema)
+	assertPackedAvailable := func(want int64) {
+		t.Helper()
+		after, err := repo.MiniDirectShipCatalog(ctx, app.MiniDirectShipCatalogQuery{CustomerID: 501})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range after.ProductFamilies {
+			for _, spec := range family["specs"].([]map[string]any) {
+				if spec["product_id"] == int64(911) && spec["bom_spec_id"] == int64(9111) && spec["bom_variant_id"] == int64(9112) && spec["inventory_unit"] == "袋" {
+					if spec["available_qty"] != want {
+						t.Errorf("packed available %v, want %d", spec["available_qty"], want)
+					}
+					return
+				}
+			}
+		}
+		t.Fatal("published 1 kg bag missing from customer dispatch catalog")
+	}
+	assertPackedAvailable(4)
 	if _, err := repo.SubmitMiniDirectShip(ctx, app.MiniDirectShipCommand{FreightProtocol: "deferred_freight_v1",
 		CustomerID: 501, EmployeeID: 701, MiniUserID: 801, IdempotencyKey: "DEV-E2E-CATALOG-RESERVED",
 		RecipientName: "目录隔离", RecipientPhone: "13800138000", DetailAddress: "咖啡路 8 号",
-		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:801",
+		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:801",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	catalog, err = repo.MiniDirectShipCatalog(ctx, app.MiniDirectShipCatalogQuery{CustomerID: 501})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertMiniCatalogAvailableQty(t, catalog, 911, 1000, 3)
+	assertPackedAvailable(3)
 }
 
 func TestMiniDirectShipClosedLoopFIFOIsolationIdempotencyAndCancellation(t *testing.T) {
@@ -842,7 +860,7 @@ func TestMiniDirectShipPlannerUsesStockThenProcessingOutputFIFOAndBlocksOnlyProc
 func TestListMiniDirectShipRequestsFiltersRealShipmentTimePaginatesAndIsolatesCustomer(t *testing.T) {
 	pool, schema := newMiniDirectShipTestDB(t)
 	ctx := context.Background()
-	seedMiniDirectShipStock(t, pool, schema)
+	seedMiniDirectShipCanonicalStock(t, pool, schema)
 	repo := NewRepository(pool, schema)
 
 	requests := make([]app.MiniDirectShipRequest, 0, 4)
@@ -850,22 +868,22 @@ func TestListMiniDirectShipRequestsFiltersRealShipmentTimePaginatesAndIsolatesCu
 		{
 			CustomerID: 501, IdempotencyKey: "LIST-FILTER-A", RecipientName: "张三", RecipientPhone: "13800138001",
 			RecipientCompany: "咖啡甲店", Province: "云南省", City: "普洱市", District: "思茅区", DetailAddress: "咖啡路 1 号",
-			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:801",
+			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:801",
 		},
 		{
 			CustomerID: 501, IdempotencyKey: "LIST-FILTER-B", RecipientName: "李四", RecipientPhone: "13800138002",
 			RecipientCompany: "上海乙店", Province: "上海市", City: "上海市", District: "徐汇区", DetailAddress: "衡山路 2 号",
-			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:801",
+			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:801",
 		},
 		{
 			CustomerID: 501, IdempotencyKey: "LIST-FILTER-C", RecipientName: "王五", RecipientPhone: "13800138003",
 			RecipientCompany: "北京丙店", Province: "北京市", City: "北京市", District: "朝阳区", DetailAddress: "望京路 3 号",
-			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:801",
+			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:801",
 		},
 		{
 			CustomerID: 501, IdempotencyKey: "LIST-FILTER-PENDING", RecipientName: "赵六", RecipientPhone: "13800138004",
 			RecipientCompany: "待发货门店", Province: "广东省", City: "广州市", District: "天河区", DetailAddress: "珠江路 4 号",
-			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:801",
+			Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:801",
 		},
 	}
 	for _, cmd := range commands {
@@ -882,7 +900,7 @@ func TestListMiniDirectShipRequestsFiltersRealShipmentTimePaginatesAndIsolatesCu
 	otherCustomer, err := repo.SubmitMiniDirectShip(ctx, app.MiniDirectShipCommand{FreightProtocol: "deferred_freight_v1",
 		CustomerID: 502, IdempotencyKey: "LIST-FILTER-OTHER", RecipientName: "张三", RecipientPhone: "13800138001",
 		RecipientCompany: "咖啡甲店", Province: "云南省", City: "普洱市", District: "思茅区", DetailAddress: "咖啡路 1 号",
-		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, Actor: "mini_user:802",
+		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, Actor: "mini_user:802",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -970,13 +988,13 @@ func TestListMiniDirectShipRequestsFiltersRealShipmentTimePaginatesAndIsolatesCu
 func TestListMiniDirectShipRequestsUsesConsistentEffectiveShipmentTimeAcrossPackages(t *testing.T) {
 	pool, schema := newMiniDirectShipTestDB(t)
 	ctx := context.Background()
-	seedMiniDirectShipStock(t, pool, schema)
+	seedMiniDirectShipCanonicalStock(t, pool, schema)
 	repo := NewRepository(pool, schema)
 
 	created, err := repo.SubmitMiniDirectShip(ctx, app.MiniDirectShipCommand{FreightProtocol: "deferred_freight_v1",
 		CustomerID: 501, IdempotencyKey: "LIST-EFFECTIVE-SHIP-TIME", RecipientName: "多包裹收件人", RecipientPhone: "13800138999",
 		RecipientCompany: "多仓门店", Province: "云南省", City: "昆明市", District: "盘龙区", DetailAddress: "咖啡路 99 号",
-		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 3}}, Actor: "mini_user:801",
+		Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 3}}, Actor: "mini_user:801",
 	})
 	if err != nil {
 		t.Fatal(err)

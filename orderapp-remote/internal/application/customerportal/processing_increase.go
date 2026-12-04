@@ -6,14 +6,18 @@ import (
 	"strings"
 )
 
+type ProcessingQuantityError string
+
+func (e ProcessingQuantityError) Error() string { return string(e) }
+
 type ProcessingIncreaseCommand struct {
-	CustomerID     int64  `json:"-"`
-	RequestID      int64  `json:"-"`
-	Operator       string `json:"-"`
-	ItemID         int64  `json:"item_id"`
-	ExpectedQty    int64  `json:"expected_qty"`
-	Qty            int64  `json:"qty"`
-	IdempotencyKey string `json:"idempotency_key"`
+	CustomerID     int64   `json:"-"`
+	RequestID      int64   `json:"-"`
+	Operator       string  `json:"-"`
+	ItemID         int64   `json:"item_id"`
+	ExpectedQty    float64 `json:"expected_qty"`
+	Qty            float64 `json:"qty"`
+	IdempotencyKey string  `json:"idempotency_key"`
 }
 
 func (s *Service) IncreaseProcessingRequest(ctx context.Context, token string, c ProcessingIncreaseCommand) (ProcessingRequest, error) {

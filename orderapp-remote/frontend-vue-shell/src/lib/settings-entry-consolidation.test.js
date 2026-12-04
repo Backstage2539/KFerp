@@ -4,10 +4,12 @@ import { test } from 'node:test'
 
 import { menuMap, menuGroups, primaryMenuKeys } from './menu-ia.js'
 
-test('settings menu removes outsource and obsolete costing entries', () => {
+test('production owns processing fee templates and finance owns billing', () => {
   const keys = primaryMenuKeys(menuGroups)
 
-  assert.equal(keys.includes('outsourceSettings'), false)
+  assert.deepEqual(menuGroups.filter(group => group.items.some(row => row.key === 'outsourceSettings')).map(group => group.id), ['production'])
+  assert.deepEqual(menuGroups.filter(group => group.items.some(row => row.key === 'processingBilling')).map(group => group.id), ['finance'])
+  assert.equal(menuMap.outsourceSettings.title, '代加工费用模板')
   assert.equal(keys.includes('costingSettings'), false)
   assert.ok(menuMap.outsourceSettings)
   assert.equal(menuMap.costingSettings, undefined)

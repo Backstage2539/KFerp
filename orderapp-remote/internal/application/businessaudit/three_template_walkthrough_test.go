@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	customerfulfillmentapp "orderapp/internal/application/customerfulfillment"
@@ -515,7 +516,7 @@ func (s *threeTemplateWalkthroughStore) LoadServicePage(_ context.Context, query
 		page.ProcessingRequests = append(page.ProcessingRequests, customerportalapp.ProcessingRequest{
 			RequestNo:         row.WorkOrderNo,
 			TargetProductName: row.ProductName,
-			TargetQty:         int(row.Units),
+			TargetQty:         float64(row.Units),
 			Status:            row.Status,
 		})
 	}
@@ -732,18 +733,23 @@ func (s *threeTemplateWalkthroughStore) CreateProcessingRequest(_ context.Contex
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("items required")
 	}
 	item := cmd.Items[0]
+	// This audit fixture represents the legacy counted 250 g retail pack.
+	if item.SpecG <= 0 || item.Qty != math.Trunc(item.Qty) {
+		return customerportalapp.ProcessingRequest{}, fmt.Errorf("audit scenario requires whole retail packs")
+	}
+	units := int64(item.Qty)
 	requestNo := fmt.Sprintf("PJ-AUDIT-%03d", len(s.demands)+1)
-	demand := walkthroughDemand{CustomerID: cmd.CustomerID, RequestNo: requestNo, ProductID: item.ProductID, ProductName: "客户代加工豆", SpecG: item.SpecG, Qty: item.Qty}
+	demand := walkthroughDemand{CustomerID: cmd.CustomerID, RequestNo: requestNo, ProductID: item.ProductID, ProductName: "客户代加工豆", SpecG: item.SpecG, Qty: units}
 	s.demands = append(s.demands, demand)
 	s.processingRows[cmd.CustomerID] = append(s.processingRows[cmd.CustomerID], customerfulfillmentapp.ProcessingOrderSummary{
 		WorkOrderNo: requestNo,
 		ProductName: demand.ProductName,
 		Status:      "planned",
-		QuantityG:   item.Qty * item.SpecG,
-		Units:       item.Qty,
+		QuantityG:   units * item.SpecG,
+		Units:       units,
 	})
 	s.addFee(cmd.CustomerID, "roasting", "代加工费", 8000)
-	return customerportalapp.ProcessingRequest{ID: int64(len(s.demands)), RequestNo: requestNo, TargetProductID: item.ProductID, TargetProductName: demand.ProductName, TargetSpecG: item.SpecG, TargetQty: int(item.Qty), Status: "submitted"}, nil
+	return customerportalapp.ProcessingRequest{ID: int64(len(s.demands)), RequestNo: requestNo, TargetProductID: item.ProductID, TargetProductName: demand.ProductName, TargetSpecG: item.SpecG, TargetQty: item.Qty, Status: "submitted"}, nil
 }
 
 func (s *threeTemplateWalkthroughStore) CreateFulfillmentOrder(_ context.Context, cmd customerportalapp.CreateFulfillmentOrderCommand) (customerportalapp.FulfillmentOrder, error) {

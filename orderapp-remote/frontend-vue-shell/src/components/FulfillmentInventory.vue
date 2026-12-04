@@ -2,13 +2,13 @@
   <section class="inventory-workspace">
     <div class="inventory-toolbar">
       <div class="inventory-tabs" role="tablist" aria-label="库存类型">
-        <button v-for="item in types" :key="item.key" :class="{active: type === item.key}" role="tab" :aria-selected="type === item.key" @click="type = item.key">{{ item.label }} <span>{{ rows.filter(r => r.inventory_type === item.key).length }}</span></button>
+        <button v-for="item in types" :key="item.key" :class="{active: type === item.key}" role="tab" :aria-selected="type === item.key" @click="type = item.key">{{ item.label }} <span>{{ rows.filter(r => fulfillmentInventoryTab(r) === item.key).length }}</span></button>
       </div>
       <label class="inventory-search"><IconSearch :size="17" aria-hidden="true" /><input v-model="query" placeholder="搜索商品、规格或编码" aria-label="搜索客户库存" /></label>
     </div>
-    <p class="inventory-note">可立即发货只包含已入库且可用的现货。已购待入库单独列出，可预订，不能直接发货。</p>
+    <p v-if="type === 'finished_product'" class="inventory-note">可立即发货只包含已入库且可用的现货。已购待入库单独列出，可预订，不能直接发货。</p>
     <div class="inventory-table-wrap"><table>
-      <thead><tr><th>商品 / 规格</th><th>所在仓库</th><th class="number">实物库存</th><th class="number">{{ type === 'finished_product' ? '待发订单占用' : '现货占用' }}</th><th class="number">可立即发货</th><th class="number">已购待入库</th><th>操作</th></tr></thead>
+      <thead><tr><th>商品 / 规格</th><th>所在仓库</th><th class="number">实物库存</th><th class="number">{{ type === 'finished_product' ? '待发订单占用' : '现货占用' }}</th><th class="number">{{ type === 'finished_product' ? '可立即发货' : '可用库存' }}</th><th class="number">已购待入库</th><th>操作</th></tr></thead>
       <tbody><tr v-for="row in pagedRows" :key="`${row.inventory_type}-${row.item_id}-${row.bom_spec_id}-${row.spec_g}`">
         <td><strong>{{ row.item_name }}</strong><small>{{ row.spec || '无规格' }} · {{ row.item_code || '未设置编码' }}</small></td>
         <td><span>{{ row.warehouses?.map(w => w.warehouse_name || w.warehouse_code).join('、') || '—' }}</span></td>
@@ -24,7 +24,7 @@
     <div v-if="selected" class="inventory-mask" @click.self="selected = null" @keydown.esc="selected = null">
       <aside ref="drawerElement" class="inventory-drawer" role="dialog" aria-modal="true" aria-label="客户库存明细" tabindex="-1">
         <header><div><p>客户库存明细</p><h3>{{ selected.item_name }}</h3><p>{{ selected.spec }} · {{ selected.unit }}</p></div><button @click="selected = null" aria-label="关闭库存明细"><IconX :size="20" /></button></header>
-        <div class="inventory-detail-stats"><div><span>实物库存</span><strong>{{ quantities(selected).physical }}</strong></div><div><span>可立即发货</span><strong>{{ quantities(selected).shippable }}</strong></div><div><span>已购待入库</span><strong>{{ quantities(selected).pending }}</strong></div></div>
+        <div class="inventory-detail-stats"><div><span>实物库存</span><strong>{{ quantities(selected).physical }}</strong></div><div><span>{{ type === 'finished_product' ? '可立即发货' : '可用库存' }}</span><strong>{{ quantities(selected).shippable }}</strong></div><div><span>已购待入库</span><strong>{{ quantities(selected).pending }}</strong></div></div>
         <h4>仓库分布</h4><p v-for="warehouse in selected.warehouses" :key="warehouse.warehouse_code">{{ warehouse.warehouse_name || warehouse.warehouse_code }} · 可预订 {{ warehouse.available_qty }} · 已占用 {{ warehouse.occupied_qty }}</p>
         <h4>关联留厂订单</h4>
         <p>仅显示可追溯的留厂订单，其他库存来源可能不完整。累计入库不是当前库存余量。货权已退回单列，退回不会重新形成待入库。</p>
@@ -40,15 +40,22 @@ import { computed, ref, watch } from 'vue'
 import PaginationControls from './PaginationControls.vue'
 import { useDialogFocus } from '../lib/dialog-focus.js'
 import { IconSearch, IconX } from '@tabler/icons-vue'
-import { fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
-const props = defineProps({ rows: { type: Array, default: () => [] } })
+import { fulfillmentInventoryTab, fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
+const props = defineProps({ receiptFocus: Object, rows: { type: Array, default: () => [] } })
 const type = ref('finished_product'), query = ref(''), selected = ref(null)
 const page = ref(1), pageSize = ref(20)
 const drawerElement=ref(null)
 useDialogFocus(computed(()=>!!selected.value),drawerElement,()=>{selected.value=null})
 const types = [{key:'finished_product',label:'成品'},{key:'green_bean',label:'原料'},{key:'packaging',label:'包材'},{key:'semi_finished',label:'半成品'}]
-const filtered = computed(() => props.rows.filter(r => r.inventory_type === type.value && `${r.item_name} ${r.spec} ${r.item_code}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+const filtered = computed(() => props.rows.filter(r => fulfillmentInventoryTab(r) === type.value && `${r.item_name} ${r.spec} ${r.item_code}`.toLowerCase().includes(query.value.trim().toLowerCase())))
 const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+watch(() => props.receiptFocus, receipt => {
+  if (!receipt) return
+  type.value = receipt.tab
+  query.value = receipt.query || ''
+  selected.value = null
+  page.value = 1
+})
 watch([query, type, () => props.rows], () => { page.value = 1 })
 watch(() => props.rows, rows => {
   if (!selected.value) return

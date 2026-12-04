@@ -138,7 +138,7 @@ func increaseProcessingIntermediateTx(ctx context.Context, tx pgx.Tx, schema str
 		if before <= 0 || delta <= 0 {
 			return 0, 0, fmt.Errorf("研磨工单的数量单位无法核对")
 		}
-		if err = IncreaseProcessingWorkOrderPlanTx(ctx, tx, schema, item, work, 0, before, before+delta); err != nil {
+		if err = IncreaseProcessingWorkOrderPlanTx(ctx, tx, schema, item, work, 0, float64(before), float64(before+delta)); err != nil {
 			return 0, 0, err
 		}
 		return item, work, nil

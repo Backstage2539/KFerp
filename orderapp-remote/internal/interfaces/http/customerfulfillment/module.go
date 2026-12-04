@@ -55,6 +55,8 @@ type MessagePublisher interface {
 type SharedProcessingService interface {
 	CreateProcessingRequestForCustomer(context.Context, customerportalapp.CreateProcessingRequestCommand) (customerportalapp.ProcessingRequest, error)
 	PreviewProcessingRequestForCustomer(context.Context, customerportalapp.CreateProcessingRequestCommand) (customerportalapp.ProcessingRequestPreview, error)
+	ProcessingRequestByWorkOrder(context.Context, int64, int64) (*customerportalapp.ProcessingRequest, error)
+	GetProcessingRequestForCustomer(context.Context, int64, int64) (customerportalapp.ProcessingRequest, error)
 	ListProcessingRequestsForCustomer(context.Context, int64, int) ([]customerportalapp.ProcessingRequest, error)
 	ListProcessingCatalogTargetsForCustomer(context.Context, int64, []int64) ([]customerportalapp.ProcessingCatalogTarget, error)
 }
@@ -111,11 +113,14 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	e.POST("/api/customer-processing/portal/work-orders", api.submitCustomerProcessingWorkOrder)
 	e.GET("/api/customer-processing/portal/processing-catalog", api.sharedProcessingCatalog)
 	e.GET("/api/customer-processing/portal/processing-requests", api.listSharedProcessingRequests)
+	e.GET("/api/customer-processing/portal/processing-requests/:id", api.getSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/processing-requests/preview", api.previewSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/processing-requests", api.submitSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/processing-requests/:id/increase", api.increaseSharedProcessingRequest)
 	e.GET("/api/customer-processing/internal/:customer_id/processing-catalog", api.sharedProcessingCatalog)
 	e.GET("/api/customer-processing/internal/:customer_id/processing-requests", api.listSharedProcessingRequests)
+	e.GET("/api/customer-processing/internal/:customer_id/work-orders/:id/processing-request", api.processingRequestByWorkOrder)
+	e.GET("/api/customer-processing/internal/:customer_id/processing-requests/:id", api.getSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/preview", api.previewSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests", api.submitSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/:id/increase", api.increaseSharedProcessingRequest)

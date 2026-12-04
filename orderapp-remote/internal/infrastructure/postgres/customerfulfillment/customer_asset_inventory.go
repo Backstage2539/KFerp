@@ -36,7 +36,7 @@ func (r *Repository) ListCustomerAssetInventory(ctx context.Context, query app.C
 		}
 		states = append(states, finished...)
 	}
-	if query.InventoryType == "" || query.InventoryType == "green_bean" || query.InventoryType == "packaging" || query.InventoryType == "semi_finished" {
+	if query.InventoryType == "" || query.InventoryType == "raw_material" || query.InventoryType == "green_bean" || query.InventoryType == "packaging" || query.InventoryType == "semi_finished" {
 		materials, err := r.customerMaterialAssetInventory(ctx, query.CustomerID, query.InventoryType, codes)
 		if err != nil {
 			return nil, err
@@ -81,22 +81,25 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 	if err != nil {
 		return nil, err
 	}
-	inProduction := map[string]int64{}
+	inProduction := map[string]float64{}
 	if relationExists(ctx, r.pool, fmt.Sprintf("%s.processing_job_request_items", r.schema)) {
 		rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 			SELECT i.product_id,COALESCE(i.bom_spec_id,0),i.spec_g,
-			       SUM(GREATEST(i.target_qty-COALESCE(receipt.actual_inbound_qty,0),0))::bigint
+			       SUM(GREATEST(i.target_qty-COALESCE(receipt.actual_inbound_qty,0),0))::float8
 			FROM %s.processing_job_request_items i
 			JOIN %s.processing_job_requests request ON request.id=i.request_id
+			JOIN %s.work_orders wo ON wo.id=i.linked_work_order_id AND wo.status NOT IN ('completed','stopped','cancelled')
 			LEFT JOIN LATERAL (
 				SELECT SUM(CASE WHEN si.qty_units>0 THEN si.qty_units
-				                    WHEN si.spec_g>0 THEN si.qty_g/si.spec_g ELSE 0 END)::bigint AS actual_inbound_qty
+				                    WHEN lower(i.inventory_unit) IN ('kg','千克','公斤') THEN si.qty_g/1000.0
+				                    WHEN lower(i.inventory_unit) IN ('g','克') THEN si.qty_g
+				                    WHEN si.spec_g>0 THEN si.qty_g/si.spec_g ELSE 0 END) AS actual_inbound_qty
 				FROM %s.stock_entries se
 				JOIN %s.stock_entry_items si ON si.stock_entry_id=se.id
 				WHERE se.work_order_id=i.linked_work_order_id AND se.status='submitted'
-				  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND se.source_type='work_order_complete'))
+				  AND (se.purpose='manufacture' OR (se.entry_type='finished_receipt' AND (se.source_type='work_order_complete' OR se.source_type IN ('operation_completion','operation_correction'))))
 				  AND COALESCE(se.is_return,false)=false
-				  AND si.item_type='finished_product' AND si.product_id=i.product_id
+				  AND si.item_type='finished_product' AND si.product_id=i.product_id AND si.owner_customer_id=$1
 				  AND (COALESCE(i.bom_spec_id,0)=0 OR si.bom_spec_id=i.bom_spec_id)
 			) receipt ON true
 			WHERE request.customer_id=$1
@@ -104,12 +107,13 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 			  AND i.status NOT IN ('completed','cancelled')
 			  AND i.linked_work_order_id>0 AND i.target_warehouse=ANY($2::text[])
 			GROUP BY i.product_id,COALESCE(i.bom_spec_id,0),i.spec_g
-		`, r.schema, r.schema, r.schema, r.schema), customerID, codes)
+		`, r.schema, r.schema, r.schema, r.schema, r.schema), customerID, codes)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var productID, bomSpecID, specG, qty int64
+			var productID, bomSpecID, specG int64
+			var qty float64
 			if err := rows.Scan(&productID, &bomSpecID, &specG, &qty); err != nil {
 				rows.Close()
 				return nil, err
@@ -294,6 +298,9 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 		for _, state := range states {
 			product := products[state.row.ProductID]
 			state.row.ProductKind = product.kind
+			if inventorydomain.IsLooseRoastedStock(product.kind, state.row.Unit) {
+				state.row.DisplayCategory = "semi_finished"
+			}
 			state.row.CanCreateProcessingRequest = product.processing
 			if state.row.BomSpecID > 0 && strings.TrimSpace(product.name) != "" {
 				state.row.ItemName = product.name
@@ -348,6 +355,7 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		JOIN %s.material_batch_locations l ON l.material_batch_id=b.id AND (l.qty_g>0 OR l.qty_units>0)
 		JOIN %s.warehouses w ON w.code=l.warehouse AND w.customer_id=$1 AND w.is_virtual AND w.active AND w.code=ANY($2::text[])
 		WHERE COALESCE(NULLIF(b.owner_customer_id,0),m.owner_customer_id)=$1
+		  AND (m.kind<>'other' OR m.is_semi_finished OR w.kind IN ('raw','raw_materials'))
 		ORDER BY m.name,b.received_at DESC,b.id DESC,l.warehouse
 	`, r.schema, r.schema, r.schema, r.schema), customerID, codes)
 	if err != nil {
@@ -367,7 +375,7 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		if typeKey == "" {
 			continue
 		}
-		if inventoryType != "" && inventoryType != typeKey {
+		if inventoryType != "" && inventoryType != typeKey && !(inventoryType == "green_bean" && typeKey == "raw_material") {
 			continue
 		}
 		state := byID[materialID]
@@ -539,12 +547,14 @@ func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.
 		SELECT l.id,to_char(l.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
 		       COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_id,0),
 		       COALESCE(l.source_batch_code,''),COALESCE(l.warehouse,''),COALESCE(w.name,''),
-		       COALESCE(l.qty_change_g,0),COALESCE(l.qty_change_units,0),COALESCE(to_jsonb(l)->>'note','')
-		FROM %s.stock_ledger_entries l
-		JOIN %s.warehouses w ON w.code=l.warehouse AND w.customer_id=$2 AND w.is_virtual AND w.active AND w.code=ANY($4::text[])
-		WHERE l.item_type='material' AND l.item_id=$1 AND l.owner_customer_id IN (0,$2)
+		       COALESCE(l.qty_change_g,0),COALESCE(l.qty_change_units,0),COALESCE(to_jsonb(l)->>'note',''),
+               l.qty_after_g,l.qty_after_units,COALESCE(NULLIF(e.entry_no,''),NULLIF(l.source_batch_id,''),'')
+		FROM %[1]s.stock_ledger_entries l
+		JOIN %[1]s.warehouses w ON w.code=l.warehouse AND w.customer_id=$2 AND w.is_virtual AND w.active AND w.code=ANY($4::text[])
+		LEFT JOIN %[1]s.stock_entries e ON e.id=l.source_doc_id AND (l.source_doc_type IN ('stock_entry','stock_entry_cancel') OR l.source_doc_type=e.entry_type)
+        WHERE l.item_type='material' AND l.item_id=$1 AND l.owner_customer_id IN (0,$2)
 		ORDER BY l.created_at DESC,l.id DESC LIMIT $3
-	`, r.schema, r.schema), query.ItemID, query.CustomerID, query.Limit, codes)
+	`, r.schema), query.ItemID, query.CustomerID, query.Limit, codes)
 	if err != nil {
 		return nil, err
 	}
@@ -553,12 +563,17 @@ func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.
 	for rows.Next() {
 		var row app.CustomerAssetInventoryLedgerEntry
 		var qtyG, qtyUnits int64
+		var afterG, afterUnits *int64
 		if err := rows.Scan(&row.ID, &row.OccurredAt, &row.MovementType, &row.SourceType, &row.SourceID, &row.BatchNo,
-			&row.WarehouseCode, &row.WarehouseName, &qtyG, &qtyUnits, &row.Note); err != nil {
+			&row.WarehouseCode, &row.WarehouseName, &qtyG, &qtyUnits, &row.Note, &afterG, &afterUnits, &row.SourceNo); err != nil {
 			return nil, err
 		}
 		row.Unit = customerAssetDisplayUnit(unit)
 		row.QuantityDelta = customerAssetQuantity(unit, qtyG, qtyUnits)
+		if afterG != nil && afterUnits != nil {
+			balance := ledgerQuantity(row.Unit, 0, *afterG, *afterUnits)
+			row.BalanceAfter = &balance
+		}
 		out = append(out, row)
 	}
 	return out, rows.Err()
@@ -600,18 +615,35 @@ func (r *Repository) customerLegacyCustodyLedger(ctx context.Context, query app.
 }
 
 func (r *Repository) customerFinishedAssetLedger(ctx context.Context, query app.CustomerAssetInventoryLedgerQuery, codes []string) ([]app.CustomerAssetInventoryLedgerEntry, error) {
+	parcelRef := "NULL::text"
+	if relationExists(ctx, r.pool, r.schema+".customer_processing_parcels") {
+		parcelRef = fmt.Sprintf(`(SELECT p.tracking_no FROM %s.customer_processing_parcels p WHERE l.source_doc_type='customer_processing_parcel' AND p.id=l.source_doc_id AND p.customer_id=$2)`, r.schema)
+	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT l.id,to_char(l.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
 		       COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_id,0),
 		       COALESCE(l.source_batch_code,''),COALESCE(l.warehouse,''),COALESCE(w.name,''),
-		       COALESCE(l.qty_change_g,0),COALESCE(l.qty_change_units,0),COALESCE(to_jsonb(l)->>'note','')
-		FROM %s.stock_ledger_entries l
-		JOIN %s.warehouses w ON w.code=l.warehouse AND w.customer_id=$2 AND w.is_virtual AND w.active AND w.code=ANY($6::text[])
-		WHERE l.item_type='finished_product' AND l.item_id=$1 AND l.owner_customer_id IN (0,$2)
+		       COALESCE(l.qty_change_g,0),COALESCE(l.qty_change_units,0),COALESCE(to_jsonb(l)->>'note',''),
+               l.qty_after_g,l.qty_after_units,COALESCE(NULLIF(e.entry_no,''), (
+                    SELECT receipt.entry_no FROM %[1]s.stock_entries receipt
+                    JOIN %[1]s.stock_entry_items si ON si.stock_entry_id=receipt.id
+                    WHERE l.source_doc_type='production_operation_event' AND receipt.source_id=l.source_doc_id
+                      AND receipt.source_type IN ('operation_completion','operation_correction') AND si.item_type='finished_product'
+                      AND si.product_id=l.item_id AND si.bom_spec_id=l.bom_spec_id AND si.owner_customer_id=$2
+                      AND si.batch_code=l.source_batch_code AND l.source_batch_code<>'' AND l.warehouse IN (si.to_warehouse,si.from_warehouse)
+                    ORDER BY receipt.id LIMIT 1),%[2]s,NULLIF(l.source_batch_id,''),''),COALESCE(NULLIF(v.inventory_unit,''),NULLIF(s.inventory_unit,''),
+                   CASE WHEN p.product_kind IN ('roasted','roasted_bean','drip_bag') AND l.spec_g>0 THEN '袋' ELSE '件' END),l.spec_g
+		FROM %[1]s.stock_ledger_entries l
+		JOIN %[1]s.warehouses w ON w.code=l.warehouse AND w.customer_id=$2 AND w.is_virtual AND w.active AND w.code=ANY($6::text[])
+		LEFT JOIN %[1]s.stock_entries e ON e.id=l.source_doc_id AND (l.source_doc_type IN ('stock_entry','stock_entry_cancel') OR l.source_doc_type=e.entry_type)
+        LEFT JOIN %[1]s.production_bom_specs s ON s.id=l.bom_spec_id
+        LEFT JOIN %[1]s.production_bom_version_variants v ON v.id=l.bom_variant_id AND v.bom_spec_id=l.bom_spec_id
+        LEFT JOIN %[1]s.products p ON p.id=l.item_id
+        WHERE l.item_type='finished_product' AND l.item_id=$1 AND l.owner_customer_id IN (0,$2)
 		  AND ($3::bigint=0 OR l.bom_spec_id=$3)
 		  AND ($4::bigint=0 OR l.spec_g=$4)
 		ORDER BY l.created_at DESC,l.id DESC LIMIT $5
-	`, r.schema, r.schema), query.ItemID, query.CustomerID, query.BomSpecID, query.SpecG, query.Limit, codes)
+	`, r.schema, parcelRef), query.ItemID, query.CustomerID, query.BomSpecID, query.SpecG, query.Limit, codes)
 	if err != nil {
 		return nil, err
 	}
@@ -620,19 +652,31 @@ func (r *Repository) customerFinishedAssetLedger(ctx context.Context, query app.
 	for rows.Next() {
 		var row app.CustomerAssetInventoryLedgerEntry
 		var qtyG, qtyUnits int64
+		var afterG, afterUnits *int64
+		var specG int64
 		if err := rows.Scan(&row.ID, &row.OccurredAt, &row.MovementType, &row.SourceType, &row.SourceID, &row.BatchNo,
-			&row.WarehouseCode, &row.WarehouseName, &qtyG, &qtyUnits, &row.Note); err != nil {
+			&row.WarehouseCode, &row.WarehouseName, &qtyG, &qtyUnits, &row.Note, &afterG, &afterUnits, &row.SourceNo, &row.Unit, &specG); err != nil {
 			return nil, err
 		}
-		row.Unit = "件"
-		if query.BomSpecID > 0 || qtyUnits != 0 {
-			row.QuantityDelta = float64(qtyUnits)
-		} else if query.SpecG > 0 {
-			row.QuantityDelta = float64(qtyG) / float64(query.SpecG)
+		row.Unit = customerAssetDisplayUnit(row.Unit)
+		row.QuantityDelta = ledgerQuantity(row.Unit, specG, qtyG, qtyUnits)
+		if afterG != nil && afterUnits != nil {
+			balance := ledgerQuantity(row.Unit, specG, *afterG, *afterUnits)
+			row.BalanceAfter = &balance
 		}
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+func ledgerQuantity(unit string, specG, grams, units int64) float64 {
+	if factor := inventorydomain.BulkWeightUnitGrams(unit); factor > 0 {
+		return float64(grams) / float64(factor)
+	}
+	if units == 0 && specG > 0 {
+		return float64(grams) / float64(specG)
+	}
+	return float64(units)
 }
 
 func customerMaterialAssetType(kind string, semi bool) string {
@@ -642,6 +686,8 @@ func customerMaterialAssetType(kind string, semi bool) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "pack", "packaging", "package", "packing":
 		return "packaging"
+	case "other":
+		return "raw_material"
 	case "bean", "raw_bean", "raw-bean", "green_bean", "green-bean":
 		return "green_bean"
 	default:

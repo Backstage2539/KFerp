@@ -21,7 +21,7 @@ func LockProcessingWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, id
 	return err
 }
 
-func IncreaseProcessingWorkOrderPlanTx(ctx context.Context, tx pgx.Tx, schema string, planItemID, workID, requestItemID, oldQty, newQty int64, previousSupplyID ...int64) error {
+func IncreaseProcessingWorkOrderPlanTx(ctx context.Context, tx pgx.Tx, schema string, planItemID, workID, requestItemID int64, oldQty, newQty float64, previousSupplyID ...int64) error {
 	if oldQty <= 0 || newQty <= oldQty {
 		return fmt.Errorf("新数量必须大于原数量")
 	}

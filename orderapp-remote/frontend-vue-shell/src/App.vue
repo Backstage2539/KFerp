@@ -241,6 +241,7 @@ const OrderEntryView = lazyView(() => import('./views/OrderEntryView.vue'))
 const OrderInvoiceView = lazyView(() => import('./views/OrderInvoiceView.vue'))
 const OrdersView = lazyView(() => import('./views/OrdersView.vue'))
 const OperationManualView = lazyView(() => import('./views/OperationManualView.vue'))
+const ProcessingBillingView = lazyView(() => import('./views/ProcessingBillingView.vue'))
 const OutsourceSettingsView = lazyView(() => import('./views/OutsourceSettingsView.vue'))
 const NotificationSettingsView = lazyView(() => import('./views/NotificationSettingsView.vue'))
 const ProducePlanView = lazyView(() => import('./views/ProducePlanView.vue'))
@@ -458,7 +459,7 @@ const internalViews = {
   greenBeanSalesManual: OperationManualView,
   financeDashboard: FinanceDashboardView,
   financeExpenses: FinanceExpensesView,
-  processingBilling: OutsourceSettingsView,
+  processingBilling: ProcessingBillingView,
   financeClosing: FinanceClosingView,
   financeReport: FinanceReportView,
   financeTaxLedger: FinanceTaxLedgerView,

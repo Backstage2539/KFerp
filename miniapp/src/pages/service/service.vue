@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {orderProgressLabel, orderLogisticsLabel} from '../../utils/orderProgress'
 import {freightLabel} from '../../utils/freight'
+import OrderShippingPackages from '../../components/OrderShippingPackages.vue'
 import OrderDetailsCopyButton from '../../components/OrderDetailsCopyButton.vue'
 import OrderItemWeights from '../../components/OrderItemWeights.vue'
 import {restoreRegistrationSession} from '../../utils/registrationSession'
@@ -47,6 +48,7 @@ import { isAuthenticationExpiredRequestError } from '../../api/client'
 import { fetchMe, switchCurrentCustomer } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import ProcessingHistoryPanel from '../../components/ProcessingHistoryPanel.vue'
+import CustomerProcessingCharges from '../../components/CustomerProcessingCharges.vue'
 import CustomerBillsPanel from '../../components/CustomerBillsPanel.vue'
 import CustomerDirectShipPanel from '../../components/CustomerDirectShipPanel.vue'
 import CustomerInventoryPanel from '../../components/CustomerInventoryPanel.vue'
@@ -165,6 +167,8 @@ const isClosedLoopService = computed(() => (
   || serviceKey.value === 'inventory'
   || serviceKey.value === 'settlement'
 ))
+const canViewSettlement = computed(() => session.capabilities.some(item => item.enabled && item.code === 'settlement'))
+const canViewProcessing = computed(() => session.capabilities.some(item => item.enabled && item.code === 'processing'))
 const mainTab = computed(() => {
   if (serviceKey.value === 'orders') return 'orders'
   if (serviceKey.value === 'settlement') return 'billing'
@@ -1034,10 +1038,16 @@ onShow(() => { void refreshMiniappShareMenu() })
         :refresh-revision="inventoryRefreshRevision"
         :read-only="session.isCustomerPreview"
       />
-      <CustomerBillsPanel v-else-if="serviceKey === 'settlement'" :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
+      <template v-else-if="serviceKey === 'settlement'">
+        <template v-if="session.token && canViewSettlement">
+          <CustomerProcessingCharges v-if="canViewProcessing" :customer-id="session.currentCustomerID" :token="session.token" />
+          <CustomerBillsPanel :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
+        </template>
+        <view v-else-if="session.token && session.currentCustomerID" class="state">当前客户未开通费用查看</view>
+      </template>
 
       <ProcessingHistoryPanel
-        v-if="session.token && (serviceKey === 'processing' || (serviceKey === 'settlement' && session.capabilities.some(item => item.enabled && item.code === 'processing')))"
+        v-if="session.token && canViewProcessing && (serviceKey === 'processing' || (serviceKey === 'settlement' && canViewSettlement))"
         :key="`history:${session.currentCustomerID}:${serviceKey}`" :token="session.token"
         :initial-section="serviceKey === 'settlement' ? 'bills' : 'inventory'" />
       <template v-if="!isClosedLoopService">
@@ -1272,7 +1282,8 @@ onShow(() => { void refreshMiniappShareMenu() })
             <text v-if="Number(item.other_fee) > 0" class="row-sub">其他费用 ¥{{ item.other_fee }}{{ item.other_fee_note ? '（' + item.other_fee_note + '）' : '' }}</text>
             <view v-if="item.items?.length" class="order-items"><view v-for="line in item.items" :key="line.id" class="item-line"><text>{{ line.item_name }} {{ line.spec }}</text><text>{{ line.qty }}{{ line.unit }} x ¥{{ line.unit_price }} = ¥{{ line.line_total }}</text><OrderItemWeights :item="line" /><text v-if="line.bean_list_version_no" class="line-meta">价格表版本：{{ line.bean_list_version_no }}</text></view></view>
             <text class="row-sub">{{item.freight?freightLabel(item.freight):`运费：¥${item.shipping_amount || '0.00'}`}}</text>
-            <text v-if="item.delivery_mode !== 'customer_stock'" class="row-sub">物流：{{ item.logistics_event?.tracking_no || item.ship_tracking_no || '暂无单号' }} · {{ orderLogisticsLabel(item) }}{{ item.logistics_event?.event_time ? ` · ${item.logistics_event.event_time}` : '' }}{{ item.logistics_event?.location ? ` · ${item.logistics_event.location}` : '' }}</text>
+            <OrderShippingPackages v-if="item.delivery_mode !== 'customer_stock' && (item.order_kind === 'dropship' || item.fulfillment_mode)" :token="session.token" :customer-id="session.currentCustomerID" :order-id="item.id" :tracking-no="item.ship_tracking_no" />
+            <text v-else-if="item.delivery_mode !== 'customer_stock'" class="row-sub">物流：{{ item.logistics_event?.tracking_no || item.ship_tracking_no || '暂无单号' }} · {{ orderLogisticsLabel(item) }}{{ item.logistics_event?.event_time ? ` · ${item.logistics_event.event_time}` : '' }}{{ item.logistics_event?.location ? ` · ${item.logistics_event.location}` : '' }}</text>
           </view>
         </view>
       </view>

@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview'].includes(name)) {
+    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -242,4 +242,91 @@ test('账单部分收款明确分配明细并可撤销最近一笔', async () =>
   const reverse=[...drawer.querySelectorAll('button')].find(b=>b.textContent.trim()==='撤销最近收款');assert.ok(reverse);reverse.click();await flush()
   const requests=calls.filter(([path])=>path.endsWith('/payment'));assert.equal(requests.length,2);assert.equal(JSON.parse(requests[1][1].body).action,'reverse');assert.match(drawer.textContent,/收款已撤销/)
  }finally{app.unmount();window.confirm=oldConfirm;globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('客户按申请查看正式加工金额、报价差额、工单和账单', async () => {
+ const {component} = await loadComponent('../components/ProcessingCharges.vue')
+ const requests=[]
+ const previous = globalThis.fetch
+ globalThis.fetch = async (url) => {
+   requests.push(String(url))
+   return response({net_cents:169920,received_cents:6720,direct_ship_cents:900,freight_cents:1800,
+     bills:[{id:5,number:'CPB-0005',status:'已收款',amount_cents:6720,lines:[{work_order:'WO-76',service:'烘焙',quantity:9.6,unit:'kg',unit_price:7,amount_cents:6720}]},
+       {id:6,number:'CPB-0006',status:'已确认',amount_cents:163200,lines:[{work_order:'WO-77',service:'制袋',quantity:960,unit:'袋',unit_price:1.7,tier_min_quantity:900,amount_cents:163200}]}]})
+ }
+ const app=createApp(component,{customerId:74,customerPortal:true,requestNo:'PJ-8',estimate:1734.60})
+ try {
+   app.mount(document.querySelector('#app'));await flush()
+   assert.equal(new URL(requests[0]).pathname+new URL(requests[0]).search,'/api/customer-processing/portal/history/charges?request_no=PJ-8')
+   const body=document.querySelector('#app').textContent
+   for(const fragment of ['实际加工费','1699.20','比预估少','35.40','CPB-0005','CPB-0006','960 袋','900 袋起','WO-77','下载账单']) assert.ok(body.includes(fragment),fragment)
+ } finally {app.unmount();globalThis.fetch=previous}
+})
+test('客户和员工从订单详情逐票核对实际数量和运单', async () => {
+ const { component } = await loadComponent('../components/FulfillmentOrderPackages.vue')
+ const packages = [300, 200].map((qty, i) => ({
+   id: i + 1, carrier_name: '顺丰', tracking_no: 'SF-TEST-' + (i + 1),
+   shipped_at: '2026-12-03 12:30', shipped_items: [{name:'挂耳 A', spec:'10 g', qty, unit:'袋'}],
+   events: [{time:'2026-12-03 18:00', description: i ? '运输中' : '已签收'}],
+ }))
+ const original = globalThis.fetch
+ try {
+   for (const customerPortal of [true, false]) {
+     const calls = []
+     globalThis.fetch = async url => { calls.push(String(url)); return response({packages}) }
+     const app = createApp(component, {customerId:310, orderId:1642, customerPortal})
+     try {
+       app.mount(document.querySelector('#app'))
+       await flush()
+       assert.equal(calls.length, 1)
+       assert.ok(calls[0].includes(customerPortal ? '/api/customer-processing/portal/orders/1642/packages' : '/api/customer-fulfillment/310/orders/1642/packages'))
+       const articles = document.querySelectorAll('article')
+       assert.equal(articles.length, 2)
+       assert.match(articles[0].textContent, /SF-TEST-1.*300 袋.*已签收/)
+       assert.match(articles[1].textContent, /SF-TEST-2.*200 袋.*运输中/)
+     } finally { app.unmount() }
+   }
+ } finally { globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' }
+})
+
+
+test('无结算权限隐藏加工账单入口，概览仍可查生产工单并下载，有权限可查账单', async () => {
+  const {component} = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const originalFetch = globalThis.fetch
+  const originalClick = window.HTMLAnchorElement.prototype.click
+  const downloads = []
+  window.HTMLAnchorElement.prototype.click = function () {downloads.push(this.download)}
+  try {
+    for (const settlement of [false, true]) {
+      const requests = []
+      globalThis.fetch = async url => {
+        const path = new URL(url).pathname
+        requests.push(path)
+        if (path.endsWith('/overview')) return response({customer_id:311,customer_name:'对照客户',capabilities:settlement ? ['processing','settlement'] : ['processing']})
+        if (path.endsWith('/history/report.xlsx')) return new Response(new Blob(['report']),{headers:{'Content-Disposition':'attachment; filename="pj.xlsx"'}})
+        if (path.includes('/history/')) return response({sections:settlement ? ['production','bills'] : ['inventory','production'],rows:[],columns:['单号'],total:0})
+        return response({rows:[],modes:[]})
+      }
+      const app=createApp(component,{customerAccountActor:true,customerContextId:311})
+      app.config.warnHandler=()=>{}
+      try {
+        app.mount(document.querySelector('#app'));await flush()
+        if (!settlement) {
+          button('代加工历史与报表 查看').click();await flush()
+          button('生产工单').click();await flush()
+          assert.ok(requests.includes('/api/customer-processing/portal/history/production'))
+          button('下载综合 Excel').click();await flush()
+          assert.deepEqual(downloads,['pj.xlsx'])
+        }
+        button('费用').click();await flush()
+        if (settlement) {
+          button('加工账单与历史报表 查看').click();await flush()
+          assert.ok(requests.includes('/api/customer-processing/portal/history/bills'))
+        } else {
+          assert.equal(button('加工账单与历史报表 查看'),undefined,'费用页仍显示客户无权进入的加工账单')
+          assert.ok(!requests.includes('/api/customer-processing/portal/history/bills'))
+        }
+      } finally {app.unmount()}
+    }
+  } finally {globalThis.fetch=originalFetch;window.HTMLAnchorElement.prototype.click=originalClick}
 })

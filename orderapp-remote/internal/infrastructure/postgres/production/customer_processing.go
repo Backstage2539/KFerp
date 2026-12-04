@@ -18,6 +18,9 @@ type CustomerProcessingTarget struct {
 }
 
 type CustomerProcessingNeed struct {
+	// Exact pre-rounding requirement for one canonical unit of output.
+	GramsPerOutput        float64
+	UnitsPerOutput        float64
 	MaterialID            int64
 	MaterialName          string
 	Unit                  string
@@ -36,7 +39,7 @@ type CustomerProcessingResolvedItem struct {
 	ParentProductID    int64
 	ProductName        string
 	SpecG              int64
-	Qty                int64
+	Qty                float64
 	NeedG              int64
 	InputG             int64
 	BomVersionID       int64
@@ -156,7 +159,7 @@ func ResolveCustomerProcessingTargetsTx(ctx context.Context, tx pgx.Tx, schema s
 		}
 		out = append(out, CustomerProcessingResolvedItem{
 			LineNo: index + 1, ProductID: target.ProductID, ParentProductID: parentProductID,
-			ProductName: productName, SpecG: target.SpecG, Qty: target.Qty, NeedG: needG, InputG: inputG,
+			ProductName: productName, SpecG: target.SpecG, Qty: float64(target.Qty), NeedG: needG, InputG: inputG,
 			BomVersionID: bom.BomVersionID, BomVersionNo: bom.BomVersionNo,
 			BomSourceProductID: bom.BomSourceProductID, BomInherited: bom.BomInherited,
 			MaterialSnapshot: strings.TrimSpace(string(snapshot)), Materials: materialRows,

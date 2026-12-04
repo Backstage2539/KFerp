@@ -304,6 +304,12 @@ func authorizeCustomerFinanceRead(c echo.Context, authz AuthzService) error {
 }
 
 func requiredPermissionForRequest(method, path string) string {
+	if isInternalCustomerProcessingRequest(path) {
+		if method == http.MethodGet {
+			return "stock.read"
+		}
+		return "stock.write"
+	}
 	if method == http.MethodPost && reconcileProcessingOutputPath(path) {
 		return "production.run"
 	}
@@ -689,9 +695,13 @@ func isBeanListPublicationPDFRequest(path string) bool {
 	return err == nil && id > 0
 }
 
+func isInternalCustomerProcessingRequest(path string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(path, "/app"), "/api/customer-processing/internal/")
+}
+
 func isInternalCustomerStockRequest(path string) bool {
 	path = strings.TrimPrefix(path, "/app")
-	return path == "/api/stock/customer-material-receipts" || strings.HasPrefix(path, "/api/orders/shipping-return-") ||
+	return isInternalCustomerProcessingRequest(path) || path == "/api/stock/customer-material-receipts" || strings.HasPrefix(path, "/api/orders/shipping-return-") ||
 		strings.HasPrefix(path, "/api/orders/") && strings.HasSuffix(path, "/shipping-return-selection") ||
 		path == "/api/orders/shipping-tracking-excel" ||
 		strings.HasPrefix(path, "/api/stock/virtual-warehouses") ||

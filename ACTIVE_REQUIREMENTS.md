@@ -6844,6 +6844,25 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 分支 `codex/mini-inline-order-form`，开发基线 `711f2dfc4`，正式对照包 `c04b55e65`。员工首页选客后在当前页录单，由同一表单处理首页新建和订单详情入口。首页和录单组件均已记录 RED，首页 23 项、表单相关 64 项定向用例通过。开发者工具对照、手机返回及业务验收待核实。[验收记录](orderapp-remote/docs/acceptance/2026-11-28-mini-inline-order-form.md)
 
+### PR-777-CUSTOMER-PROCESSING · 代加工统一开发验收（2026-12-04）
+- 分支 `codex/customer-processing-unified-acceptance`，基于最新开发环境。验收人 Van。
+- 13 项分别验证失败用例、定向单测和涉及的接口，然后统一部署开发环境，在员工网页、客户网页和微信开发者工具完成产品验收。
+- 主功能已随 `bdc23b9507e9` 进入开发环境。网页完成 2,104 项回归，小程序完成 657 项回归。测试客户 312 的三个虚拟仓和 50 kg 来料已逐批核对。客户 313 的半公斤申请已在同单加至 0.75 kg。三端业务记录及权限收尾见 `orderapp-remote/docs/acceptance/2026-12-04-customer-processing-unified.md`。
+
+- DEV-PR777-UX-01 已完工少产量从在产、可预订中核销；关联补产可追溯
+- DEV-PR777-UX-02 散装熟豆按用途展示并校验所有代发路径的规格资格
+- DEV-PR777-UX-03 重量库存流水按正确单位逐笔对账与查看来源
+- DEV-PR777-UX-04 加工重量支持克精度，试算按规格显示数量与单位
+- DEV-PR777-UX-05 履约订单中展示客户加工申请和生产进度
+- DEV-PR777-UX-06 按实际加工顺序展示工序及投入产出
+- DEV-PR777-UX-07 员工与客户按权限双向追溯加工申请与生产工单
+- DEV-PR777-UX-08 代发订单详情逐票显示货品、数量、承运商及轨迹
+- DEV-PR777-UX-09 申请实际加工费及客户费用汇总区分出账、结算、冲销
+- DEV-PR777-UX-10 按加工申请号检索网页、小程序与综合报表的全部关联单据
+- DEV-PR777-UX-11 生产管理维护代加工费用模板；财务独立处理账单
+- DEV-PR777-UX-12 按客户搜索虚拟仓，门户配置可直达已开通的空仓和有货仓
+- DEV-PR777-UX-13 客户来料收货后刷新对应库存类别、批次、货权与库存流水
+
 ### PR-777-CUSTOMER-PROCESSING
 
 - 分支 `codex/customer-processing-workflow`，开发集成包括 [PR #349](https://github.com/Backstage2539/KFerp/pull/349)、[PR #350](https://github.com/Backstage2539/KFerp/pull/350)、[PR #351](https://github.com/Backstage2539/KFerp/pull/351) 及后续现场修正。发布目标为开发环境及微信小程序开发包。

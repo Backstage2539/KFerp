@@ -1110,6 +1110,11 @@ func miniProcessingIncreaseError(c echo.Context, err error) error {
 }
 
 func miniBusinessError(c echo.Context, err error) error {
+	var quantityError customerportalapp.ProcessingQuantityError
+	if errors.As(err, &quantityError) {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": quantityError.Error()})
+	}
+
 	if errors.Is(err, customerportalapp.ErrProcessingStockRouteUnavailable) {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": customerportalapp.ErrProcessingStockRouteUnavailable.Error()})
 	}

@@ -16,6 +16,7 @@ func TestBulkRoastTenKgPhysicalAvailabilityExcludesGrindingHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := pool.Exec(ctx, fmt.Sprintf(`
+ UPDATE %[1]s.products SET product_kind='roasted' WHERE id=910;
  UPDATE %[1]s.production_bom_specs SET inventory_unit='kg' WHERE id=7031;
  UPDATE %[1]s.production_bom_version_variants SET inventory_unit='kg' WHERE id=7032;
  UPDATE %[1]s.finished_inventory SET onhand_units=0,onhand_loose_g=10500 WHERE product_id=910 AND bom_spec_id=7031 AND warehouse='DEV-E2E-A1';
@@ -59,8 +60,7 @@ func TestBulkRoastTenKgPhysicalAvailabilityExcludesGrindingHold(t *testing.T) {
 	if len(virtual) != 0 || len(gaps) != 1 || gaps[0].StockAvailableQty != 10 {
 		t.Fatalf("grinding hold reused: virtual=%v gaps=%+v", virtual, gaps)
 	}
-	// A customer-validated roasting request can be reserved in the normal stock
-	// mode, but it never becomes a physical dispatch allocation before receipt.
+	// Intermediate supply remains available to downstream production until consumed.
 	if _, err = pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.processing_job_requests(id,customer_id,request_no,material_reservation_validated) VALUES(8510,501,'PJ-ROAST',true);
  INSERT INTO %[1]s.processing_job_request_items(id,request_id,line_no,product_id,bom_spec_id,bom_variant_id,product_name,inventory_unit,target_qty,target_warehouse) VALUES(8510,8510,1,910,7031,7032,'熟豆','kg',5,'DEV-E2E-A1');`, schema)); err != nil {
 		t.Fatal(err)
@@ -83,20 +83,17 @@ func TestBulkRoastTenKgPhysicalAvailabilityExcludesGrindingHold(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var matched bool
-	for _, family := range catalog.ProductFamilies {
-		for _, spec := range family["specs"].([]map[string]any) {
-			if spec["bom_spec_id"] == int64(7031) {
-				matched = true
-				if spec["available_qty"] != int64(12) || spec["physical_available_qty"] != int64(10) || spec["pending_inbound_qty"] != int64(2) {
-					t.Fatalf("catalog physical vs expected = %+v", spec)
+	assertBulkHidden := func(c app.MiniDirectShipCatalog) {
+		t.Helper()
+		for _, family := range c.ProductFamilies {
+			for _, spec := range family["specs"].([]map[string]any) {
+				if spec["bom_spec_id"] == int64(7031) {
+					t.Fatalf("散装熟豆可被选为代发成品: %+v", spec)
 				}
 			}
 		}
 	}
-	if !matched {
-		t.Fatal("roast missing from stock-mode catalog")
-	}
+	assertBulkHidden(catalog)
 
 	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.finished_inventory SET onhand_loose_g=0 WHERE product_id=910 AND bom_spec_id=7031;
  UPDATE %[1]s.stock_batches SET remaining_g=0 WHERE id IN(8501,8502)`, schema)); err != nil {
@@ -111,19 +108,5 @@ func TestBulkRoastTenKgPhysicalAvailabilityExcludesGrindingHold(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	matched = false
-	for _, family := range catalog.ProductFamilies {
-		for _, spec := range family["specs"].([]map[string]any) {
-			if spec["bom_spec_id"] == int64(7031) {
-				matched = true
-				if spec["physical_available_qty"] != int64(0) || spec["pending_inbound_qty"] != int64(2) {
-					t.Fatalf("expected-only catalog=%+v", spec)
-				}
-			}
-		}
-	}
-	if !matched {
-		t.Fatal("expected-only product missing from catalog")
-	}
-
+	assertBulkHidden(catalog)
 }

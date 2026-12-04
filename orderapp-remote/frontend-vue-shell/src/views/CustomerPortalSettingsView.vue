@@ -43,11 +43,12 @@
             <b>客户仓库</b>
             <span v-if="!(row.customer.warehouses || []).length">未绑定仓库</span>
             <i v-for="warehouse in row.customer.warehouses || []" :key="`${row.customer.id}-${warehouse.code}`">
-              {{ warehouse.name || warehouse.code }} · {{ kindLabel(warehouse.kind) }}
+              <button v-if="canOpenWarehouse" class="warehouse-link" type="button" @click="openCustomerWarehouse(row.customer, warehouse)">{{ warehouse.name || warehouse.code }} · {{ kindLabel(warehouse.kind) }}</button>
+              <span v-else>{{ warehouse.name || warehouse.code }} · {{ kindLabel(warehouse.kind) }}</span>
             </i>
             <div class="warehouse-actions">
-              <button v-for="kind in customerWarehouseKinds" :key="`${row.customer.id}-${kind}`" class="secondary" type="button" @click="ensureCustomerWarehouse(row, kind)" :disabled="row.saving">
-                {{ row.saving ? '处理中' : `开通${kindLabel(kind)}` }}
+              <button v-for="kind in customerWarehouseKinds" :key="`${row.customer.id}-${kind}`" class="secondary" type="button" @click="ensureCustomerWarehouse(row, kind)" :disabled="row.saving || hasCustomerWarehouse(row.customer, kind)">
+                {{ hasCustomerWarehouse(row.customer, kind) ? `${kindLabel(kind)}已开通` : row.saving ? '处理中' : `开通${kindLabel(kind)}` }}
               </button>
             </div>
           </div>
@@ -245,15 +246,19 @@ import {
   setCustomerFulfillmentExternalUserLoginEnabled,
 } from '../api/customer-fulfillment'
 import { customerDossierNavigationDetail, effectiveCustomerCapabilities } from '../lib/customer-portal-settings'
+import { customerWarehouseDestination, hasCustomerWarehouse } from '../lib/customer-warehouse-directory'
+import { actorHasFullViewAccess, isViewAllowed } from '../lib/menu-permissions'
 import { workspaceCustomersRefreshEvent } from '../lib/workspace-mode'
 
 const props = defineProps({
+  actor: { type: Object, default: null },
   viewParams: {type:Object, default:()=>({})},
   workspaceMode: { type: String, default: '' },
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },
 })
 
+const canOpenWarehouse = computed(() => actorHasFullViewAccess(props.actor) || isViewAllowed('warehouseInventory', props.actor?.allowed_views || []))
 const q = ref('')
 const portalRows = ref([])
 const senderProfiles = ref([])
@@ -576,6 +581,11 @@ function updateRowWarehouses(row, data) {
   row.customer.warehouses = (data.warehouses || []).filter(warehouse => warehouse.active !== false && Number(warehouse.customer_id) === Number(row.customer.id))
 }
 
+function openCustomerWarehouse(customer, warehouse) {
+  const detail = customerWarehouseDestination(customer, warehouse)
+  if (detail && canOpenWarehouse.value) window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail }))
+}
+
 function openCustomerProfile(row) {
   const customerID = Number(row?.customer?.id || 0)
   if (!customerID) return
@@ -665,7 +675,7 @@ async function toggleExternalUserLogin(row, user) {
 }
 
 onMounted(async () => {
-  if (props.customerContextLabel) q.value = props.customerContextLabel
+  q.value = props.viewParams.search || props.customerContextLabel || ''
   await Promise.all([loadCapabilityTemplates(), loadSenderProfiles()])
   loadCustomers()
 })
@@ -678,6 +688,7 @@ watch(() => props.customerContextId, () => {
 </script>
 
 <style scoped>
+.warehouse-link{height:auto;padding:0;border:0;background:none;color:#226844;text-align:left;text-decoration:underline;cursor:pointer}
 * { box-sizing: border-box; }
 .page { padding: 18px; color: #171717; }
 .panel { border: 1px solid #e1e5ea; border-radius: 8px; background: #fff; padding: 14px; margin-bottom: 14px; }

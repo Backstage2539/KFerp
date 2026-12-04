@@ -6,15 +6,16 @@ import (
 )
 
 type OrderOperationOption struct {
-	OutputType    string `json:"output_type"`
-	OutputID      int64  `json:"output_id"`
-	BomSpecID     int64  `json:"bom_spec_id"`
-	BomVariantID  int64  `json:"bom_variant_id"`
-	OutputName    string `json:"output_name"`
-	RouteID       int64  `json:"route_id"`
-	StepID        int64  `json:"step_id"`
-	OperationID   int64  `json:"operation_id"`
-	OperationName string `json:"operation_name"`
+	ProductionOrder int    `json:"production_order,omitempty"`
+	OutputType      string `json:"output_type"`
+	OutputID        int64  `json:"output_id"`
+	BomSpecID       int64  `json:"bom_spec_id"`
+	BomVariantID    int64  `json:"bom_variant_id"`
+	OutputName      string `json:"output_name"`
+	RouteID         int64  `json:"route_id"`
+	StepID          int64  `json:"step_id"`
+	OperationID     int64  `json:"operation_id"`
+	OperationName   string `json:"operation_name"`
 }
 
 type OrderOperationOptionsRepository interface {

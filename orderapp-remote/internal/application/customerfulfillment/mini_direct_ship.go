@@ -9,6 +9,7 @@ import (
 	"fmt"
 	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
+	inventorydomain "orderapp/internal/domain/inventory"
 	progressdomain "orderapp/internal/domain/orderprogress"
 	"sort"
 	"strconv"
@@ -408,6 +409,7 @@ type CustomerAssetOrderSource struct {
 }
 
 type CustomerAssetInventory struct {
+	DisplayCategory            string                          `json:"display_category,omitempty"`
 	ProductKind                string                          `json:"-"`
 	PhysicalAvailableQty       float64                         `json:"physical_available_qty"`
 	PendingInboundQty          float64                         `json:"pending_inbound_qty"`
@@ -450,18 +452,19 @@ type CustomerAssetInventoryLedgerQuery struct {
 }
 
 type CustomerAssetInventoryLedgerEntry struct {
-	ID            int64   `json:"id"`
-	OccurredAt    string  `json:"occurred_at"`
-	MovementType  string  `json:"movement_type"`
-	SourceType    string  `json:"source_type"`
-	SourceID      int64   `json:"source_id,omitempty"`
-	SourceNo      string  `json:"source_no,omitempty"`
-	BatchNo       string  `json:"batch_no,omitempty"`
-	WarehouseCode string  `json:"warehouse_code,omitempty"`
-	WarehouseName string  `json:"warehouse_name,omitempty"`
-	QuantityDelta float64 `json:"quantity_delta"`
-	Unit          string  `json:"unit"`
-	Note          string  `json:"note,omitempty"`
+	BalanceAfter  *float64 `json:"balance_after,omitempty"`
+	ID            int64    `json:"id"`
+	OccurredAt    string   `json:"occurred_at"`
+	MovementType  string   `json:"movement_type"`
+	SourceType    string   `json:"source_type"`
+	SourceID      int64    `json:"source_id,omitempty"`
+	SourceNo      string   `json:"source_no,omitempty"`
+	BatchNo       string   `json:"batch_no,omitempty"`
+	WarehouseCode string   `json:"warehouse_code,omitempty"`
+	WarehouseName string   `json:"warehouse_name,omitempty"`
+	QuantityDelta float64  `json:"quantity_delta"`
+	Unit          string   `json:"unit"`
+	Note          string   `json:"note,omitempty"`
 }
 
 type CustomerAssetInventoryRepository interface {
@@ -994,6 +997,13 @@ func miniDirectShipCatalogFromSales(query MiniDirectShipCatalogQuery, tables []M
 			bomSpecID, bomVariantID := miniOrderTierBOMSpecIdentity(first)
 			specLabel := strings.TrimSpace(product.SpecLabel)
 			option, hasOption := miniOrderBOMSpecOption(options, parentID, bomSpecID, bomVariantID)
+			unit := product.InventoryUnit
+			if hasOption {
+				unit = option.InventoryUnit
+			}
+			if query.UsageCode != "product_order" && inventorydomain.IsLooseRoastedStock(product.ProductKind, unit) {
+				continue
+			}
 			if bomSpecID > 0 {
 				if hasOption {
 					specLabel = strings.TrimSpace(option.SpecName)
@@ -1347,7 +1357,7 @@ func (s *Service) ListCustomerAssetInventory(ctx context.Context, query Customer
 		return nil, fmt.Errorf("customer required")
 	}
 	query.InventoryType = strings.TrimSpace(query.InventoryType)
-	if query.InventoryType != "" && query.InventoryType != "finished_product" && query.InventoryType != "green_bean" && query.InventoryType != "packaging" && query.InventoryType != "semi_finished" {
+	if query.InventoryType != "" && query.InventoryType != "finished_product" && query.InventoryType != "raw_material" && query.InventoryType != "green_bean" && query.InventoryType != "packaging" && query.InventoryType != "semi_finished" {
 		return nil, fmt.Errorf("inventory type invalid")
 	}
 	query.Q = strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(query.Q)), ""))
@@ -1367,7 +1377,7 @@ func (s *Service) ListCustomerAssetInventoryLedger(ctx context.Context, query Cu
 		return nil, fmt.Errorf("customer and item required")
 	}
 	query.InventoryType = strings.TrimSpace(query.InventoryType)
-	if query.InventoryType != "finished_product" && query.InventoryType != "green_bean" && query.InventoryType != "packaging" && query.InventoryType != "semi_finished" {
+	if query.InventoryType != "finished_product" && query.InventoryType != "raw_material" && query.InventoryType != "green_bean" && query.InventoryType != "packaging" && query.InventoryType != "semi_finished" {
 		return nil, fmt.Errorf("inventory type invalid")
 	}
 	if query.Limit <= 0 {

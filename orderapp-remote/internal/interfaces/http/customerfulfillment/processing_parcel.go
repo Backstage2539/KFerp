@@ -3,12 +3,30 @@ package customerfulfillment
 import (
 	"context"
 	"net/http"
+	"orderapp/internal/interfaces/http/support"
 
 	"github.com/labstack/echo/v4"
 	app "orderapp/internal/application/sales"
 )
 
 func (a api) registerProcessingParcels(e *echo.Echo) {
+	e.GET("/api/customer-fulfillment/:customer_id/orders/:order_id/packages", func(c echo.Context) error {
+		customerID, err := parseID(c.Param("customer_id"), "customer")
+		if err != nil {
+			return echo.NewHTTPError(400, "客户无效")
+		}
+		return support.RespondOrderPackages(c, a.svc, customerID)
+	})
+	e.GET("/api/customer-processing/portal/orders/:order_id/packages", func(c echo.Context) error {
+		scope, err := a.portalWorkbenchScope(c, "")
+		if err != nil {
+			return err
+		}
+		if !portalHasCapability(scope, "direct_ship") && !portalHasCapability(scope, "processing") && !portalHasCapability(scope, "shipping_query") {
+			return echo.NewHTTPError(403, "未开通代发查询")
+		}
+		return support.RespondOrderPackages(c, a.svc, scope.CustomerID)
+	})
 	const path = "/api/customer-fulfillment/:customer_id/orders/:order_id/parcel-shipments"
 	handle := func(c echo.Context) error {
 		customer, err := parseID(c.Param("customer_id"), "customer")
