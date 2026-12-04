@@ -26,3 +26,10 @@ test('employee return targets the exact customer and application in fulfillment'
   assert.deepEqual(orders[0].steps.map(row=>row.operation),['研磨'])
   assert.match(view,/customerAccountActor/)
 })
+
+test('a production operator can read the work order when customer fulfillment access is absent', async () => {
+  const forbidden=Object.assign(new Error('role'),{status:403})
+  assert.equal(await flow.optionalProcessingRequest(Promise.reject(forbidden)),null)
+  assert.deepEqual(await flow.optionalProcessingRequest(Promise.resolve({request:{id:3}})),{id:3})
+  await assert.rejects(flow.optionalProcessingRequest(Promise.reject(new Error('network'))),/network/)
+})

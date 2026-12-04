@@ -16,7 +16,7 @@
       <div v-if="loading && !overview.customer_id" class="workspace-empty" role="status">正在加载客户工作台…</div>
       <FulfillmentOperationsOverview v-else-if="activeTab === 'overview'" :totals="overview.operations || {}" @navigate="openTodo" />
       <ProcessingCharges v-if="workbenchSections.processing && workbenchSections.settlement && ['overview','fees'].includes(activeTab)" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" />
-      <ProcessingHistory v-if="workbenchSections.processing && ['overview','fees'].includes(activeTab)" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : 'inventory'" />
+      <ProcessingHistory v-if="workbenchSections.processing && (activeTab === 'overview' || (activeTab === 'fees' && workbenchSections.settlement))" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : 'inventory'" />
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
         <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
         <button v-if="activeTab === 'orders' && canInternal('stock.write') && workbenchSections.processing" class="primary" type="button" @click="activeAction = 'processingRequests'">代加工申请与进度</button>

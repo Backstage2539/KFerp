@@ -69,3 +69,12 @@ export function processingWorkOrders(item) {
   if(item.work_order_id && !orders.has(item.work_order_id)) orders.set(item.work_order_id,{id:item.work_order_id,no:item.work_order_no,steps:[]})
   return [...orders.values()]
 }
+
+export async function optionalProcessingRequest(request) {
+  try {
+    return (await request).request || null
+  } catch (error) {
+    if (error.status === 403) return null
+    throw error
+  }
+}

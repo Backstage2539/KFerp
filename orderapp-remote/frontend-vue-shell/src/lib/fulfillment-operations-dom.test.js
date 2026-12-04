@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview'].includes(name)) {
+    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -287,4 +287,46 @@ test('客户和员工从订单详情逐票核对实际数量和运单', async ()
      } finally { app.unmount() }
    }
  } finally { globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' }
+})
+
+
+test('无结算权限隐藏加工账单入口，概览仍可查生产工单并下载，有权限可查账单', async () => {
+  const {component} = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const originalFetch = globalThis.fetch
+  const originalClick = window.HTMLAnchorElement.prototype.click
+  const downloads = []
+  window.HTMLAnchorElement.prototype.click = function () {downloads.push(this.download)}
+  try {
+    for (const settlement of [false, true]) {
+      const requests = []
+      globalThis.fetch = async url => {
+        const path = new URL(url).pathname
+        requests.push(path)
+        if (path.endsWith('/overview')) return response({customer_id:311,customer_name:'对照客户',capabilities:settlement ? ['processing','settlement'] : ['processing']})
+        if (path.endsWith('/history/report.xlsx')) return new Response(new Blob(['report']),{headers:{'Content-Disposition':'attachment; filename="pj.xlsx"'}})
+        if (path.includes('/history/')) return response({sections:settlement ? ['production','bills'] : ['inventory','production'],rows:[],columns:['单号'],total:0})
+        return response({rows:[],modes:[]})
+      }
+      const app=createApp(component,{customerAccountActor:true,customerContextId:311})
+      app.config.warnHandler=()=>{}
+      try {
+        app.mount(document.querySelector('#app'));await flush()
+        if (!settlement) {
+          button('代加工历史与报表 查看').click();await flush()
+          button('生产工单').click();await flush()
+          assert.ok(requests.includes('/api/customer-processing/portal/history/production'))
+          button('下载综合 Excel').click();await flush()
+          assert.deepEqual(downloads,['pj.xlsx'])
+        }
+        button('费用').click();await flush()
+        if (settlement) {
+          button('加工账单与历史报表 查看').click();await flush()
+          assert.ok(requests.includes('/api/customer-processing/portal/history/bills'))
+        } else {
+          assert.equal(button('加工账单与历史报表 查看'),undefined,'费用页仍显示客户无权进入的加工账单')
+          assert.ok(!requests.includes('/api/customer-processing/portal/history/bills'))
+        }
+      } finally {app.unmount()}
+    }
+  } finally {globalThis.fetch=originalFetch;window.HTMLAnchorElement.prototype.click=originalClick}
 })

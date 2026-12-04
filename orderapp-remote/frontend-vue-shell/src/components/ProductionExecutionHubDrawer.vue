@@ -120,7 +120,7 @@
 </template>
 
 <script setup>
-import { processingRequestDestination } from '../lib/customer-processing-workflow'
+import { optionalProcessingRequest, processingRequestDestination } from '../lib/customer-processing-workflow'
 import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { executionHubOutputLabel } from '../lib/production-execution-hub'
@@ -250,9 +250,9 @@ async function load() {
     batchProgress.value = Object.fromEntries(batchResults.filter(item => item.status === 'fulfilled' && item.value[1]).map(item => item.value))
     customerProcessingRequest.value = null
     if (Number(header.value.customer_id || 0) > 0) {
-      const result=await apiGet(`/api/customer-processing/internal/${header.value.customer_id}/work-orders/${workOrderId}/processing-request`)
+      const request=await optionalProcessingRequest(apiGet(`/api/customer-processing/internal/${header.value.customer_id}/work-orders/${workOrderId}/processing-request`))
       if (revision !== loadRevision) return
-      customerProcessingRequest.value=result.request || null
+      customerProcessingRequest.value=request
     }
     if (props.focus === 'assignment') openRoster()
   } catch (err) { error.value = err.message || '加载工单详情失败' } finally { if (revision === loadRevision) loading.value = false }

@@ -6842,7 +6842,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### PR-777-CUSTOMER-PROCESSING · 代加工统一开发验收（2026-12-04）
 - 分支 `codex/customer-processing-unified-acceptance`，基于最新开发环境。验收人 Van。
 - 13 项分别验证失败用例、定向单测和涉及的接口，然后统一部署开发环境，在员工网页、客户网页和微信开发者工具完成产品验收。
-- 状态：开发中。原始复现涉及客户来料、虚拟仓、费用模板及 PJ-0000000008 的研磨、挂耳、两票寄件与实际账单。
+- 主功能已随 `bdc23b9507e9` 进入开发环境。网页完成 2,104 项回归，小程序完成 657 项回归。测试客户 312 的三个虚拟仓和 50 kg 来料已逐批核对。客户 313 的半公斤申请已在同单加至 0.75 kg。三端业务记录及权限收尾见 `orderapp-remote/docs/acceptance/2026-12-04-customer-processing-unified.md`。
 
 - DEV-PR777-UX-01 已完工少产量从在产、可预订中核销；关联补产可追溯
 - DEV-PR777-UX-02 散装熟豆按用途展示并校验所有代发路径的规格资格

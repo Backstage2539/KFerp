@@ -9,6 +9,8 @@ import MainTabBar from '../components/MainTabBar.vue'
 import EnvironmentBadge from '../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../components/PullUpBrandFooter.vue'
 import Service from '../pages/service/service.vue'
+import ProcessingHistoryPanel from '../components/ProcessingHistoryPanel.vue'
+import CustomerProcessingCharges from '../components/CustomerProcessingCharges.vue'
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
@@ -61,6 +63,8 @@ clientRender(MainTabBar, '../components/MainTabBar.vue')
 clientRender(EnvironmentBadge, '../components/EnvironmentBadge.vue')
 clientRender(PullUpBrandFooter, '../components/PullUpBrandFooter.vue')
 clientRender(Service, '../pages/service/service.vue')
+clientRender(ProcessingHistoryPanel, '../components/ProcessingHistoryPanel.vue')
+clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges.vue')
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
 clientRender(ProcessingDetail, '../pages/processing-request-detail/processing-request-detail.vue')
 
@@ -103,6 +107,24 @@ beforeEach(() => {
 })
 
 describe('real customer navigation interactions', () => {
+  it.each([
+    { route: 'settlement', capabilities: ['processing'], bills: false, charges: false, history: '', denied: true },
+    { route: 'settlement', capabilities: ['settlement'], bills: true, charges: false, history: '', denied: false },
+    { route: 'settlement', capabilities: ['processing', 'settlement'], bills: true, charges: true, history: '加工账单与历史报表', denied: false },
+    { route: 'processing', capabilities: ['processing'], bills: false, charges: false, history: '代加工历史与报表', denied: false },
+  ])('gates the saved $route service entry with $capabilities', async ({route, capabilities, bills, charges, history, denied}) => {
+    const { app, root } = mount(Service, {}, capabilities)
+    try {
+      await openPage({ key: route })
+      const content = text(root)
+      expect(content.includes('费用账单')).toBe(bills)
+      expect(content.includes('累计费用')).toBe(charges)
+      expect(content.includes('当前客户未开通费用查看')).toBe(denied)
+      const reports = find(root, n => n.type === 'button' && /历史与?报表/.test(text(n)))
+      expect(reports.map(text)).toEqual(history ? [history + ' · 查看'] : [])
+    } finally { app.unmount() }
+  })
+
   it('does not let an older order error clear the latest loading state', async () => {
     let rejectOld!: (error: Error) => void
     let resolveNew!: (value: unknown) => void

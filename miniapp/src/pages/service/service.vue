@@ -167,6 +167,8 @@ const isClosedLoopService = computed(() => (
   || serviceKey.value === 'inventory'
   || serviceKey.value === 'settlement'
 ))
+const canViewSettlement = computed(() => session.capabilities.some(item => item.enabled && item.code === 'settlement'))
+const canViewProcessing = computed(() => session.capabilities.some(item => item.enabled && item.code === 'processing'))
 const mainTab = computed(() => {
   if (serviceKey.value === 'orders') return 'orders'
   if (serviceKey.value === 'settlement') return 'billing'
@@ -1037,12 +1039,15 @@ onShow(() => { void refreshMiniappShareMenu() })
         :read-only="session.isCustomerPreview"
       />
       <template v-else-if="serviceKey === 'settlement'">
-        <CustomerProcessingCharges v-if="session.capabilities.some(item => item.enabled && item.code === 'processing')" :customer-id="session.currentCustomerID" :token="session.token" />
-        <CustomerBillsPanel :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
+        <template v-if="session.token && canViewSettlement">
+          <CustomerProcessingCharges v-if="canViewProcessing" :customer-id="session.currentCustomerID" :token="session.token" />
+          <CustomerBillsPanel :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
+        </template>
+        <view v-else-if="session.token && session.currentCustomerID" class="state">当前客户未开通费用查看</view>
       </template>
 
       <ProcessingHistoryPanel
-        v-if="session.token && (serviceKey === 'processing' || (serviceKey === 'settlement' && session.capabilities.some(item => item.enabled && item.code === 'processing')))"
+        v-if="session.token && canViewProcessing && (serviceKey === 'processing' || (serviceKey === 'settlement' && canViewSettlement))"
         :key="`history:${session.currentCustomerID}:${serviceKey}`" :token="session.token"
         :initial-section="serviceKey === 'settlement' ? 'bills' : 'inventory'" />
       <template v-if="!isClosedLoopService">
