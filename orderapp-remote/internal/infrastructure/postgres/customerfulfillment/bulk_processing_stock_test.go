@@ -109,4 +109,35 @@ func TestBulkRoastTenKgPhysicalAvailabilityExcludesGrindingHold(t *testing.T) {
 		t.Fatal(e)
 	}
 	assertBulkHidden(catalog)
+	t.Run("two whole-gram reservations cannot promise the remaining kilogram", func(t *testing.T) {
+		if _, e := pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.processing_job_request_items SET target_qty=1.021 WHERE id=8510;
+		UPDATE %[1]s.customer_processing_supply_reservations SET required_g=10,supplier_unit_factor=980 WHERE id=8500;
+		INSERT INTO %[1]s.customer_processing_supply_reservations(customer_id,supplier_request_item_id,consumer_request_item_id,component_type,component_id,supplier_product_id,supplier_bom_spec_id,supplier_unit_factor,required_g)
+		VALUES(501,8510,8500,'material',920,910,7031,980,10)`, schema)); e != nil {
+			t.Fatal(e)
+		}
+		items, e := r.loadMiniProcessingOutputCandidates(ctx, pool, 501, false)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, i := range items {
+			if i.ProcessingRequestItemID == 8510 && i.AvailableQty > 0 {
+				t.Fatalf("1.021 kg minus two 11g claims cannot ship a whole kg: %+v", i)
+			}
+		}
+		if _, e = pool.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_request_items SET target_qty=1.022 WHERE id=8510", schema)); e != nil {
+			t.Fatal(e)
+		}
+		items, e = r.loadMiniProcessingOutputCandidates(ctx, pool, 501, false)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, i := range items {
+			if i.ProcessingRequestItemID == 8510 && i.AvailableQty == 1 {
+				return
+			}
+		}
+		t.Fatalf("exactly 1kg should remain once upstream target is 1.022kg: %+v", items)
+	})
+
 }

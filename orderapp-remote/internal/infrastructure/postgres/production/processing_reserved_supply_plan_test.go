@@ -17,7 +17,7 @@ func TestProcessingBookedSupplyGraphKeepsRoastGrindDripAndExactSources(t *testin
 	root := app.ProductionPlanItem{ID: 20, PlanID: 1, ProcessingRequestItemID: 99, CustomerID: 42}
 	boms := []domain.ManufacturingBOM{{VersionID: 1, Output: powder, OutputQty: 900, Components: []domain.ManufacturingBOMComponent{{Item: product, Qty: 1}}}, {VersionID: 2, Output: drip, OutputQty: 100, Components: []domain.ManufacturingBOMComponent{{Item: powder, Qty: 900}}}}
 	e := manufacturingExpansion{Bases: map[string]manufacturingOutputBOMPlanBasis{powder.Key(): {VersionID: 1}}, Roots: map[string]app.ProductionPlanItem{drip.Key(): root}, Specs: map[string]int64{}, Owners: map[string]int64{}, Supplies: map[string][]pendingMaterialSupply{}}
-	claims := []processingPlanClaim{{consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, g: 450, supplier: 70, supplierPlan: 101, supplierWork: 201}, {consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, g: 225, supplier: 72, supplierPlan: 102, supplierWork: 202}, {consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, g: 225, received: 0.25, warehouse: "客户仓"}}
+	claims := []processingPlanClaim{{consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, needed: .5, g: 450, supplier: 70, supplierPlan: 101, supplierWork: 201}, {consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, needed: .25, g: 225, supplier: 72, supplierPlan: 102, supplierWork: 202}, {consumer: 99, kind: "material", component: 8, product: 7, spec: 71, customer: 42, unit: "kg", factor: 900, needed: .25, g: 225, received: 0.25, warehouse: "客户仓"}}
 	avail := map[string]float64{}
 	inflight := map[string]float64{}
 	adjusted, err := applyProcessingPlanClaims(&e, boms, claims, avail, inflight)
@@ -134,7 +134,7 @@ func TestStockProcessingGrindKeepsTheArchivedVariantChosenByCustomer(t *testing.
 		Roots:  map[string]app.ProductionPlanItem{drip.Key(): {ID: 20, ProcessingRequestItemID: 99, CustomerID: 42}},
 		Owners: map[string]int64{}, Specs: map[string]int64{}, Supplies: map[string][]pendingMaterialSupply{},
 	}
-	claim := processingPlanClaim{consumer: 99, customer: 42, kind: "material", component: 8, product: 7, spec: 71, variant: 69, unit: "g", factor: 0.98, g: 980, received: 1000}
+	claim := processingPlanClaim{consumer: 99, customer: 42, kind: "material", component: 8, product: 7, spec: 71, variant: 69, unit: "g", factor: 0.98, needed: 1000, g: 980, received: 1000}
 	out, err := applyProcessingPlanClaims(&e, boms, []processingPlanClaim{claim}, map[string]float64{}, map[string]float64{})
 	if err != nil {
 		t.Fatal(err)
@@ -142,5 +142,14 @@ func TestStockProcessingGrindKeepsTheArchivedVariantChosenByCustomer(t *testing.
 	grind := out[len(out)-1]
 	if grind.Components[0].Item.BomVariantID != 69 || !strings.Contains(e.Bases[grind.Output.Key()].Snapshot, `"component_bom_variant_id":69`) {
 		t.Fatalf("planned grind changed the customer's source variant: %+v %+v", grind, e.Bases[grind.Output.Key()])
+	}
+}
+
+func TestProcessingPlanningPreservesPreviouslyRoundedGrams(t *testing.T) {
+	for g := int64(1); g <= 4000; g++ {
+		got, qty := measuredProcessingSource(float64(g)/1000, "kg")
+		if got != g || qty != 0 {
+			t.Fatalf("%d g became %d g and %d pieces", g, got, qty)
+		}
 	}
 }

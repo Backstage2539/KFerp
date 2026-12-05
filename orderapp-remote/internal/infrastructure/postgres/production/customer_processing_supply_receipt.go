@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"orderapp/internal/domain/inventory"
 	infra "orderapp/internal/infrastructure/postgres"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 )
 
 // RecordCustomerProcessingSupplyBatchTx moves only actually received upstream
@@ -44,18 +45,18 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,required_g,required_units,supplier_unit_factor::float8,source_received_qty::float8 FROM %s.customer_processing_supply_reservations WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID, cutoff)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,(`+customerstock.ProcessingSourceQuantitySQL("s", "required", "$4::text")+`-source_received_qty)::float8 FROM %s.customer_processing_supply_reservations s WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID, cutoff, unit)
 	if err != nil {
 		return err
 	}
 	type claim struct {
-		id, g, n         int64
-		kind             string
-		factor, received float64
+		id   int64
+		kind string
+		need float64
 	}
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
 		var c claim
-		e := row.Scan(&c.id, &c.kind, &c.g, &c.n, &c.factor, &c.received)
+		e := row.Scan(&c.id, &c.kind, &c.need)
 		return c, e
 	})
 	if err != nil {
@@ -63,7 +64,7 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
 	}
 	sourceFactor := float64(inventory.BulkWeightUnitGrams(unit))
 	for _, c := range claims {
-		need := math.Max(0, float64(c.g)/c.factor+float64(c.n)-c.received)
+		need := math.Max(0, c.need)
 		var addG, addN int64
 		var qty float64
 		if sourceFactor > 0 {
@@ -128,7 +129,7 @@ func closeCustomerProcessingSupplyTx(ctx context.Context, tx pgx.Tx, schema stri
 	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_processing_supply_reservations s
  SET shortfall_g=greatest(0,required_g-floor(source_received_qty*supplier_unit_factor)::bigint),shortfall_units=greatest(0,required_units-floor(source_received_qty)::bigint),
  status=CASE WHEN component_type='finished_product' OR source_received_qty=0 THEN 'shortfall' ELSE 'partially_converted' END
- FROM %[1]s.processing_job_request_items i WHERE i.id=s.supplier_request_item_id AND i.linked_work_order_id=$1 AND s.status IN('reserved','partially_converted') AND source_received_qty<required_g/supplier_unit_factor+required_units`, schema), workID)
+ FROM %[1]s.processing_job_request_items i WHERE i.id=s.supplier_request_item_id AND i.linked_work_order_id=$1 AND s.status IN('reserved','partially_converted') AND source_received_qty<`+customerstock.ProcessingSourceQuantitySQL("s", "required", "to_jsonb(i)->>'inventory_unit'")+``, schema), workID)
 	if err != nil {
 		return err
 	}

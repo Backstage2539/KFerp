@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	app "orderapp/internal/application/customerportal"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 )
 
 // Both sides of a customer commitment see the same named orders and measured
@@ -24,7 +25,7 @@ func (r Repository) attachProcessingSupplyLinks(ctx context.Context, customerID 
  CASE WHEN v.required_g>0 THEN v.required_g/1000.0 ELSE v.required_units END::float8,
  CASE WHEN v.required_g>0 THEN v.converted_g/1000.0 ELSE v.converted_units END::float8,
  CASE WHEN v.required_g>0 THEN v.shortfall_g/1000.0 ELSE v.shortfall_units END::float8,
- CASE WHEN v.status IN ('reserved','partially_converted') AND coalesce(sw.status,'') NOT IN ('completed','stopped','cancelled') THEN greatest(0,v.required_g/v.supplier_unit_factor+v.required_units-v.source_received_qty) ELSE 0 END::float8,v.status,%[2]s
+ CASE WHEN v.status IN ('reserved','partially_converted') AND coalesce(sw.status,'') NOT IN ('completed','stopped','cancelled') THEN greatest(0,`+customerstock.ProcessingSourceQuantitySQL("v", "required", "si.inventory_unit")+`-v.source_received_qty) ELSE 0 END::float8,v.status,%[2]s
  FROM %[1]s.customer_processing_supply_reservations v
  JOIN %[1]s.processing_job_request_items ci ON ci.id=v.consumer_request_item_id JOIN %[1]s.processing_job_requests cr ON cr.id=ci.request_id AND cr.customer_id=$1
  LEFT JOIN %[1]s.processing_job_request_items si ON si.id=v.supplier_request_item_id LEFT JOIN %[1]s.processing_job_requests sr ON sr.id=si.request_id AND sr.customer_id=$1

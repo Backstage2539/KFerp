@@ -75,6 +75,7 @@ func (r Repository) expectedTypeSupplyTx(ctx context.Context, tx pgx.Tx, custome
 		s.SupplierVariantID = src.BomVariantID
 		s.StockInputType = src.InventoryType
 		s.SupplierUnitFactor *= ratio
+		s.RawAvailableG = s.AvailableG
 		s.AvailableG = int64(math.Floor(float64(s.AvailableG)*ratio + 1e-8))
 		matched := []processingAvailabilitySource{s}
 		return matched, summarizeStockProcessingSupply(matched), nil

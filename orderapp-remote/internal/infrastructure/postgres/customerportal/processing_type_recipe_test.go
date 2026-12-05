@@ -164,6 +164,17 @@ func TestPublishedTypeCreatesCustomerRecipeOnlyOnSuccessfulSubmission(t *testing
 	exec(`UPDATE %s.warehouses SET is_virtual=true WHERE code='PR600-CUSTOMER-FINISHED'`)
 	exec(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,bom_spec_id,bom_variant_id,owner_customer_id,qty_g,remaining_g) VALUES('ROAST-RECEIPT','finished_product',$1,$2,$3,$4,10000,10000)`, source.ProductID, source.BomSpecID, source.BomVariantID, f.CustomerID)
 	exec(`INSERT INTO %s.stock_ledger_entries(item_type,item_id,bom_spec_id,bom_variant_id,owner_customer_id,source_batch_code,warehouse,qty_change_g) VALUES('finished_product',$1,$2,$3,$4,'ROAST-RECEIPT','PR600-CUSTOMER-FINISHED',10000)`, source.ProductID, source.BomSpecID, source.BomVariantID, f.CustomerID)
+	// Two independent upstream roasts with the same product and frozen variant.
+	smallRoasts := make([]app.ProcessingRequest, 2)
+	for i := range smallRoasts {
+		c := futureCmd
+		c.Qty, c.IdempotencyKey = .1, fmt.Sprintf("rounding-roast-%d", i)
+		small, e := repo.CreateProcessingRequest(ctx, c)
+		if e != nil {
+			t.Fatal(e)
+		}
+		smallRoasts[i] = small
+	}
 	for _, x := range []struct {
 		kind, name string
 		grams, qty int64
@@ -268,7 +279,7 @@ func TestPublishedTypeCreatesCustomerRecipeOnlyOnSuccessfulSubmission(t *testing
 			for _, typ := range types {
 				if typ.ID == c.ID {
 					for _, s := range typ.Sources {
-						if s.ItemID == expected.ItemID {
+						if s.ItemID == expected.ItemID && (s.InventoryType != "expected_roasted" || s.SupplierRequestItemID == expected.SupplierRequestItemID) {
 							matches[s.InventoryType] = s.AvailableQtyG
 							if s.InventoryType == "expected_roasted" && s.SourceRequestNo != future.RequestNo {
 								t.Fatalf("upstream number: %+v", s)
@@ -281,6 +292,10 @@ func TestPublishedTypeCreatesCustomerRecipeOnlyOnSuccessfulSubmission(t *testing
 				t.Fatalf("partial receipts reused or counted twice: %v", matches)
 			}
 		}
+		if x.kind == "drip" {
+			verifyGrindReservationRounding(t, ctx, repo, cmd, expected, smallRoasts)
+		}
+
 		if x.kind == "drip" {
 			futureUse.Qty = 1
 			futureUse.IdempotencyKey = "exhausted-future"

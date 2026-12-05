@@ -34,6 +34,8 @@ type processingAvailabilitySource struct {
 	BoundWarehouse     bool
 	StockInputType     string
 	SupplierUnitFactor float64
+	SourceGramsPerUnit float64
+	RawAvailableG      int64
 	AvailableG         int64
 	AvailableUnits     int64
 }
@@ -516,9 +518,16 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		preview.RequiredG = need.RequiredG
 		preview.RequiredUnits = need.RequiredUnits
 		if binding, ok := bindings[key]; ok {
+			rawAvailableG := preview.AvailableG
+			if binding.Grounded {
+				rawAvailableG = 0
+				for _, source := range sources {
+					rawAvailableG += source.RawAvailableG
+				}
+			}
 			stockInput = &customerportalapp.ProcessingStockInputPreview{
 				RequiredG:  int64(math.Ceil(float64(need.RequiredG)/binding.Factor - 1e-8)),
-				AvailableG: int64(math.Floor(float64(preview.AvailableG)/binding.Factor + 1e-8)),
+				AvailableG: rawAvailableG,
 			}
 		}
 		preview.ShortageG = nonnegativeInt64(need.RequiredG - preview.AvailableG)

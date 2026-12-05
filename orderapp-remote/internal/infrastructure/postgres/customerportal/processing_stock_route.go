@@ -360,6 +360,7 @@ func (r Repository) processingStockSupplyTx(ctx context.Context, tx pgx.Tx, cust
 			if sourceKind == "material" {
 				s.SupplierMaterialID = source.ItemID
 			}
+			s.RawAvailableG = s.AvailableG
 			s.AvailableG = int64(math.Floor(float64(s.AvailableG)*recipe.factor + 1e-8))
 			s.AvailableUnits = 0
 			out = append(out, s)

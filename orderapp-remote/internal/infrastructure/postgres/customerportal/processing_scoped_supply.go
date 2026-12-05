@@ -187,7 +187,8 @@ func (r Repository) processingIntermediateRecipeTx(ctx context.Context, tx pgx.T
 }
 
 const processingFutureBalance = `greatest(0,i.target_qty-coalesce(inbound.qty,0)-coalesce(shipping.qty,0)-coalesce(used.qty,0))`
-const processingFutureBalanceJoins = `
+
+var processingFutureBalanceJoins = `
  LEFT JOIN LATERAL (
   SELECT SUM(CASE WHEN lower(i.inventory_unit) IN ('kg','千克','公斤') AND si.qty_g>0 THEN si.qty_g/1000.0
          WHEN lower(i.inventory_unit) IN ('g','克') AND si.qty_g>0 THEN si.qty_g ELSE si.qty_units END) qty
@@ -204,8 +205,8 @@ const processingFutureBalanceJoins = `
   FROM %[1]s.customer_processing_output_reservations WHERE processing_request_item_id=i.id AND status IN ('reserved','partially_converted')
  ) shipping ON true
  LEFT JOIN LATERAL (
-  SELECT SUM(greatest(0,required_g/supplier_unit_factor+required_units-source_received_qty)) qty
-  FROM %[1]s.customer_processing_supply_reservations WHERE supplier_request_item_id=i.id AND status IN ('reserved','partially_converted')
+  SELECT SUM(greatest(0,` + customerstock.ProcessingSourceQuantitySQL("v", "required", "i.inventory_unit") + `-v.source_received_qty)) qty
+  FROM %[1]s.customer_processing_supply_reservations v WHERE supplier_request_item_id=i.id AND status IN ('reserved','partially_converted')
  ) used ON true`
 
 func (r Repository) processingVirtualSourcesTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID int64) ([]processingAvailabilitySource, error) {
@@ -238,6 +239,7 @@ func (r Repository) processingVirtualSourcesTx(ctx context.Context, tx pgx.Tx, c
 		}
 		factor := portalProcessingWeightUnitGrams(strings.TrimSpace(unit))
 		if factor > 0 {
+			s.SourceGramsPerUnit = factor
 			s.SupplierUnitFactor = factor * outputPerInput
 			s.AvailableG = int64(math.Floor(qty*s.SupplierUnitFactor + 1e-8))
 		} else if kind == "finished_product" {
@@ -347,6 +349,11 @@ func (used processingPreviewBudget) available(sources []processingAvailabilitySo
 		}
 		if key != "" && factor > 0 {
 			oldG, oldN := s.AvailableG, s.AvailableUnits
+			nativeGrams := s.SourceGramsPerUnit
+			if nativeGrams <= 0 {
+				nativeGrams = 1
+			}
+			s.RawAvailableG = nonnegativeInt64(s.RawAvailableG - int64(math.Round(used[key]*nativeGrams)))
 			s.AvailableG = nonnegativeInt64(oldG - int64(math.Ceil(used[key]*factor-1e-8)))
 			s.AvailableUnits = nonnegativeInt64(oldN - int64(math.Ceil(used[key]-1e-8)))
 			removedG += oldG - s.AvailableG
@@ -356,8 +363,8 @@ func (used processingPreviewBudget) available(sources []processingAvailabilitySo
 				virtualN += oldN - s.AvailableUnits
 			}
 			occupied := float64(minInt64(needG, s.AvailableG))/factor + float64(minInt64(needN, s.AvailableUnits))
-			if s.Grounded {
-				occupied = math.Ceil(occupied - 1e-8)
+			if s.Grounded || s.SupplierItemID > 0 {
+				occupied = math.Ceil(occupied*nativeGrams-1e-8) / nativeGrams
 			}
 			used[key] += occupied
 		}

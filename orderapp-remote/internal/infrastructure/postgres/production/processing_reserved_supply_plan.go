@@ -8,6 +8,7 @@ import (
 	"math"
 	app "orderapp/internal/application/production"
 	domain "orderapp/internal/domain/production"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 )
 
 // Quantities g and n are in the consumer component's units. The source
@@ -15,7 +16,16 @@ import (
 type processingPlanClaim struct {
 	id, consumer, customer, component, componentSpec, product, spec, variant, rawMaterial, supplier, supplierPlan, supplierWork, g, n int64
 	kind, unit, warehouse, workNo                                                                                                     string
-	factor, received                                                                                                                  float64
+	factor, received, needed                                                                                                          float64
+}
+
+// Planning receives a claim already measured in whole grams or pieces. Restore
+// those integers after converting from the upstream unit without rounding twice.
+func measuredProcessingSource(qty float64, unit string) (int64, int64) {
+	if scale := productionWeightUnitGrams(unit); scale > 0 {
+		return int64(math.Round(qty * scale)), 0
+	}
+	return 0, int64(math.Round(qty))
 }
 
 func loadProcessingPlanClaimsTx(ctx context.Context, tx pgx.Tx, schema string, roots []app.ProductionPlanItem) ([]processingPlanClaim, error) {
@@ -32,16 +42,19 @@ func loadProcessingPlanClaimsTx(ctx context.Context, tx pgx.Tx, schema string, r
 	if err != nil || !present {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT s.id,s.consumer_request_item_id,s.customer_id,s.component_type,s.component_id,s.component_bom_spec_id,s.supplier_product_id,s.supplier_bom_spec_id,COALESCE((to_jsonb(s)->>'supplier_bom_variant_id')::bigint,0),COALESCE((to_jsonb(s)->>'supplier_material_id')::bigint,0),COALESCE(s.supplier_request_item_id,0),COALESCE(i.production_plan_item_id,0),COALESCE(w.id,0),COALESCE(w.work_order_no,''),COALESCE(NULLIF(s.source_warehouse,''),i.target_warehouse,''),COALESCE(i.inventory_unit,'g'),s.supplier_unit_factor::float8,GREATEST(0,s.source_received_qty-s.converted_g/s.supplier_unit_factor-s.converted_units)::float8,(s.required_g-s.converted_g),(s.required_units-s.converted_units)
+	unit := "COALESCE(i.inventory_unit,'g')"
+	requiredSource := customerstock.ProcessingSourceQuantitySQL("s", "required", unit)
+	convertedSource := customerstock.ProcessingSourceQuantitySQL("s", "converted", unit)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT s.id,s.consumer_request_item_id,s.customer_id,s.component_type,s.component_id,s.component_bom_spec_id,s.supplier_product_id,s.supplier_bom_spec_id,COALESCE((to_jsonb(s)->>'supplier_bom_variant_id')::bigint,0),COALESCE((to_jsonb(s)->>'supplier_material_id')::bigint,0),COALESCE(s.supplier_request_item_id,0),COALESCE(i.production_plan_item_id,0),COALESCE(w.id,0),COALESCE(w.work_order_no,''),COALESCE(NULLIF(s.source_warehouse,''),i.target_warehouse,''),COALESCE(i.inventory_unit,'g'),s.supplier_unit_factor::float8,GREATEST(0,s.source_received_qty-%[2]s)::float8,(%[3]s-%[2]s)::float8,(s.required_g-s.converted_g),(s.required_units-s.converted_units)
  FROM %[1]s.customer_processing_supply_reservations s LEFT JOIN %[1]s.processing_job_request_items i ON i.id=s.supplier_request_item_id AND i.product_id=s.supplier_product_id AND i.bom_spec_id=s.supplier_bom_spec_id AND EXISTS(SELECT 1 FROM %[1]s.processing_job_requests p WHERE p.id=i.request_id AND p.customer_id=s.customer_id)
  LEFT JOIN %[1]s.work_orders w ON w.id=i.linked_work_order_id AND w.processing_request_item_id=i.id AND w.customer_id=s.customer_id AND w.status NOT IN ('cancelled','stopped','completed')
- WHERE s.consumer_request_item_id=ANY($1) AND s.status IN ('reserved','partially_converted','shortfall') ORDER BY s.created_at,s.id`, schema), ids)
+ WHERE s.consumer_request_item_id=ANY($1) AND s.status IN ('reserved','partially_converted','shortfall') ORDER BY s.created_at,s.id`, schema, convertedSource, requiredSource), ids)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (processingPlanClaim, error) {
 		var c processingPlanClaim
-		err := row.Scan(&c.id, &c.consumer, &c.customer, &c.kind, &c.component, &c.componentSpec, &c.product, &c.spec, &c.variant, &c.rawMaterial, &c.supplier, &c.supplierPlan, &c.supplierWork, &c.workNo, &c.warehouse, &c.unit, &c.factor, &c.received, &c.g, &c.n)
+		err := row.Scan(&c.id, &c.consumer, &c.customer, &c.kind, &c.component, &c.componentSpec, &c.product, &c.spec, &c.variant, &c.rawMaterial, &c.supplier, &c.supplierPlan, &c.supplierWork, &c.workNo, &c.warehouse, &c.unit, &c.factor, &c.received, &c.needed, &c.g, &c.n)
 		return c, err
 	})
 }
@@ -137,7 +150,7 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 				}
 				totalG += c.g
 				totalN += c.n
-				units := float64(c.g)/c.factor + float64(c.n)
+				units := c.needed
 				// The physical-stock booking records its raw input in grams, while an
 				// order-linked booking records the original supplier's inventory unit.
 				factor := productionWeightUnitGrams(c.unit)
@@ -168,7 +181,7 @@ func applyProcessingPlanClaims(e *manufacturingExpansion, boms []domain.Manufact
 						return nil, fmt.Errorf("请先排产并发布已预约的上游加工单明细 %d，或将它与下游放入同一计划", c.supplier)
 					}
 				}
-				supplier.G, supplier.Units = canonicalFromManufacturingQty(pending, raw.Unit)
+				supplier.G, supplier.Units = measuredProcessingSource(pending, raw.Unit)
 				options := e.Supplies[raw.Key()]
 				merged := false
 				for k := range options {
