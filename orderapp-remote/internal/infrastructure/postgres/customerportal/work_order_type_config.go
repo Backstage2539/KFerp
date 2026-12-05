@@ -248,7 +248,7 @@ func (r Repository) validateTypeConfiguration(ctx context.Context, tx pgx.Tx, p 
 		var unit string
 		var grams int64
 		var logistics *float64
-		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT v.inventory_unit,v.logistics_weight_g::float8,`+specNetGramsSQL+` FROM %[1]s.production_bom_spec_template_variants v JOIN %[1]s.production_bom_spec_template_versions ver ON ver.id=v.version_id AND ver.status='published' JOIN %[1]s.production_bom_spec_templates t ON t.id=ver.template_id AND t.active WHERE ver.id=$1 AND v.id=$2`, r.schema), p.SpecTemplateVersionID, p.SpecTemplateVariantID).Scan(&unit, &logistics, &grams)
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT v.inventory_unit,v.logistics_weight_g::float8,`+specNetGramsSQL+` FROM %[1]s.production_bom_spec_template_variants v JOIN %[1]s.production_bom_spec_template_versions ver ON ver.id=v.version_id AND ver.status='published' AND ver.published_at IS NOT NULL JOIN %[1]s.production_bom_spec_templates t ON t.id=ver.template_id AND t.active WHERE ver.id=$1 AND v.id=$2`, r.schema), p.SpecTemplateVersionID, p.SpecTemplateVariantID).Scan(&unit, &logistics, &grams)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("选择的规格不属于已发布模板")
 		}
@@ -344,7 +344,7 @@ func (r Repository) WorkOrderTypeSettings(ctx context.Context) (app.WorkOrderTyp
 	if err != nil {
 		return result, err
 	}
-	result.Specs, err = opts(`SELECT v.id,t.name||' · '||ver.version_no||' · '||v.name,ver.id,v.inventory_unit,` + specNetGramsSQL + ` FROM %[1]s.production_bom_spec_template_variants v JOIN %[1]s.production_bom_spec_template_versions ver ON ver.id=v.version_id AND ver.status='published' JOIN %[1]s.production_bom_spec_templates t ON t.id=ver.template_id WHERE t.active AND lower(trim(v.inventory_unit)) NOT IN ('kg','g','克','千克','公斤') ORDER BY t.name,ver.id DESC,v.sort_order`)
+	result.Specs, err = opts(`SELECT v.id,t.name||' · '||ver.version_no||' · '||v.name,ver.id,v.inventory_unit,` + specNetGramsSQL + ` FROM %[1]s.production_bom_spec_template_variants v JOIN %[1]s.production_bom_spec_template_versions ver ON ver.id=v.version_id AND ver.status='published' AND ver.published_at IS NOT NULL JOIN %[1]s.production_bom_spec_templates t ON t.id=ver.template_id WHERE t.active AND lower(trim(v.inventory_unit)) NOT IN ('kg','g','克','千克','公斤') ORDER BY t.name,ver.id DESC,v.sort_order`)
 	if err != nil {
 		return result, err
 	}

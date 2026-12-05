@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	app "orderapp/internal/application/customerportal"
@@ -135,6 +136,25 @@ func TestWorkOrderTypePublicationAndAudience(t *testing.T) {
 	if e != nil || len(settings.Rows) != 1 || len(settings.Steps) == 0 {
 		t.Fatalf("admin settings %+v %v", settings, e)
 	}
+	// Historical rows may have a "published" flag without the timestamp or
+	// logistics weight that native BOM publication requires at order creation.
+	tplID := id("INSERT INTO %s.production_bom_spec_templates(name,code)VALUES('袋装验收','test-pack')RETURNING id")
+	specV := id("INSERT INTO %s.production_bom_spec_template_versions(template_id,version_no,status)VALUES($1,'v1','published')RETURNING id", tplID)
+	variant := id("INSERT INTO %s.production_bom_spec_template_variants(version_id,spec_key,name,inventory_unit,is_default)VALUES($1,'250g','250g袋','袋',true)RETURNING id", specV)
+	exec("INSERT INTO %s.production_bom_spec_template_variant_items(variant_id,is_main_input,consume_unit,qty_per_unit)VALUES($1,true,'main_input_unit',0.25)", variant)
+	exec("UPDATE %s.manufacturing_workstation_capacities SET batch_size_unit='袋' WHERE id=$1", cp)
+	bag := app.ProcessingWorkOrderType{Name: "分装", InputKind: "roasted", OutputKind: "bagged", OutputUnit: "袋", OutputGrams: 250, YieldRate: 1, RouteID: route, OperationStepID: step, SpecTemplateVersionID: specV, SpecTemplateVariantID: variant, CustomerIDs: []int64{f.CustomerID}}
+	_, err = r.SaveWorkOrderType(ctx, bag, true, "tester")
+	if err == nil || !strings.Contains(err.Error(), "已发布模板") {
+		t.Fatalf("missing publication proof: %v", err)
+	}
+	exec("UPDATE %s.production_bom_spec_template_versions SET published_at=now() WHERE id=$1", specV)
+	_, err = r.SaveWorkOrderType(ctx, bag, true, "tester")
+	if err == nil || !strings.Contains(err.Error(), "物流重量") {
+		t.Fatalf("missing logistics weight: %v", err)
+	}
+	exec("UPDATE %s.production_bom_spec_template_variants SET logistics_weight_g=251 WHERE id=$1", variant)
+	save(bag, true)
 }
 
 func TestWorkOrderTypeCanvasRejectsUnboundChanges(t *testing.T) {
