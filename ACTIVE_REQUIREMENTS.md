@@ -8,6 +8,8 @@
 - DEV-PR778-MINI 微信工单选类型、选原料、试算和库存快捷入口
 - DEV-PR778-ACCEPT 开发环境三端实单、库存、计价及开发包验收
 
+- 12 月 5 日开发环境实单。客户网页烘焙 PJ-0000000014、预计熟豆做挂耳 PJ-0000000016；员工分装 PJ-0000000015，实收 8 袋 SE-0000000383，正式账单 CPB-313-00000007（3.60 元）。微信开发包烘焙 PJ-0000000017；模板换版后新工单 PJ-0000000018 使用新 BOM，旧单保留原版本。详见 `orderapp-remote/docs/acceptance/2026-12-05-fulfillment-work-order-types.md`。
+
 ### PR-774-EMPLOYEE-CUSTOMER-CONTACT
 
 - 员工新增客户三项联系方式必填。负责人 Codex，验收人 Van；与 PR-771 共用分支 `codex/sf-return-batch-selection` 并发布开发环境。

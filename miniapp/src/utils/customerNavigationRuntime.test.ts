@@ -12,12 +12,14 @@ import Service from '../pages/service/service.vue'
 import ProcessingHistoryPanel from '../components/ProcessingHistoryPanel.vue'
 import CustomerProcessingCharges from '../components/CustomerProcessingCharges.vue'
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
+import CustomerProcessingPanel from '../components/CustomerProcessingPanel.vue'
 import CustomerWorkOrderForm from '../components/CustomerWorkOrderForm.vue'
+import CustomerWorkOrderReceipt from '../components/CustomerWorkOrderReceipt.vue'
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
 
 const hooks = vi.hoisted(() => ({ load: [] as Array<(query: Record<string, string>) => void>, show: [] as Array<() => void> }))
-const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn(), types:vi.fn(), quote:vi.fn(), create:vi.fn() }))
+const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn(), processingCatalog: vi.fn(), types:vi.fn(), quote:vi.fn(), create:vi.fn() }))
 vi.mock('@dcloudio/uni-app', () => ({
   onLoad: (callback: (query: Record<string, string>) => void) => hooks.load.push(callback),
   onShow: (callback: () => void) => hooks.show.push(callback),
@@ -32,7 +34,7 @@ vi.mock('../api/customerPortal', async importOriginal => ({
   ...await importOriginal<typeof import('../api/customerPortal')>(),
   fetchMe: api.me, fetchServicePage: api.services, fetchCustomerInventory: api.inventory, fetchCustomerAssetInventory: api.assets, fetchDirectShipCatalog: api.shipCatalog,
   fetchCustomerInventoryBatches: api.batches, fetchProcessingRequests: api.processing,
-  fetchProcessingRequestDetail: api.processingDetail, fetchWorkOrderTypes:api.types, previewProcessingRequest:api.quote, createProcessingRequest:api.create,
+  fetchProcessingCatalog: api.processingCatalog, fetchProcessingRequestDetail: api.processingDetail, fetchWorkOrderTypes:api.types, previewProcessingRequest:api.quote, createProcessingRequest:api.create,
 }))
 vi.mock('../components/CustomerDirectShipPanel.vue', async () => {
   const { h } = await import('vue')
@@ -60,6 +62,7 @@ function clientRender(component: any, path: string) {
     .replace(/import \{([^}]+)\} from ["']vue["'];?/g, (_all, bindings: string) => `const {${bindings.replace(/ as /g, ':')}}=Vue`).replace('export function render', 'function render')
   component.render = new Function('Vue', code + ';return render')(Vue)
 }
+clientRender(CustomerWorkOrderReceipt, '../components/CustomerWorkOrderReceipt.vue')
 clientRender(MainTabBar, '../components/MainTabBar.vue')
 clientRender(EnvironmentBadge, '../components/EnvironmentBadge.vue')
 clientRender(PullUpBrandFooter, '../components/PullUpBrandFooter.vue')
@@ -67,6 +70,7 @@ clientRender(Service, '../pages/service/service.vue')
 clientRender(ProcessingHistoryPanel, '../components/ProcessingHistoryPanel.vue')
 clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges.vue')
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
+clientRender(CustomerProcessingPanel, '../components/CustomerProcessingPanel.vue')
 clientRender(CustomerWorkOrderForm, '../components/CustomerWorkOrderForm.vue')
 clientRender(ProcessingDetail, '../pages/processing-request-detail/processing-request-detail.vue')
 
@@ -345,7 +349,7 @@ it('chooses a work order type and own beans, requotes a change, and submits once
   const source = { inventory_type:'green_bean', item_id:7, name:'寄存生豆 A', available_qty_g:15000 }
   api.types.mockResolvedValue({rows:[{id:4,version_id:6,name:'咖啡代烘焙',output_unit:'kg',output_grams:1000,output_kind:'bulk_roasted',yield_rate:.85,sources:[source]}]})
   api.quote.mockResolvedValue({can_submit:true,stock_input:{required_g:11765,available_g:15000}})
-  api.create.mockResolvedValue({id:345})
+  api.create.mockResolvedValue({id:345,request_no:'PJ-0000000345',status:'awaiting_schedule',work_order_type_name:'咖啡代烘焙'})
   const view=mount(CustomerWorkOrderForm,{token:'isolated',customerId:901,customerName:'测试客户',showFees:false})
   await settle()
   const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n).includes(label))[0]
@@ -355,9 +359,67 @@ it('chooses a work order type and own beans, requotes a change, and submits once
   find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('10')
   await vi.waitFor(()=>expect(text(view.root)).toContain('11.765 kg'))
   expect(text(view.root)).toContain('3.235 kg')
+  expect(text(view.root)).toContain('预计出成率')
   click(button('确认提交')); click(button('确认提交')); await settle()
   expect(api.create).toHaveBeenCalledTimes(1)
   expect(api.create.mock.calls[0][1]).toEqual(api.quote.mock.calls[0][1])
-  expect(uni.redirectTo).toHaveBeenCalledWith({url:'/pages/processing-request-detail/processing-request-detail?id=345&submitted=1'})
+  expect(text(view.root)).toContain('工单已提交')
+  expect(text(view.root)).toContain('PJ-0000000345')
+  expect(text(view.root)).toContain('待排产')
+  expect(button('确认提交')).toBeUndefined()
+  expect(uni.redirectTo).not.toHaveBeenCalled()
+  expect(uni.navigateTo).not.toHaveBeenCalled()
+  click(button('查看工单详情'))
+  const destination = vi.mocked(uni.navigateTo).mock.calls[0][0]
+  expect(destination.url).toBe('/pages/processing-request-detail/processing-request-detail?id=345')
+  destination.fail?.({ errMsg:'navigation unavailable' })
+  destination.complete?.({ errMsg:'navigation unavailable' })
+  await settle()
+  expect(text(view.root)).toContain('PJ-0000000345')
+  expect(text(view.root)).toContain('详情暂时未能打开')
+  click(button('返回工单列表'))
+  expect(uni.reLaunch).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/service/service?key=processing'}))
+  expect(api.create).toHaveBeenCalledTimes(1)
   view.app.unmount()
+})
+
+it('labels the drip yield as bag production while sizing roasted input across grinding and bag production', async () => {
+  const source = {inventory_type:'semi_finished',item_id:174,name:'散装熟豆',available_qty_g:2000}
+  api.types.mockResolvedValue({rows:[{id:3,version_id:3,name:'做挂耳',input_kind:'roasted_or_powder',output_unit:'袋',output_grams:10,output_kind:'drip',yield_rate:1,sources:[source]}]})
+  api.quote.mockResolvedValue({can_submit:true,stock_input:{required_g:205,available_g:2000}})
+  const view=mount(CustomerWorkOrderForm,{token:'isolated',customerId:901,customerName:'测试客户',showFees:false})
+  try {
+    await settle()
+    const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n).includes(label))[0]
+    click(button('做挂耳')); await settle(); click(button('下一步')); await settle()
+    find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('20')
+    await vi.waitFor(()=>expect(text(view.root)).toContain('0.205 kg'))
+    expect(text(view.root)).toContain('制袋出成率100%')
+    expect(text(view.root)).not.toContain('预计出成率')
+  } finally { view.app.unmount() }
+})
+
+it('retains the real submitted order on the old exact-spec repeat entry', async () => {
+  const spec = {product_id:117,bom_spec_id:38,bom_variant_id:54,inventory_unit:'袋',spec_g:10,spec_label:'10 g/袋'}
+  api.processingCatalog.mockResolvedValue({product_families:[{family_key:'legacy',product_name:'原挂耳 A',specs:[spec]}]})
+  api.quote.mockResolvedValue({can_submit:true,configuration_valid:true,items:[],materials:[]})
+  api.create.mockResolvedValue({id:441,request_no:'PJ-0000000441',status:'awaiting_schedule'})
+  const view=mount(CustomerProcessingPanel,{token:'isolated',customerId:901,standalone:true,prefillItems:[{...spec,product_name:'原挂耳 A'}]})
+  try {
+    await settle()
+    const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n)===label)[0]
+    expect(text(view.root)).toContain('按原规格再做一批')
+    click(button('+'))
+    find(view.root,n=>n.type==='input' && n.props.type==='date')[0].props['onUpdate:modelValue']('2026-12-20')
+    click(button('用料试算')); await settle()
+    expect(button('提交工单').props.disabled).toBe(false)
+    click(button('提交工单')); click(button('提交工单')); await settle()
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(text(view.root)).toContain('工单已提交')
+    expect(text(view.root)).toContain('PJ-0000000441')
+    expect(button('提交工单')).toBeUndefined()
+    expect(uni.redirectTo).not.toHaveBeenCalled()
+    click(button('查看工单详情'))
+    expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/processing-request-detail/processing-request-detail?id=441'}))
+  } finally { view.app.unmount() }
 })

@@ -70,6 +70,8 @@ describe('customer closed-loop miniapp pages', () => {
     expect(page).not.toContain('选择投入的物料')
     expect(page).not.toContain('投入生豆克重')
     expect(page).not.toContain('新建发货订单')
+    expect(page).toContain('CustomerWorkOrderReceipt')
+    expect(page).not.toContain('uni.redirectTo')
 		expect(page).toContain('processing-request-detail')
   })
 

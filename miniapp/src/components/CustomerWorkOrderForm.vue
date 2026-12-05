@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { createProcessingRequest, fetchWorkOrderTypes, previewProcessingRequest, type ProcessingRequestPreview } from '../api/customerPortal'
+import { createProcessingRequest, fetchWorkOrderTypes, previewProcessingRequest, type ProcessingRequest, type ProcessingRequestPreview } from '../api/customerPortal'
 import { processingMaterialAmount, validProcessingQuantity } from '../utils/customerFulfillment'
+import CustomerWorkOrderReceipt from './CustomerWorkOrderReceipt.vue'
 import type { ProcessingStockPrefill } from '../utils/processingStockRoute'
 import { choicesForStock, sameWorkOrderSource, makeWorkOrderPayload, type WorkOrderType } from '../utils/workOrderTypes'
 import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
@@ -17,6 +18,7 @@ const busy = ref(false)
 const previewing = ref(false)
 const error = ref('')
 const preview = ref<ProcessingRequestPreview|null>(null)
+const receipt = ref<ProcessingRequest|null>(null)
 const source = computed(() => selected.value?.sources?.[sourceIndex.value])
 const sourceLabels = computed(() => (selected.value?.sources || []).map(s => s.inventory_type==='expected_roasted'
   ? `${s.name} · 预计 · ${s.source_request_no || ''}` : `${s.name} · 现货`))
@@ -28,7 +30,6 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let revision = 0
 let loadId = 0
 let retryKey = ''
-let submitted = false
 
 function next() {
   if (!selected.value) return
@@ -73,12 +74,10 @@ watch([selected,source,quantity,step], () => {
   if (step.value === 'quantity' && valid.value) timer = setTimeout(() => void calculate(id), 220)
 }, {flush:'sync'})
 async function submit() {
-  if (busy.value || submitted || !valid.value || !preview.value?.can_submit || !source.value || !selected.value) return
+  if (busy.value || receipt.value || !valid.value || !preview.value?.can_submit || !source.value || !selected.value) return
   busy.value = true
   try {
-    const order = await createProcessingRequest(props.token, makeWorkOrderPayload(selected.value,source.value,qty.value,retryKey))
-    submitted = true
-    uni.redirectTo({url:'/pages/processing-request-detail/processing-request-detail?id='+order.id+'&submitted=1'})
+    receipt.value = await createProcessingRequest(props.token, makeWorkOrderPayload(selected.value,source.value,qty.value,retryKey))
   } catch(e) {
     const reason = e instanceof Error ? e.message : '工单提交失败'
     preview.value = null
@@ -92,7 +91,8 @@ onBeforeUnmount(() => { loadId++; revision++; clearTimeout(timer) })
 
 <template>
   <view class="form">
-    <template v-if="step==='type'">
+    <CustomerWorkOrderReceipt v-if="receipt" :order="receipt" :type-name="selected?.name" />
+    <template v-else-if="step==='type'">
       <text class="context">{{ customerName }}</text><text class="heading">选择工单类型</text>
       <text v-if="loading" class="hint">加载中…</text>
       <button v-for="item in types" :key="item.id" class="choice" :class="{selected:selected?.id===item.id}" @tap="selected=item">
@@ -115,7 +115,7 @@ onBeforeUnmount(() => { loadId++; revision++; clearTimeout(timer) })
       <text v-if="previewing" class="hint">正在试算…</text>
       <view v-if="preview" class="quote">
         <text class="name">用料试算</text>
-        <view class="row"><text>预计出成率</text><text>{{ Number((selected.yield_rate*100).toFixed(3)) }}%</text></view>
+        <view class="row"><text>{{ selected.output_kind === 'drip' ? '制袋出成率' : '预计出成率' }}</text><text>{{ Number((selected.yield_rate*100).toFixed(3)) }}%</text></view>
         <template v-if="preview.stock_input">
           <view class="row"><text>预计需用原料</text><text>{{ grams(preview.stock_input.required_g) }} kg</text></view>
           <view class="row"><text>{{ preview.stock_input.available_g >= preview.stock_input.required_g ? '提交后可用' : '原料缺口' }}</text><text>{{ grams(Math.abs(preview.stock_input.available_g-preview.stock_input.required_g)) }} kg</text></view>

@@ -27,6 +27,7 @@ import {
 } from '../utils/customerInventory'
 import type { ProcessingStockPrefill } from '../utils/processingStockRoute'
 import CustomerWorkOrderForm from './CustomerWorkOrderForm.vue'
+import CustomerWorkOrderReceipt from './CustomerWorkOrderReceipt.vue'
 import { useSessionStore } from '../stores/session'
 import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
 
@@ -60,6 +61,7 @@ const emit = defineEmits<{ prefillConsumed: [] }>()
 type DraftLine = ProcessingPrefillDraftLine
 const loading = ref(false)
 const submitting = ref(false)
+const receipt = ref<ProcessingRequest|null>(null)
 const errorMessage = ref('')
 const prefillWarning = ref('')
 const catalog = ref<DirectShipCatalog>({ current_customer_id: 0, product_families: [] })
@@ -250,11 +252,11 @@ async function submit() {
     expectedCompletionDate.value = ''
     idempotencyKey.value = newProcessingIdempotencyKey()
     showCreate.value = false
-    uni.showToast({ title: '生产工单申请已提交', icon: 'success' })
     if (props.standalone) {
-      uni.redirectTo({ url: `/pages/processing-request-detail/processing-request-detail?id=${created.id}` })
+      receipt.value = created
       return
     }
+    uni.showToast({ title: '生产工单申请已提交', icon: 'success' })
     await load()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '生产工单提交失败'
@@ -282,7 +284,8 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
 
 <template>
   <view class="workspace">
-    <view v-if="showCreate && !canCreate" class="panel">当前账号仅可查看工单</view>
+    <view v-if="receipt" class="panel"><CustomerWorkOrderReceipt :order="receipt" type-name="按原规格再做一批" /></view>
+    <view v-else-if="showCreate && !canCreate" class="panel">当前账号仅可查看工单</view>
     <CustomerWorkOrderForm v-else-if="showCreate && !legacyPrefill" :token="token" :customer-id="customerId" :customer-name="session.currentCustomerName" :stock="stockSource" :show-fees="showFees" />
     <view v-else-if="showCreate" class="panel create-panel">
       <text class="title">按原规格再做一批</text>
