@@ -61,9 +61,16 @@ type ProcessingHistoryReader interface {
 	GetProcessingBillForCustomer(context.Context, int64, int64) (CustomerBillDetail, error)
 }
 
-func HistorySections(has func(string) bool) []string {
+func HistorySections(has func(string) bool, archived ...bool) []string {
 	if !has(CapabilityProcessing) {
-		return nil
+		if len(archived) == 0 || !archived[0] {
+			return nil
+		}
+		sections := []string{"production", "operations"}
+		if has(CapabilitySettlement) {
+			sections = append(sections, "fees", "bills")
+		}
+		return sections
 	}
 	sections := []string{"inventory", "movements", "production", "operations", "expected"}
 	if has(CapabilityDirectShip) {
@@ -141,4 +148,46 @@ func BillSheets(b CustomerBillDetail) []ProcessingHistoryPage {
 		lines.Rows = append(lines.Rows, ProcessingHistoryRow{Cells: []any{w.WorkOrderNo, w.ProductName, l.OperationName, l.FeeName, l.BillingUnit, billReportNumber(l.BaseQuantity), billReportNumber(l.TierMinQuantity), billReportNumber(l.UnitPrice), billReportNumber(l.Amount)}})
 	}
 	return []ProcessingHistoryPage{summary, lines}
+}
+
+// MeWithWorkOrderHistory also checks the customer's archived entries on the
+// home screen. Routine stock, order, and fulfillment calls need only Me.
+func (s *Service) MeWithWorkOrderHistory(ctx context.Context, token string) (CurrentContext, error) {
+	current, err := s.Me(ctx, token)
+	if err != nil || current.CurrentCustomerID <= 0 || current.AccountType == "employee" || current.HasCapability(CapabilityProcessing) {
+		return current, err
+	}
+	if r, ok := s.repo.(interface {
+		HasProcessingRequests(context.Context, int64) (bool, error)
+	}); ok {
+		current.HasProcessingHistory, err = r.HasProcessingRequests(ctx, current.CurrentCustomerID)
+	}
+	return current, err
+}
+
+// Resolve the archived scope from owned work orders on the server. A retired
+// customer keeps their production record and permitted statements.
+func WorkOrderHistorySections(ctx context.Context, service any, customerID int64, has func(string) bool) ([]string, error) {
+	if has(CapabilityProcessing) {
+		return HistorySections(has), nil
+	}
+	if r, ok := service.(interface {
+		HasProcessingRequests(context.Context, int64) (bool, error)
+	}); ok && customerID > 0 {
+		found, err := r.HasProcessingRequests(ctx, customerID)
+		if err != nil {
+			return nil, err
+		}
+		return HistorySections(has, found), nil
+	}
+	return nil, nil
+}
+func (s *Service) HasProcessingRequests(ctx context.Context, id int64) (bool, error) {
+	r, ok := s.repo.(interface {
+		HasProcessingRequests(context.Context, int64) (bool, error)
+	})
+	if !ok || id <= 0 {
+		return false, nil
+	}
+	return r.HasProcessingRequests(ctx, id)
 }

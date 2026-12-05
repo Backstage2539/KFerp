@@ -41,13 +41,13 @@
     {
       "path": "pages/processing-request-create/processing-request-create",
       "style": {
-        "navigationBarTitleText": "新建生产工单"
+        "navigationBarTitleText": "新建工单"
       }
     },
     {
       "path": "pages/processing-request-detail/processing-request-detail",
       "style": {
-        "navigationBarTitleText": "生产工单详情"
+        "navigationBarTitleText": "工单详情"
       }
     },
     {

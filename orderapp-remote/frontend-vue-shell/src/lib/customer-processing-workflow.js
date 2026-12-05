@@ -57,7 +57,7 @@ export function processingMaterialQuantities(material) {
 }
 
 export function processingRequestDestination(customerID,requestID) {
-  return {key:'customerFulfillment',params:{customer_id:Number(customerID),tab:'orders',processing_request_id:Number(requestID)}}
+  return {key:'customerFulfillment',params:{customer_id:Number(customerID),tab:'workOrders',processing_request_id:Number(requestID)}}
 }
 
 export function processingWorkOrders(item) {

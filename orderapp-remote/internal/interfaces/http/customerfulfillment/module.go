@@ -8,6 +8,7 @@ import (
 	customerportalapp "orderapp/internal/application/customerportal"
 	messagecenterapp "orderapp/internal/application/messagecenter"
 	salesapp "orderapp/internal/application/sales"
+	"orderapp/internal/interfaces/http/support"
 
 	"github.com/labstack/echo/v4"
 )
@@ -62,6 +63,7 @@ type SharedProcessingService interface {
 }
 
 type Dependencies struct {
+	Authz               support.AuthzService
 	AssetDir            string
 	CustomerFulfillment Service
 	Customers           CustomerDirectory
@@ -75,7 +77,7 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	registerEmployeeDirectShipAPI(e, deps.CustomerFulfillment)
 	registerEmployeeDirectShipCancelAPI(e, deps.CustomerFulfillment)
 	registerPortalDirectShipAPI(e, deps)
-	api := api{svc: deps.CustomerFulfillment, customers: deps.Customers, messages: deps.MessageCenter, sales: deps.Sales, sharedProcessing: deps.SharedProcessing, assetDir: deps.AssetDir}
+	api := api{authz: deps.Authz, svc: deps.CustomerFulfillment, customers: deps.Customers, messages: deps.MessageCenter, sales: deps.Sales, sharedProcessing: deps.SharedProcessing, assetDir: deps.AssetDir}
 	api.registerProcessingHistory(e)
 	api.registerProcessingParcels(e)
 	e.GET("/api/customer-fulfillment/customers", api.listCustomers)
@@ -112,6 +114,8 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	e.GET("/api/customer-processing/internal/:customer_id/options", api.internalCustomerPortalOptions)
 	e.POST("/api/customer-processing/portal/work-orders", api.submitCustomerProcessingWorkOrder)
 	e.GET("/api/customer-processing/portal/processing-catalog", api.sharedProcessingCatalog)
+	e.GET("/api/customer-processing/portal/work-order-types", api.workOrderTypes)
+	e.GET("/api/customer-processing/internal/:customer_id/work-order-types", api.workOrderTypes)
 	e.GET("/api/customer-processing/portal/processing-requests", api.listSharedProcessingRequests)
 	e.GET("/api/customer-processing/portal/processing-requests/:id", api.getSharedProcessingRequest)
 	e.POST("/api/customer-processing/portal/processing-requests/preview", api.previewSharedProcessingRequest)

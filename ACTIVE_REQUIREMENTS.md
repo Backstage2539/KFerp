@@ -1,3 +1,13 @@
+### PR-778-FULFILLMENT-WORK-ORDER-TYPES
+
+- 分支 `codex/fulfillment-work-order-types`，开发环境，负责人 Codex，验收人 Van。
+- 核验类型发布、首单生成及次单复用、隔离、库存预订、完工入库、三端真实入口与开发包。
+- DEV-PR778-CONFIG 代加工配置、费用模板、工艺选择及版本发布
+- DEV-PR778-ENGINE 客户专属 BOM 生成复用、试算预订和并发提交
+- DEV-PR778-WEB 员工履约及客户网页工单入口和历史追溯
+- DEV-PR778-MINI 微信工单选类型、选原料、试算和库存快捷入口
+- DEV-PR778-ACCEPT 开发环境三端实单、库存、计价及开发包验收
+
 ### PR-774-EMPLOYEE-CUSTOMER-CONTACT
 
 - 员工新增客户三项联系方式必填。负责人 Codex，验收人 Van；与 PR-771 共用分支 `codex/sf-return-batch-selection` 并发布开发环境。

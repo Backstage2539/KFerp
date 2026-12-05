@@ -28,6 +28,7 @@ type processingAvailabilitySource struct {
 	Grounded           bool
 	SupplierItemID     int64
 	SupplierProductID  int64
+	SupplierMaterialID int64
 	SupplierSpecID     int64
 	SupplierVariantID  int64
 	BoundWarehouse     bool
@@ -38,6 +39,8 @@ type processingAvailabilitySource struct {
 }
 
 type preparedProcessingRequest struct {
+	TypeName     string
+	TypeMeasure  *typeRecipeMeasure
 	Preview      customerportalapp.ProcessingRequestPreview
 	Resolved     []postgresproduction.CustomerProcessingResolvedItem
 	Identities   map[int]portalProcessingOutputIdentity
@@ -59,11 +62,16 @@ func processingRequestHash(cmd customerportalapp.CreateProcessingRequestCommand)
 	for _, item := range cmd.Items {
 		items = append(items, itemHash{ProductID: item.ProductID, BomSpecID: item.BomSpecID, SpecG: item.SpecG, Qty: item.Qty, OperationStepIDs: item.OperationStepIDs, StockSource: item.StockSource, StockAction: item.StockAction})
 	}
+	var typed *customerportalapp.ProcessingWorkOrderInput
+	if cmd.WorkOrderTypeID > 0 {
+		typed = &cmd.ProcessingWorkOrderInput
+	}
 	raw, err := json.Marshal(struct {
-		Items                  []itemHash `json:"items"`
-		Note                   string     `json:"note"`
-		ExpectedCompletionDate string     `json:"expected_completion_date"`
-	}{Items: items, Note: strings.TrimSpace(cmd.Note), ExpectedCompletionDate: strings.TrimSpace(cmd.ExpectedCompletionDate)})
+		WorkOrderType          *customerportalapp.ProcessingWorkOrderInput `json:"work_order_type,omitempty"`
+		Items                  []itemHash                                  `json:"items"`
+		Note                   string                                      `json:"note"`
+		ExpectedCompletionDate string                                      `json:"expected_completion_date"`
+	}{WorkOrderType: typed, Items: items, Note: strings.TrimSpace(cmd.Note), ExpectedCompletionDate: strings.TrimSpace(cmd.ExpectedCompletionDate)})
 	if err != nil {
 		return "", err
 	}
@@ -185,7 +193,7 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	if cmd.CustomerID <= 0 {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("customer required")
 	}
-	if len(cmd.Items) == 0 {
+	if len(cmd.Items) == 0 && cmd.WorkOrderTypeID == 0 {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("items required")
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -242,6 +250,11 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	`, r.schema), cmd.CustomerID, cmd.IdempotencyKey, requestHash, first.ProductID, first.SpecG, first.Qty, strings.TrimSpace(cmd.Note), cmd.ExpectedCompletionDate, cmd.CreatedByMiniUserID).Scan(&requestID); err != nil {
 		return customerportalapp.ProcessingRequest{}, err
 	}
+	if cmd.WorkOrderTypeID > 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_requests SET work_order_type_id=$2,type_version_id=$3,work_order_type_name=$4 WHERE id=$1", r.schema), requestID, cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName); err != nil {
+			return customerportalapp.ProcessingRequest{}, err
+		}
+	}
 	requestNo := fmt.Sprintf("PJ-%010d", requestID)
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_job_requests SET request_no=$2 WHERE id=$1`, r.schema), requestID, requestNo); err != nil {
 		return customerportalapp.ProcessingRequest{}, err
@@ -292,9 +305,12 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	if actor == "" {
 		actor = portalMiniActor(cmd.CreatedByMiniUserID)
 	}
-	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &requestID, "mini_submit", nil, nil, postgresinfra.StrPtr("awaiting_schedule"), postgresinfra.AuditMeta{
-		"customer_id": cmd.CustomerID, "request_no": requestNo, "item_count": len(prepared.Resolved), "idempotency_key": cmd.IdempotencyKey,
-	}); err != nil {
+	audit := postgresinfra.AuditMeta{"customer_id": cmd.CustomerID, "request_no": requestNo, "item_count": len(prepared.Resolved), "idempotency_key": cmd.IdempotencyKey}
+	if cmd.WorkOrderTypeID > 0 {
+		audit["work_order_type_id"], audit["type_version_id"], audit["work_order_type_name"] = cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName
+		audit["stock_source"], audit["target_qty"], audit["bom_version_id"] = cmd.StockSource, cmd.Qty, first.BomVersionID
+	}
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &requestID, "mini_submit", nil, nil, postgresinfra.StrPtr("awaiting_schedule"), audit); err != nil {
 		return customerportalapp.ProcessingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -307,8 +323,40 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	if cmd.CustomerID <= 0 {
 		return preparedProcessingRequest{}, fmt.Errorf("customer required")
 	}
-	if len(cmd.Items) == 0 {
+	if len(cmd.Items) == 0 && cmd.WorkOrderTypeID == 0 {
 		return preparedProcessingRequest{}, fmt.Errorf("items required")
+	}
+	if cmd.WorkOrderTypeID == 0 {
+		var managed bool
+		targetIDs := make([]int64, 0, len(cmd.Items))
+		for _, item := range cmd.Items {
+			targetIDs = append(targetIDs, item.ProductID)
+		}
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.customer_processing_type_recipes WHERE customer_id=$1 AND product_id=ANY($2::bigint[]))", r.schema), cmd.CustomerID, targetIDs).Scan(&managed); err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		if managed {
+			return preparedProcessingRequest{}, customerportalapp.ErrWorkOrderTypeUnavailable
+		}
+	}
+	var typeRecipe *workOrderRecipe
+	if cmd.WorkOrderTypeID > 0 {
+		if len(cmd.Items) > 0 {
+			return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
+		}
+		recipe, err := r.loadTypeRecipeTx(ctx, tx, cmd)
+		if err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		line, found, err := r.resolveWorkOrderRecipeTx(ctx, tx, cmd, recipe, lock)
+		if err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		if !found {
+			return r.previewNewTypeRecipeTx(ctx, tx, cmd, recipe)
+		}
+		typeRecipe = &recipe
+		cmd.Items = []customerportalapp.ProcessingRequestItemCommand{line}
 	}
 	resolved := make([]postgresproduction.CustomerProcessingResolvedItem, 0, len(cmd.Items))
 	identities := make(map[int]portalProcessingOutputIdentity, len(cmd.Items))
@@ -320,6 +368,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			return preparedProcessingRequest{}, err
 		}
 		var row postgresproduction.CustomerProcessingResolvedItem
+		if typeRecipe != nil {
+			identity.OutputGrams = float64(typeRecipe.config.OutputGrams)
+		}
 		if identity.Canonical {
 			row, err = r.resolveProcessingBOMSpecTargetTx(ctx, tx, identity, item.Qty)
 			if err != nil {
@@ -358,16 +409,23 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			if len(cmd.Items) != 1 || item.StockSource == nil || !identity.Canonical {
 				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
 			}
-			valid, err := r.processingStockSourceVisibleTx(ctx, tx, cmd.CustomerID, *item.StockSource)
+			if typeRecipe == nil {
+				valid, err := r.processingStockSourceVisibleTx(ctx, tx, cmd.CustomerID, *item.StockSource)
+				if err != nil {
+					return preparedProcessingRequest{}, err
+				}
+				if !valid {
+					return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
+				}
+			}
+			binding, err := r.processingStockBindingTx(ctx, tx, cmd.CustomerID, *item.StockSource, item.StockAction, identity, &row, cmd.WorkOrderTypeID > 0)
 			if err != nil {
 				return preparedProcessingRequest{}, err
 			}
-			if !valid {
-				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
-			}
-			binding, err := r.processingStockBindingTx(ctx, tx, cmd.CustomerID, *item.StockSource, item.StockAction, identity, &row)
-			if err != nil {
-				return preparedProcessingRequest{}, err
+			if typeRecipe != nil {
+				if err := freezeTypeMeasures(&row, typeRecipe.measure()); err != nil {
+					return preparedProcessingRequest{}, err
+				}
 			}
 			need := stockBoundComponent(row)
 			bindings[processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBomSpecID)] = binding
@@ -496,7 +554,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				return preparedProcessingRequest{}, e
 			}
 			requiredIntermediates := map[int64]bool{}
-			if len(bindings) > 0 {
+			if len(bindings) > 0 && cmd.WorkOrderTypeID == 0 {
 				var ready bool
 				selection, ready = processingStockOperationIDs(options, item.ProductID, identity.BomSpecID, intermediate)
 				if !ready {
@@ -553,6 +611,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	prepared := preparedProcessingRequest{
 		Preview:  customerportalapp.ProcessingRequestPreview{ConfigurationValid: true, MaterialsReady: materialsReady, CanSubmit: materialsReady, Items: items, Materials: materials, StockInput: stockInput},
 		Resolved: resolved, Identities: identities, Warehouse: warehouse, SourcesByKey: sourcesByKey,
+	}
+	if typeRecipe != nil {
+		prepared.TypeName = typeRecipe.config.Name
+		prepared.TypeMeasure = typeRecipe.measure()
 	}
 	return r.pricePreparedProcessingRequestTx(ctx, tx, cmd, prepared)
 }
@@ -807,19 +869,23 @@ func (r Repository) ListProcessingRequests(ctx context.Context, customerID int64
 	if limit <= 0 {
 		limit = 50
 	}
+	return r.ListProcessingRequestPage(ctx, customerID, limit, 0)
+}
+
+func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID int64, limit, offset int) ([]customerportalapp.ProcessingRequest, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote'
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name','')
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
 		LEFT JOIN %s.customers c ON c.id=r.customer_id
 		WHERE r.customer_id=$1
 		ORDER BY r.created_at DESC,r.id DESC
-		LIMIT $2
-	`, r.schema, r.schema, r.schema, r.schema), customerID, limit)
+		LIMIT $2 OFFSET $3
+	`, r.schema, r.schema, r.schema, r.schema), customerID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +895,7 @@ func (r Repository) ListProcessingRequests(ctx context.Context, customerID int64
 		var row customerportalapp.ProcessingRequest
 		if err := rows.Scan(&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 			&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote); err != nil {
+			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -858,7 +924,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote'
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name','')
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -867,7 +933,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 	`, r.schema, r.schema, r.schema, r.schema), customerID, requestID).Scan(
 		&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 		&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote,
+		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("processing request not found")

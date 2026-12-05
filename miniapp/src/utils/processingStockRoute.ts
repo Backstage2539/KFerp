@@ -2,7 +2,8 @@ import type { ProcessingPrefillDraftLine } from './customerInventory'
 
 export type ProcessingStockAction = 'roast' | 'pack' | 'drip'
 export type ProcessingStockSource = {
-  inventory_type: 'green_bean' | 'semi_finished' | 'finished_product'
+  inventory_type: 'green_bean' | 'raw_material' | 'semi_finished' | 'finished_product' | 'expected_roasted'
+  supplier_request_item_id?: number
   item_id: number
   product_id?: number
   bom_spec_id?: number

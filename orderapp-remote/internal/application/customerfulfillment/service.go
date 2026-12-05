@@ -641,8 +641,9 @@ type FulfillmentOperations struct {
 }
 
 type Overview struct {
-	Operations FulfillmentOperations    `json:"operations"`
-	Assets     []CustomerAssetInventory `json:"assets"`
+	HasProcessingHistory bool                     `json:"has_processing_history"`
+	Operations           FulfillmentOperations    `json:"operations"`
+	Assets               []CustomerAssetInventory `json:"assets"`
 
 	CustomerID       int64                    `json:"customer_id"`
 	CustomerName     string                   `json:"customer_name"`

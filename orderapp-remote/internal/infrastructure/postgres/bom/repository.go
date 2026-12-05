@@ -3370,6 +3370,13 @@ func refreshProductionBomVersionOperationCostSnapshotsTx(ctx context.Context, tx
 	return count, nil
 }
 
+// ValidateOperationCostForOutput checks all route capacities and cost units using
+// the same calculation that will be frozen when the actual BOM is published.
+func ValidateOperationCostForOutput(ctx context.Context, tx pgx.Tx, schema string, routeID int64, outputUnit string) error {
+	_, err := snapshotBomOperationRouteTx(ctx, tx, schema, 0, 0, routeID, outputUnit, "")
+	return err
+}
+
 func snapshotBomOperationRouteTx(ctx context.Context, tx pgx.Tx, schema string, versionID, variantID, processRouteID int64, outputUnit, processRouteName string) (int, error) {
 	if processRouteID <= 0 {
 		return 0, nil
@@ -3501,6 +3508,9 @@ func snapshotBomOperationRouteTx(ctx context.Context, tx pgx.Tx, schema string, 
 		return 0, err
 	}
 	rows.Close()
+	if versionID == 0 {
+		return len(snapshots), nil
+	}
 	for _, snapshot := range snapshots {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.production_bom_version_operation_costs(

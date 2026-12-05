@@ -12,11 +12,12 @@ import Service from '../pages/service/service.vue'
 import ProcessingHistoryPanel from '../components/ProcessingHistoryPanel.vue'
 import CustomerProcessingCharges from '../components/CustomerProcessingCharges.vue'
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
+import CustomerWorkOrderForm from '../components/CustomerWorkOrderForm.vue'
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
 
 const hooks = vi.hoisted(() => ({ load: [] as Array<(query: Record<string, string>) => void>, show: [] as Array<() => void> }))
-const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn() }))
+const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn(), types:vi.fn(), quote:vi.fn(), create:vi.fn() }))
 vi.mock('@dcloudio/uni-app', () => ({
   onLoad: (callback: (query: Record<string, string>) => void) => hooks.load.push(callback),
   onShow: (callback: () => void) => hooks.show.push(callback),
@@ -31,7 +32,7 @@ vi.mock('../api/customerPortal', async importOriginal => ({
   ...await importOriginal<typeof import('../api/customerPortal')>(),
   fetchMe: api.me, fetchServicePage: api.services, fetchCustomerInventory: api.inventory, fetchCustomerAssetInventory: api.assets, fetchDirectShipCatalog: api.shipCatalog,
   fetchCustomerInventoryBatches: api.batches, fetchProcessingRequests: api.processing,
-  fetchProcessingRequestDetail: api.processingDetail,
+  fetchProcessingRequestDetail: api.processingDetail, fetchWorkOrderTypes:api.types, previewProcessingRequest:api.quote, createProcessingRequest:api.create,
 }))
 vi.mock('../components/CustomerDirectShipPanel.vue', async () => {
   const { h } = await import('vue')
@@ -66,6 +67,7 @@ clientRender(Service, '../pages/service/service.vue')
 clientRender(ProcessingHistoryPanel, '../components/ProcessingHistoryPanel.vue')
 clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges.vue')
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
+clientRender(CustomerWorkOrderForm, '../components/CustomerWorkOrderForm.vue')
 clientRender(ProcessingDetail, '../pages/processing-request-detail/processing-request-detail.vue')
 
 function text(node: Node): string { return (node.type === '#comment' ? '' : node.text || '') + node.children.map(text).join('') }
@@ -95,7 +97,7 @@ beforeEach(() => {
   vi.stubEnv('VITE_KFERP_API_BASE', 'https://erp.qacoohee.com/app')
   vi.stubGlobal('Document', class Document {})
   vi.stubGlobal('ShadowRoot', class ShadowRoot {})
-  vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), reLaunch: vi.fn(), navigateTo: vi.fn(), navigateBack: vi.fn(), setNavigationBarTitle: vi.fn(), pageScrollTo: vi.fn(), showToast: vi.fn(), $on: vi.fn(), $off: vi.fn() })
+  vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), reLaunch: vi.fn(), navigateTo: vi.fn(), navigateBack: vi.fn(), redirectTo:vi.fn(), setNavigationBarTitle: vi.fn(), pageScrollTo: vi.fn(), showToast: vi.fn(), $on: vi.fn(), $off: vi.fn() })
   api.me.mockResolvedValue({ mini_user_id: 10, current_customer_id: 901, account_type: 'customer', capabilities: [{ code: 'processing', enabled: true }, { code: 'settlement', enabled: true }] })
   api.services.mockResolvedValue({ key: 'orders', title: '旧订单标题', orders: [], has_more: false })
   api.inventory.mockResolvedValue({ rows: [{ product_id: 7, spec_g: 454, warehouses: ['CUSTOMER-901'] }] })
@@ -337,4 +339,25 @@ it('returns a customer preview to the selected customer home from the home tab',
     await settle()
     expect(uni.reLaunch).toHaveBeenCalledWith({url:'/pages/home/home'})
   } finally { app.unmount() }
+})
+
+it('chooses a work order type and own beans, requotes a change, and submits once', async () => {
+  const source = { inventory_type:'green_bean', item_id:7, name:'寄存生豆 A', available_qty_g:15000 }
+  api.types.mockResolvedValue({rows:[{id:4,version_id:6,name:'咖啡代烘焙',output_unit:'kg',output_grams:1000,output_kind:'bulk_roasted',yield_rate:.85,sources:[source]}]})
+  api.quote.mockResolvedValue({can_submit:true,stock_input:{required_g:11765,available_g:15000}})
+  api.create.mockResolvedValue({id:345})
+  const view=mount(CustomerWorkOrderForm,{token:'isolated',customerId:901,customerName:'测试客户',showFees:false})
+  await settle()
+  const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n).includes(label))[0]
+  expect(button('下一步').props.disabled).toBe(true)
+  click(button('咖啡代烘焙')); await settle(); click(button('下一步')); await settle()
+  expect(text(view.root)).toContain('寄存生豆 A')
+  find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('10')
+  await vi.waitFor(()=>expect(text(view.root)).toContain('11.765 kg'))
+  expect(text(view.root)).toContain('3.235 kg')
+  click(button('确认提交')); click(button('确认提交')); await settle()
+  expect(api.create).toHaveBeenCalledTimes(1)
+  expect(api.create.mock.calls[0][1]).toEqual(api.quote.mock.calls[0][1])
+  expect(uni.redirectTo).toHaveBeenCalledWith({url:'/pages/processing-request-detail/processing-request-detail?id=345&submitted=1'})
+  view.app.unmount()
 })

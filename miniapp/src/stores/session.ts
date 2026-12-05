@@ -45,6 +45,7 @@ export const useSessionStore = defineStore('session', {
     entryMode: 'services' as MiniappEntryMode,
     bindings: [] as CustomerBinding[],
     capabilities: [] as Capability[],
+    hasProcessingHistory: false,
     fulfillmentModes: [] as ('stock' | 'on_demand')[],
     accountType: '' as string,
     employeeID: 0,
@@ -125,6 +126,7 @@ export const useSessionStore = defineStore('session', {
       this.entryMode = 'services'
       this.bindings = []
       this.capabilities = []
+      this.hasProcessingHistory = false
       this.fulfillmentModes = []
       this.accountType = ''
       this.employeeID = 0
@@ -145,6 +147,7 @@ export const useSessionStore = defineStore('session', {
       miniapp_entry_mode?: string
       bindings: CustomerBinding[]
       capabilities: Capability[]
+      has_processing_history?: boolean
       fulfillment_modes?: ('stock' | 'on_demand')[]
       account_type?: string
       employee_id?: number
@@ -160,6 +163,7 @@ export const useSessionStore = defineStore('session', {
       this.currentCustomerName = context.current_customer_name || ''
       this.bindings = context.bindings || []
       this.capabilities = context.capabilities || []
+      this.hasProcessingHistory = Boolean(context.has_processing_history)
       this.themeKey = normalizeMiniappThemeKey(context.theme_key)
       this.entryMode = context.miniapp_entry_mode === 'mall' ? 'mall' : 'services'
       this.accountType = context.account_type || 'customer'

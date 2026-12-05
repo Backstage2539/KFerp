@@ -123,6 +123,11 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 			}
 		}
 		m := sales.ProcessingBillingMetrics{ActualInputKG: float64(inputGrams) / 1000, ActualOutputKG: outputGrams / 1000, ActualUnits: float64(item.Qty), InventoryUnit: item.InventoryUnit, GramsPerUnit: outputGrams / float64(item.Qty), Operations: map[int64]sales.ProcessingOperationMeasure{}}
+		rootInputKG := m.ActualInputKG
+		if prepared.TypeMeasure != nil {
+			rootInputKG, m.ActualInputKG, m.ActualOutputKG = prepared.TypeMeasure.quantities(item.Qty)
+			m.GramsPerUnit = prepared.TypeMeasure.NetGrams
+		}
 		var saved bool
 		if original != nil {
 			for _, entry := range original.Items {
@@ -137,7 +142,7 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				}
 			}
 		}
-		if !saved {
+		if !saved && item.ProductID > 0 {
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN p.product_kind='drip_bag' THEN COALESCE((to_jsonb(p)->>'drip_box_bag_count')::numeric,0)::float8 ELSE 0 END FROM %s.products p WHERE id=$1`, r.schema), item.ProductID).Scan(&m.BagsPerBox); err != nil {
 				return prepared, err
 			}
@@ -146,7 +151,11 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		for _, op := range item.Operations {
 			if slices.Contains(item.OperationStepIDs, op.StepID) {
 				frozenItem.OperationIDs = append(frozenItem.OperationIDs, op.OperationID)
-				m.Operations[op.OperationID] = sales.ProcessingOperationMeasure{InputKG: m.ActualInputKG, OutputKG: m.ActualOutputKG, OutputQty: m.ActualUnits, OutputUnit: m.InventoryUnit}
+				measure := sales.ProcessingOperationMeasure{InputKG: rootInputKG, OutputKG: m.ActualOutputKG, OutputQty: m.ActualUnits, OutputUnit: m.InventoryUnit}
+				if prepared.TypeMeasure != nil && prepared.TypeMeasure.GrindYield > 0 && op.OutputType == "material" {
+					measure = sales.ProcessingOperationMeasure{InputKG: m.ActualInputKG, OutputKG: rootInputKG, OutputQty: rootInputKG, OutputUnit: "kg"}
+				}
+				m.Operations[op.OperationID] = measure
 			}
 		}
 		quote.Items = append(quote.Items, frozenItem)

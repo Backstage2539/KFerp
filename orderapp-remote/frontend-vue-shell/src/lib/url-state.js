@@ -34,6 +34,8 @@ const viewScopedParams = [
   'highlight_order_id',
   'tab',
   'work_order_id',
+  'processing_request_id',
+  'processing_request_no',
   'job_card_id',
   'work_center',
   'operation_id',
@@ -50,6 +52,8 @@ const viewScopedParams = [
   'entry',
   'section',
   'publication_id',
+  'template_id',
+  'type_id',
 ]
 
 export function viewNavigationURL(currentURL, key, params = {}) {

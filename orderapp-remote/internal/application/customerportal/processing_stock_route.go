@@ -8,12 +8,13 @@ import (
 var ErrProcessingStockRouteUnavailable = errors.New("该库存原料与所选加工规格不匹配，请刷新库存")
 
 type ProcessingStockSource struct {
-	InventoryType string `json:"inventory_type"`
-	ItemID        int64  `json:"item_id"`
-	ProductID     int64  `json:"product_id,omitempty"`
-	BomSpecID     int64  `json:"bom_spec_id,omitempty"`
-	BomVariantID  int64  `json:"bom_variant_id,omitempty"`
-	SpecG         int64  `json:"spec_g,omitempty"`
+	SupplierRequestItemID int64  `json:"supplier_request_item_id,omitempty"`
+	InventoryType         string `json:"inventory_type"`
+	ItemID                int64  `json:"item_id"`
+	ProductID             int64  `json:"product_id,omitempty"`
+	BomSpecID             int64  `json:"bom_spec_id,omitempty"`
+	BomVariantID          int64  `json:"bom_variant_id,omitempty"`
+	SpecG                 int64  `json:"spec_g,omitempty"`
 }
 
 type ProcessingStockInputPreview struct {

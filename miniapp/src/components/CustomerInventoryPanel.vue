@@ -162,7 +162,7 @@ function startStockAction(item: CustomerAssetInventory, action: CustomerStockAct
     goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
   } else {
     const inventoryType = item.inventory_type
-    if (inventoryType === 'packaging' || inventoryType === 'raw_material') return
+    if (inventoryType === 'packaging') return
     processingPrefill.stageSource(props.customerId, {
       source: { ...product, inventory_type: inventoryType, item_id: item.item_id },
       action,

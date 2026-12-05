@@ -152,8 +152,12 @@ const directShipStatusLabels: Record<string, string> = {
   canceled: '已取消',
 }
 
-export function productionStatusLabel(status?: string): string {
+export function productionStatusLabel(status?: string, typeName?: string): string {
   const value = String(status || '').trim()
+  if (typeName) {
+    const workOrderStatuses: Record<string,string> = {submitted:'待排产',awaiting_schedule:'待排产',planned:'已排产',released:'待开工',running:'生产中',paused:'生产暂停',partially_completed:'部分入库',completed:'已完工'}
+    if (workOrderStatuses[value]) return workOrderStatuses[value]
+  }
   return productionStatusLabels[value] || value || '待接单'
 }
 
@@ -189,6 +193,7 @@ export function processingRequestProgress(request: { items?: ProcessingProgressI
 }
 
 type ProcessingTimelineInput = {
+  work_order_type_name?: string
   status?: string
   created_at?: string
   accepted_at?: string
@@ -213,6 +218,10 @@ export function processingRequestTimeline(request: ProcessingTimelineInput = {})
     { key: 'running', label: '开始生产', time: request.started_at },
     { key: 'completed', label: '生产完成', time: request.completed_at },
   ]
+  if(request.work_order_type_name){
+    steps[0].label='已提交'
+    steps[1].label='已接单排产'
+  }
   return steps.map((step, index) => ({
     ...step,
     time: String(step.time || '').trim() || '暂无记录',

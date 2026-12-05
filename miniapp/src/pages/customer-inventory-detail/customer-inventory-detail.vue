@@ -177,9 +177,8 @@ function startStockAction(action: CustomerStockAction) {
     if (!target) return
     processingPrefill.stage(session.currentCustomerID, [{ ...product, ...target }])
   } else {
-    if (item.inventory_type === 'packaging' || item.inventory_type === 'raw_material') return
+    if (item.inventory_type === 'packaging') return
     const routes = (item.processing_routes || []).filter(route => route.action === action)
-    if (!routes.length) return
     processingPrefill.stageSource(session.currentCustomerID, {
       source: { ...product, inventory_type: item.inventory_type, item_id: item.item_id },
       action, name: item.item_name, routes,

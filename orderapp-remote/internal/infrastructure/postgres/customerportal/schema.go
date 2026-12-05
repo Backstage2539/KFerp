@@ -112,6 +112,12 @@ ALTER TABLE %s.customer_portal_profiles
 	if err := ensureCapabilityTemplateSchema(ctx, pool, schema); err != nil {
 		return err
 	}
+	if err := ensureTypeRecipeSchema(ctx, pool, schema); err != nil {
+		return err
+	}
+	if err := ensureWorkOrderTypesSchema(ctx, pool, schema); err != nil {
+		return err
+	}
 	return ensureCapabilityConfigConstraint(ctx, pool, schema)
 }
 
@@ -525,6 +531,8 @@ ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXIS
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_received_qty numeric NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS source_warehouse text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS supplier_bom_variant_id bigint NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_processing_supply_reservations ADD COLUMN IF NOT EXISTS supplier_material_id bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS processing_supply_roasted_material_idx ON %[1]s.customer_processing_supply_reservations(customer_id,supplier_material_id) WHERE supplier_material_id>0;
 ALTER TABLE %[1]s.customer_processing_supply_reservations ALTER COLUMN supplier_request_item_id DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS %[1]s.customer_processing_supply_batch_holds (
  reservation_id bigint NOT NULL REFERENCES %[1]s.customer_processing_supply_reservations(id),

@@ -2,7 +2,7 @@ export const customerWorkspacePages = [
   ['customerPriceTables', '我的价格表', 'bean_list'],
   ['customerProductOrder', '商品下单', 'product_order'],
   ['customerDirectShip', '代发录单', 'direct_ship'],
-  ['customerProcessing', '代加工', 'processing'],
+  ['customerProcessing', '工单', 'processing'],
   ['customerInventory', '我的库存', 'inventory_custody'],
   ['customerOrderFees', '订单费用', 'settlement'],
   ['customerSettlement', '往来账单', 'settlement'],

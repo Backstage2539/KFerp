@@ -16,7 +16,7 @@
         <td class="number">{{ quantities(row).reserved }}</td>
         <td class="number available">{{ quantities(row).shippable }}</td>
         <td class="number">{{ quantities(row).pending }}<small v-if="quantities(row).pendingReserved">其中已预订 {{ quantities(row).pendingReserved }}</small></td>
-        <td><button class="text-button" @click="selected = row">查看明细</button></td>
+        <td><button v-for="act in inventoryWorkOrderActions(row, typesForProcessing)" :key="act.label" class="text-button" @click="$emit('process',act)">{{ act.label }}</button><button class="text-button" @click="selected = row">查看明细</button></td>
       </tr><tr v-if="!filtered.length"><td colspan="7" class="inventory-empty">{{ query ? '没有匹配的库存，试试其他关键词' : '此客户暂无这类库存' }}</td></tr></tbody>
     </table></div>
     <PaginationControls :page="page" :page-size="pageSize" :total="filtered.length" @change="changePage" />
@@ -36,12 +36,28 @@
   </section>
 </template>
 <script setup>
+import { apiGet } from '../api/client'
+import { inventoryWorkOrderActions } from '../lib/work-order-types'
+defineEmits(['process'])
 import { computed, ref, watch } from 'vue'
 import PaginationControls from './PaginationControls.vue'
 import { useDialogFocus } from '../lib/dialog-focus.js'
 import { IconSearch, IconX } from '@tabler/icons-vue'
 import { fulfillmentInventoryTab, fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
-const props = defineProps({ receiptFocus: Object, rows: { type: Array, default: () => [] } })
+const props = defineProps({ receiptFocus: Object, customerId: Number, canProcess: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
+const typesForProcessing = ref([])
+watch(() => [props.customerId, props.canProcess, props.customerPortal], async ([id, enabled, portal],_,onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  typesForProcessing.value = []
+  if (!id || !enabled) return
+  const base = portal ? '/api/customer-processing/portal' : '/api/customer-processing/internal/' + id
+  try {
+    const result = await apiGet(base + '/work-order-types')
+    if (current) typesForProcessing.value = result.rows || []
+  } catch { /* Inventory remains available when processing configuration cannot be read. */ }
+}, {immediate:true})
+
 const type = ref('finished_product'), query = ref(''), selected = ref(null)
 const page = ref(1), pageSize = ref(20)
 const drawerElement=ref(null)

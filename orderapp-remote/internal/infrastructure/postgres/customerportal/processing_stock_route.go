@@ -50,6 +50,17 @@ func (r Repository) processingStockSourceVisibleTx(ctx context.Context, tx pgx.T
 	}
 	var found bool
 	switch source.InventoryType {
+	case "expected_roasted":
+		rows, err := r.expectedRoastedTypeSourcesTx(ctx, tx, customer, source.ItemID)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.ProcessingStockSource == source {
+				return true, nil
+			}
+		}
+		return false, nil
 	case "green_bean", "semi_finished":
 		if source.ProductID != 0 || source.BomSpecID != 0 || source.BomVariantID != 0 || source.SpecG != 0 {
 			return false, nil
@@ -96,33 +107,39 @@ func (r Repository) processingStockSourceVisibleTx(ctx context.Context, tx pgx.T
 	}
 }
 
-func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, customer int64, source app.ProcessingStockSource, action string, target portalProcessingOutputIdentity, row *prod.CustomerProcessingResolvedItem) (processingStockBinding, error) {
+func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, customer int64, source app.ProcessingStockSource, action string, target portalProcessingOutputIdentity, row *prod.CustomerProcessingResolvedItem, typed ...bool) (processingStockBinding, error) {
 	var productKind string
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT product_kind FROM %s.products WHERE id=$1`, r.schema), target.ProductID).Scan(&productKind); err != nil {
 		return processingStockBinding{}, err
 	}
-	if action == "" || action != stockRouteAction(source, productKind, target.InventoryUnit) || source.ProductID == target.ProductID && source.BomSpecID == target.BomSpecID {
+	unit := target.InventoryUnit
+	// The published type already pins its packaging specification. A box or
+	// pack is a countable run of that specification just like a bag.
+	if len(typed) > 0 && typed[0] && unit != "" && portalProcessingWeightUnitGrams(unit) == 0 {
+		unit = "袋"
+	}
+	if action == "" || action != stockRouteAction(source, productKind, unit) || source.ProductID == target.ProductID && source.BomSpecID == target.BomSpecID {
 		return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 	}
 	var path processingStockBinding
 	selected := -1
 	for i, need := range row.Materials {
-		direct := source.InventoryType != "finished_product" && need.ComponentType == "material" && need.MaterialID == source.ItemID
-		direct = direct || source.InventoryType == "finished_product" && need.ComponentType == "finished_product" && need.ComponentProductID == source.ProductID &&
+		direct := !isWorkOrderProductSource(source) && need.ComponentType == "material" && need.MaterialID == source.ItemID
+		direct = direct || isWorkOrderProductSource(source) && need.ComponentType == "finished_product" && need.ComponentProductID == source.ProductID &&
 			need.ComponentBOMSpecID == source.BomSpecID && need.ComponentSpecG == source.SpecG
 		grounded := false
 		factor := float64(1)
-		if source.InventoryType == "finished_product" && action == "drip" && need.ComponentType == "material" && need.RequiredG > 0 {
+		if !direct && action == "drip" && need.ComponentType == "material" && need.RequiredG > 0 {
 			recipe, err := r.processingIntermediateRecipeTx(ctx, tx, customer, need.MaterialID)
 			if err != nil {
 				return processingStockBinding{}, err
 			}
-			grounded = recipe.product == source.ProductID && recipe.spec == source.BomSpecID
+			grounded = recipe.matches(source)
 			if grounded {
 				factor = recipe.factor
 			}
 		}
-		if source.InventoryType == "finished_product" && action == "drip" {
+		if isWorkOrderProductSource(source) && action == "drip" {
 			direct = false
 		}
 		if direct || grounded {
@@ -153,7 +170,7 @@ func (r Repository) processingStockBindingTx(ctx context.Context, tx pgx.Tx, cus
 			return processingStockBinding{}, app.ErrProcessingStockRouteUnavailable
 		}
 	}
-	if source.InventoryType == "finished_product" && !path.Grounded {
+	if isWorkOrderProductSource(source) && !path.Grounded {
 		row.Materials[selected].ComponentBOMVariantID = source.BomVariantID
 	}
 	if err := setProcessingStockSnapshot(row, row.Materials[selected], path); err != nil {
@@ -311,15 +328,22 @@ func stockBoundComponent(item prod.CustomerProcessingResolvedItem) portalProcess
 
 func (r Repository) processingStockSupplyTx(ctx context.Context, tx pgx.Tx, customer int64, need prod.CustomerProcessingNeed, binding processingStockBinding, lock bool) ([]processingAvailabilitySource, app.ProcessingMaterialPreview, error) {
 	source := binding.Source
+	if source.InventoryType == "expected_roasted" {
+		return r.expectedTypeSupplyTx(ctx, tx, customer, need, binding, lock)
+	}
 	if binding.Grounded {
 		recipe, err := r.processingIntermediateRecipeTx(ctx, tx, customer, need.MaterialID)
 		if err != nil {
 			return nil, app.ProcessingMaterialPreview{}, err
 		}
-		if recipe.product != source.ProductID || recipe.spec != source.BomSpecID || recipe.factor <= 0 {
+		if !recipe.matches(source) {
 			return nil, app.ProcessingMaterialPreview{}, app.ErrProcessingStockRouteUnavailable
 		}
-		sources, _, err := r.processingScopedSupplyTx(ctx, tx, customer, source.ProductID, "finished_product", source.BomSpecID, source.SpecG, lock, source.BomVariantID)
+		sourceKind := "material"
+		if source.InventoryType == "finished_product" {
+			sourceKind = "finished_product"
+		}
+		sources, _, err := r.processingScopedSupplyTx(ctx, tx, customer, source.ItemID, sourceKind, source.BomSpecID, source.SpecG, lock, source.BomVariantID)
 		if err != nil {
 			return nil, app.ProcessingMaterialPreview{}, err
 		}
@@ -333,6 +357,9 @@ func (r Repository) processingStockSupplyTx(ctx context.Context, tx pgx.Tx, cust
 			s.SupplierUnitFactor = recipe.factor
 			s.SupplierVariantID = source.BomVariantID
 			s.StockInputType = source.InventoryType
+			if sourceKind == "material" {
+				s.SupplierMaterialID = source.ItemID
+			}
 			s.AvailableG = int64(math.Floor(float64(s.AvailableG)*recipe.factor + 1e-8))
 			s.AvailableUnits = 0
 			out = append(out, s)
@@ -354,7 +381,7 @@ func summarizeStockProcessingSupply(sources []processingAvailabilitySource) app.
 	for _, source := range sources {
 		p.AvailableG += source.AvailableG
 		p.AvailableUnits += source.AvailableUnits
-		if source.Grounded {
+		if source.Grounded || source.SupplierItemID > 0 {
 			p.VirtualAvailableG += source.AvailableG
 			p.VirtualAvailableUnits += source.AvailableUnits
 		} else {

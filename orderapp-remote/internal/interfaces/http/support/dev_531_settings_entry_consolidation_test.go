@@ -46,7 +46,7 @@ func TestDev531StandaloneMenuEntriesAreRemovedButLegacyRoutesRemain(t *testing.T
 	if strings.Contains(menu, "costingSettings:") {
 		t.Fatal("obsolete costingSettings route title still exists")
 	}
-	if !strings.Contains(primary, "key: 'outsourceSettings', label: '代加工费用模板'") {
+	if !strings.Contains(primary, "key: 'processingManagement', label: '代加工管理'") {
 		t.Fatal("production processing template entry missing")
 	}
 }

@@ -168,6 +168,7 @@ const isClosedLoopService = computed(() => (
   || serviceKey.value === 'settlement'
 ))
 const canViewSettlement = computed(() => session.capabilities.some(item => item.enabled && item.code === 'settlement'))
+const canReadProcessing = computed(() => canViewProcessing.value || session.hasProcessingHistory)
 const canViewProcessing = computed(() => session.capabilities.some(item => item.enabled && item.code === 'processing'))
 const mainTab = computed(() => {
   if (serviceKey.value === 'orders') return 'orders'
@@ -1040,16 +1041,16 @@ onShow(() => { void refreshMiniappShareMenu() })
       />
       <template v-else-if="serviceKey === 'settlement'">
         <template v-if="session.token && canViewSettlement">
-          <CustomerProcessingCharges v-if="canViewProcessing" :customer-id="session.currentCustomerID" :token="session.token" />
+          <CustomerProcessingCharges v-if="canReadProcessing" :customer-id="session.currentCustomerID" :token="session.token" />
           <CustomerBillsPanel :key="`settlement:${session.currentCustomerID}`" :token="session.token" :initial-status="billInitialStatus" />
         </template>
         <view v-else-if="session.token && session.currentCustomerID" class="state">当前客户未开通费用查看</view>
       </template>
 
       <ProcessingHistoryPanel
-        v-if="session.token && canViewProcessing && (serviceKey === 'processing' || (serviceKey === 'settlement' && canViewSettlement))"
+        v-if="session.token && canReadProcessing && (serviceKey === 'processing' || (serviceKey === 'settlement' && canViewSettlement))"
         :key="`history:${session.currentCustomerID}:${serviceKey}`" :token="session.token"
-        :initial-section="serviceKey === 'settlement' ? 'bills' : 'inventory'" />
+        :initial-section="serviceKey === 'settlement' ? 'bills' : canViewProcessing ? 'inventory' : 'production'" />
       <template v-if="!isClosedLoopService">
 
       <view v-if="summary.length" class="metrics">

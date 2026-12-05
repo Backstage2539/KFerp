@@ -5476,6 +5476,12 @@ func (r *Repository) Overview(ctx context.Context, query app.OverviewQuery) (app
 	if overview.ProcessingOrders, err = r.listProcessingOrders(ctx, query.CustomerID); err != nil {
 		return app.Overview{}, err
 	}
+	overview.HasProcessingHistory = len(overview.ProcessingOrders) > 0
+	if !overview.HasProcessingHistory && relationExists(ctx, r.pool, r.schema+".processing_job_requests") {
+		if err = r.pool.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.processing_job_requests WHERE customer_id=$1)", r.schema), query.CustomerID).Scan(&overview.HasProcessingHistory); err != nil {
+			return app.Overview{}, err
+		}
+	}
 	if overview.DirectShipOrders, err = r.listDirectShipOrders(ctx, query.CustomerID); err != nil {
 		return app.Overview{}, err
 	}

@@ -101,6 +101,9 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 			return empty, fmt.Errorf("历史工单缺少可核对的配方快照")
 		}
 		for _, line := range snapshot {
+			if line.WorkOrderMeasure != nil {
+				prepared.TypeMeasure = line.WorkOrderMeasure
+			}
 			if v.ID == cmd.ItemID && line.ComponentBomSpecID > 0 && line.ComponentBomVariantID == 0 {
 				// Older application snapshots omitted the component variant. Recover it only
 				// from the reservation, physical batch or supplier order on this exact line.

@@ -9,6 +9,9 @@ describe('visibleHomeEntries', () => {
     expect(result.map(row => row.url)).toEqual(['/pages/service/service?key=directShip&fulfillment_mode=stock', '/pages/service/service?key=directShip&fulfillment_mode=on_demand'])
     expect(visibleHomeEntries([{ code: 'direct_ship', enabled: true }], { ...modes, modes: [modes.modes[1]] } as never).map(row => row.label)).toEqual(['无库存代发'])
   })
+  it('keeps the work-order archive visible after processing is disabled', () => {
+    expect(visibleHomeEntries([{code:'processing',enabled:false}],undefined,true).map(x=>x.key)).toEqual(['processing'])
+  })
   it('shows no entries without customer capabilities', () => {
     expect(visibleHomeEntries()).toEqual([])
   })
@@ -32,7 +35,7 @@ describe('visibleHomeEntries', () => {
 
     expect(entries).toContainEqual({
       key: 'processing',
-      label: '生产工单',
+      label: '工单',
       capability: 'processing',
       url: '/pages/service/service?key=processing',
     })

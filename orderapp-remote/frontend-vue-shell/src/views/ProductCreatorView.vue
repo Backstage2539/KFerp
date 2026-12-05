@@ -1,5 +1,6 @@
 <template>
   <section class="product-creator">
+    <ProductionReturnLink :source="typeReturn" :disabled="saving" :before-navigate="confirmLeaveDesigner" />
     <div v-if="screen === 'list'" class="pc-list-page">
       <div class="pc-list-heading">
         <div>
@@ -431,6 +432,7 @@ import {
   IconX,
 } from '@tabler/icons-vue'
 import ProductCreatorNode from './ProductCreatorNode.vue'
+import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import ProductCreatorNameEditor from '../components/ProductCreatorNameEditor.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import ProductCreatorRunView from './ProductCreatorRunView.vue'
@@ -566,7 +568,24 @@ const orderedNodes = computed(() => {
 })
 const formFieldCount = computed(() => nodes.value.reduce((count, node) => count + (node.data.module.fields?.length || 0), 0))
 
-onMounted(load)
+const props = defineProps({ viewParams: { type: Object, default: () => ({}) } })
+const typeReturn = computed(() => props.viewParams.return_navigation || (Number(props.viewParams.type_id) > 0
+  ? { key: 'processingManagement', params: { type_id: props.viewParams.type_id }, label: '返回代加工配置' }
+  : null))
+
+function confirmLeaveDesigner() {
+  return screen.value !== 'designer' || !dirty.value || window.confirm('当前模板有未保存更改，确定返回吗？')
+}
+
+onMounted(async () => {
+  await load()
+  const id = Number(props.viewParams.template_id || new URLSearchParams(window.location.search).get('template_id'))
+  if (id > 0) {
+    const item = templates.value.find(row => Number(row.id) === id)
+    if (item) editTemplate(item)
+    else if (!loadError.value) loadError.value = '指定的商品创建器模板不可用'
+  }
+})
 
 watch([nodes, edges], () => {
   if (screen.value === 'designer') dirty.value = true
@@ -862,7 +881,7 @@ async function executeRunStep(nodeID, action, inputs = {}) {
 }
 
 function leaveDesigner() {
-  if (dirty.value && !window.confirm('当前模板有未保存更改，确定返回吗？')) return
+  if (!confirmLeaveDesigner()) return
   screen.value = 'list'
   errorMessage.value = ''
   loadTemplatesOnly().catch(() => {})

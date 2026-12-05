@@ -139,23 +139,34 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
 }
 
 type processingIntermediateRecipe struct {
-	product, spec int64
-	factor        float64
+	product, spec, material int64
+	factor                  float64
+}
+
+func (r processingIntermediateRecipe) matches(s app.ProcessingStockSource) bool {
+	if r.factor <= 0 {
+		return false
+	}
+	if s.InventoryType == "semi_finished" {
+		return r.product == 0 && s.ItemID > 0 && r.material == s.ItemID
+	}
+	return isWorkOrderProductSource(s) && s.ProductID > 0 && r.product == s.ProductID && r.spec == s.BomSpecID
 }
 
 func (r Repository) processingIntermediateRecipeTx(ctx context.Context, tx pgx.Tx, customerID, id int64) (processingIntermediateRecipe, error) {
-	var supplierID, supplierSpec int64
+	var supplierID, supplierSpec, materialID int64
 	var outputPerInput float64
 	var qty, ratio, loss, outputQty float64
 	var consume, unit string
 	var components int
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.component_product_id,i.component_bom_spec_id,i.consume_unit,i.qty_per_unit::float8,i.ratio_pct::float8,COALESCE(NULLIF(i.material_loss_rate,0),v.material_loss_rate,0)::float8,v.output_qty::float8,v.output_unit,
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.component_product_id,i.component_bom_spec_id,i.material_id,i.consume_unit,i.qty_per_unit::float8,i.ratio_pct::float8,COALESCE(NULLIF(i.material_loss_rate,0),v.material_loss_rate,0)::float8,v.output_qty::float8,v.output_unit,
   (SELECT count(*) FROM %[1]s.production_bom_version_items x WHERE x.version_id=v.id AND x.variant_id=0 AND (x.ratio_pct>0 OR x.qty_per_unit>0))
   FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.status='active' AND bom.output_type='material' AND bom.output_material_id=b.output_id JOIN %[1]s.production_bom_versions v ON v.id=b.bom_version_id AND v.status='published'
-  JOIN %[1]s.production_bom_version_items i ON i.version_id=v.id AND i.variant_id=0 AND i.component_type IN ('product','finished_product') AND i.component_bom_spec_id>0
-  JOIN %[1]s.products p ON p.id=i.component_product_id AND p.customer_id=$2 AND p.active
+  JOIN %[1]s.production_bom_version_items i ON i.version_id=v.id AND i.variant_id=0
+  LEFT JOIN %[1]s.materials source ON i.component_type='material' AND source.id=i.material_id AND source.is_semi_finished AND source.deprecated_at IS NULL AND source.owner_customer_id IN (0,$2)
+  LEFT JOIN %[1]s.products p ON p.id=i.component_product_id AND p.customer_id=$2 AND p.active
   JOIN %[1]s.materials m ON m.id=b.output_id AND m.owner_customer_id=$2 AND m.deprecated_at IS NULL
-  WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default ORDER BY i.id LIMIT 1`, r.schema), id, customerID).Scan(&supplierID, &supplierSpec, &consume, &qty, &ratio, &loss, &outputQty, &unit, &components)
+  WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default AND ((i.component_type IN ('product','finished_product') AND p.id IS NOT NULL AND i.component_bom_spec_id>0) OR source.id IS NOT NULL) ORDER BY i.id LIMIT 1`, r.schema), id, customerID).Scan(&supplierID, &supplierSpec, &materialID, &consume, &qty, &ratio, &loss, &outputQty, &unit, &components)
 	if err == pgx.ErrNoRows {
 		return processingIntermediateRecipe{}, nil
 	}
@@ -172,8 +183,30 @@ func (r Repository) processingIntermediateRecipeTx(ctx context.Context, tx pgx.T
 	} else {
 		return processingIntermediateRecipe{}, nil
 	}
-	return processingIntermediateRecipe{supplierID, supplierSpec, outputPerInput}, nil
+	return processingIntermediateRecipe{product: supplierID, spec: supplierSpec, material: materialID, factor: outputPerInput}, nil
 }
+
+const processingFutureBalance = `greatest(0,i.target_qty-coalesce(inbound.qty,0)-coalesce(shipping.qty,0)-coalesce(used.qty,0))`
+const processingFutureBalanceJoins = `
+ LEFT JOIN LATERAL (
+  SELECT SUM(CASE WHEN lower(i.inventory_unit) IN ('kg','千克','公斤') AND si.qty_g>0 THEN si.qty_g/1000.0
+         WHEN lower(i.inventory_unit) IN ('g','克') AND si.qty_g>0 THEN si.qty_g ELSE si.qty_units END) qty
+  FROM %[1]s.stock_entries se
+  JOIN %[1]s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product' AND si.product_id=i.product_id
+     AND si.bom_spec_id=i.bom_spec_id AND si.owner_customer_id=$1
+     AND (coalesce((to_jsonb(si)->>'bom_variant_id')::bigint,0)=0 OR (to_jsonb(si)->>'bom_variant_id')::bigint=i.bom_variant_id)
+     AND (coalesce(to_jsonb(si)->>'to_warehouse','')='' OR to_jsonb(si)->>'to_warehouse'=i.target_warehouse)
+  WHERE i.linked_work_order_id>0 AND se.work_order_id=i.linked_work_order_id AND se.status='submitted' AND NOT se.is_return
+    AND (se.purpose='manufacture' OR se.entry_type='finished_receipt')
+ ) inbound ON true
+ LEFT JOIN LATERAL (
+  SELECT SUM(greatest(0,reserved_qty-greatest(converted_qty,converted_native_qty)-released_qty)) qty
+  FROM %[1]s.customer_processing_output_reservations WHERE processing_request_item_id=i.id AND status IN ('reserved','partially_converted')
+ ) shipping ON true
+ LEFT JOIN LATERAL (
+  SELECT SUM(greatest(0,required_g/supplier_unit_factor+required_units-source_received_qty)) qty
+  FROM %[1]s.customer_processing_supply_reservations WHERE supplier_request_item_id=i.id AND status IN ('reserved','partially_converted')
+ ) used ON true`
 
 func (r Repository) processingVirtualSourcesTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID int64) ([]processingAvailabilitySource, error) {
 	supplierID, supplierSpec := id, specID
@@ -186,12 +219,10 @@ func (r Repository) processingVirtualSourcesTx(ctx context.Context, tx pgx.Tx, c
 		supplierID, supplierSpec, outputPerInput = recipe.product, recipe.spec, recipe.factor
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT i.id,i.inventory_unit,i.target_warehouse,
- greatest(0,i.target_qty-coalesce(inbound.qty,0)-coalesce(shipping.qty,0)-coalesce(used.qty,0))::float8
+ `+processingFutureBalance+`::float8
  FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 AND r.material_reservation_validated
  LEFT JOIN %[1]s.work_orders w ON w.id=i.linked_work_order_id
- LEFT JOIN LATERAL (SELECT SUM(CASE WHEN se.id IS NULL THEN 0 WHEN si.qty_units>0 THEN si.qty_units WHEN lower(i.inventory_unit)='kg' THEN si.qty_g/1000.0 WHEN lower(i.inventory_unit)='g' THEN si.qty_g ELSE 0 END) qty FROM %[1]s.stock_entries se JOIN %[1]s.stock_entry_items si ON si.stock_entry_id=se.id AND si.item_type='finished_product' AND si.product_id=i.product_id AND si.bom_spec_id=i.bom_spec_id AND si.owner_customer_id=$1 WHERE se.work_order_id=i.linked_work_order_id AND se.status='submitted' AND (se.purpose='manufacture' OR se.entry_type='finished_receipt') AND NOT se.is_return)inbound ON true
- LEFT JOIN LATERAL (SELECT SUM(greatest(0,reserved_qty-greatest(converted_qty,converted_native_qty)-released_qty)) qty FROM %[1]s.customer_processing_output_reservations WHERE processing_request_item_id=i.id AND status IN ('reserved','partially_converted'))shipping ON true
- LEFT JOIN LATERAL (SELECT SUM(GREATEST(0,required_g/supplier_unit_factor+required_units-source_received_qty))qty FROM %[1]s.customer_processing_supply_reservations WHERE supplier_request_item_id=i.id AND status IN ('reserved','partially_converted'))used ON true
+`+processingFutureBalanceJoins+`
  WHERE i.product_id=$2 AND i.bom_spec_id=$3 AND i.status NOT IN ('cancelled','completed') AND r.status NOT IN ('cancelled','completed') AND coalesce(w.status,'') NOT IN ('completed','cancelled','stopped') ORDER BY r.created_at,i.id`, r.schema), customerID, supplierID, supplierSpec)
 	if err != nil {
 		return nil, err
@@ -255,8 +286,11 @@ func (r Repository) reserveProcessingVirtualSourceTx(ctx context.Context, tx pgx
 	var options []processingAvailabilitySource
 	var err error
 	if s.StockInputType != "" {
-		source := app.ProcessingStockSource{InventoryType: s.StockInputType, ItemID: s.SupplierProductID, ProductID: s.SupplierProductID, BomSpecID: s.SupplierSpecID, BomVariantID: s.SupplierVariantID}
-		options, _, err = r.processingStockSupplyTx(ctx, tx, customerID, need, processingStockBinding{Source: source, Grounded: true}, true)
+		source := app.ProcessingStockSource{SupplierRequestItemID: s.SupplierItemID, InventoryType: s.StockInputType, ItemID: s.SupplierProductID, ProductID: s.SupplierProductID, BomSpecID: s.SupplierSpecID, BomVariantID: s.SupplierVariantID}
+		if s.SupplierMaterialID > 0 {
+			source.ItemID = s.SupplierMaterialID
+		}
+		options, _, err = r.processingStockSupplyTx(ctx, tx, customerID, need, processingStockBinding{Source: source, Grounded: s.Grounded || need.ComponentType == "material"}, true)
 	} else {
 		options, err = r.processingVirtualSourcesTx(ctx, tx, customerID, need.MaterialID, need.ComponentType, need.ComponentBOMSpecID)
 	}
@@ -280,8 +314,8 @@ func (r Repository) reserveProcessingVirtualSourceTx(ctx context.Context, tx pgx
 		received = math.Ceil(float64(s.AvailableG)/s.SupplierUnitFactor - 1e-8)
 	}
 	var reservationID int64
-	err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.customer_processing_supply_reservations(customer_id,supplier_request_item_id,consumer_request_item_id,component_type,component_id,component_bom_spec_id,supplier_product_id,supplier_bom_spec_id,supplier_unit_factor,required_g,required_units,source_received_qty,source_warehouse,supplier_bom_variant_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`, r.schema), customerID, supplier, consumerItemID, need.ComponentType, need.MaterialID, need.ComponentBOMSpecID, s.SupplierProductID, s.SupplierSpecID, s.SupplierUnitFactor, s.AvailableG, s.AvailableUnits, received, s.WarehouseCode, s.SupplierVariantID).Scan(&reservationID)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.customer_processing_supply_reservations(customer_id,supplier_request_item_id,consumer_request_item_id,component_type,component_id,component_bom_spec_id,supplier_product_id,supplier_bom_spec_id,supplier_unit_factor,required_g,required_units,source_received_qty,source_warehouse,supplier_bom_variant_id,supplier_material_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, r.schema), customerID, supplier, consumerItemID, need.ComponentType, need.MaterialID, need.ComponentBOMSpecID, s.SupplierProductID, s.SupplierSpecID, s.SupplierUnitFactor, s.AvailableG, s.AvailableUnits, received, s.WarehouseCode, s.SupplierVariantID, s.SupplierMaterialID).Scan(&reservationID)
 	if err == nil && s.Grounded {
 		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_processing_supply_batch_holds(reservation_id,stock_batch_id,warehouse,source_g)VALUES($1,0,$2,$3)`, r.schema), reservationID, s.WarehouseCode, int64(received))
 	}
@@ -300,6 +334,11 @@ func (used processingPreviewBudget) available(sources []processingAvailabilitySo
 		switch {
 		case s.SupplierItemID > 0:
 			key = fmt.Sprintf("request/%d", s.SupplierItemID)
+		case s.Grounded && s.SupplierMaterialID > 0:
+			key = fmt.Sprintf("material/%d/%d/%s", s.SourceCustomerID, s.SupplierMaterialID, s.WarehouseCode)
+		case kind == "material" && !s.Grounded && s.OwnerType != "virtual":
+			key = fmt.Sprintf("material/%d/%d/%s", s.SourceCustomerID, id, s.WarehouseCode)
+			factor = 1
 		case s.Grounded:
 			key = fmt.Sprintf("stored/%d/%d/%d/%s", s.SourceCustomerID, s.SupplierProductID, s.SupplierSpecID, s.WarehouseCode)
 		case kind == "finished_product":

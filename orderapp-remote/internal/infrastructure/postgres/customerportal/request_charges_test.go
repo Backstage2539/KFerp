@@ -170,3 +170,46 @@ func TestProcessingChargesOfficialTotalsByRequestAndReversal(t *testing.T) {
 	}
 
 }
+
+func TestOrderOpensOnlyItsCustomersLinkedProcessingRequests(t *testing.T) {
+	repo := processingRequestMoneyFixture(t)
+	for _, tc := range []struct {
+		customer, order int64
+		want            int
+	}{{7430, 7430, 1}, {7431, 7430, 0}, {7430, 999, 0}} {
+		refs, err := repo.ProcessingSourcesForOrder(context.Background(), tc.customer, tc.order)
+		if err != nil || len(refs) != tc.want {
+			t.Fatalf("%+v: refs=%+v err=%v", tc, refs, err)
+		}
+		if tc.want == 1 && (refs[0].ID != 75 || refs[0].RequestNo != "PJ-75") {
+			t.Fatalf("wrong source %+v", refs[0])
+		}
+	}
+}
+
+func TestSavedProcessingRequestNumberResolvesWithinCustomer(t *testing.T) {
+	repo := processingRequestMoneyFixture(t)
+	for _, c := range []int64{7430, 9999} {
+		refs, err := repo.ProcessingRequestWithNumber(context.Background(), c, "PJ-75")
+		if err != nil || (c == 7430 && (len(refs) != 1 || refs[0].ID != 75)) || (c != 7430 && len(refs) != 0) {
+			t.Fatalf("customer %d: refs=%+v, err=%v", c, refs, err)
+		}
+	}
+}
+
+func TestProcessingRequestPageContainsEarlierCustomerRequests(t *testing.T) {
+	repo := processingRequestMoneyFixture(t)
+	ctx := context.Background()
+	_, err := repo.pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s.processing_job_requests(id,customer_id,request_no,idempotency_key) SELECT 8000+n,7430,'PJ-HISTORY-'||n,'PG-'||n FROM generate_series(1,32) n", repo.schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repo.ListProcessingRequestPage(ctx, 7430, 31, 30)
+	if err != nil || len(rows) != 3 || rows[2].RequestNo != "PJ-75" {
+		t.Fatalf("earlier rows=%d err=%v", len(rows), err)
+	}
+	other, err := repo.ListProcessingRequestPage(ctx, 9999, 31, 0)
+	if err != nil || len(other) != 0 {
+		t.Fatalf("other customer page=%d err=%v", len(other), err)
+	}
+}

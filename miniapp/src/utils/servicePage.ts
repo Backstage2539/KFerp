@@ -63,7 +63,7 @@ const labels: Record<ServiceKey, string> = {
   orders: '订单中心',
   productOrder: '商品下单',
   directShip: '一件代发',
-  processing: '生产工单',
+  processing: '工单',
   inventory: '我的库存',
   settlement: '费用中心',
 }
@@ -97,7 +97,7 @@ export function visibleServiceSections(payload: ServicePayload): ServiceSection[
   const key = normalizeServiceKey(String(payload.key))
   if (key === 'directShip') return sections
   if (key === 'processing') {
-    addSection(sections, '生产工单', payload.processing_requests)
+    addSection(sections, '工单', payload.processing_requests)
     return sections
   }
   if (key === 'settlement') {

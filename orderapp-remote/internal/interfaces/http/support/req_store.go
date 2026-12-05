@@ -203,7 +203,7 @@ func seedReqRow(ctx context.Context, pool *pgxpool.Pool, schema string, row reqS
 	}
 	// Delivery and Van's review happen after startup. Preserve their actual
 	// progress when subsequent restarts re-run the built-in requirement seeds.
-	if row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
+	if row.code == "PR-778-FULFILLMENT-WORK-ORDER-TYPES" || strings.HasPrefix(row.code, "DEV-PR778-") || row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
 		_, err := pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s.%s(code,title,status,assignee,evidence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(code) DO NOTHING", schema, row.table), row.code, row.title, row.status, row.assignee, row.evidence)
 		return err
 	}
@@ -306,6 +306,12 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PRICE-LIST-SPEC-IDENTITY-20261111", title: "保留成本异常商品规格信息并修复勾选警告", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PRICE-LIST-COST-VERIFY-20261111", title: "验证价格表成本与规格并更新手册", status: "done", assignee: "Codex"},
 		{table: "req_product", code: "PR-767-FINANCE-DAILY-LEDGER", title: "财务每日经营流水与利润曲线", status: "review", assignee: "Van"},
+		{table: "req_product", code: "PR-778-FULFILLMENT-WORK-ORDER-TYPES", title: "履约工单按业务类型配置工艺、自动生成客户 BOM 并跨端建单", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
+		{table: "req_dev", code: "DEV-PR778-CONFIG", title: "代加工配置、费用模板、工艺选择及版本发布", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
+		{table: "req_dev", code: "DEV-PR778-ENGINE", title: "客户专属 BOM 生成复用、试算预订和并发提交", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
+		{table: "req_dev", code: "DEV-PR778-WEB", title: "员工履约及客户网页工单入口和历史追溯", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
+		{table: "req_dev", code: "DEV-PR778-MINI", title: "微信工单选类型、选原料、试算和库存快捷入口", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
+		{table: "req_dev", code: "DEV-PR778-ACCEPT", title: "开发环境三端实单、库存、计价及开发包验收", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
 		{table: "req_product", code: "PR-777-CUSTOMER-PROCESSING", title: "客户寄存来料、选工序加工、虚拟库存、按工单阶梯收费及双端历史报表", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-11-28-customer-processing.md"},
 		{table: "req_dev", code: "DEV-PR777-UX-01", title: "已完工少产量从在产、可预订中核销；关联补产可追溯", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-04-customer-processing-unified.md"},
 		{table: "req_dev", code: "DEV-PR777-UX-02", title: "散装熟豆按用途展示并校验所有代发路径的规格资格", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-04-customer-processing-unified.md"},

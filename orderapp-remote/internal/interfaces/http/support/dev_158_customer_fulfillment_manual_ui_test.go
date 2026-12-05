@@ -37,22 +37,28 @@ func TestCustomerFulfillmentManualVisibleInVueShell(t *testing.T) {
 		"使用手册",
 		"kferp:navigate-view",
 		"customerFulfillmentManual",
-		"提交加工工单",
+		"activeTab === 'workOrders' && showWorkOrders",
 		"dispatchOptions",
 		"dispatchMode",
 		"fetchCustomerFulfillmentOptions",
 		"parseRecipientText",
-		"selectProcessingProduct",
+		"ProcessingTypeOrderForm",
 		"CustomerDirectShipForm",
 		"activeTab === 'dispatch' && activeAction === 'directShip'",
 		"selectAdjustmentItem",
 		"历史收件信息",
 		"解析收件信息",
-		"submitCustomerFulfillmentProcessingWorkOrder",
+		"canCreateProcessing",
 		"submitCustomerFulfillmentDirectShipOrder",
 	} {
 		if !strings.Contains(account, want) && !strings.Contains(orderEntry, want) && !strings.Contains(portalView, want) && !strings.Contains(directShipForm, want) && !strings.Contains(fulfillmentAPI, want) {
 			t.Fatalf("CustomerFulfillmentView.vue missing manual entry %q", want)
+		}
+	}
+	form := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "components", "ProcessingTypeOrderForm.vue")))
+	for _, want := range []string{"选择工单类型", "我的原料", "work_order_type_id", "type_version_id", "stock_source", "/processing-requests/preview", "idempotency_key"} {
+		if !strings.Contains(form, want) {
+			t.Errorf("new work-order form missing %q", want)
 		}
 	}
 	for _, want := range []string{

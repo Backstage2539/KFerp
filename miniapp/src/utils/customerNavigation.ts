@@ -7,7 +7,7 @@ export const customerDestinations = {
   mall: { label: '商城下单', url: '/pages/mall/mall' },
   productOrder: { label: '商品下单', url: '/pages/service/service?key=productOrder' },
   directShip: { label: '一件代发', url: '/pages/service/service?key=directShip' },
-  processing: { label: '生产工单', url: '/pages/service/service?key=processing' },
+  processing: { label: '工单', url: '/pages/service/service?key=processing' },
   inventory: { label: '我的库存', url: '/pages/service/service?key=inventory' },
   processingShipments: { label: '代加工发货', url: '/pages/service/service?key=orders' },
 } as const

@@ -45,10 +45,10 @@ describe('customer closed-loop miniapp pages', () => {
     expect(page).not.toContain('v-model="pastedRecipient"')
   })
 
-  it('selects multiple production targets and previews the server BOM without input-material controls', () => {
+  it('retains multi-line legacy repeat links and defaults new work orders to the type form', () => {
     const page = source('src/components/CustomerProcessingPanel.vue')
 
-    expect(page).toContain('CustomerProductSelector')
+    expect(page).toContain('CustomerWorkOrderForm')
     expect(page).toContain('previewProcessingRequest')
     expect(page).toContain('idempotency_key')
     expect(page).toContain('newProcessingIdempotencyKey')

@@ -5,8 +5,9 @@ import { customerReceiptPayload, increasedQuantity, processingSteps } from './cu
 
 test('staff can open customer processing inside the existing fulfillment permission scope', () => {
   const view = readFileSync(new URL('../views/CustomerFulfillmentView.vue', import.meta.url), 'utf8')
-  assert.match(view, /@click="activeAction = 'processingRequests'">代加工申请与进度/)
-  assert.match(view, /<CustomerProcessingPortalView[^>]*canInternal\('stock\.write'\)[^>]*portal-page="customerProcessing" embedded/s)
+  assert.ok(view.includes("activeTab === 'workOrders'"))
+  assert.ok(view.includes("canInternal('stock.write')") && view.includes(':can-manage-requests='))
+  assert.doesNotMatch(view, /按托管原料建单|代加工申请与进度/)
 })
 
 test('incoming coffee retains gram precision, owner, unit and supplier lot', () => {

@@ -34,6 +34,7 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
  greatest(0,b.qty_g-coalesce(used.g,0)-coalesce(sales.g,0)),greatest(0,b.qty_units-coalesce(used.n,0)-coalesce(sales.n,0))
  FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$3
  JOIN %[1]s.stock_batches b ON b.id=$2 AND b.item_type='finished_product' AND b.item_id=i.product_id AND b.bom_spec_id=i.bom_spec_id AND b.owner_customer_id=r.customer_id
+ AND (COALESCE((to_jsonb(i)->>'bom_variant_id')::bigint,0)=0 OR (to_jsonb(b)->>'bom_variant_id')::bigint=(to_jsonb(i)->>'bom_variant_id')::bigint)
  LEFT JOIN LATERAL(SELECT sum(source_g)g,sum(source_units)n FROM %[1]s.customer_processing_supply_batch_holds h WHERE h.stock_batch_id=b.id)used ON true
  LEFT JOIN LATERAL(SELECT sum(allocated_g)g,sum(allocated_units)n FROM %[1]s.order_stock_batch_allocations a WHERE a.batch_id=b.id)sales ON true
  WHERE i.linked_work_order_id=$1 AND i.target_warehouse=$4 AND i.status<>'cancelled' AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject') FOR UPDATE OF i,b`, schema), workID, batchID, ownerID, warehouse).Scan(&supplier, &unit, &grams, &units)

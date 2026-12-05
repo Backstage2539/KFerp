@@ -143,3 +143,47 @@ func applyStockCardCategory(card *miniStockCard) {
 		}
 	}
 }
+
+// Customer inventory and the type picker use identical source identities. For named
+// specifications the variant already fixes the weight.
+func setPublishedWorkOrderActions(cards []miniStockCard, types []portal.ProcessingWorkOrderType) {
+	identity := func(s portal.ProcessingStockSource) portal.ProcessingStockSource {
+		if s.BomSpecID > 0 {
+			s.SpecG = 0
+		}
+		return s
+	}
+	allowed := make(map[portal.ProcessingStockSource]map[string]bool)
+	for _, t := range types {
+		action := map[string]string{"bulk_roasted": "roast", "drip": "drip", "bagged": "pack"}[t.OutputKind]
+		if action == "" {
+			continue
+		}
+		for _, s := range t.Sources {
+			k := identity(s.ProcessingStockSource)
+			if allowed[k] == nil {
+				allowed[k] = make(map[string]bool)
+			}
+			allowed[k][action] = true
+		}
+	}
+	for i := range cards {
+		c := &cards[i]
+		actions := make([]string, 0, 3)
+		for _, a := range c.StockActions {
+			if a == "dispatch" || a == "repeat" {
+				actions = append(actions, a)
+			}
+		}
+		found := allowed[identity(portal.ProcessingStockSource{InventoryType: c.InventoryType, ItemID: c.ItemID, ProductID: c.ProductID, BomSpecID: c.BomSpecID, BomVariantID: c.BomVariantID, SpecG: c.SpecG})]
+		for _, a := range []string{"pack", "drip", "roast"} {
+			if found[a] {
+				actions = append(actions, a)
+			}
+		}
+		c.StockActions = actions
+		if c.InventoryType == "finished_product" && inventory.BulkWeightUnitGrams(c.Unit) > 0 && (found["pack"] || found["drip"]) {
+			c.DisplayCategory = "semi_finished"
+		}
+	}
+}
