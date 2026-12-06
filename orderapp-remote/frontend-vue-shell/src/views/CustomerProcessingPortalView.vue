@@ -240,7 +240,7 @@
         <ProcessingTypeOrderForm v-if="creating && canManageRequests" :base="processingEndpointBase()" :prefill="prefill"
           :can-read-charges="canReadCharges" @cancel="creating=false" @created="processingCreated" />
         <template v-else>
-        <div class="portal-head"><h3>客户工单</h3><button v-if="canManageRequests" class="new-work-order" @click="creating=true">新建工单</button></div>
+        <div class="portal-head"><h3>客户工单</h3><button v-if="canManageRequests && !customerAccountActor" class="new-work-order" @click="creating=true">新建工单</button></div>
         <table>
           <thead>
             <tr>

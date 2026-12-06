@@ -61,7 +61,7 @@ func TestProcessingRequestCustodyBoundaryRequirementSeedsExist(t *testing.T) {
 
 func TestProcessingRequestCustodyBoundaryManualsAndRequirementDocs(t *testing.T) {
 	cases := map[string][]string{
-		"OP_MANUAL_CUSTOMER_PORTAL.md": {"在客户工单中安排加工", "选择工厂为本客户开放的工单类型", "当前客户库存", "其他客户库存"},
+		"OP_MANUAL_CUSTOMER_PORTAL.md": {"从专属商品发起小程序生产", "代加工工单", "当前客户库存", "其他客户库存"},
 		"REQUIREMENTS.md":              {"生产工单库存与目标产品范围", "当前客户库存", "其他客户库存"},
 		"ACCEPTANCE_TESTS.md":          {"生产工单库存与目标产品范围", "当前客户库存", "其他客户库存"},
 	}

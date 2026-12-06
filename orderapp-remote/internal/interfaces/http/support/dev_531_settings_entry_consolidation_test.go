@@ -38,7 +38,7 @@ func TestDev531SettingsEntryConsolidationContracts(t *testing.T) {
 func TestDev531StandaloneMenuEntriesAreRemovedButLegacyRoutesRemain(t *testing.T) {
 	menu := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "lib", "menu-ia.js")))
 	primary := strings.Split(menu, "export const hiddenViewTitles")[0]
-	for _, forbidden := range []string{"key: 'costingSettings'"} {
+	for _, forbidden := range []string{"key: 'costingSettings'", "label: '代加工管理'", "label: '代加工配置'"} {
 		if strings.Contains(primary, forbidden) {
 			t.Fatalf("primary menu still contains consolidated setting %q", forbidden)
 		}
@@ -46,7 +46,7 @@ func TestDev531StandaloneMenuEntriesAreRemovedButLegacyRoutesRemain(t *testing.T
 	if strings.Contains(menu, "costingSettings:") {
 		t.Fatal("obsolete costingSettings route title still exists")
 	}
-	if !strings.Contains(primary, "key: 'processingManagement', label: '代加工管理'") {
+	if !strings.Contains(primary, "key: 'processingManagement', label: '代加工费用模板'") {
 		t.Fatal("production processing template entry missing")
 	}
 }

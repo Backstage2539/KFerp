@@ -24,7 +24,7 @@
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
-      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="openInventoryProcessing" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
+      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing && !customerAccountActor" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="openInventoryProcessing" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
         <p v-else-if="!processingProducts.length">暂无已发布的客户专属商品。</p>

@@ -1,6 +1,7 @@
 package productcreator
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -12,9 +13,14 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+type ProcessingPublicationService interface {
+	EnableProcessingForRun(context.Context, int64, string) ([]int64, error)
+}
+
 type Dependencies struct {
-	Creator *app.Service
-	Authz   support.AuthzService
+	ProcessingPublication ProcessingPublicationService
+	Creator               *app.Service
+	Authz                 support.AuthzService
 }
 
 func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
@@ -222,7 +228,8 @@ func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid run id"})
 		}
 		var request struct {
-			Revision int64 `json:"revision"`
+			Revision         int64 `json:"revision"`
+			EnableProcessing bool  `json:"enable_processing"`
 		}
 		idempotencyKey := c.Request().Header.Get("Idempotency-Key")
 		if err := c.Bind(&request); err != nil || request.Revision <= 0 || idempotencyKey == "" {
@@ -232,15 +239,40 @@ func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
 		if err != nil {
 			return productCreatorError(c, err)
 		}
-		if err := requireCreatorPermissions(c, dependencies.Authz, configurationRunPermissions(run)); err != nil {
+		if err := requireCreatorPermissions(c, dependencies.Authz, configurationRunPermissions(run)); err != nil || c.Response().Committed {
 			return err
 		}
-		row, err := service.CommitConfiguration(c.Request().Context(), id, request.Revision, idempotencyKey, support.ActorOf(c))
+		ctx := c.Request().Context()
+		if request.EnableProcessing {
+			if err := requireCreatorPermissions(c, dependencies.Authz, []string{"settings.write"}); err != nil || c.Response().Committed {
+				return err
+			}
+			ctx = app.WithProcessingPublication(ctx)
+		}
+		row, err := service.CommitConfiguration(ctx, id, request.Revision, idempotencyKey, support.ActorOf(c))
 		if err != nil {
 			return productCreatorError(c, err)
 		}
 		return c.JSON(http.StatusOK, row)
 	})
+	e.POST("/api/product-creator/runs/:id/enable-processing", func(c echo.Context) error {
+		id, ok := positiveID(c, "id")
+		if !ok {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid run id"})
+		}
+		if err := requireCreatorPermissions(c, dependencies.Authz, []string{"products.write", "settings.write"}); err != nil || c.Response().Committed {
+			return err
+		}
+		if dependencies.ProcessingPublication == nil {
+			return productCreatorError(c, app.ErrConfigurationExecutorUnavailable)
+		}
+		bindings, err := dependencies.ProcessingPublication.EnableProcessingForRun(c.Request().Context(), id, support.ActorOf(c))
+		if err != nil {
+			return productCreatorError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"processing_type_ids": bindings})
+	})
+
 	executeRunStep := func(c echo.Context) error {
 		id, ok := positiveID(c, "id")
 		if !ok {
@@ -267,7 +299,7 @@ func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
 			}
 		}
 		permissions := runStepPermissions(nodeKind, request.Action)
-		if err := requireCreatorPermissions(c, dependencies.Authz, permissions); err != nil {
+		if err := requireCreatorPermissions(c, dependencies.Authz, permissions); err != nil || c.Response().Committed {
 			return err
 		}
 		row, err := service.ExecuteRunStep(c.Request().Context(), id, request.Revision, c.Param("node_id"), request.Action, idempotencyKey, support.ActorOf(c), request.Inputs)

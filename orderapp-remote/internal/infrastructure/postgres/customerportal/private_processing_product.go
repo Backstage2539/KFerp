@@ -168,10 +168,18 @@ func (r Repository) savePrivateProcessingProduct(ctx context.Context, tx pgx.Tx,
 	if !publish {
 		return p, fmt.Errorf("客户专属商品请先在商品创建器保存草稿，再回此处发布")
 	}
-	if err := r.configurePrivateProcessingProduct(ctx, tx, &p); err != nil {
+	row, err := r.publishPrivateProcessingProductTx(ctx, tx, p, actor)
+	if err != nil {
+		return row, err
+	}
+	return row, tx.Commit(ctx)
+}
+
+func (r Repository) publishPrivateProcessingProductTx(ctx context.Context, tx pgx.Tx, p app.ProcessingWorkOrderType, actor string) (app.ProcessingWorkOrderType, error) {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("processing-private-product:%d:%d", p.ProductID, p.BomSpecID)); err != nil {
 		return p, err
 	}
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("processing-private-product:%d:%d", p.ProductID, p.BomSpecID)); err != nil {
+	if err := r.configurePrivateProcessingProduct(ctx, tx, &p); err != nil {
 		return p, err
 	}
 	var duplicate bool
@@ -210,7 +218,7 @@ func (r Repository) savePrivateProcessingProduct(ctx context.Context, tx pgx.Tx,
 	if err := pg.AuditInsertTx(ctx, tx, r.schema, actor, "processing_work_order_type", &p.ID, "publish", nil, nil, pg.StrPtr(p.Name), pg.AuditMeta{"product_id": p.ProductID, "bom_spec_id": p.BomSpecID, "bom_variant_id": p.BomVariantID, "customer_id": p.CustomerIDs[0], "creator_version_id": p.CreatorVersionID, "version_id": p.VersionID}); err != nil {
 		return p, err
 	}
-	return p, tx.Commit(ctx)
+	return p, nil
 }
 
 func (r Repository) privateProcessingProductOptions(ctx context.Context) ([]app.WorkOrderProductOption, error) {
@@ -264,4 +272,64 @@ func processingDisplayRatio(line portalProcessingMaterialSnapshotRow) float64 {
 		return line.DisplayRatioPct
 	}
 	return line.RatioPct
+}
+
+// EnableProcessingForCreatorRunTx attaches only default BOM specifications
+// published by this run. Product creation and customer availability commit together.
+func (r Repository) EnableProcessingForCreatorRunTx(ctx context.Context, tx pgx.Tx, runID int64, actor string) ([]int64, error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT DISTINCT p.customer_id,p.id,spec.id,variant.id,t.id,v.id
+		FROM %[1]s.product_creator_runs run
+		JOIN %[1]s.business_templates t ON t.id=run.template_id AND t.status='published'
+		JOIN %[1]s.business_template_versions v ON v.template_id=t.id AND v.version=t.published_version
+		JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded'
+		JOIN %[1]s.production_bom_output_bindings b ON b.output_type='product' AND b.is_default
+		 AND COALESCE(step.output_json->'publication',step.output_json)
+		  @> jsonb_build_object('bom_id',b.bom_id,'default',true)
+		JOIN %[1]s.products p ON p.id=b.output_id AND p.customer_id>0 AND p.active
+		JOIN %[1]s.production_bom_version_variants variant ON variant.version_id=b.bom_version_id
+		JOIN %[1]s.production_bom_specs spec ON spec.id=variant.bom_spec_id
+		WHERE run.id=$1 ORDER BY p.customer_id,p.id,spec.id,variant.id`, r.schema), runID)
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (app.ProcessingWorkOrderType, error) {
+		p := app.ProcessingWorkOrderType{CustomerIDs: []int64{0}}
+		err := row.Scan(&p.CustomerIDs[0], &p.ProductID, &p.BomSpecID, &p.BomVariantID, &p.CreatorTemplateID, &p.CreatorVersionID)
+		return p, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(bindings) == 0 {
+		return nil, fmt.Errorf("本次运行没有已发布默认 BOM 的客户专属商品")
+	}
+	ids := make([]int64, 0, len(bindings))
+	for _, p := range bindings {
+		if p.CustomerIDs[0] != bindings[0].CustomerIDs[0] {
+			return nil, fmt.Errorf("请每次为同一个客户发布代加工商品")
+		}
+		// Serialize by exact SKU before looking up a previous enrollment.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("processing-private-product:%d:%d", p.ProductID, p.BomSpecID)); err != nil {
+			return nil, err
+		}
+		var existing app.ProcessingWorkOrderType
+		var active bool
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT draft,active FROM %s.processing_work_order_types WHERE draft @> jsonb_build_object('product_id',$1::bigint,'bom_spec_id',$2::bigint) FOR UPDATE`, r.schema), p.ProductID, p.BomSpecID).Scan(&existing, &active)
+		if err == nil {
+			if active && existing.BomVariantID == p.BomVariantID && existing.CreatorVersionID == p.CreatorVersionID {
+				ids = append(ids, existing.ID)
+				continue
+			}
+			p.ID, p.Revision = existing.ID, existing.Revision
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		published, err := r.publishPrivateProcessingProductTx(ctx, tx, p, actor)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, published.ID)
+	}
+	return ids, nil
 }

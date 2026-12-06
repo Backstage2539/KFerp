@@ -14,13 +14,52 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type ProcessingPublication func(context.Context, pgx.Tx, int64, string) ([]int64, error)
+
 type Repository struct {
-	pool   *pgxpool.Pool
-	schema string
+	processingPublication ProcessingPublication
+	pool                  *pgxpool.Pool
+	schema                string
 }
 
 func NewRepository(pool *pgxpool.Pool, schema string) Repository {
 	return Repository{pool: pool, schema: schema}
+}
+
+func (r Repository) WithProcessingPublication(publish ProcessingPublication) Repository {
+	r.processingPublication = publish
+	return r
+}
+
+func (r Repository) EnableProcessingForRun(ctx context.Context, id int64, actor string) ([]int64, error) {
+	if r.processingPublication == nil {
+		return nil, app.ErrConfigurationExecutorUnavailable
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT status FROM %s.product_creator_runs WHERE id=$1 FOR UPDATE`, r.schema), id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, app.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "config_committed" && status != "in_progress" && status != "completed" {
+		return nil, fmt.Errorf("请先发布该运行单的客户商品和 BOM")
+	}
+	ids, err := r.processingPublication(ctx, tx, id, actor)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.product_creator_runs SET commit_result=jsonb_set(COALESCE(commit_result,'{}'::jsonb),'{processing_type_ids}',to_jsonb($2::bigint[])),updated_at=now()
+	 WHERE id=$1 AND (commit_result->'processing_type_ids') IS DISTINCT FROM to_jsonb($2::bigint[])`, r.schema), id, ids); err != nil {
+		return nil, err
+	}
+	return ids, tx.Commit(ctx)
 }
 
 func (r Repository) ListTemplates(ctx context.Context) ([]app.Template, error) {
@@ -381,10 +420,6 @@ func (r Repository) CommitConfiguration(ctx context.Context, id int64, revision 
 	if err != nil {
 		return app.Run{}, err
 	}
-	resultJSON, err := json.Marshal(result)
-	if err != nil {
-		return app.Run{}, err
-	}
 	steps := map[string]map[string]any{}
 	if raw, ok := result["steps"].(map[string]map[string]any); ok {
 		steps = raw
@@ -418,6 +453,20 @@ func (r Repository) CommitConfiguration(ctx context.Context, id int64, revision 
 			ON CONFLICT(run_id,node_id,row_id) DO UPDATE SET status=excluded.status,input_json=excluded.input_json,output_json=excluded.output_json,idempotency_key=excluded.idempotency_key,request_hash=excluded.request_hash,error_json=NULL,updated_at=now()`, r.schema), id, previewStep.NodeID, status, inputJSON, outputBytes, idempotencyKey+":"+previewStep.NodeID, requestHash); err != nil {
 			return app.Run{}, err
 		}
+	}
+	if app.PublishForCustomerProcessing(ctx) {
+		if r.processingPublication == nil {
+			return app.Run{}, app.ErrConfigurationExecutorUnavailable
+		}
+		bindings, err := r.processingPublication(ctx, tx, id, actor)
+		if err != nil {
+			return app.Run{}, err
+		}
+		result["processing_type_ids"] = bindings
+	}
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return app.Run{}, err
 	}
 	businessStatus := "config_committed"
 	if requestedStatus, ok := result["run_status"].(string); ok && (requestedStatus == "in_progress" || requestedStatus == "config_committed") {

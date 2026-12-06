@@ -74,10 +74,27 @@ func TestPrivateProcessingProductBlendReservesBothOwners(t *testing.T) {
 	 (779,'material','厂供原料3','factory_material_consumed',6,jsonb_build_object('material_id',$1::bigint,'billing_unit','kg'))`, factory)
 	exec(`UPDATE %s.customer_portal_profiles SET processing_price_template_id=779 WHERE customer_id=$1`, f.CustomerID)
 	repo := NewRepository(pool, schema)
-	p, err := repo.SaveWorkOrderType(ctx, app.ProcessingWorkOrderType{ProductID: f.ProductID, BomSpecID: f.BomSpecID, BomVariantID: f.BomVariantID, CreatorTemplateID: template, CreatorVersionID: version, CustomerIDs: []int64{f.CustomerID}}, true, "test")
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback(ctx)
+	bindingIDs, err := repo.EnableProcessingForCreatorRunTx(ctx, tx, run, "test")
+	if err != nil || len(bindingIDs) != 1 {
+		t.Fatalf("publish creator run directly: %v, %v", bindingIDs, err)
+	}
+	againIDs, err := repo.EnableProcessingForCreatorRunTx(ctx, tx, run, "test")
+	if err != nil || len(againIDs) != 1 || againIDs[0] != bindingIDs[0] {
+		t.Fatalf("repeat activation: %v, %v", againIDs, err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	publishedRows, err := repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+	if err != nil || len(publishedRows) != 1 {
+		t.Fatalf("auto-listed product after publish: %+v, %v", publishedRows, err)
+	}
+	p := publishedRows[0]
 	if len(p.BOMComponents) != 3 || p.ProductName != "A" {
 		t.Fatalf("publication: %+v", p)
 	}

@@ -242,7 +242,6 @@ const OrderInvoiceView = lazyView(() => import('./views/OrderInvoiceView.vue'))
 const OrdersView = lazyView(() => import('./views/OrdersView.vue'))
 const OperationManualView = lazyView(() => import('./views/OperationManualView.vue'))
 const ProcessingBillingView = lazyView(() => import('./views/ProcessingBillingView.vue'))
-const ProcessingManagementView = lazyView(() => import('./views/ProcessingManagementView.vue'))
 const OutsourceSettingsView = lazyView(() => import('./views/OutsourceSettingsView.vue'))
 const NotificationSettingsView = lazyView(() => import('./views/NotificationSettingsView.vue'))
 const ProducePlanView = lazyView(() => import('./views/ProducePlanView.vue'))
@@ -494,7 +493,7 @@ const internalViews = {
   logisticsSettings: LogisticsSettingsView,
   senderSettings: SenderSettingsView,
   outsourceSettings: OutsourceSettingsView,
-  processingManagement: ProcessingManagementView,
+  processingManagement: OutsourceSettingsView,
   notificationSettings: NotificationSettingsView,
   notificationManual: OperationManualView,
   customerCapabilityTemplates: CustomerCapabilityTemplatesView,

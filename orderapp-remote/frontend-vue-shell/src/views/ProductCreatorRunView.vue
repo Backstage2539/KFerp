@@ -7,7 +7,8 @@
         <template v-if="run.status === 'draft'">
           <button class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('save', cloneRunDraft())"><IconDeviceFloppy :size="16" /> 保存草稿</button>
           <button class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('preview', cloneRunDraft())"><IconEye :size="16" /> 业务预览</button>
-          <button v-if="run.preview?.valid" class="pc-run-primary" type="button" :disabled="busy" @click="$emit('commit', cloneRunDraft())"><IconSend :size="16" /> 提交创建</button>
+          <label v-if="canEnableProcessing && draftHasCustomerProduct" class="pc-processing-choice"><input v-model="enableProcessing" type="checkbox" :disabled="busy" /> 用于代加工</label>
+          <button v-if="run.preview?.valid" class="pc-run-primary" type="button" :disabled="busy" @click="$emit('commit', { ...cloneRunDraft(), enable_processing: enableProcessing && draftHasCustomerProduct })"><IconSend :size="16" /> 提交创建</button>
         </template>
         <span v-else class="pc-run-committed-badge"><IconCircleCheck :size="16" /> {{ run.status === 'in_progress' ? '配置已提交 · 后续步骤待处理' : '配置已完成' }}</span>
       </div>
@@ -18,6 +19,11 @@
 
     <section v-if="run.status !== 'draft'" class="pc-run-result-card">
       <header><IconCircleCheck :size="19" /><div><strong>生产配置已完成</strong><span>配置结果已保存；同一档案合并展示，重复刷新或恢复不会再次创建。</span></div></header>
+      <p v-if="run.business_results?.processing_type_ids?.length" class="pc-run-help">已启用代加工，客户可在「我的商品」生产。</p>
+      <button v-else-if="canEnableProcessing && publishedCustomerProducts.length" class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('enable-processing')">用于代加工</button>
+      <button v-for="product in publishedCustomerProducts" :key="product.id" class="pc-run-secondary" type="button" @click="$emit('open-customer-product', product)">
+        查看客户商品档案<template v-if="publishedCustomerProducts.length > 1"> · {{ product.name }}</template>
+      </button>
       <section v-for="group in resultGroups" :key="group.origin" class="pc-run-result-group" :aria-label="group.label">
       <h3>{{ group.label }} <small>{{ group.rows.length }} 项</small></h3>
       <div class="pc-run-created-objects">
@@ -94,7 +100,7 @@
                     <label v-if="workflowVersion < 7" class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
                     <label class="pc-row-field"><span>库存单位 *</span><select v-model="row.unit"><option value="">选择单位</option><option v-for="unit in unitOptions" :key="unit.code" :value="unit.code">{{ unit.name || unit.code }}</option></select></label>
                     <label class="pc-row-field"><span>归属</span><select v-model="row.owner_type"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                    <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><select v-model.number="row.owner_customer_id"><option :value="0">选择客户</option><option v-for="option in customerOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                    <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="row.owner_customer_id" :options="customerOptions" @select="rememberCustomer" /></label>
                     <label v-if="workflowVersion >= 6 && row.supply_mode === 'purchase'" class="pc-row-field"><span>暂估采购单价（元／{{ row.unit || '库存单位' }}）</span><input v-model.number="row.estimated_unit_price" type="number" min="0" step="0.01" placeholder="可留空或填写 0" /></label>
                     <div v-if="workflowVersion >= 6" class="pc-row-field pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id, row.row_id)">{{ classificationLabel(row.classification_group_id, row.classification_item_id, 'material_catalog') || '未分类 · 选择分类' }}</button></div>
                   </template>
@@ -131,7 +137,7 @@
                 <div v-if="valuesFor(node.id).action !== 'reuse'" class="pc-run-field-pair">
                   <label v-if="workflowVersion < 3"><span>商品类型</span><select v-model="valuesFor(node.id).product_kind" :disabled="isNodeFieldFixed(node, 'product_kind')"><option value="generic">通用商品／装配件</option><option value="roasted">熟豆</option><option value="green_bean">生豆</option><option value="drip_bag">挂耳</option><option value="instant_coffee">速溶咖啡</option></select></label>
                   <label><span>归属</span><select v-model="valuesFor(node.id).owner" :disabled="isNodeFieldFixed(node, 'owner')"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                  <label v-if="valuesFor(node.id).owner === 'customer'"><span>归属客户 *</span><select v-model.number="valuesFor(node.id).customer_id" :disabled="isNodeFieldFixed(node, 'customer_id')"><option :value="0">选择客户</option><option v-for="option in customerOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                  <label v-if="valuesFor(node.id).owner === 'customer'"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="valuesFor(node.id).customer_id" :options="customerOptions" :disabled="isNodeFieldFixed(node, 'customer_id')" @select="rememberCustomer" /></label>
                 </div>
                 <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('product_catalog', node.id)">{{ classificationLabel(valuesFor(node.id).classification_group_id, valuesFor(node.id).classification_item_id, 'product_catalog') || '未分类 · 选择分类' }}</button></div>
                 <div v-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ valuesFor(node.id).product_name || '请选择已有商品' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有制造配置；下游选择具体的已发布规格。{{ productSpecOptions[node.id]?.length || 0 }} 个规格可用。</small></div><small v-else class="pc-run-help">商品规格和包装由上游 BOM 引用的规格模板生成。</small>
@@ -235,7 +241,7 @@
                       <label class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
                       <label class="pc-row-field"><span>库存单位 *</span><input v-model.trim="row.unit" placeholder="kg / 个 / 袋" /></label>
                       <label class="pc-row-field"><span>归属</span><select v-model="row.owner_type"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                      <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><select v-model.number="row.owner_customer_id"><option :value="0">选择客户</option><option v-for="option in customerOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                      <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="row.owner_customer_id" :options="customerOptions" @select="rememberCustomer" /></label>
                     </template>
                     <button class="pc-run-icon-button" type="button" aria-label="删除物料行" @click="removeRow(node.id, 'rows', row.row_id)"><IconTrash :size="17" /></button>
                   </div>
@@ -288,7 +294,7 @@
                 <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]"><option value="factory">本公司</option><option value="customer">客户</option></select>
               </template>
               <template v-else-if="node.data.module.kind === 'product' && field.key === 'customer_id'">
-                <select :id="`run-${node.id}-${field.key}`" v-model.number="valuesFor(node.id)[field.key]"><option :value="0">选择归属客户</option><option v-for="option in customerOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select>
+                <ProductCreatorCustomerPicker :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]" :options="customerOptions" @select="rememberCustomer" />
               </template>
               <template v-else-if="node.data.module.kind === 'purchase' && field.key === 'material_source_row_id'">
                 <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id).material_source_row_id"><option value="">选择已连接物料</option><option v-for="option in purchaseMaterialRows(node.id)" :key="option.row_id" :value="option.row_id">{{ option.label }}</option></select>
@@ -373,6 +379,7 @@
 <script setup>
 import { formatWeightG } from '../lib/logistics-weight.js'
 import BusinessGroupClassificationPicker from '../components/BusinessGroupClassificationPicker.vue'
+import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
 import { productCreatorResultRows } from '../lib/product-creator-results.js'
 import { computed, markRaw, onMounted, ref, watch } from 'vue'
 import { Background } from '@vue-flow/background'
@@ -408,14 +415,33 @@ import ProductCreatorNode from './ProductCreatorNode.vue'
 const props = defineProps({
   run: { type: Object, required: true },
   modules: { type: Array, default: () => [] },
-  processingCustomerId: { type: Number, default: 0 },
+  canEnableProcessing: Boolean,
   busy: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
-defineEmits(['back', 'save', 'preview', 'commit', 'execute'])
+defineEmits(['back', 'save', 'preview', 'commit', 'execute', 'enable-processing', 'open-customer-product'])
 
 const nodeTypes = { business: markRaw(ProductCreatorNode) }
 const inputValues = ref({})
+const enableProcessing = ref(false)
+const draftHasCustomerProduct = computed(() => (props.run.workflow?.nodes || []).some(node => {
+  const item = inputValues.value[node.id]
+  return node.kind === 'product' && (node.config?.data_role === 'output' || workflowVersion.value === 1) &&
+    item?.owner === 'customer' && Number(item.customer_id) > 0
+}))
+const publishedCustomerProducts = computed(() => {
+  const products = new Map()
+  for (const step of Object.values(props.run.business_results?.steps || {})) {
+    const publication = step.publication || step
+    if (publication.default !== true) continue
+    for (const row of publication.specifications || []) {
+      if (row.type === 'product' && row.published && Number(row.owner_customer_id) > 0 && Number(row.product_id) > 0) {
+        products.set(row.product_id, { id: row.product_id, customerID: row.owner_customer_id, name: row.name })
+      }
+    }
+  }
+  return [...products.values()]
+})
 const variableValues = ref({})
 const materialOptions = ref([])
 const productOptions = ref([])
@@ -511,6 +537,7 @@ watch(() => props.run, (run) => {
   const replacingRun = activeRunID > 0 && activeRunID !== Number(run.id)
   if (activeRunID !== Number(run.id)) {
     activeRunID = Number(run.id)
+    enableProcessing.value = false
     originalBomVariants.value = {}
     specificationTemplateDetails.value = {}
     optionError.value = ''
@@ -657,7 +684,7 @@ function makeInitialValues(node) {
       return { action: node.config?.object_action || 'create', material_id: 0, name: '', name_mode: 'automatic', unit: node.config?.unit || outputBOMUnitForDataNode(node.id), kind: 'other', supply_mode: node.config?.supply_mode || 'manufacture', owner_type: node.config?.owner || 'factory', owner_customer_id: 0 }
     }
     if (node.kind === 'product' && node.config?.data_role === 'output') {
-      return { action: node.config?.object_action || 'create', product_id: 0, name: '', name_mode: 'automatic', product_kind: 'generic', owner: props.processingCustomerId ? 'customer' : node.config?.owner || 'factory', customer_id: props.processingCustomerId || Number(node.config?.customer_id || 0), industry_fields: '' }
+      return { action: node.config?.object_action || 'create', product_id: 0, name: '', name_mode: 'automatic', product_kind: 'generic', owner: node.config?.owner || 'factory', customer_id: Number(node.config?.customer_id || 0), industry_fields: '' }
     }
     if (node.kind === 'product') return { product_id: 0, bom_spec_id: 0 }
     if (node.kind === 'bom') {
@@ -1459,6 +1486,14 @@ function removeRuntimeNamePart(node, target, index) {
   updateRuntimeName(node, target, runtimeNameParts(node, target).filter((_, partIndex) => partIndex !== index))
 }
 
+function rememberCustomer(item) {
+  const id = Number(item.id)
+  const option = { ...item, id, label: item.name || `客户 ${item.code || id}` }
+  const index = customerOptions.value.findIndex(row => row.id === id)
+  if (index < 0) customerOptions.value.push(option)
+  else customerOptions.value[index] = option
+}
+
 function cloneRunDraft() {
   const draft = { inputs: cloneValue(inputValues.value) }
   if (workflowVersion.value >= 3) draft.variable_values = cloneValue(variableValues.value)
@@ -1623,7 +1658,9 @@ async function loadOptions() {
   unitOptions.value = (results[4].status === 'fulfilled' ? (Array.isArray(results[4].value) ? results[4].value : results[4].value.rows || results[4].value.units || []) : []).filter((item) => item.active !== false)
   warehouseOptions.value = rows(results[5]).filter((item) => item.active !== false).map((item) => ({ id: item.code || item.id, label: item.name || item.code }))
   bomOptions.value = rows(results[6]).filter((item) => item.active !== false).map((item) => ({ id: item.id, label: `${item.name || item.code}${item.code ? ` · ${item.code}` : ''}` }))
-  customerOptions.value = rows(results[7]).filter((item) => item.active !== false && Number(item.id) > 0).map((item) => ({ id: item.id, label: item.name || `客户 ${item.code || ''}` }))
+  for (const item of rows(results[7])) {
+    if (item.active !== false && Number(item.id) > 0) rememberCustomer(item)
+  }
   pricingRuleOptions.value = rows(results[8]).filter((item) => item.active !== false && Number(item.id) > 0)
   businessGroups.value = rows(results[9]).filter((item) => item.active !== false)
   businessGroupSelections.value = {
@@ -1857,4 +1894,5 @@ function cloneInputs() {
   .pc-bom-variant-row input { padding-inline: 5px; }
   .pc-component-row { grid-template-columns: repeat(2, minmax(0, 1fr)) 62px; }
 }
+.pc-processing-choice { display: flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
 </style>

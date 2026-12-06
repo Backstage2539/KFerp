@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory'].includes(name)) {
+    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -436,39 +436,7 @@ test('客户专属商品直接提交 50 件生产，按 BOM 展示供料和缺�
   } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
 })
 
-test('代加工配置仅允许绑定本客户使用该已发布模板创建的商品规格', async () => {
-  const {component}=await loadComponent('../views/ProcessingManagementView.vue')
-  const original=globalThis.fetch, calls=[]
-  globalThis.fetch=async(url,init)=>{
-    const body=init?.body && JSON.parse(init.body); calls.push(body)
-    if(body) return response({...body,id:10})
-    return response({rows:[],customers:[{id:41,name:'验收客户'}],creator_templates:[{id:4,parent_id:14,name:'配方模板 V4'}],products:[
-      {id:8,parent_id:10,variant_id:18,customer_id:41,creator_version_id:4,name:'客户 A'},
-      {id:9,parent_id:11,variant_id:19,customer_id:99,creator_version_id:4,name:'另一客户 A'},
-      {id:10,parent_id:12,variant_id:20,customer_id:41,creator_version_id:5,name:'其他模板 A'},
-    ]})
-  }
-  const app=createApp(component)
-  const choose = (idx,id) => {
-    const select=document.querySelectorAll('.form select')[idx]
-    select.value=id
-    select.dispatchEvent(new Event('change',{bubbles:true}))
-  }
-  try {
-    app.mount(document.querySelector('#app')); await flush()
-    choose(1,'41'); await nextTick()
-    choose(2,'4'); await nextTick()
-    const spec=document.querySelectorAll('.form select')[3]
-    assert.match(spec.textContent,/客户 A/)
-    assert.doesNotMatch(spec.textContent,/另一客户 A|其他模板 A/)
-    choose(3,'10:8:18'); await nextTick()
-    document.querySelector('.form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); await flush()
-    const sent=calls.find(Boolean)
-    assert.deepEqual({template:sent.creator_template_id,version:sent.creator_version_id,product:sent.product_id,spec:sent.bom_spec_id,variant:sent.bom_variant_id,customers:sent.customer_ids}, {template:14,version:4,product:10,spec:8,variant:18,customers:[41]})
-  } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
-})
-
-test('履约运营台的我的商品与工单共用同一份客户专属列表', async () => {
+for (const customerAccountActor of [false, true]) test(`${customerAccountActor ? '客户' : '员工'}从我的商品进入工单，客户工单历史没有新建入口`, async () => {
   const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
   const original=globalThis.fetch, paths=[]
   const customer={id:41,name:'马孝金开发验收'}
@@ -483,17 +451,42 @@ test('履约运营台的我的商品与工单共用同一份客户专属列表',
     ]})
     return response({rows:[]})
   }
-  const app=createApp(component,{customerContextId:customer.id,actor:{basic_auth_admin:true}})
+  const actor=customerAccountActor ? {account_type:'channel_customer',permissions:['customer_processing.read','customer_processing.submit']} : {basic_auth_admin:true}
+  const app=createApp(component,{customerContextId:customer.id,customerAccountActor,actor})
   app.config.warnHandler=()=>{}
   try {
     app.mount(document.querySelector('#app'));await flush()
+    button('工单').click();await flush()
+    assert.equal(Boolean(button('新建工单')), !customerAccountActor)
     button('我的商品').click();await flush()
     const row=document.querySelector('.processing-product')
     assert.match(row.textContent,/客户 A.*500 g/s)
     assert.doesNotMatch(row.parentElement.textContent,/旧快捷加工类型/)
     const scopedPath=paths.find(path=>path.endsWith('/work-order-types'))
-    assert.match(scopedPath,/\/internal\/41\/work-order-types$/)
+    assert.match(scopedPath,customerAccountActor ? /\/portal\/work-order-types$/ : /\/internal\/41\/work-order-types$/)
     button('生产').click();await flush()
     assert.equal(document.querySelector('[aria-selected=true]').textContent.trim(),'工单')
   } finally {app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('商品创建器的客户选择可搜索首批列表以外的客户并保留其 ID', async () => {
+  const {component} = await loadComponent('../components/ProductCreatorCustomerPicker.vue')
+  const original=globalThis.fetch, paths=[], selected=[]
+  globalThis.fetch=async url=>{
+    paths.push(String(url))
+    return response({rows:[{id:314,name:'马孝金',contact:'客户联系人',phone:'13800000000',active:true}]})
+  }
+  const app=createApp(component,{options:[{id:41,name:'已载入客户'}],'onUpdate:modelValue':id=>selected.push(id)})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const input=document.querySelector('[role=combobox]')
+    input.value='孝金'
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    await new Promise(resolve=>setTimeout(resolve,240));await flush()
+    const option=document.querySelector('[role=option]')
+    assert.match(option.textContent,/马孝金/)
+    option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}))
+    assert.deepEqual(selected,[314])
+    assert.equal(new URL(paths[0]).searchParams.get('q'),'孝金')
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })

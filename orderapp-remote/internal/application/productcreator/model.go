@@ -338,10 +338,11 @@ func (s *Service) CommitConfiguration(ctx context.Context, id, revision int64, i
 		return Run{}, ErrConfigurationExecutorUnavailable
 	}
 	requestBytes, err := json.Marshal(struct {
-		Workflow       Workflow                  `json:"workflow"`
-		Inputs         map[string]map[string]any `json:"inputs"`
-		VariableValues map[string]string         `json:"variable_values,omitempty"`
-	}{Workflow: run.Workflow, Inputs: run.Inputs, VariableValues: run.VariableValues})
+		Workflow         Workflow                  `json:"workflow"`
+		Inputs           map[string]map[string]any `json:"inputs"`
+		VariableValues   map[string]string         `json:"variable_values,omitempty"`
+		EnableProcessing bool                      `json:"enable_processing,omitempty"`
+	}{Workflow: run.Workflow, Inputs: run.Inputs, VariableValues: run.VariableValues, EnableProcessing: PublishForCustomerProcessing(ctx)})
 	if err != nil {
 		return Run{}, err
 	}
