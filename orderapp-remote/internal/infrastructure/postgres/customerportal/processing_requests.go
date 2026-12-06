@@ -524,7 +524,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			}, binding, lock)
 		} else if component, ok := privateComponents[key]; ok {
 			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType)
-			preview.OwnerType, preview.RatioPct = component.OwnerType, component.RatioPct
+			preview.OwnerType, preview.RatioPct = component.OwnerType, processingDisplayRatio(component)
 		} else if requiresSelection || len(bindings) > 0 || need.ComponentBOMSpecID > 0 {
 			sources, preview, err = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock)
 		} else {

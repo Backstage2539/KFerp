@@ -79,6 +79,21 @@ func TestRoastingRefreshUsesOnlyEffectiveRecipeComponents(t *testing.T) {
 	}
 }
 
+func TestFrozenRecipeCountsOnlyWeightBasedRatios(t *testing.T) {
+	fixedBlend := []materialSnapshotRow{
+		{MaterialID: 179, MaterialName: "客户料 1", ConsumeUnit: "fixed_kg", RatioPct: 50, QtyPerUnit: 0.25},
+		{MaterialID: 180, MaterialName: "客户料 2", ConsumeUnit: "fixed_kg", RatioPct: 30, QtyPerUnit: 0.15},
+		{MaterialID: 181, MaterialName: "厂供料 3", ConsumeUnit: "fixed_kg", RatioPct: 20, QtyPerUnit: 0.1},
+	}
+	if got := recipeRatioTotal(fixedBlend); got != 0 {
+		t.Fatalf("counted blend with frozen 50/30/20 display metadata was treated as a weight recipe: %v", got)
+	}
+	mixed := append(fixedBlend, materialSnapshotRow{ConsumeUnit: "ratio_pct", RatioPct: 85}, materialSnapshotRow{RatioPct: 15})
+	if got := recipeRatioTotal(mixed); got != 100 {
+		t.Fatalf("native and legacy weight ratios = %v, want 100", got)
+	}
+}
+
 func TestNewRoastingBOMComponentsInheritOnlyUniqueRoastingRouteBinding(t *testing.T) {
 	route := processTemplateSnapshot{Operations: []processSnapshotOperation{
 		{Operation: "咖啡烘焙+除石", ExecutionJSON: `{"version":1,"node_key":"roast","source_warehouse":"wip"}`},

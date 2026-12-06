@@ -134,11 +134,12 @@ func (r Repository) privateProcessingComponentsTx(ctx context.Context, tx pgx.Tx
 			return nil, nil, fmt.Errorf("BOM 物料 %s 的货权不属于此客户或工厂", line.MaterialName)
 		}
 		if line.RatioPct == 0 && netWeights[i] > 0 && totalNet > 0 {
-			line.RatioPct = math.Round(netWeights[i]*10000/totalNet) / 100
+			line.DisplayRatioPct = math.Round(netWeights[i]*10000/totalNet) / 100
 		}
 		key := processingComponentKey(line.ComponentType, line.MaterialID, line.ComponentSpecG, line.ComponentBomSpecID)
 		if other, ok := byKey[key]; ok {
 			other.RatioPct += line.RatioPct
+			other.DisplayRatioPct += line.DisplayRatioPct
 			byKey[key] = other
 		} else {
 			byKey[key] = *line
@@ -156,7 +157,7 @@ func (r Repository) privateProcessingComponentsTx(ctx context.Context, tx pgx.Tx
 				unit, quantity = "g", grams
 			}
 		}
-		view = append(view, app.ProcessingWorkOrderComponent{MaterialID: line.MaterialID, Name: line.MaterialName, OwnerType: line.OwnerType, Unit: unit, QuantityPerUnit: quantity, RatioPct: line.RatioPct})
+		view = append(view, app.ProcessingWorkOrderComponent{MaterialID: line.MaterialID, Name: line.MaterialName, OwnerType: line.OwnerType, Unit: unit, QuantityPerUnit: quantity, RatioPct: processingDisplayRatio(*line)})
 	}
 	raw, err := json.Marshal(lines)
 	item.MaterialSnapshot = string(raw)
@@ -251,7 +252,16 @@ func privateMaterialDetails(snapshot string, qty float64) ([]app.ProcessingMater
 		if err != nil {
 			return nil, err
 		}
-		materials = append(materials, app.ProcessingMaterialPreview{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, OwnerType: line.OwnerType, RatioPct: line.RatioPct, ComponentType: line.ComponentType, RequiredG: g, RequiredUnits: n})
+		materials = append(materials, app.ProcessingMaterialPreview{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, OwnerType: line.OwnerType, RatioPct: processingDisplayRatio(line), ComponentType: line.ComponentType, RequiredG: g, RequiredUnits: n})
 	}
 	return materials, nil
+}
+
+// Keep percentage labels on the customer-facing detail separate from the
+// actual recipe mode used by the production start policy.
+func processingDisplayRatio(line portalProcessingMaterialSnapshotRow) float64 {
+	if line.DisplayRatioPct > 0 {
+		return line.DisplayRatioPct
+	}
+	return line.RatioPct
 }

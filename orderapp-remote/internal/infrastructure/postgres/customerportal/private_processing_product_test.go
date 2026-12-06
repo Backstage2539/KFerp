@@ -2,6 +2,7 @@ package customerportal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -111,6 +112,13 @@ func TestPrivateProcessingProductBlendReservesBothOwners(t *testing.T) {
 	}
 	if len(job.Items) != 1 || len(job.Items[0].Materials) != 3 || job.Items[0].BomVersionID != f.VersionID || job.Items[0].ProductID != f.ProductID || job.PricingQuote == nil || job.PricingQuote.TotalAmount != 80 {
 		t.Fatalf("created: %+v", job)
+	}
+	var snapshot []portalProcessingMaterialSnapshotRow
+	if err = json.Unmarshal([]byte(job.Items[0].MaterialSnapshot), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot[0].RatioPct != 0 || job.Items[0].Materials[0].RatioPct != 50 {
+		t.Fatalf("display ratio must not change the fixed-quantity production BOM: %+v, %+v", snapshot[0], job.Items[0].Materials[0])
 	}
 	if got := id(`SELECT sum(reserved_g) FROM %s.customer_processing_material_reservations WHERE request_id=$1 AND source_customer_id=$2`, job.ID, f.CustomerID); got != 20000 {
 		t.Fatalf("customer reserved %dg", got)
