@@ -1676,10 +1676,10 @@
               <label class="checkline wide-field">
                 <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" />
                 <span>是否代加工商品</span>
-                <small>开启后，归属客户且生产配置完整时才会出现在客户小程序“新建工单”目录中；规格沿用商品档案标记。</small>
+                <small>已在商品创建器启用代加工且配置完整后，客户可选此商品申请生产。</small>
               </label>
               <div class="wide-field product-config-readiness" :class="{ blocked: !productProductionConfigurationReady }">
-                <strong>{{ productProductionConfigurationReady ? '生产配置完整，可供客户提交生产申请' : '生产配置尚未完成' }}</strong>
+                <strong>{{ productProductionConfigurationReady ? '生产配置完整' : '生产配置尚未完成' }}</strong>
                 <span>{{ productProductionConfigurationReason }}</span>
               </div>
             </div>
@@ -2103,6 +2103,7 @@ import {
 import { replaceHistoryURL } from '../lib/url-state'
 import { CUSTOMER_WORKSPACE_MODE, customerWorkspaceDisplayName, workspaceCustomerChangeEvent } from '../lib/workspace-mode'
 import { fetchAllCustomerOptions } from '../api/view-context'
+import { previewCustomerProcessingProduct } from '../api/customer-fulfillment.js'
 
 const props = defineProps({
   sectionMode: { type: String, default: '' },
@@ -2629,6 +2630,7 @@ const productProductionConfigurationReady = computed(() => Boolean(
   productProductionDefaultBomUsageRow.value
   && productProductionBomSpecs.value.length
   && productProductionProcessRouteLabel.value !== '未配置工艺路线'
+  && productProductionProcessingPreview.value.data?.configuration_valid !== false
   && (!productProductionConfigForm.value.is_processing_product || Number(productProductionConfigProduct.value?.customer_id || 0) <= 0 || Boolean(productProductionProcessingPreviewItem.value.target_warehouse))
 ))
 const productProductionConfigurationReason = computed(() => {
@@ -2636,7 +2638,9 @@ const productProductionConfigurationReason = computed(() => {
   if (!productProductionBomSpecs.value.length) return '默认 BOM 缺少有效规格与库存单位。'
   if (productProductionProcessRouteLabel.value === '未配置工艺路线') return '默认 BOM 缺少有效工艺路线。'
   if (productProductionConfigForm.value.is_processing_product && Number(productProductionConfigProduct.value?.customer_id || 0) > 0 && !productProductionProcessingPreviewItem.value.target_warehouse) return productProductionProcessingPreview.value.error || '客户货权目标仓尚未配置。'
-  return productProductionConfigForm.value.is_processing_product ? '代加工已启用，客户目录会在仓库配置有效时开放。' : '生产配置已就绪；开启“是否代加工商品”后客户可申请生产。'
+  if (productProductionProcessingPreview.value.data?.configuration_valid === false) return '请核对该规格的已发布 BOM 和生产配置。'
+  if (productProductionProcessingPreviewItem.value.target_warehouse && productProductionProcessingPreview.value.data?.materials_ready === false) return '当前库存有缺料，备齐原料后即可生产。'
+  return productProductionConfigForm.value.is_processing_product ? '代加工已启用，客户可选此商品申请生产。' : '可在商品创建器启用代加工。'
 })
 const aliasDisplayCategoryOptions = computed(() => flattenCategoryNodes(categories.value).map((category) => ({
   id: Number(category.id || 0),
@@ -6702,18 +6706,23 @@ async function loadProductProductionPriceTables() {
 }
 
 async function loadProductProductionProcessingPreview() {
-  const customerID = Number(productProductionConfigProduct.value?.customer_id || 0)
-  const productID = Number(productProductionConfigProduct.value?.parent_product_id || productProductionConfigProduct.value?.id || 0)
+  const row = productProductionConfigProduct.value
+  const customerID = Number(row?.customer_id || 0)
+  const productID = Number(row?.id || 0)
+  const generation = productProductionConfigOpenGeneration
   const spec = productProductionBomSpecs.value.find((row) => row.is_default) || productProductionBomSpecs.value[0]
   if (!customerID || !productID || !spec || !productProductionConfigForm.value.is_processing_product) return
   productProductionProcessingPreview.value = { loading: true, data: null, error: '' }
   try {
-    const data = await apiSend(`/api/customer-processing/internal/${customerID}/processing-requests/preview`, {
-      body: { items: [{ product_id: productID, bom_spec_id: Number(spec.bom_spec_id || 0), bom_variant_id: Number(spec.bom_variant_id || 0), qty: 1 }] },
+    const data = await previewCustomerProcessingProduct(customerID, {
+      productID,
+      legacyProductID: Number(row.parent_product_id || productID),
+      specID: Number(spec.bom_spec_id || 0),
+      variantID: Number(spec.bom_variant_id || 0),
     })
-    productProductionProcessingPreview.value = { loading: false, data, error: '' }
+    if (isCurrentProductProductionConfigOpen(generation, productID)) productProductionProcessingPreview.value = { loading: false, data, error: '' }
   } catch (err) {
-    productProductionProcessingPreview.value = { loading: false, data: null, error: err.message || '客户货权仓校验失败' }
+    if (isCurrentProductProductionConfigOpen(generation, productID)) productProductionProcessingPreview.value = { loading: false, data: null, error: err.message || '客户货权仓校验失败' }
   }
 }
 

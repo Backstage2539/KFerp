@@ -4473,7 +4473,8 @@ test('processing product flag stays on the base product production configuration
 
   const source = fs.readFileSync(new URL('../views/ProductSettingsView.vue', import.meta.url), 'utf8')
   assert.match(source, /v-model="productProductionConfigForm\.is_processing_product"/)
-  assert.match(source, /规格沿用商品档案标记/)
+  assert.match(source, /已在商品创建器启用代加工且配置完整后，客户可选此商品申请生产/)
+  assert.match(source, /materials_ready === false[\s\S]*当前库存有缺料/)
 })
 
 test('SKU settings renders one unified SKU form as a full-width drawer', () => {
