@@ -887,7 +887,7 @@ function openCustomerProduct(product) {
   if (!run.value?.id || !product?.id || !product.customerID) return
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
     detail: {
-      key: 'productMaster',
+      key: 'productSettings',
       params: {customer_id: product.customerID, open_product_config_id: product.id},
       returnNavigation: {key:'productCreator', params:{run_id:run.value.id}, label:'返回商品创建记录'},
     },

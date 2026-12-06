@@ -69,3 +69,8 @@ test('customer-owned publication explicitly enables processing and links to the 
  assert.match(enabled,/已启用代加工[^]*查看客户商品档案/)
  assert.doesNotMatch(enabled,/>用于代加工</)
 })
+
+test('客户商品档案按钮使用商品维护角色可访问的路由和同一商品 ID', () => {
+ const creator=fs.readFileSync(new URL('../views/ProductCreatorView.vue', import.meta.url),'utf8')
+ assert.match(creator,/function openCustomerProduct\(product\) \{[\s\S]*?key: 'productSettings',[\s\S]*?params: \{customer_id: product.customerID, open_product_config_id: product.id\},[\s\S]*?params:\{run_id:run.value.id\}/)
+})
