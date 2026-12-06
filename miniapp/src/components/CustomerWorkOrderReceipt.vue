@@ -13,7 +13,7 @@ function openDestination(destination: 'detail' | 'list') {
   error.value = ''
   navigating.value = true
   const callbacks = {
-    fail: () => { error.value = destination === 'detail' ? '详情暂时未能打开，请重试或返回工单列表。' : '工单列表暂时未能打开，请重试。' },
+    fail: () => { error.value = destination === 'detail' ? '详情暂时未能打开，请重试或返回工单记录。' : '工单记录暂时未能打开，请重试。' },
     complete: () => { navigating.value = false },
   }
   if (destination === 'detail') {
@@ -37,7 +37,7 @@ onMounted(() => {
       <view class="row"><text>当前状态</text><text>{{ order.status ? productionStatusLabel(order.status,order.work_order_type_name) : '待同步' }}</text></view>
     </view>
     <button class="primary" :disabled="!order.id || navigating" @tap="openDestination('detail')">查看工单详情</button>
-    <button class="secondary" :disabled="navigating" @tap="openDestination('list')">返回工单列表</button>
+    <button class="secondary" :disabled="navigating" @tap="openDestination('list')">返回工单记录</button>
     <text v-if="error" class="warning">{{ error }}</text>
   </view>
 </template>

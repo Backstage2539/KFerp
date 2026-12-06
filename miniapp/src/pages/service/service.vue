@@ -57,7 +57,6 @@ import MainTabBar from '../../components/MainTabBar.vue'
 import { customerDestinations, customerDestinationURL } from '../../utils/customerNavigation'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
-import { useProcessingPrefillStore } from '../../stores/processingPrefill'
 import { useInventoryShipPrefillStore, type InventoryShipSelection } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { hasRecipientConsent } from '../../utils/recipientConsent'
@@ -72,7 +71,6 @@ import {
   type BeanListPageCacheRecord,
 } from '../../utils/beanListPageCache'
 import { buildOrderServiceFilters, datePresetRange, normalizeDateRange, type OrderDatePreset } from '../../utils/orderFilters'
-import type { ProcessingPrefillItem } from '../../utils/customerInventory'
 import { priceTableGroupLabel } from '../../utils/customerProducts'
 import { openMiniappFileOutput } from '../../utils/fileOutput'
 import { buildResaleBeanListPublishPayload, defaultResaleBeanListDraft, resaleBeanListItemKey, resaleCardsPerRowOptions, resaleStyleColorPresets } from '../../utils/resaleBeanList'
@@ -108,7 +106,6 @@ const {
   handlePullUpBrandTouchEnd,
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
-const processingPrefill = useProcessingPrefillStore()
 const inventoryShipPrefill = useInventoryShipPrefillStore()
 const inventoryDispatch = ref(false)
 const inventoryShipSelection = ref<InventoryShipSelection | null>(null)
@@ -143,13 +140,6 @@ const orderSearch = ref<OrderSearchForm>(emptyOrderSearch())
 
 
 const fulfillmentForm = ref(emptyFulfillmentForm())
-const prefillProductID = ref(0)
-const prefillSpecG = ref(0)
-const prefillBomSpecID = ref(0)
-const prefillBomVariantID = ref(0)
-const prefillInventoryUnit = ref('')
-const processingPrefillItems = ref<ProcessingPrefillItem[]>([])
-
 const officialOrders = ref(false)
 const directShipEntryMode = ref<'stock' | 'on_demand'>()
 const stockPurchase = ref(false)
@@ -400,15 +390,6 @@ function resetLocalForms() {
   customerCategoryName.value = ''
   selectedCustomerCategoryID.value = 0
   categoryNameEdits.value = {}
-}
-
-function clearProcessingPrefill() {
-  processingPrefillItems.value = []
-  prefillProductID.value = 0
-  prefillSpecG.value = 0
-  prefillBomSpecID.value = 0
-  prefillBomVariantID.value = 0
-  prefillInventoryUnit.value = ''
 }
 
 async function applyOrderFilters() {
@@ -930,6 +911,10 @@ async function confirmBeanListUpdateIfNeeded(): Promise<boolean> {
 
 onLoad((query) => {
   serviceKey.value = normalizeServiceKey(String(query?.key || 'beanList'))
+  if (serviceKey.value === 'processing' && query &&
+      ['product_id', 'bom_spec_id', 'bom_variant_id', 'spec_g', 'material_id', 'work_order_type_id', 'create'].some(key => key in query)) {
+    uni.redirectTo({ url: customerDestinationURL('processingProducts') })
+  }
   orderProgress.value = ['accepted','in_production','shipped'].includes(String(query?.progress || '')) ? String(query?.progress) : ''
   billInitialStatus.value = String(query?.status || '')
   directShipEntryMode.value = query?.fulfillment_mode === 'stock' || query?.fulfillment_mode === 'on_demand' ? query.fulfillment_mode : undefined
@@ -942,14 +927,6 @@ onLoad((query) => {
     noticeOrderID.value=/^[1-9][0-9]{0,14}$/.test(String(query.order_id||''))?Number(query.order_id):0
     noticeCustomerID.value=/^[1-9][0-9]{0,14}$/.test(String(query.customer_id||''))?Number(query.customer_id):0
   }
-  prefillProductID.value = Number(query?.product_id || 0)
-  prefillSpecG.value = Number(query?.spec_g || 0)
-  prefillBomSpecID.value = Number(query?.bom_spec_id || 0)
-  prefillBomVariantID.value = Number(query?.bom_variant_id || 0)
-  prefillInventoryUnit.value = decodeURIComponent(String(query?.inventory_unit || ''))
-  processingPrefillItems.value = serviceKey.value === 'processing'
-    ? processingPrefill.consume(session.currentCustomerID)
-    : []
   orderSearch.value = emptyOrderSearch()
   const keyword = String(query?.q || '').trim()
   if (keyword) {
@@ -1021,14 +998,6 @@ onShow(() => { void refreshMiniappShareMenu() })
         v-else-if="serviceKey === 'processing'"
         :key="`processing:${session.currentCustomerID}`"
         :token="session.token"
-        :customer-id="session.currentCustomerID"
-        :prefill-product-id="prefillProductID"
-        :prefill-spec-g="prefillSpecG"
-        :prefill-bom-spec-id="prefillBomSpecID"
-        :prefill-bom-variant-id="prefillBomVariantID"
-        :prefill-inventory-unit="prefillInventoryUnit"
-        :prefill-items="processingPrefillItems"
-        @prefill-consumed="clearProcessingPrefill"
       />
       <CustomerInventoryPanel
         v-else-if="serviceKey === 'inventory'"

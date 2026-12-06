@@ -130,7 +130,7 @@ onShareTimeline(defaultMiniappTimelineShare)
     <view v-if="loading" class="state-card">生产工单加载中...</view>
     <view v-else-if="errorMessage" class="state-card error"><text>{{ errorMessage }}</text><button @tap="load">重试</button></view>
     <template v-else-if="request">
-      <view v-if="justSubmitted" class="submitted">✓ 工单已提交 <button class="return-list" @tap="backToWorkOrders">返回工单列表</button></view>
+      <view v-if="justSubmitted" class="submitted">✓ 工单已提交 <button class="return-list" @tap="backToWorkOrders">返回工单记录</button></view>
       <view class="hero">
         <view><text class="eyebrow">{{ request.work_order_type_name ? request.request_no : '工单' }}</text><text class="title">{{ request.work_order_type_name || request.request_no }}</text><text class="hint">{{ request.created_at }} · {{ session.currentCustomerName }}</text></view>
         <text class="status">{{ productionStatusLabel(request.status,request.work_order_type_name) }}</text>

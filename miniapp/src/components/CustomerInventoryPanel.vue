@@ -6,14 +6,11 @@ import {
   type CustomerAssetInventory,
   type CustomerAssetInventoryLedgerEntry,
   type CustomerAssetInventoryScopeWarehouse,
-  type CustomerStockAction,
 } from '../api/customerPortal'
 import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
-import { useProcessingPrefillStore } from '../stores/processingPrefill'
 import { customerInventoryDetailPath, customerInventoryTypeOptions } from '../utils/customerInventory'
 
 const props = defineProps<{ token: string; customerId: number; customerName?: string; refreshRevision?: number; readOnly?: boolean }>()
-const processingPrefill = useProcessingPrefillStore()
 const inventoryShipPrefill = useInventoryShipPrefillStore()
 const loading = ref(false)
 const errorMessage = ref('')
@@ -40,10 +37,6 @@ const categoryLabels: Record<string, string> = {
   bagged_coffee: '袋装成品', drip_bag: '挂耳成品', finished_product: '成品',
   green_bean: '生豆原料', raw_material: '客户原料', semi_finished: '半成品原料', packaging: '包材',
 }
-const actionLabels: Record<CustomerStockAction, string> = {
-  dispatch: '寄给收件人', pack: '分装成袋', drip: '做成挂耳', roast: '申请烘焙', repeat: '再做一批',
-}
-
 function itemKey(item: CustomerAssetInventory): string {
   return [item.inventory_type, item.item_id, item.bom_spec_id || 0, item.bom_variant_id || 0, item.spec_g || 0].join(':')
 }
@@ -137,40 +130,20 @@ function goTo(url: string, clear?: () => void) {
   })
 }
 
-function startStockAction(item: CustomerAssetInventory, action: CustomerStockAction) {
-  if (navigating.value || !item.stock_actions?.includes(action) || props.readOnly || !props.customerId) return
-  const product = {
+function shipFromStock(item: CustomerAssetInventory) {
+  if (navigating.value || !item.stock_actions?.includes('dispatch') || props.readOnly || !props.customerId) return
+  inventoryShipPrefill.stage(props.customerId, {
     product_id: Number(item.product_id || 0),
     bom_spec_id: item.bom_spec_id,
     bom_variant_id: item.bom_variant_id,
     spec_g: Number(item.spec_g || 0),
     inventory_unit: item.unit,
     product_name: item.item_name,
-  }
-  if (action === 'dispatch') {
-    inventoryShipPrefill.stage(props.customerId, {
-      ...product,
-      spec_label: item.spec || '',
-      available_qty: Number(item.dispatch_available_qty || 0),
-      image_url: thumbnail(item) || undefined,
-    })
-    goTo('/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1', () => inventoryShipPrefill.clear())
-  } else if (action === 'repeat') {
-    const target = item.processing_routes?.find(route => route.action === 'repeat')
-    if (!target) return
-    processingPrefill.stage(props.customerId, [{ ...product, ...target, spec_name: target.spec_name }])
-    goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
-  } else {
-    const inventoryType = item.inventory_type
-    if (inventoryType === 'packaging') return
-    processingPrefill.stageSource(props.customerId, {
-      source: { ...product, inventory_type: inventoryType, item_id: item.item_id },
-      action,
-      name: item.item_name,
-      routes: (item.processing_routes || []).filter(route => route.action === action),
-    })
-    goTo('/pages/processing-request-create/processing-request-create', () => processingPrefill.clear())
-  }
+    spec_label: item.spec || '',
+    available_qty: Number(item.dispatch_available_qty || 0),
+    image_url: thumbnail(item) || undefined,
+  })
+  goTo('/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1', () => inventoryShipPrefill.clear())
 }
 
 onMounted(() => { void load() })
@@ -208,10 +181,8 @@ onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
         <text>{{ stockQuantity(item).label }}</text>
         <text class="stock-qty">{{ quantity(stockQuantity(item).qty, item.unit) }}</text>
       </view>
-      <view v-if="!readOnly && item.stock_actions?.length" class="stock-actions">
-        <button v-for="action in item.stock_actions" :key="action" class="stock-action"
-          :class="{ main: action === 'dispatch' || action === 'roast', quiet: action === 'repeat' && item.stock_actions.includes('dispatch') }"
-          :disabled="navigating || loading" @tap="startStockAction(item, action)">{{ actionLabels[action] }}</button>
+      <view v-if="!readOnly && item.stock_actions?.includes('dispatch')" class="stock-actions">
+        <button class="stock-action main" :disabled="navigating || loading" @tap="shipFromStock(item)">寄给收件人</button>
       </view>
       <view v-if="detailKey === itemKey(item)" class="stock-details">
         <view class="detail-summary"><text>总库存 {{ quantity(item.total_qty, item.unit) }}</text><text>已占用 {{ quantity(item.occupied_qty, item.unit) }}</text><text>生产中 {{ quantity(item.in_production_qty, item.unit) }}</text></view>

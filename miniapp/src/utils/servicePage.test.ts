@@ -19,7 +19,7 @@ describe('service page helpers', () => {
     expect(serviceCapability('orders')).toBe('product_order')
     expect(serviceCapability('processing')).toBe('processing')
     expect(serviceTitle('orders')).toBe('订单中心')
-    expect(serviceTitle('processing')).toBe('工单')
+    expect(serviceTitle('processing')).toBe('工单记录')
     expect(serviceTitle('settlement')).toBe('费用中心')
   })
 

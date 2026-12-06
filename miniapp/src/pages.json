@@ -41,7 +41,7 @@
     {
       "path": "pages/processing-request-create/processing-request-create",
       "style": {
-        "navigationBarTitleText": "新建工单"
+        "navigationBarTitleText": "生产商品"
       }
     },
     {

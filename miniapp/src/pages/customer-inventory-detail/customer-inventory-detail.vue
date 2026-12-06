@@ -12,7 +12,6 @@ import {
   fetchCustomerInventoryBatches,
   fetchProcessingRequests,
   type CustomerAssetInventory,
-  type CustomerStockAction,
   type CustomerInventoryBatch,
   type CustomerInventorySummary,
   type ProcessingRequest,
@@ -20,7 +19,6 @@ import {
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
-import { useProcessingPrefillStore } from '../../stores/processingPrefill'
 import { useInventoryShipPrefillStore } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { matchesCustomerInventoryIdentity } from '../../utils/customerInventory'
@@ -35,10 +33,8 @@ const {
   handlePullUpBrandTouchEnd,
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
-const processingPrefill = useProcessingPrefillStore()
 const inventoryShipPrefill = useInventoryShipPrefillStore()
 const asset = ref<CustomerAssetInventory | null>(null)
-const actionLabels: Record<CustomerStockAction, string> = { pack:'分装成袋', drip:'做成挂耳', roast:'申请烘焙', dispatch:'寄给收件人', repeat:'再做一批' }
 const productID = ref(0)
 const specG = ref(0)
 const bomSpecID = ref(0)
@@ -157,39 +153,25 @@ function productionDate(item: CustomerInventoryBatch): string {
   return item.production_date
 }
 
-function startStockAction(action: CustomerStockAction) {
+function shipFromStock() {
   if (navigating.value) return
   const item = asset.value
-  if (!item || !item.stock_actions?.includes(action) || session.currentCustomerID <= 0) return
-  const product = {
-    product_id: Number(item.product_id || 0), bom_spec_id: item.bom_spec_id, bom_variant_id: item.bom_variant_id,
-    spec_g: Number(item.spec_g || 0), inventory_unit: item.unit, product_name: item.item_name,
-  }
-  let path = '/pages/processing-request-create/processing-request-create'
-  if (action === 'dispatch') {
-    if (!item.dispatch_available_qty) return
-    inventoryShipPrefill.stage(session.currentCustomerID, {
-      ...product, available_qty: item.dispatch_available_qty, spec_label: item.spec || '',
-    })
-    path = '/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1'
-  } else if (action === 'repeat') {
-    const target = item.processing_routes?.find(route => route.action === action)
-    if (!target) return
-    processingPrefill.stage(session.currentCustomerID, [{ ...product, ...target }])
-  } else {
-    if (item.inventory_type === 'packaging') return
-    const routes = (item.processing_routes || []).filter(route => route.action === action)
-    processingPrefill.stageSource(session.currentCustomerID, {
-      source: { ...product, inventory_type: item.inventory_type, item_id: item.item_id },
-      action, name: item.item_name, routes,
-    })
-  }
+  if (!item?.stock_actions?.includes('dispatch') || !item.dispatch_available_qty || !session.currentCustomerID) return
+  inventoryShipPrefill.stage(session.currentCustomerID, {
+    product_id: Number(item.product_id || 0),
+    bom_spec_id: item.bom_spec_id,
+    bom_variant_id: item.bom_variant_id,
+    spec_g: Number(item.spec_g || 0),
+    inventory_unit: item.unit,
+    product_name: item.item_name,
+    available_qty: item.dispatch_available_qty,
+    spec_label: item.spec || '',
+  })
   navigating.value = true
   uni.navigateTo({
-    url: path,
+    url: '/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1',
     fail: () => {
-      if (action === 'dispatch') inventoryShipPrefill.clear()
-      else processingPrefill.clear()
+      inventoryShipPrefill.clear()
       navigating.value = false
     },
     success: () => { navigationUnlockTimer = setTimeout(() => { navigating.value = false }, 800) },
@@ -255,7 +237,9 @@ onShow(() => { void refreshMiniappShareMenu() })
           <view><text class="label">加工未入库可预订</text><text>{{ incompleteReservableQty }}</text></view>
           <view class="wide"><text class="label">所在仓库</text><text>{{ warehouses.join('、') || '暂无记录' }}</text></view>
         </view>
-        <view v-if="asset?.stock_actions?.length" class="action-row"><button v-for="(action, index) in asset.stock_actions" :key="action" :class="index === 0 ? 'primary' : 'secondary'" :disabled="navigating" @tap="startStockAction(action)">{{ actionLabels[action] }}</button></view>
+        <view v-if="asset?.stock_actions?.includes('dispatch')" class="action-row">
+          <button class="primary" :disabled="navigating" @tap="shipFromStock">寄给收件人</button>
+        </view>
       </view>
 
       <view class="section">

@@ -35,7 +35,7 @@ describe('visibleHomeEntries', () => {
 
     expect(entries).toContainEqual({
       key: 'processing',
-      label: '工单',
+      label: '工单记录',
       capability: 'processing',
       url: '/pages/service/service?key=processing',
     })

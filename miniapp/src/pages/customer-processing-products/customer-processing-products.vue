@@ -5,6 +5,7 @@ import { fetchCustomerAssetInventory, fetchWorkOrderTypes, type CustomerAssetInv
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
+import { useProcessingProductStartStore } from '../../stores/processingProductStart'
 import { useInventoryShipPrefillStore } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { customerDestinationURL } from '../../utils/customerNavigation'
@@ -13,6 +14,7 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 
 const session = useSessionStore()
 const shipPrefill = useInventoryShipPrefillStore()
+const processingStart = useProcessingProductStartStore()
 const products = ref<WorkOrderProduct[]>([])
 const stock = ref<CustomerAssetInventory[]>([])
 const {
@@ -68,7 +70,9 @@ function navigate(url: string, clear?: () => void) {
 }
 
 function produce(product: WorkOrderProduct) {
-  if (readyToOpen(product)) navigate(workOrderProductPath(product))
+  if (!readyToOpen(product)) return
+  processingStart.stage(session.currentCustomerID, { typeID: product.id, versionID: product.version_id, productID: product.product_id, specID: product.bom_spec_id })
+  navigate(workOrderProductPath(product), () => processingStart.clear())
 }
 
 function shippableStock(product: WorkOrderProduct) {

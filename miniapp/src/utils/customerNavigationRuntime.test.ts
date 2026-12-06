@@ -21,6 +21,7 @@ import ProcessingCreate from '../pages/processing-request-create/processing-requ
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
 import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
+import { useProcessingProductStartStore } from '../stores/processingProductStart'
 
 const hooks = vi.hoisted(() => ({ load: [] as Array<(query: Record<string, string>) => void>, show: [] as Array<() => void> }))
 const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn(), processingCatalog: vi.fn(), types:vi.fn(), quote:vi.fn(), create:vi.fn() }))
@@ -250,7 +251,7 @@ describe('real customer navigation interactions', () => {
     finally { app.unmount() }
   })
 
-  it('allows only source-authorized actions when opening inventory via deep link', async () => {
+  it('keeps inventory deep links read-only for production even when the source still has a packing action', async () => {
     const stock = { product_id: 7, item_id: 7, inventory_type: 'finished_product', bom_spec_id: 17, bom_variant_id: 18, item_name: '熟豆 A', unit: 'kg' }
     api.inventory.mockResolvedValue({ rows: [{ ...stock, warehouses: ['客户仓'] }] })
     api.assets.mockResolvedValue({ rows: [{ ...stock, display_category: 'semi_finished', stock_actions: ['pack'], processing_routes: [{ action: 'pack', product_id: 9, bom_spec_id: 19 }] }] })
@@ -258,10 +259,9 @@ describe('real customer navigation interactions', () => {
     try {
       await openPage({ product_id: '7', bom_spec_id: '17', bom_variant_id: '18' })
       expect(find(root, n => n.type === 'button' && /代发|寄给收件人/.test(text(n)))).toHaveLength(0)
-      const pack = find(root, n => n.type === 'button' && text(n) === '分装成袋')[0]
-      expect(pack).toBeDefined()
-      click(pack)
-      expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/processing-request-create/processing-request-create' }))
+      expect(find(root, n => n.type === 'button' && text(n) === '分装成袋')).toHaveLength(0)
+      expect(text(root)).toContain('库存批次')
+      expect(uni.navigateTo).not.toHaveBeenCalled()
     } finally { app.unmount() }
   })
 
@@ -352,82 +352,33 @@ it('returns a customer preview to the selected customer home from the home tab',
   } finally { app.unmount() }
 })
 
-it('chooses a work order type and own beans, requotes a change, and submits once', async () => {
-  const source = { inventory_type:'green_bean', item_id:7, name:'寄存生豆 A', available_qty_g:15000 }
-  api.types.mockResolvedValue({rows:[{id:4,version_id:6,name:'咖啡代烘焙',output_unit:'kg',output_grams:1000,output_kind:'bulk_roasted',yield_rate:.85,sources:[source]}]})
-  api.quote.mockResolvedValue({can_submit:true,stock_input:{required_g:11765,available_g:15000}})
-  api.create.mockResolvedValue({id:345,request_no:'PJ-0000000345',status:'awaiting_schedule',work_order_type_name:'咖啡代烘焙'})
-  const view=mount(CustomerWorkOrderForm,{token:'isolated',customerId:901,customerName:'测试客户',showFees:false})
-  await settle()
-  const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n).includes(label))[0]
-  expect(button('下一步').props.disabled).toBe(true)
-  click(button('咖啡代烘焙')); await settle(); click(button('下一步')); await settle()
-  expect(text(view.root)).toContain('寄存生豆 A')
-  find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('10')
-  await vi.waitFor(()=>expect(text(view.root)).toContain('11.765 kg'))
-  expect(text(view.root)).toContain('3.235 kg')
-  expect(text(view.root)).toContain('预计出成率')
-  click(button('确认提交')); click(button('确认提交')); await settle()
-  expect(api.create).toHaveBeenCalledTimes(1)
-  expect(api.create.mock.calls[0][1]).toEqual(api.quote.mock.calls[0][1])
-  expect(text(view.root)).toContain('工单已提交')
-  expect(text(view.root)).toContain('PJ-0000000345')
-  expect(text(view.root)).toContain('待排产')
-  expect(button('确认提交')).toBeUndefined()
-  expect(uni.redirectTo).not.toHaveBeenCalled()
-  expect(uni.navigateTo).not.toHaveBeenCalled()
-  click(button('查看工单详情'))
-  const destination = vi.mocked(uni.navigateTo).mock.calls[0][0]
-  expect(destination.url).toBe('/pages/processing-request-detail/processing-request-detail?id=345')
-  destination.fail?.({ errMsg:'navigation unavailable' })
-  destination.complete?.({ errMsg:'navigation unavailable' })
-  await settle()
-  expect(text(view.root)).toContain('PJ-0000000345')
-  expect(text(view.root)).toContain('详情暂时未能打开')
-  click(button('返回工单列表'))
-  expect(uni.reLaunch).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/service/service?key=processing'}))
-  expect(api.create).toHaveBeenCalledTimes(1)
-  view.app.unmount()
-})
-
-it('labels the drip yield as bag production while sizing roasted input across grinding and bag production', async () => {
-  const source = {inventory_type:'semi_finished',item_id:174,name:'散装熟豆',available_qty_g:2000}
-  api.types.mockResolvedValue({rows:[{id:3,version_id:3,name:'做挂耳',input_kind:'roasted_or_powder',output_unit:'袋',output_grams:10,output_kind:'drip',yield_rate:1,sources:[source]}]})
-  api.quote.mockResolvedValue({can_submit:true,stock_input:{required_g:205,available_g:2000}})
-  const view=mount(CustomerWorkOrderForm,{token:'isolated',customerId:901,customerName:'测试客户',showFees:false})
+it('shows existing production history without a creation entry', async () => {
+  api.processing.mockResolvedValue({ rows: [{ id: 441, request_no: 'PJ-0000000441', status: 'awaiting_schedule' }] })
+  const view = mount(CustomerProcessingPanel, { token: 'isolated', customerId: 901 })
   try {
     await settle()
-    const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n).includes(label))[0]
-    click(button('做挂耳')); await settle(); click(button('下一步')); await settle()
-    find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('20')
-    await vi.waitFor(()=>expect(text(view.root)).toContain('0.205 kg'))
-    expect(text(view.root)).toContain('制袋出成率100%')
-    expect(text(view.root)).not.toContain('预计出成率')
+    expect(text(view.root)).toContain('PJ-0000000441')
+    expect(text(view.root)).not.toContain('新建工单')
+    click(find(view.root, node => node.props.class === 'request' && text(node).includes('PJ-0000000441'))[0])
+    expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/processing-request-detail/processing-request-detail?id=441' }))
   } finally { view.app.unmount() }
 })
 
-it('retains the real submitted order on the old exact-spec repeat entry', async () => {
-  const spec = {product_id:117,bom_spec_id:38,bom_variant_id:54,inventory_unit:'袋',spec_g:10,spec_label:'10 g/袋'}
-  api.processingCatalog.mockResolvedValue({product_families:[{family_key:'legacy',product_name:'原挂耳 A',specs:[spec]}]})
-  api.quote.mockResolvedValue({can_submit:true,configuration_valid:true,items:[],materials:[]})
-  api.create.mockResolvedValue({id:441,request_no:'PJ-0000000441',status:'awaiting_schedule'})
-  const view=mount(CustomerProcessingPanel,{token:'isolated',customerId:901,standalone:true,prefillItems:[{...spec,product_name:'原挂耳 A'}]})
+const staleProductionLinks: Record<string, string>[] = [
+  {},
+  { material_id: '7', source: 'stock' },
+  { work_order_type_id: '42', product_id: '27', bom_spec_id: '193' },
+  { work_order_type_id: '42', type_version_id: '12', product_id: '27', bom_spec_id: '193' },
+]
+it.each(staleProductionLinks)('redirects stale production links to the product catalogue (%j)', async query => {
+  api.types.mockResolvedValue({ rows: [privateCatalogProduct] })
+  const view = mount(ProcessingCreate)
   try {
-    await settle()
-    const button=(label:string)=>find(view.root,n=>n.type==='button' && text(n)===label)[0]
-    expect(text(view.root)).toContain('按原规格再做一批')
-    click(button('+'))
-    find(view.root,n=>n.type==='input' && n.props.type==='date')[0].props['onUpdate:modelValue']('2026-12-20')
-    click(button('用料试算')); await settle()
-    expect(button('提交工单').props.disabled).toBe(false)
-    click(button('提交工单')); click(button('提交工单')); await settle()
-    expect(api.create).toHaveBeenCalledTimes(1)
-    expect(text(view.root)).toContain('工单已提交')
-    expect(text(view.root)).toContain('PJ-0000000441')
-    expect(button('提交工单')).toBeUndefined()
-    expect(uni.redirectTo).not.toHaveBeenCalled()
-    click(button('查看工单详情'))
-    expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/processing-request-detail/processing-request-detail?id=441'}))
+    await openPage(query)
+    expect(uni.redirectTo).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/customer-processing-products/customer-processing-products' }))
+    expect(find(view.root, node => node.type === 'input' || node.type === 'picker')).toHaveLength(0)
+    expect(api.quote).not.toHaveBeenCalled()
+    expect(api.create).not.toHaveBeenCalled()
   } finally { view.app.unmount() }
 })
 
@@ -453,7 +404,7 @@ it('uses the same stable SKU from the product list for production and dispatch',
     expect(text(view.root)).not.toContain('单料焙炒')
     click(find(view.root, node => node.type === 'button' && text(node) === '生产')[0])
     const production = vi.mocked(uni.navigateTo).mock.calls[0][0]
-    expect(production.url).toContain('work_order_type_id=42&product_id=27&bom_spec_id=193')
+    expect(production.url).toContain('work_order_type_id=42&type_version_id=12&product_id=27&bom_spec_id=193')
     production.complete?.({ errMsg: 'ok' })
     await settle()
     click(find(view.root, node => node.type === 'button' && text(node) === '发货')[0])
@@ -475,8 +426,9 @@ it('opens product A already selected, quotes all three owners and submits 50 wit
   }})
   api.create.mockResolvedValue({id:555, request_no:'PJ-0000000555', status:'awaiting_schedule'})
   const view = mount(ProcessingCreate)
+  useProcessingProductStartStore(view.pinia).stage(901, { typeID: 42, versionID: 12, productID: 27, specID: 193 })
   try {
-    await openPage({ work_order_type_id: '42', product_id: '27', bom_spec_id: '193' })
+    await openPage({ work_order_type_id: '42', type_version_id: '12', product_id: '27', bom_spec_id: '193' })
     expect(text(view.root)).toContain('A 产品')
     expect(text(view.root)).not.toContain('B 产品')
     expect(find(view.root, el => el.type === 'picker')).toHaveLength(0)
@@ -486,13 +438,27 @@ it('opens product A already selected, quotes all three owners and submits 50 wit
     expect(text(view.root)).toContain('厂供原料 · 工厂提供 · 20%')
     expect(text(view.root)).toContain('预计加工费 ¥150.00')
     expect(text(view.root)).toContain('预计厂供材料费 ¥30.00')
-    click(find(view.root, el => el.type === 'button' && text(el) === '确认提交')[0])
+    const submit = find(view.root, el => el.type === 'button' && text(el) === '确认提交')[0]
+    click(submit); click(submit)
     await settle()
+    expect(api.create).toHaveBeenCalledTimes(1)
     expect(api.create).toHaveBeenCalledWith('isolated', {
       work_order_type_id:42, type_version_id:12, product_id:27, bom_spec_id:193, qty:50, idempotency_key:expect.any(String),
     })
     expect(api.create.mock.calls[0][1]).toEqual(api.quote.mock.calls[0][1])
     expect(text(view.root)).toContain('PJ-0000000555')
+  } finally { view.app.unmount() }
+})
+
+it('rejects a handed-off SKU when the published BOM version changes after the selection', async () => {
+  api.types.mockResolvedValue({ rows: [{ ...privateCatalogProduct, version_id:13 }] })
+  const view = mount(ProcessingCreate)
+  useProcessingProductStartStore(view.pinia).stage(901, { typeID: 42, versionID: 12, productID: 27, specID: 193 })
+  try {
+    await openPage({ work_order_type_id: '42', type_version_id: '12', product_id: '27', bom_spec_id: '193' })
+    expect(api.types).toHaveBeenCalledWith('isolated')
+    expect(uni.redirectTo).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/customer-processing-products/customer-processing-products' }))
+    expect(find(view.root, node => node.type === 'input')).toHaveLength(0)
   } finally { view.app.unmount() }
 })
 

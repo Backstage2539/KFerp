@@ -18,10 +18,10 @@ describe('customer processing products', () => {
     expect(isWorkOrderProduct({ ...product, product_id: 0 })).toBe(false)
     const path = workOrderProductPath(product)
     const query = Object.fromEntries(new URL('https://example.test' + path).searchParams)
-    expect(parseWorkOrderProductPrefill(query)).toEqual({ typeID: 4, productID: 27, specID: 193 })
+    expect(parseWorkOrderProductPrefill(query)).toEqual({ typeID: 4, versionID: 12, productID: 27, specID: 193 })
     expect(parseWorkOrderProductPrefill({ work_order_type_id: '4', product_id: '27', bom_spec_id: '0' })).toBeNull()
-    expect(canBuildWorkOrder(product, undefined, 50)).toBe(true)
-    expect(canBuildWorkOrder(product, undefined, 50.5)).toBe(false)
+    expect(canBuildWorkOrder(product, 50)).toBe(true)
+    expect(canBuildWorkOrder(product, 50.5)).toBe(false)
     expect(makeCatalogWorkOrderPayload(product, 50, 'same-key')).toEqual({
       work_order_type_id: 4, type_version_id: 12, product_id: 27, bom_spec_id: 193, qty: 50, idempotency_key: 'same-key',
     })

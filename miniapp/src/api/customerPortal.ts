@@ -2272,9 +2272,7 @@ export function increaseProcessingRequest(token:string, id:number, itemId:number
     data:{item_id:itemId, expected_qty:expected, qty:quantity, idempotency_key:`increase-${id}-${itemId}-${expected}-${quantity}`}})
 }
 
-type TypedWorkOrderPayload =
-  | ReturnType<typeof import('../utils/workOrderTypes').makeWorkOrderPayload>
-  | ReturnType<typeof import('../utils/workOrderTypes').makeCatalogWorkOrderPayload>
+type TypedWorkOrderPayload = ReturnType<typeof import('../utils/workOrderTypes').makeCatalogWorkOrderPayload>
 
 export function createProcessingRequest(
   token: string,

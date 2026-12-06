@@ -63,7 +63,7 @@ const labels: Record<ServiceKey, string> = {
   orders: '订单中心',
   productOrder: '商品下单',
   directShip: '一件代发',
-  processing: '工单',
+  processing: '工单记录',
   inventory: '我的库存',
   settlement: '费用中心',
 }

@@ -17,8 +17,8 @@ const entries: HomeEntry[] = [
   { key: 'mall', ...customerDestinations.mall, capability: 'mall' },
   { key: 'productOrder', ...customerDestinations.productOrder, capability: 'product_order' },
   { key: 'directShip', ...customerDestinations.directShip, capability: 'direct_ship' },
-  { key: 'processing', ...customerDestinations.processing, capability: 'processing' },
   { key: 'processingProducts', ...customerDestinations.processingProducts, capability: 'processing' },
+  { key: 'processing', ...customerDestinations.processing, capability: 'processing' },
   { key: 'inventory', ...customerDestinations.inventory, capabilities: ['inventory_custody', 'processing'] },
 ]
 
