@@ -106,15 +106,15 @@ onBeforeUnmount(() => { loadRevision++ })
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
     <view class="heading">
-      <text>我的商品</text>
+      <text>代加工工单</text>
     </view>
-    <text v-if="!canAccess" class="state">当前客户未开通代加工商品</text>
+    <text v-if="!canAccess" class="state">当前客户未开通代加工</text>
     <text v-else-if="loading" class="state">正在加载商品…</text>
     <view v-else-if="error" class="state">
       <text>{{ error }}</text>
       <button size="mini" @tap="load">重新加载</button>
     </view>
-    <text v-else-if="!products.length" class="state">暂无已发布的代加工商品</text>
+    <text v-else-if="!products.length" class="state">暂无可生产的商品</text>
     <template v-else>
       <view v-for="product in products" :key="product.id + ':' + product.product_id + ':' + product.bom_spec_id" class="product-card">
         <view class="product-heading">

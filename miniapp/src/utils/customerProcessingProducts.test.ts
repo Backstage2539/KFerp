@@ -8,7 +8,7 @@ describe('customer processing products', () => {
   it('keeps production and resale entries separate and gated by processing', () => {
     const entries = visibleHomeEntries([{ code: 'processing', enabled: true }])
     expect(entries.find(entry => entry.key === 'processingProducts')).toMatchObject({
-      label: '代加工商品', url: '/pages/customer-processing-products/customer-processing-products',
+      label: '代加工工单', url: '/pages/customer-processing-products/customer-processing-products',
     })
     expect(visibleHomeEntries([{ code: 'processing', enabled: false }], undefined, true).map(entry => entry.key)).toEqual(['processing'])
   })

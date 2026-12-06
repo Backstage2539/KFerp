@@ -53,7 +53,7 @@
     {
       "path": "pages/customer-processing-products/customer-processing-products",
       "style": {
-        "navigationBarTitleText": "我的商品"
+        "navigationBarTitleText": "代加工工单"
       }
     },
     {

@@ -84,8 +84,8 @@ onBeforeUnmount(() => { active = false })
     </view>
     <CustomerWorkOrderForm v-else-if="product && mayProduce && requestCustomer === session.currentCustomerID" :token="session.token" :product="product" :show-fees="showFees" />
     <view v-else-if="redirected" class="state">
-      <text>请从代加工商品选择要生产的商品。</text>
-      <button size="mini" @tap="openProductList">返回代加工商品</button>
+      <text>请从代加工工单选择要生产的商品。</text>
+      <button size="mini" @tap="openProductList">返回代加工工单</button>
     </view>
     <view class="pull-up-brand-footer-anchor"><PullUpBrandFooter :revealed="pullUpBrandRevealed" /></view>
   </view>
