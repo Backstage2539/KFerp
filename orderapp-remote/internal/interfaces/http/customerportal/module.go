@@ -138,6 +138,7 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	}
 	registerMiniAPIWithFees(e, deps.CustomerPortal, deps.MessageCenter, renderer, deps.SalesDocuments, deps.CustomerFulfillment, deps.CustomerFulfillment != nil, deps.DisableMiniPasswordLogin)
 	registerProcessingHistory(e, deps.CustomerPortal)
+	registerWorkOrderTypeRoutes(e, deps)
 	registerMiniProcessingCatalogAPI(e, deps.CustomerPortal, deps.EmployeeSales)
 	registerRecipientParseAPI(e, deps.CustomerPortal, deps.Authz)
 	registerRecipientAddressAPI(e, deps.CustomerPortal, deps.Authz)

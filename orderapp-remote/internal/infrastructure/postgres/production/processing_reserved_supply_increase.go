@@ -82,8 +82,8 @@ func attachIncreasedProcessingSupplyTx(ctx context.Context, tx pgx.Tx, schema st
 			}
 			g, n := c.g, c.n
 			if c.kind == "material" {
-				units := math.Max(0, float64(c.g)/c.factor+float64(c.n)-c.received)
-				g, n = canonicalFromManufacturingQty(units, c.unit)
+				units := math.Max(0, c.needed-c.received)
+				g, n = measuredProcessingSource(units, c.unit)
 			}
 			if g <= 0 && n <= 0 {
 				continue

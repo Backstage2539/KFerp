@@ -1,6 +1,8 @@
-export const fulfillmentModuleTabs = () => [
+export const fulfillmentModuleTabs = (showWorkOrders = false, showProcessingProducts = false) => [
  { key: 'overview', label: '概览', description: '先处理客户待办，再进入业务' },
  { key: 'inventory', label: '库存', description: '客户成品、原料与包材' },
+ ...(showProcessingProducts ? [{ key: 'processingProducts', label: '我的商品', description: '客户专属商品的生产与发货' }] : []),
+ ...(showWorkOrders ? [{ key: 'workOrders', label: '工单', description: '客户加工需求、生产进度与实际入库' }] : []),
  { key: 'orders', label: '订单', description: '同一客户的订单与履约记录' },
  { key: 'dispatch', label: '代发', description: '备货、收件信息与发货进度' },
  { key: 'fees', label: '费用', description: '核对费用、运费与结算进度' },

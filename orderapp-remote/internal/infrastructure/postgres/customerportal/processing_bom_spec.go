@@ -34,6 +34,9 @@ type portalProcessingOutputIdentity struct {
 }
 
 type portalProcessingMaterialSnapshotRow struct {
+	DisplayRatioPct           float64                                  `json:"display_ratio_pct,omitempty"`
+	OwnerType                 string                                   `json:"owner_type,omitempty"`
+	WorkOrderMeasure          *typeRecipeMeasure                       `json:"work_order_measure,omitempty"`
 	StockSource               *customerportalapp.ProcessingStockSource `json:"stock_source,omitempty"`
 	StockGrounded             bool                                     `json:"stock_grounded,omitempty"`
 	MaterialID                int64                                    `json:"material_id"`

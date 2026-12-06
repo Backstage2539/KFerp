@@ -101,6 +101,9 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 			return empty, fmt.Errorf("历史工单缺少可核对的配方快照")
 		}
 		for _, line := range snapshot {
+			if line.WorkOrderMeasure != nil {
+				prepared.TypeMeasure = line.WorkOrderMeasure
+			}
 			if v.ID == cmd.ItemID && line.ComponentBomSpecID > 0 && line.ComponentBomVariantID == 0 {
 				// Older application snapshots omitted the component variant. Recover it only
 				// from the reservation, physical batch or supplier order on this exact line.
@@ -138,6 +141,8 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 					var sources []processingAvailabilitySource
 					if line.StockSource != nil {
 						sources, _, e = r.processingStockSupplyTx(ctx, tx, cmd.CustomerID, need, processingStockBinding{Source: *line.StockSource, Grounded: line.StockGrounded}, true)
+					} else if line.OwnerType != "" {
+						sources, _, e = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, need.MaterialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, true, line.OwnerType)
 					} else if len(v.Operations) > 0 || need.ComponentBOMSpecID > 0 {
 						sources, _, e = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, need.MaterialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, true)
 					} else {
@@ -150,6 +155,12 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 				}
 			}
 		}
+		v.Materials, err = privateMaterialDetails(v.MaterialSnapshot, v.Qty)
+		if err != nil {
+			return empty, err
+		}
+		prepared.PrivateProduct = prepared.PrivateProduct || len(v.Materials) > 0
+		prepared.Preview.Materials = append(prepared.Preview.Materials, v.Materials...)
 		prepared.Preview.Items = append(prepared.Preview.Items, v)
 		prepared.Resolved = append(prepared.Resolved, full)
 		var outputGrams float64

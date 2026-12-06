@@ -40,6 +40,7 @@ type directShipBatchRequest struct {
 }
 
 type processingRequestPayload struct {
+	customerportalapp.ProcessingWorkOrderInput
 	IdempotencyKey         string                                           `json:"idempotency_key"`
 	Items                  []customerportalapp.ProcessingRequestItemCommand `json:"items"`
 	Note                   string                                           `json:"note"`
@@ -153,7 +154,13 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		if token == "" {
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "mini token required"})
 		}
-		result, err := svc.Me(c.Request().Context(), token)
+		load := svc.Me
+		if reader, ok := svc.(interface {
+			MeWithWorkOrderHistory(context.Context, string) (customerportalapp.CurrentContext, error)
+		}); ok {
+			load = reader.MeWithWorkOrderHistory
+		}
+		result, err := load(c.Request().Context(), token)
 		if err != nil {
 			return miniSessionError(c, err)
 		}
@@ -733,7 +740,7 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		}
 		result, err := svc.CreateProcessingRequest(c.Request().Context(), token, customerportalapp.CreateProcessingRequestCommand{
-			IdempotencyKey:         req.IdempotencyKey,
+			ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, IdempotencyKey: req.IdempotencyKey,
 			Items:                  req.Items,
 			Note:                   req.Note,
 			ExpectedCompletionDate: req.ExpectedCompletionDate,
@@ -764,7 +771,7 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		}
-		result, err := processingSvc.PreviewProcessingRequest(c.Request().Context(), token, customerportalapp.CreateProcessingRequestCommand{Items: req.Items})
+		result, err := processingSvc.PreviewProcessingRequest(c.Request().Context(), token, customerportalapp.CreateProcessingRequestCommand{ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, Items: req.Items})
 		if err != nil {
 			return miniBusinessError(c, err)
 		}
@@ -781,6 +788,35 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "mini token required"})
 		}
 		limit, _ := strconv.Atoi(strings.TrimSpace(c.QueryParam("limit")))
+		if raw := c.QueryParam("page"); raw != "" {
+			page, err := strconv.Atoi(raw)
+			if err != nil || page < 1 || page > 1000000 || limit < 1 || limit > 200 {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": "工单分页参数无效"})
+			}
+			reader, ok := svc.(customerportalapp.ProcessingRequestPageReader)
+			if !ok {
+				return miniInternalError(c)
+			}
+			current, err := svc.Me(c.Request().Context(), token)
+			if err != nil {
+				return miniBusinessError(c, err)
+			}
+			if current.CurrentCustomerID <= 0 {
+				return miniBusinessError(c, customerportalapp.ErrCustomerBindingNotFound)
+			}
+			rows, err := reader.ListProcessingRequestPage(c.Request().Context(), current.CurrentCustomerID, limit+1, (page-1)*limit)
+			if err != nil {
+				return miniBusinessError(c, err)
+			}
+			more := len(rows) > limit
+			if more {
+				rows = rows[:limit]
+			}
+			for i := range rows {
+				rows[i] = rows[i].WithFeeVisibility(current.HasCapability(customerportalapp.CapabilitySettlement))
+			}
+			return c.JSON(http.StatusOK, map[string]any{"rows": rows, "has_next": more})
+		}
 		rows, err := processingSvc.ListProcessingRequests(c.Request().Context(), token, limit)
 		if err != nil {
 			return miniBusinessError(c, err)
@@ -1110,6 +1146,13 @@ func miniProcessingIncreaseError(c echo.Context, err error) error {
 }
 
 func miniBusinessError(c echo.Context, err error) error {
+	var pricingError customerportalapp.ProcessingPricingConfigurationError
+	if errors.As(err, &pricingError) {
+		return c.JSON(http.StatusConflict, map[string]string{"error": pricingError.Error()})
+	}
+	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
+		return c.JSON(http.StatusConflict, map[string]string{"error": customerportalapp.ErrWorkOrderTypeUnavailable.Error()})
+	}
 	var quantityError customerportalapp.ProcessingQuantityError
 	if errors.As(err, &quantityError) {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": quantityError.Error()})

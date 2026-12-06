@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"orderapp/internal/domain/inventory"
 	infra "orderapp/internal/infrastructure/postgres"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 )
 
 // RecordCustomerProcessingSupplyBatchTx moves only actually received upstream
@@ -34,6 +35,7 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
  greatest(0,b.qty_g-coalesce(used.g,0)-coalesce(sales.g,0)),greatest(0,b.qty_units-coalesce(used.n,0)-coalesce(sales.n,0))
  FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$3
  JOIN %[1]s.stock_batches b ON b.id=$2 AND b.item_type='finished_product' AND b.item_id=i.product_id AND b.bom_spec_id=i.bom_spec_id AND b.owner_customer_id=r.customer_id
+ AND (COALESCE((to_jsonb(i)->>'bom_variant_id')::bigint,0)=0 OR (to_jsonb(b)->>'bom_variant_id')::bigint=(to_jsonb(i)->>'bom_variant_id')::bigint)
  LEFT JOIN LATERAL(SELECT sum(source_g)g,sum(source_units)n FROM %[1]s.customer_processing_supply_batch_holds h WHERE h.stock_batch_id=b.id)used ON true
  LEFT JOIN LATERAL(SELECT sum(allocated_g)g,sum(allocated_units)n FROM %[1]s.order_stock_batch_allocations a WHERE a.batch_id=b.id)sales ON true
  WHERE i.linked_work_order_id=$1 AND i.target_warehouse=$4 AND i.status<>'cancelled' AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject') FOR UPDATE OF i,b`, schema), workID, batchID, ownerID, warehouse).Scan(&supplier, &unit, &grams, &units)
@@ -43,18 +45,18 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,required_g,required_units,supplier_unit_factor::float8,source_received_qty::float8 FROM %s.customer_processing_supply_reservations WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID, cutoff)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,component_type,(`+customerstock.ProcessingSourceQuantitySQL("s", "required", "$4::text")+`-source_received_qty)::float8 FROM %s.customer_processing_supply_reservations s WHERE supplier_request_item_id=$1 AND customer_id=$2 AND status IN ('reserved','partially_converted') AND ($3::timestamptz IS NULL OR created_at<=$3) ORDER BY created_at,id FOR UPDATE`, schema), supplier, ownerID, cutoff, unit)
 	if err != nil {
 		return err
 	}
 	type claim struct {
-		id, g, n         int64
-		kind             string
-		factor, received float64
+		id   int64
+		kind string
+		need float64
 	}
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
 		var c claim
-		e := row.Scan(&c.id, &c.kind, &c.g, &c.n, &c.factor, &c.received)
+		e := row.Scan(&c.id, &c.kind, &c.need)
 		return c, e
 	})
 	if err != nil {
@@ -62,7 +64,7 @@ func recordCustomerProcessingSupplyBeforeTx(ctx context.Context, tx pgx.Tx, sche
 	}
 	sourceFactor := float64(inventory.BulkWeightUnitGrams(unit))
 	for _, c := range claims {
-		need := math.Max(0, float64(c.g)/c.factor+float64(c.n)-c.received)
+		need := math.Max(0, c.need)
 		var addG, addN int64
 		var qty float64
 		if sourceFactor > 0 {
@@ -127,7 +129,7 @@ func closeCustomerProcessingSupplyTx(ctx context.Context, tx pgx.Tx, schema stri
 	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_processing_supply_reservations s
  SET shortfall_g=greatest(0,required_g-floor(source_received_qty*supplier_unit_factor)::bigint),shortfall_units=greatest(0,required_units-floor(source_received_qty)::bigint),
  status=CASE WHEN component_type='finished_product' OR source_received_qty=0 THEN 'shortfall' ELSE 'partially_converted' END
- FROM %[1]s.processing_job_request_items i WHERE i.id=s.supplier_request_item_id AND i.linked_work_order_id=$1 AND s.status IN('reserved','partially_converted') AND source_received_qty<required_g/supplier_unit_factor+required_units`, schema), workID)
+ FROM %[1]s.processing_job_request_items i WHERE i.id=s.supplier_request_item_id AND i.linked_work_order_id=$1 AND s.status IN('reserved','partially_converted') AND source_received_qty<`+customerstock.ProcessingSourceQuantitySQL("s", "required", "to_jsonb(i)->>'inventory_unit'")+``, schema), workID)
 	if err != nil {
 		return err
 	}

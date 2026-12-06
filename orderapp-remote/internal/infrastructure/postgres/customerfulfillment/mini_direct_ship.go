@@ -542,7 +542,7 @@ func (r *Repository) loadMiniProcessingOutputCandidates(ctx context.Context, q m
 	if relationExists(ctx, q, fmt.Sprintf("%s.customer_processing_supply_reservations", r.schema)) {
 		hasVirtualInput = fmt.Sprintf(` OR EXISTS(SELECT 1 FROM %s.customer_processing_supply_reservations v WHERE v.consumer_request_item_id=i.id AND v.customer_id=$1 AND v.status NOT IN ('released','shortfall'))`, r.schema)
 		activeWO = fmt.Sprintf(`AND NOT EXISTS(SELECT 1 FROM %s.work_orders wo WHERE wo.id=i.linked_work_order_id AND wo.status IN ('completed','cancelled','stopped'))`, r.schema)
-		processingClaims = fmt.Sprintf(`(SELECT COALESCE(SUM(GREATEST(0,required_g/supplier_unit_factor+required_units-source_received_qty)),0) FROM %s.customer_processing_supply_reservations v WHERE v.supplier_request_item_id=i.id AND v.status IN ('reserved','partially_converted'))`, r.schema)
+		processingClaims = fmt.Sprintf(`(SELECT COALESCE(SUM(GREATEST(0,`+customerstock.ProcessingSourceQuantitySQL("v", "required", "to_jsonb(i)->>'inventory_unit'")+`-source_received_qty)),0) FROM %s.customer_processing_supply_reservations v WHERE v.supplier_request_item_id=i.id AND v.status IN ('reserved','partially_converted'))`, r.schema)
 	}
 	rows, err := q.Query(ctx, fmt.Sprintf(`
 		WITH receipts AS (

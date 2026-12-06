@@ -13,6 +13,7 @@ import (
 	app "orderapp/internal/application/productcreator"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -70,11 +71,36 @@ func TestCommitConfigurationIsAtomicAndIdempotent(t *testing.T) {
 		}
 		return map[string]any{"run_status": "config_committed", "steps": map[string]map[string]any{"product": {"status": "succeeded", "product_id": 71}}}, nil
 	}
-	committed, err := repo.CommitConfiguration(ctx, runID, 4, "pc-run-1-rev-4", "hash-1", "test-actor", execute)
+	processingCtx := app.WithProcessingPublication(ctx)
+	rejected := errors.New("cannot enable manufacturing")
+	withFailure := repo.WithProcessingPublication(func(ctx context.Context, tx pgx.Tx, id int64, actor string) ([]int64, error) {
+		var published bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.product_creator_run_steps WHERE run_id=$1 AND status='succeeded')`, schema), id).Scan(&published); err != nil {
+			return nil, err
+		}
+		if !published {
+			t.Fatal("activation must see successful publication in the same transaction")
+		}
+		return nil, rejected
+	})
+	if _, err := withFailure.CommitConfiguration(processingCtx, runID, 4, "pc-run-1-rev-4", "hash-1", "test-actor", execute); !errors.Is(err, rejected) {
+		t.Fatalf("activation failure=%v", err)
+	}
+	draft, err := repo.GetRun(ctx, runID)
+	if err != nil || draft.Status != "draft" || draft.Revision != 4 {
+		t.Fatalf("failed activation left a committed product run: %+v %v", draft, err)
+	}
+	callbackCount = 0
+	activated := 0
+	repo = repo.WithProcessingPublication(func(ctx context.Context, tx pgx.Tx, id int64, actor string) ([]int64, error) {
+		activated++
+		return []int64{82}, nil
+	})
+	committed, err := repo.CommitConfiguration(processingCtx, runID, 4, "pc-run-1-rev-4", "hash-1", "test-actor", execute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed.Status != "config_committed" || committed.Revision != 5 || committed.BusinessResults["run_status"] != "config_committed" {
+	if committed.Status != "config_committed" || committed.Revision != 5 || committed.BusinessResults["run_status"] != "config_committed" || committed.BusinessResults["processing_type_ids"] == nil {
 		t.Fatalf("unexpected committed run: %+v", committed)
 	}
 	if _, err := repo.CommitConfiguration(ctx, runID, 4, "pc-run-1-rev-4", "hash-1", "test-actor", func(context.Context, app.Run) (map[string]any, error) {
@@ -83,7 +109,7 @@ func TestCommitConfigurationIsAtomicAndIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if callbackCount != 1 {
+	if callbackCount != 1 || activated != 1 {
 		t.Fatalf("same idempotency key replay invoked executor %d times", callbackCount)
 	}
 	if _, err := repo.CommitConfiguration(ctx, runID, 4, "pc-run-1-rev-4", "different-hash", "test-actor", execute); !errors.Is(err, app.ErrConflict) {

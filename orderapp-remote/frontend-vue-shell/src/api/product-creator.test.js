@@ -8,6 +8,7 @@ import {
   previewProductCreatorRun,
   commitProductCreatorRun,
   executeProductCreatorRunStep,
+  enableProductCreatorRunProcessing,
 } from './product-creator.js'
 
 test('product creator API uses the shared client, /app prefix, revisions, and stable inputs', async () => {
@@ -30,6 +31,8 @@ test('product creator API uses the shared client, /app prefix, revisions, and st
     await commitProductCreatorRun(21, 4, 'pc-run-21-rev-4')
     await executeProductCreatorRunStep(21, 'purchase-node', 5, 'create_purchase_order', {}, 'pc-run-21-purchase-node-order-rev-5')
     await executeProductCreatorRunStep(21, 'price-node', 6, 'save_price_draft', {}, 'pc-run-21-price-node-draft-rev-6')
+    await commitProductCreatorRun(31, 9, 'processing-opt-in', { enableProcessing: true })
+    await enableProductCreatorRunProcessing(31)
 
     assert.equal(calls[0].url, 'https://erp.example.test/app/api/product-creator/modules')
     assert.equal(calls[1].url, 'https://erp.example.test/app/api/product-creator/templates/4')
@@ -48,6 +51,9 @@ test('product creator API uses the shared client, /app prefix, revisions, and st
     assert.equal(calls[6].url, 'https://erp.example.test/app/api/product-creator/pricing/runs/21/nodes/price-node/execute')
     assert.equal(calls[6].init.headers['Idempotency-Key'], 'pc-run-21-price-node-draft-rev-6')
     assert.deepEqual(JSON.parse(calls[6].init.body), { revision: 6, action: 'save_price_draft', inputs: {} })
+    assert.deepEqual(JSON.parse(calls[7].init.body), { revision: 9, enable_processing: true })
+    assert.equal(calls[8].url, 'https://erp.example.test/app/api/product-creator/runs/31/enable-processing')
+    assert.equal(calls[8].init.method, 'POST')
   } finally {
     globalThis.window = previousWindow
     globalThis.fetch = previousFetch

@@ -16,7 +16,7 @@
         <td class="number">{{ quantities(row).reserved }}</td>
         <td class="number available">{{ quantities(row).shippable }}</td>
         <td class="number">{{ quantities(row).pending }}<small v-if="quantities(row).pendingReserved">其中已预订 {{ quantities(row).pendingReserved }}</small></td>
-        <td><button class="text-button" @click="selected = row">查看明细</button></td>
+        <td><button v-for="act in inventoryWorkOrderActions(row, typesForProcessing)" :key="act.label" class="text-button" @click="$emit('process',act)">{{ act.label }}</button><button class="text-button" @click="selected = row">查看明细</button></td>
       </tr><tr v-if="!filtered.length"><td colspan="7" class="inventory-empty">{{ query ? '没有匹配的库存，试试其他关键词' : '此客户暂无这类库存' }}</td></tr></tbody>
     </table></div>
     <PaginationControls :page="page" :page-size="pageSize" :total="filtered.length" @change="changePage" />
@@ -31,17 +31,35 @@
         <table v-if="selected.order_sources?.length"><thead><tr><th>订单号</th><th>付款状态</th><th>待入库</th><th>累计入库</th><th>货权已退回</th></tr></thead><tbody><tr v-for="source in selected.order_sources" :key="source.order_id"><td>{{ source.order_no }}</td><td>{{ source.pay_status || '未设置' }}</td><td>{{ source.pending_inbound_qty }}</td><td>{{ source.received_qty }}</td><td>{{ source.returned_qty || 0 }}</td></tr></tbody></table>
         <p v-else>无可关联订单</p>
         <h4>已入库批次</h4><table><thead><tr><th>批次 / 入库时间</th><th>仓库</th><th>实存</th><th>可用</th><th>状态</th></tr></thead><tbody><tr v-for="batch in selected.batches" :key="`${batch.batch_id}-${batch.warehouse_code}`"><td>{{ batch.batch_no }}<small>{{ batch.inbound_at || '未记录入库时间' }}</small></td><td>{{ batch.warehouse_name || batch.warehouse_code }}</td><td>{{ batch.total_qty }}</td><td>{{ batch.available_qty }}</td><td>{{ label(batch.quality_status) }}</td></tr><tr v-if="!selected.batches?.length"><td colspan="5" class="inventory-empty">暂无已入库批次</td></tr></tbody></table>
+        <ProcessingHistory v-if="canReadHistory && type === 'green_bean'" :customer-id="customerId" :customer-portal="customerPortal" initial-section="movements" :initial-product="selected.item_name" />
       </aside>
     </div>
   </section>
 </template>
 <script setup>
+import { apiGet } from '../api/client'
+import { inventoryWorkOrderActions } from '../lib/work-order-types'
+defineEmits(['process'])
 import { computed, ref, watch } from 'vue'
 import PaginationControls from './PaginationControls.vue'
+import ProcessingHistory from './ProcessingHistory.vue'
 import { useDialogFocus } from '../lib/dialog-focus.js'
 import { IconSearch, IconX } from '@tabler/icons-vue'
 import { fulfillmentInventoryTab, fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
-const props = defineProps({ receiptFocus: Object, rows: { type: Array, default: () => [] } })
+const props = defineProps({ receiptFocus: Object, customerId: Number, canProcess: Boolean, canReadHistory: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
+const typesForProcessing = ref([])
+watch(() => [props.customerId, props.canProcess, props.customerPortal], async ([id, enabled, portal],_,onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  typesForProcessing.value = []
+  if (!id || !enabled) return
+  const base = portal ? '/api/customer-processing/portal' : '/api/customer-processing/internal/' + id
+  try {
+    const result = await apiGet(base + '/work-order-types')
+    if (current) typesForProcessing.value = result.rows || []
+  } catch { /* Inventory remains available when processing configuration cannot be read. */ }
+}, {immediate:true})
+
 const type = ref('finished_product'), query = ref(''), selected = ref(null)
 const page = ref(1), pageSize = ref(20)
 const drawerElement=ref(null)

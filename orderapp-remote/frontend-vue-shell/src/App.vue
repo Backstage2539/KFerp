@@ -493,6 +493,7 @@ const internalViews = {
   logisticsSettings: LogisticsSettingsView,
   senderSettings: SenderSettingsView,
   outsourceSettings: OutsourceSettingsView,
+  processingManagement: OutsourceSettingsView,
   notificationSettings: NotificationSettingsView,
   notificationManual: OperationManualView,
   customerCapabilityTemplates: CustomerCapabilityTemplatesView,
@@ -533,7 +534,7 @@ function readViewParams() {
   const params = new URL(window.location.href).searchParams
   const out = {}
   if (params.get('production_plan_id')) out.production_plan_id = params.get('production_plan_id')
-  for (const key of ['warehouse', 'item_type', 'batch', 'ship_ready', 'scope', 'highlight_order_id', 'customer_id', 'order_id', 'order_no', 'processing_request_id', 'processing_request_no', 'stock_entry_id', 'work_center', 'operation_id', 'employee_id', 'work_order_id', 'work_order_no', 'job_card_id', 'running_item_id', 'material_id', 'shortage_g', 'reference_no', 'focus', 'batch_id', 'tab', 'action', 'return_source', 'production_bom_id', 'bom_id', 'entry', 'section', 'publication_id']) {
+  for (const key of ['warehouse', 'item_type', 'batch', 'ship_ready', 'scope', 'highlight_order_id', 'customer_id', 'order_id', 'order_no', 'processing_request_id', 'processing_request_no', 'stock_entry_id', 'work_center', 'operation_id', 'employee_id', 'work_order_id', 'work_order_no', 'job_card_id', 'running_item_id', 'material_id', 'shortage_g', 'reference_no', 'focus', 'batch_id', 'tab', 'action', 'return_source', 'production_bom_id', 'bom_id', 'entry', 'section', 'publication_id', 'template_id', 'type_id']) {
     const value = params.get(key)
     if (value) out[key] = value
   }
@@ -661,7 +662,7 @@ function isProductSettingsKey(key) {
 function hardNavigateToView(key, params = {}) {
   const requestedKey = key
   if (isCustomerActor.value) {
-    const tab = { customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[key]
+    const tab = { customerProcessing: 'workOrders', customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[key]
     if (tab) { key = 'customerProcessingPortal'; params = { ...params, tab } }
   }
   key = normalizeViewKey(key)
@@ -687,7 +688,7 @@ function scrollCurrentViewToTop() {
 function open(key, params = {}, options = {}) {
   const requestedKey = key
   if (isCustomerActor.value) {
-    const tab = { customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[key]
+    const tab = { customerProcessing: 'workOrders', customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[key]
     if (tab) { key = 'customerProcessingPortal'; params = { ...params, tab } }
   }
   key = normalizeViewKey(key)
@@ -1127,7 +1128,7 @@ async function loadActor() {
     if (isCustomerAccountActor(currentActor.value)) {
       await loadCustomerAccountContext()
       currentKey.value = customerAccountView(currentKey.value)
-      const sharedTab = { customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[currentKey.value]
+      const sharedTab = { customerProcessing: 'workOrders', customerOrders: 'orders', customerDirectShip: 'dispatch', customerInventory: 'inventory', customerOrderFees: 'fees', customerSettlement: 'fees' }[currentKey.value]
       if (sharedTab) { currentKey.value = 'customerProcessingPortal'; currentViewParams.value = { ...currentViewParams.value, tab: sharedTab } }
       if (!customerAccountActorMenuGroups.value.flatMap(group => group.items.map(item => item.key)).includes(currentKey.value)) {
         currentKey.value = 'customerProcessingPortal'

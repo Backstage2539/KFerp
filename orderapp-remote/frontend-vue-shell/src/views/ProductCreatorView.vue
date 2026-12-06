@@ -1,5 +1,6 @@
 <template>
   <section class="product-creator">
+    <ProductionReturnLink :source="typeReturn" :disabled="saving" :before-navigate="confirmLeaveDesigner" />
     <div v-if="screen === 'list'" class="pc-list-page">
       <div class="pc-list-heading">
         <div>
@@ -46,7 +47,7 @@
             <strong>创建记录</strong>
             <p v-if="historyLoading">正在读取记录…</p>
             <p v-else-if="!(templateHistory[item.id]?.runs || []).length">暂无创建记录</p>
-            <button v-for="record in templateHistory[item.id]?.runs || []" :key="record.id" class="pc-history-run" type="button" :disabled="['completed', 'failed'].includes(record.status)" :title="record.status === 'draft' ? '继续填写此草稿' : ['config_committed', 'in_progress'].includes(record.status) ? '继续处理未完成的采购或价格步骤' : '已完成的运行记录为只读'" @click="continueRun(record)">
+            <button v-for="record in templateHistory[item.id]?.runs || []" :key="record.id" class="pc-history-run" type="button" :disabled="record.status === 'failed'" :title="record.status === 'draft' ? '继续填写此草稿' : ['config_committed', 'in_progress'].includes(record.status) ? '继续处理未完成的采购或价格步骤' : '查看创建结果'" @click="continueRun(record)">
               <span>运行 #{{ record.id }} · V{{ record.template_version }}</span><b>{{ runStatusLabel(record.status) }}</b><small>{{ formatDateTime(record.updated_at) }}</small>
             </button>
             <strong class="pc-history-version-title">模板版本</strong>
@@ -385,12 +386,15 @@
       v-else
       :run="run"
       :modules="modules"
+      :can-enable-processing="canEnableProcessing"
       :busy="saving"
       :error="errorMessage"
       @back="leaveRun"
       @save="saveRunInputs"
       @preview="previewRun"
       @commit="commitRun"
+      @enable-processing="enableProcessing"
+      @open-customer-product="openCustomerProduct"
       @execute="executeRunStep" />
   </section>
 </template>
@@ -431,6 +435,7 @@ import {
   IconX,
 } from '@tabler/icons-vue'
 import ProductCreatorNode from './ProductCreatorNode.vue'
+import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import ProductCreatorNameEditor from '../components/ProductCreatorNameEditor.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import ProductCreatorRunView from './ProductCreatorRunView.vue'
@@ -468,6 +473,7 @@ import {
   listProductCreatorVersions,
   listRecentProductCreatorRuns,
   getProductCreatorRun,
+  enableProductCreatorRunProcessing,
   previewProductCreatorRun,
   publishProductCreatorTemplate,
   saveProductCreatorRunDraft,
@@ -475,6 +481,7 @@ import {
   startProductCreatorRun,
   validateProductCreatorTemplate,
 } from '../api/product-creator.js'
+import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
 
 const nodeTypes = { business: markRaw(ProductCreatorNode) }
 const edgeDefaults = { type: 'smoothstep', animated: false, style: { stroke: '#75839b', strokeWidth: 1.4 }, markerEnd: { type: 'arrowclosed', color: '#75839b' } }
@@ -566,7 +573,30 @@ const orderedNodes = computed(() => {
 })
 const formFieldCount = computed(() => nodes.value.reduce((count, node) => count + (node.data.module.fields?.length || 0), 0))
 
-onMounted(load)
+const props = defineProps({ viewParams: { type: Object, default: () => ({}) }, actor: Object })
+const typeReturn = computed(() => props.viewParams.return_navigation || null)
+const canEnableProcessing = computed(() => actorHasFullViewAccess(props.actor) || Boolean(props.actor?.permissions?.includes('settings.write')))
+
+function confirmLeaveDesigner() {
+  return screen.value !== 'designer' || !dirty.value || window.confirm('当前模板有未保存更改，确定返回吗？')
+}
+
+onMounted(async () => {
+  await load()
+  const runID = Number(props.viewParams.run_id || 0)
+  if (runID > 0) {
+    await continueRun({id:runID})
+    return
+  }
+  const id = Number(props.viewParams.template_id || new URLSearchParams(window.location.search).get('template_id'))
+  if (id > 0) {
+    const item = templates.value.find(row => Number(row.id) === id)
+    if (item && props.viewParams.start_run && item.status === 'published') await startRun(item)
+    else if (item && props.viewParams.start_run) loadError.value = '指定模板尚未发布'
+    else if (item) editTemplate(item)
+    else if (!loadError.value) loadError.value = '指定的商品创建器模板不可用'
+  }
+})
 
 watch([nodes, edges], () => {
   if (screen.value === 'designer') dirty.value = true
@@ -813,7 +843,9 @@ async function commitRun(payload) {
     }
     const idempotencyKey = `product-creator-${run.value.id}-revision-${run.value.revision}`
     try {
-      run.value = await commitProductCreatorRun(run.value.id, run.value.revision, idempotencyKey)
+      run.value = await commitProductCreatorRun(run.value.id, run.value.revision, idempotencyKey, {
+        enableProcessing: canEnableProcessing.value && payload?.enable_processing === true,
+      })
     } catch (error) {
       // A lost response can occur after the server has committed. Refreshing
       // the run first makes recovery safe and avoids creating another set.
@@ -831,6 +863,35 @@ async function commitRun(payload) {
   } finally {
     saving.value = false
   }
+}
+
+async function enableProcessing() {
+  if (!run.value || !canEnableProcessing.value || saving.value) return
+  const id = run.value.id
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    const result = await enableProductCreatorRunProcessing(id)
+    if (run.value?.id === id) run.value = {
+      ...run.value,
+      business_results: { ...run.value.business_results, processing_type_ids: result.processing_type_ids },
+    }
+  } catch (error) {
+    errorMessage.value = error.message || '启用代加工失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+function openCustomerProduct(product) {
+  if (!run.value?.id || !product?.id || !product.customerID) return
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
+    detail: {
+      key: 'productSettings',
+      params: {customer_id: product.customerID, open_product_config_id: product.id},
+      returnNavigation: {key:'productCreator', params:{run_id:run.value.id}, label:'返回商品创建记录'},
+    },
+  }))
 }
 
 async function executeRunStep(nodeID, action, inputs = {}) {
@@ -862,7 +923,7 @@ async function executeRunStep(nodeID, action, inputs = {}) {
 }
 
 function leaveDesigner() {
-  if (dirty.value && !window.confirm('当前模板有未保存更改，确定返回吗？')) return
+  if (!confirmLeaveDesigner()) return
   screen.value = 'list'
   errorMessage.value = ''
   loadTemplatesOnly().catch(() => {})

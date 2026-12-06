@@ -33,8 +33,8 @@ export function customerProcessingProgress(item = {}) {
 export function customerProcessingTimeline(request = {}) {
   const currentRank = statusRanks[String(request.status || '')] ?? 0
   return [
-    { key: 'submitted', label: '待接单', time: request.created_at },
-    { key: 'accepted', label: '已接单', time: request.accepted_at },
+    { key: 'submitted', label: request.work_order_type_name ? '待排产' : '待接单', time: request.created_at },
+    { key: 'accepted', label: request.work_order_type_name ? '待开工' : '已接单', time: request.accepted_at },
     { key: 'running', label: '开始生产', time: request.started_at },
     { key: 'completed', label: '生产完成', time: request.completed_at },
   ].map((step, index) => ({

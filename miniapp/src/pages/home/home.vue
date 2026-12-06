@@ -65,7 +65,7 @@ const progressCards = [{key: 'accepted', label: '已接单'}, {key: 'in_producti
 const hasFulfillmentOverview = computed(() => session.capabilities.some(item => item.enabled && (item.code === 'direct_ship' || item.code === 'settlement')))
 const canSeeBills = computed(() => session.capabilities.some(item => item.enabled && item.code === 'settlement'))
 
-const entries = computed(() => visibleHomeEntries(session.capabilities, fulfillmentSettings.value))
+const entries = computed(() => visibleHomeEntries(session.capabilities, fulfillmentSettings.value, session.hasProcessingHistory))
 const employeeEntries = [
   { key: 'priceCenter', label: '价格表中心', url: '/pages/bean-list-center/bean-list-center' },
   { key: 'sampleRequests', label: '样品工单', url: '/pages/sample-requests/sample-requests' },

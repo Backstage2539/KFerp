@@ -225,6 +225,24 @@ const expectedShippingHistorySQL = `
  WHERE v.customer_id=$1 AND NOT EXISTS(SELECT 1 FROM @.app_config h
  WHERE h.key='customer_portal.hidden_order.'||o.customer_id::text||'.'||o.id::text AND h.value='hidden')`
 
+const processingOrderSourcesCTE = `source_requests AS (
+ SELECT DISTINCT v.order_id,v.order_item_id,r.id AS request_id,r.request_no
+ FROM orders o JOIN @.customer_processing_output_reservations v ON v.order_id=o.id AND v.customer_id=$1
+ JOIN @.processing_job_request_items i ON i.id=v.processing_request_item_id AND i.request_id=v.processing_request_id
+ JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
+ WHERE v.status<>'released' OR v.converted_qty>0 OR v.converted_native_qty>0
+), parcel_sources AS (
+ SELECT DISTINCT o.id AS order_id,p.id AS parcel_id,pi.id AS parcel_item_id,r.id AS request_id,r.request_no FROM orders o
+ JOIN @.customer_processing_parcels p ON p.order_id=o.id AND p.customer_id=$1
+ JOIN @.customer_processing_parcel_items pi ON pi.parcel_id=p.id
+ JOIN @.stock_entry_items si ON si.item_type='finished_product' AND si.product_id=pi.product_id
+    AND si.owner_customer_id=$1 AND si.batch_code=pi.batch_code AND si.batch_code<>'' AND si.bom_spec_id=pi.bom_spec_id
+ JOIN @.stock_entries se ON se.id=si.stock_entry_id AND se.status='submitted' AND NOT se.is_return AND se.work_order_id>0
+    AND (se.purpose='manufacture' OR se.entry_type='finished_receipt')
+ JOIN @.processing_job_request_items i ON i.linked_work_order_id=se.work_order_id AND i.product_id=si.product_id
+ JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
+)`
+
 var shippingHistorySQL = `
 WITH orders AS (
  SELECT o.id,o.order_no,o.customer_id,o.order_date,o.ship_tracking_no,r.request_no,
@@ -238,23 +256,7 @@ WITH orders AS (
  LEFT JOIN @.customer_direct_ship_requests r ON r.id=ro.request_id AND r.customer_id=$1 LEFT JOIN @.ship_statuses ss ON ss.id=o.ship_status_id
  WHERE o.customer_id=$1 AND NOT COALESCE(o.is_void,false) AND (r.id IS NOT NULL OR o.portal_service_code IN('direct_ship','processing_ship') OR o.fulfillment_mode IN('stock','on_demand') OR EXISTS(SELECT 1 FROM @.customer_direct_ship_import_orders h WHERE h.order_id=o.id AND h.customer_id=$1))
  AND NOT EXISTS(SELECT 1 FROM @.app_config h WHERE h.key='customer_portal.hidden_order.'||o.customer_id::text||'.'||o.id::text AND h.value='hidden')
-), source_requests AS (
- SELECT DISTINCT v.order_id,v.order_item_id,r.request_no
- FROM orders o JOIN @.customer_processing_output_reservations v ON v.order_id=o.id AND v.customer_id=$1
- JOIN @.processing_job_request_items i ON i.id=v.processing_request_item_id AND i.request_id=v.processing_request_id
- JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
- WHERE v.status<>'released' OR v.converted_qty>0 OR v.converted_native_qty>0
-), parcel_sources AS (
- SELECT DISTINCT p.id AS parcel_id,pi.id AS parcel_item_id,r.request_no FROM orders o
- JOIN @.customer_processing_parcels p ON p.order_id=o.id AND p.customer_id=$1
- JOIN @.customer_processing_parcel_items pi ON pi.parcel_id=p.id
- JOIN @.stock_entry_items si ON si.item_type='finished_product' AND si.product_id=pi.product_id
-    AND si.owner_customer_id=$1 AND si.batch_code=pi.batch_code AND si.batch_code<>'' AND si.bom_spec_id=pi.bom_spec_id
- JOIN @.stock_entries se ON se.id=si.stock_entry_id AND se.status='submitted' AND NOT se.is_return AND se.work_order_id>0
-    AND (se.purpose='manufacture' OR se.entry_type='finished_receipt')
- JOIN @.processing_job_request_items i ON i.linked_work_order_id=se.work_order_id AND i.product_id=si.product_id
- JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
-), order_lines AS (
+), ` + processingOrderSourcesCTE + `, order_lines AS (
  SELECT i.id,i.order_id,i.product_id,i.bom_spec_id,i.qty,
  sum(i.qty) OVER(PARTITION BY i.order_id,i.product_id,i.bom_spec_id,
  CASE WHEN COALESCE(i.bom_spec_id,0)=0 THEN COALESCE((to_jsonb(i)->>'spec_g')::bigint,0) ELSE 0 END) AS spec_ordered,
@@ -425,4 +427,10 @@ func (r Repository) readProcessingHistory(ctx context.Context, db txQuerier, id 
 		page.Rows = append(page.Rows, row)
 	}
 	return page, rows.Err()
+}
+
+func (r Repository) HasProcessingRequests(ctx context.Context, customerID int64) (bool, error) {
+	var found bool
+	err := r.pool.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.processing_job_requests WHERE customer_id=$1)", r.schema), customerID).Scan(&found)
+	return found, err
 }

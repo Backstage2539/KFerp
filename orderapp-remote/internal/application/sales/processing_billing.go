@@ -17,6 +17,7 @@ const (
 	BillingBasisActualUnits               = "actual_units"
 	BillingBasisFixedPerWorkOrder         = "fixed_per_work_order"
 	BillingBasisFactoryMaterialActualCost = "factory_material_actual_cost"
+	BillingBasisFactoryMaterialConsumed   = "factory_material_consumed"
 
 	ProcessingBillingRunKindStandard   = "standard"
 	ProcessingBillingRunKindAdjustment = "adjustment"
@@ -34,6 +35,7 @@ var supportedProcessingBillingBases = map[string]bool{
 	BillingBasisActualUnits:               true,
 	BillingBasisFixedPerWorkOrder:         true,
 	BillingBasisFactoryMaterialActualCost: true,
+	BillingBasisFactoryMaterialConsumed:   true,
 }
 
 func IsSupportedProcessingBillingBasis(value string) bool {
@@ -110,6 +112,7 @@ type ProcessingBillingMetrics struct {
 	ActualMinutes             float64                              `json:"actual_minutes"`
 	ActualUnits               float64                              `json:"actual_units"`
 	FactoryMaterialActualCost float64                              `json:"factory_material_actual_cost"`
+	FactoryMaterialNet        map[int64]ProcessingMaterialMeasure  `json:"-"`
 }
 
 type ProcessingBillingLine struct {
@@ -117,6 +120,7 @@ type ProcessingBillingLine struct {
 	OperationID     int64   `json:"operation_id,omitempty"`
 	OperationName   string  `json:"operation_name,omitempty"`
 	BillingUnit     string  `json:"billing_unit,omitempty"`
+	MaterialID      int64   `json:"material_id,omitempty"`
 	TierMinQuantity float64 `json:"tier_min_quantity"`
 	WorkOrderID     int64   `json:"work_order_id"`
 	WorkOrderNo     string  `json:"work_order_no"`
@@ -242,6 +246,22 @@ type ProcessingOperationOption struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 }
+type ProcessingMaterialOption struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Unit string `json:"unit"`
+}
+
+func (s *Service) ListProcessingFactoryMaterialOptions(ctx context.Context) ([]ProcessingMaterialOption, error) {
+	r, ok := s.repo.(interface {
+		ListProcessingFactoryMaterialOptions(context.Context) ([]ProcessingMaterialOption, error)
+	})
+	if !ok {
+		return []ProcessingMaterialOption{}, nil
+	}
+	return r.ListProcessingFactoryMaterialOptions(ctx)
+}
+
 type processingOperationDirectory interface {
 	ListProcessingOperationOptions(context.Context) ([]ProcessingOperationOption, error)
 }
@@ -429,6 +449,16 @@ func CalculateProcessingBillingLines(metrics ProcessingBillingMetrics, rules []O
 			basis = 1
 		case BillingBasisFactoryMaterialActualCost:
 			basis = metrics.FactoryMaterialActualCost
+		case BillingBasisFactoryMaterialConsumed:
+			material, matched := metrics.FactoryMaterialNet[rule.MaterialID]
+			if !matched {
+				continue
+			}
+			var err error
+			basis, err = material.Quantity(rule.BillingUnit)
+			if err != nil {
+				return nil, 0, fmt.Errorf("%s: %w", rule.Name, err)
+			}
 		default:
 			return nil, 0, fmt.Errorf("unsupported processing billing basis: %s", rule.Basis)
 		}
@@ -447,6 +477,7 @@ func CalculateProcessingBillingLines(metrics ProcessingBillingMetrics, rules []O
 			WorkOrderID:  metrics.WorkOrderID,
 			WorkOrderNo:  metrics.WorkOrderNo,
 			RuleID:       rule.ID,
+			MaterialID:   rule.MaterialID,
 			FeeType:      rule.FeeType,
 			FeeName:      rule.Name,
 			Basis:        rule.Basis,

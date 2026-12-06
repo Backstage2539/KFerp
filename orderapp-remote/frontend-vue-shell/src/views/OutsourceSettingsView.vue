@@ -43,7 +43,7 @@
           </label>
           <label>
             <span>费用类型</span>
-            <select v-model="rule.fee_type">
+            <select v-model="rule.fee_type" :disabled="rule.basis === 'factory_material_consumed'">
               <option value="roasting">烘焙费</option>
               <option value="labor">人工费</option>
               <option value="material">物料费</option>
@@ -54,12 +54,19 @@
           </label>
           <label>
             <span>计费来源</span>
-            <select v-model="rule.basis" @change="rule.billing_unit = unitsFor(rule.basis)[0]">
+            <select v-model="rule.basis" @change="changeBasis(rule)">
               <option v-for="option in basisOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
             </select>
           </label>
+          <label v-if="rule.basis === 'factory_material_consumed'">
+            <span>工厂原料</span>
+            <select v-model.number="rule.material_id" @change="selectMaterial(rule)">
+              <option :value="0">选择厂供物料</option>
+              <option v-for="row in materials" :key="row.id" :value="row.id">{{ row.name }}</option>
+            </select>
+          </label>
           <label><span>适用工序</span><select v-model.number="rule.operation_id"><option :value="0">整工单通用</option><option v-for="op in operations" :key="op.id" :value="op.id">{{ op.name }}</option></select></label>
-          <label><span>计价单位</span><select v-model="rule.billing_unit"><option v-for="unit in unitsFor(rule.basis)" :key="unit">{{ unit }}</option></select></label>
+          <label><span>计价单位</span><select v-model="rule.billing_unit"><option v-for="unit in unitsFor(rule.basis, rule.material_id)" :key="unit">{{ unit }}</option></select></label>
           <div class="price-tiers">
             <div v-for="(tier, j) in rule.tiers" :key="j" class="tier-inputs">
               <label><span>满 {{ rule.billing_unit }}</span><input v-model.number="tier.min_quantity" :disabled="j === 0" type="number" min="0" step="any"></label>
@@ -122,6 +129,7 @@ const templateError = ref('')
 const templateOK = ref(false)
 const templates = ref([])
 const operations = ref([])
+const materials = ref([])
 const templateAccessDenied = ref(false)
 let nextRuleID = 1
 const form = reactive({
@@ -131,12 +139,26 @@ const form = reactive({
 })
 
 function money(value) { return Number(value || 0).toFixed(2) }
-function unitsFor(basis) {
+function unitsFor(basis, materialID) {
+  if (basis === 'factory_material_consumed') {
+    const unit = materials.value.find(row => row.id === materialID)?.unit
+    return !unit ? [] : ['kg', 'g', '克', '千克', '公斤'].includes(String(unit).trim().toLowerCase()) ? ['kg'] : [unit]
+  }
   return ({ actual_input_kg: ['kg'], actual_output_kg: ['kg'], actual_units: ['袋','盒','件'], actual_minutes: ['分钟'], fixed_per_work_order: ['工单'], factory_material_actual_cost: ['元'] })[basis] || []
+}
+function selectMaterial(rule) {
+  rule.billing_unit = unitsFor(rule.basis, rule.material_id)[0] || ''
+  const material = materials.value.find(row => row.id === rule.material_id)
+  if (material && (!rule.name || rule.name.startsWith('厂供材料费 · '))) rule.name = '厂供材料费 · ' + material.name
+}
+function changeBasis(rule) {
+  if (rule.basis === 'factory_material_consumed') rule.fee_type = 'material'
+  else rule.material_id = 0
+  rule.billing_unit = unitsFor(rule.basis, rule.material_id)[0] || ''
 }
 function editTemplate(row) {
   Object.assign(form, {name:row.name, is_default:row.is_default, roast_unit_price:row.roast_unit_price, bean_pack_unit_price:row.bean_pack_unit_price, drip_pack_unit_price:row.drip_pack_unit_price, sc_unit_price:row.sc_unit_price})
-  form.rules = (row.rules || []).map(rule => ({...rule, local_id:nextRuleID++, operation_id:rule.operation_id || 0, billing_unit:rule.billing_unit || (rule.basis === 'actual_units' ? '件' : unitsFor(rule.basis)[0]), tiers:rule.tiers?.map(tier=>({...tier})) || [{min_quantity:0, unit_price:rule.unit_price}] }))
+  form.rules = (row.rules || []).map(rule => ({...rule, local_id:nextRuleID++, operation_id:rule.operation_id || 0, material_id:rule.material_id || 0, billing_unit:rule.billing_unit || (rule.basis === 'actual_units' ? '件' : unitsFor(rule.basis, rule.material_id)[0]), tiers:rule.tiers?.map(tier=>({...tier})) || [{min_quantity:0, unit_price:rule.unit_price}] }))
 }
 function addRule() {
   form.rules.push({ local_id: nextRuleID++, fee_type: 'processing', name: '', basis: 'actual_output_kg', operation_id: 0, billing_unit: 'kg', tiers: [{min_quantity: 0, unit_price: 0}], unit_price: 0, sort_order: form.rules.length * 10 + 10 })
@@ -154,6 +176,7 @@ async function loadTemplates() {
     const data = await apiGet('/api/outsource/templates')
     templates.value = data.rows || []
     operations.value = data.operations || []
+    materials.value = data.materials || []
   } catch (err) {
     templateAccessDenied.value = err.status === 403
     templates.value = []
@@ -165,11 +188,15 @@ async function loadTemplates() {
 async function saveTemplate() {
   saving.value = true; templateError.value = ''; templateOK.value = false
   try {
+    if (form.rules.some(rule => rule.basis === 'factory_material_consumed' && (!rule.material_id || !rule.billing_unit))) {
+      templateError.value = '厂供物料实际净用量规则需选择工厂原料与计价单位。'
+      return
+    }
     await apiSend('/api/outsource/templates', { body: {
       name: form.name, is_default: Boolean(form.is_default),
       roast_unit_price: Number(form.roast_unit_price || 0), bean_pack_unit_price: Number(form.bean_pack_unit_price || 0),
       drip_pack_unit_price: Number(form.drip_pack_unit_price || 0), sc_unit_price: Number(form.sc_unit_price || 0),
-      rules: form.rules.map((rule, index) => ({ fee_type: rule.fee_type, name: rule.name, basis: rule.basis, unit_price: Number(rule.tiers[0].unit_price), operation_id: rule.operation_id, billing_unit: rule.billing_unit, tiers: rule.tiers.map(tier => ({min_quantity: tier.min_quantity, unit_price: tier.unit_price})), sort_order: (index + 1) * 10 })),
+      rules: form.rules.map((rule, index) => ({ fee_type: rule.fee_type, name: rule.name, basis: rule.basis, ...(rule.basis === 'factory_material_consumed' ? {material_id:rule.material_id} : {}), unit_price: Number(rule.tiers[0].unit_price), operation_id: rule.operation_id, billing_unit: rule.billing_unit, tiers: rule.tiers.map(tier => ({min_quantity: tier.min_quantity, unit_price: tier.unit_price})), sort_order: (index + 1) * 10 })),
     } })
     templateOK.value = true; resetForm(); await loadTemplates()
   } catch (err) { templateError.value = err.message || '发布模板失败' }

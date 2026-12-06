@@ -66,7 +66,34 @@ test('库存代发可随时打开留厂购货，保留原代发草稿', async ()
   editor.startStockPurchase()
   assert.deepEqual(editor.topup.value, { warehouse_code: 'XI-QIN', items: [], kind: 'purchase' })
   assert.equal(editor.form.receiver_name, '测试收件人')
-  assert.match(descriptor.template.content, /v-if="mode === 'stock' && allowStockPurchase"[^>]*@click="startStockPurchase"/)
+  assert.match(descriptor.template.content, /v-if="mode === 'stock' && allowStockPurchase && !processingProduct"[^>]*@click="startStockPurchase"/)
+})
+
+test('专属成品代发锁定精确规格，默认仅使用实物可发数量', async () => {
+  let editor
+  const processingProduct = {product_id:11,bom_spec_id:12,bom_variant_id:13,product_name:'A',spec_name:'500 g'}
+  await renderToString(createSSRApp({ setup() {
+    editor = View.setup({customerId:77,customerPortal:true,externalMode:'stock',processingProduct}, {expose(){},emit(){}})
+    return () => h('div')
+  }}))
+  editor.mode.value = 'stock'
+  const variants = [
+    {product_id:11,bom_spec_id:12,bom_variant_id:41,inventory_unit:'件',physical_available_qty:500},
+    {product_id:11,bom_spec_id:12,bom_variant_id:13,inventory_unit:'件',physical_available_qty:50,pending_inbound_qty:10,pending_reserved_qty:3},
+  ]
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({product_families:[{parent_product_id:10,name:'A',specs:variants}]}))
+  try {
+    await editor.loadCatalog()
+    editor.lines.value[0].qty=20
+    assert.equal(editor.productAvailable.value,50)
+    assert.equal(editor.command().physical_stock_only,true)
+    assert.equal(editor.command().items[0].bom_variant_id,13)
+    assert.equal(editor.productAvailable.value-editor.lines.value[0].qty,30)
+    editor.allowExpected.value=true
+    assert.equal(editor.productAvailable.value,57)
+    assert.equal(editor.command().physical_stock_only,false)
+  } finally { globalThis.fetch=originalFetch }
 })
 
 test('工作台直接选择代发模式，只能使用地址簿中已保存的收件地址', async () => {

@@ -477,7 +477,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.outsource_template_rules (
 	version_id BIGINT NOT NULL REFERENCES %[1]s.outsource_template_versions(id) ON DELETE RESTRICT,
 	fee_type TEXT NOT NULL CHECK (fee_type IN ('roasting','labor','material','packaging','processing','storage')),
 	name TEXT NOT NULL DEFAULT '',
-	basis TEXT NOT NULL CHECK (basis IN ('actual_input_kg','actual_output_kg','actual_minutes','actual_units','fixed_per_work_order','factory_material_actual_cost')),
+	basis TEXT NOT NULL,
 	unit_price NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (unit_price >= 0),
 	sort_order INTEGER NOT NULL DEFAULT 10,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -485,6 +485,10 @@ CREATE TABLE IF NOT EXISTS %[1]s.outsource_template_rules (
 ALTER TABLE %[1]s.outsource_template_rules ADD COLUMN IF NOT EXISTS pricing_json JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE %[1]s.outsource_template_rules DROP CONSTRAINT IF EXISTS outsource_template_rules_fee_type_check;
 ALTER TABLE %[1]s.outsource_template_rules ADD CONSTRAINT outsource_template_rules_fee_type_check CHECK (fee_type IN ('roasting','labor','material','packaging','processing','storage'));
+ALTER TABLE %[1]s.outsource_template_rules DROP CONSTRAINT IF EXISTS outsource_template_rules_basis_check;
+ALTER TABLE %[1]s.outsource_template_rules ADD CONSTRAINT outsource_template_rules_basis_check CHECK (
+	basis IN ('actual_input_kg','actual_output_kg','actual_minutes','actual_units','fixed_per_work_order','factory_material_actual_cost','factory_material_consumed')
+);
 CREATE INDEX IF NOT EXISTS outsource_template_rules_version_idx
 	ON %[1]s.outsource_template_rules(version_id, sort_order, id);
 INSERT INTO %[1]s.outsource_template_versions(

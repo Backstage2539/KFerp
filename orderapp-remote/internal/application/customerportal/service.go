@@ -166,6 +166,7 @@ type Capability struct {
 }
 
 type CurrentContext struct {
+	HasProcessingHistory   bool                 `json:"has_processing_history,omitempty"`
 	FulfillmentModes       []string             `json:"fulfillment_modes"`
 	RegistrationComplete   bool                 `json:"registration_complete"`
 	Registration           *RegistrationProfile `json:"registration,omitempty"`
@@ -820,6 +821,9 @@ type InventoryItem struct {
 }
 
 type ProcessingRequest struct {
+	WorkOrderTypeID        int64                     `json:"work_order_type_id,omitempty"`
+	TypeVersionID          int64                     `json:"type_version_id,omitempty"`
+	WorkOrderTypeName      string                    `json:"work_order_type_name,omitempty"`
 	PricingQuote           *salesapp.ProcessingQuote `json:"pricing_quote,omitempty"`
 	ID                     int64                     `json:"id"`
 	RequestNo              string                    `json:"request_no"`
@@ -937,30 +941,32 @@ type ProcessingRelatedOrder struct {
 }
 
 type ProcessingMaterialPreview struct {
-	VirtualAvailableG      int64  `json:"virtual_available_g,omitempty"`
-	VirtualAvailableUnits  int64  `json:"virtual_available_units,omitempty"`
-	MaterialID             int64  `json:"material_id"`
-	MaterialName           string `json:"material_name"`
-	Unit                   string `json:"unit"`
-	ComponentType          string `json:"component_type"`
-	ComponentProductID     int64  `json:"component_product_id,omitempty"`
-	ComponentSpecG         int64  `json:"component_spec_g,omitempty"`
-	RequiredG              int64  `json:"required_g"`
-	RequiredUnits          int64  `json:"required_units"`
-	FactoryInventoryG      int64  `json:"factory_inventory_g"`
-	FactoryInventoryUnits  int64  `json:"factory_inventory_units"`
-	FactoryWIPG            int64  `json:"factory_wip_g"`
-	FactoryWIPUnits        int64  `json:"factory_wip_units"`
-	CustomerInventoryG     int64  `json:"customer_inventory_g"`
-	CustomerInventoryUnits int64  `json:"customer_inventory_units"`
-	CustomerWIPG           int64  `json:"customer_wip_g"`
-	CustomerWIPUnits       int64  `json:"customer_wip_units"`
-	ReservedG              int64  `json:"reserved_g"`
-	ReservedUnits          int64  `json:"reserved_units"`
-	AvailableG             int64  `json:"available_g"`
-	AvailableUnits         int64  `json:"available_units"`
-	ShortageG              int64  `json:"shortage_g"`
-	ShortageUnits          int64  `json:"shortage_units"`
+	OwnerType              string  `json:"owner_type,omitempty"`
+	RatioPct               float64 `json:"ratio_pct,omitempty"`
+	VirtualAvailableG      int64   `json:"virtual_available_g,omitempty"`
+	VirtualAvailableUnits  int64   `json:"virtual_available_units,omitempty"`
+	MaterialID             int64   `json:"material_id"`
+	MaterialName           string  `json:"material_name"`
+	Unit                   string  `json:"unit"`
+	ComponentType          string  `json:"component_type"`
+	ComponentProductID     int64   `json:"component_product_id,omitempty"`
+	ComponentSpecG         int64   `json:"component_spec_g,omitempty"`
+	RequiredG              int64   `json:"required_g"`
+	RequiredUnits          int64   `json:"required_units"`
+	FactoryInventoryG      int64   `json:"factory_inventory_g"`
+	FactoryInventoryUnits  int64   `json:"factory_inventory_units"`
+	FactoryWIPG            int64   `json:"factory_wip_g"`
+	FactoryWIPUnits        int64   `json:"factory_wip_units"`
+	CustomerInventoryG     int64   `json:"customer_inventory_g"`
+	CustomerInventoryUnits int64   `json:"customer_inventory_units"`
+	CustomerWIPG           int64   `json:"customer_wip_g"`
+	CustomerWIPUnits       int64   `json:"customer_wip_units"`
+	ReservedG              int64   `json:"reserved_g"`
+	ReservedUnits          int64   `json:"reserved_units"`
+	AvailableG             int64   `json:"available_g"`
+	AvailableUnits         int64   `json:"available_units"`
+	ShortageG              int64   `json:"shortage_g"`
+	ShortageUnits          int64   `json:"shortage_units"`
 }
 
 type ProcessingRequestPreview struct {
@@ -1087,7 +1093,18 @@ type CreateDirectShipBatchCommand struct {
 	Note                string
 }
 
+// ProcessingWorkOrderInput identifies one published service offered to the customer.
+type ProcessingWorkOrderInput struct {
+	ProductID       int64                  `json:"product_id,omitempty"`
+	BomSpecID       int64                  `json:"bom_spec_id,omitempty"`
+	WorkOrderTypeID int64                  `json:"work_order_type_id,omitempty"`
+	TypeVersionID   int64                  `json:"type_version_id,omitempty"`
+	StockSource     *ProcessingStockSource `json:"stock_source,omitempty"`
+	Qty             float64                `json:"qty,omitempty"`
+}
+
 type CreateProcessingRequestCommand struct {
+	ProcessingWorkOrderInput
 	PricingRequestID    int64 `json:"-"`
 	CustomerID          int64
 	CreatedByMiniUserID int64
@@ -3190,11 +3207,9 @@ func (s *Service) CreateProcessingRequestForCustomer(ctx context.Context, cmd Cr
 			return ProcessingRequest{}, fmt.Errorf("expected_completion_date invalid")
 		}
 	}
-	items, err := normalizeProcessingRequestItems(cmd.Items)
-	if err != nil {
+	if err := normalizeProcessingTarget(&cmd); err != nil {
 		return ProcessingRequest{}, err
 	}
-	cmd.Items = items
 	cmd.InputMaterialID = 0
 	cmd.InputQtyG = 0
 	cmd.TargetProductID = 0
@@ -3219,11 +3234,9 @@ func (s *Service) PreviewProcessingRequestForCustomer(ctx context.Context, cmd C
 	if cmd.CustomerID <= 0 {
 		return ProcessingRequestPreview{}, fmt.Errorf("customer required")
 	}
-	items, err := normalizeProcessingRequestItems(cmd.Items)
-	if err != nil {
+	if err := normalizeProcessingTarget(&cmd); err != nil {
 		return ProcessingRequestPreview{}, err
 	}
-	cmd.Items = items
 	repo, ok := s.repo.(processingRequestPreviewRepository)
 	if !ok {
 		return ProcessingRequestPreview{}, fmt.Errorf("processing preview unavailable")
@@ -3232,7 +3245,7 @@ func (s *Service) PreviewProcessingRequestForCustomer(ctx context.Context, cmd C
 }
 
 func (s *Service) ListProcessingRequests(ctx context.Context, token string, limit int) ([]ProcessingRequest, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityProcessing)
+	current, err := s.requireCustomerCapabilities(ctx, token)
 	if err != nil {
 		return nil, err
 	}
@@ -3261,7 +3274,7 @@ func (s *Service) ListProcessingRequestsForCustomer(ctx context.Context, custome
 }
 
 func (s *Service) GetProcessingRequest(ctx context.Context, token string, requestID int64) (ProcessingRequest, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityProcessing)
+	current, err := s.requireCustomerCapabilities(ctx, token)
 	if err != nil {
 		return ProcessingRequest{}, err
 	}
@@ -3358,6 +3371,25 @@ func (s *Service) ListProcessingCatalogTargetsForCustomer(ctx context.Context, c
 		return nil, fmt.Errorf("processing catalog unavailable")
 	}
 	return repo.ListProcessingCatalogTargets(ctx, customerID, unique)
+}
+
+func normalizeProcessingTarget(cmd *CreateProcessingRequestCommand) error {
+	if cmd.ProcessingWorkOrderInput != (ProcessingWorkOrderInput{}) {
+		if cmd.WorkOrderTypeID <= 0 || cmd.TypeVersionID <= 0 || cmd.Qty <= 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) || len(cmd.Items) > 0 {
+			return ProcessingQuantityError("请选择有效工单类型和目标数量")
+		}
+		if cmd.ProductID != 0 || cmd.BomSpecID != 0 {
+			if cmd.ProductID <= 0 || cmd.BomSpecID <= 0 || cmd.StockSource != nil {
+				return ProcessingQuantityError("请选择已发布的客户商品和规格")
+			}
+		} else if cmd.StockSource == nil || cmd.StockSource.ItemID <= 0 {
+			return ProcessingQuantityError("请选择客户原料")
+		}
+		return nil
+	}
+	items, err := normalizeProcessingRequestItems(cmd.Items)
+	cmd.Items = items
+	return err
 }
 
 func normalizeProcessingRequestItems(items []ProcessingRequestItemCommand) ([]ProcessingRequestItemCommand, error) {

@@ -19,7 +19,7 @@ describe('service page helpers', () => {
     expect(serviceCapability('orders')).toBe('product_order')
     expect(serviceCapability('processing')).toBe('processing')
     expect(serviceTitle('orders')).toBe('订单中心')
-    expect(serviceTitle('processing')).toBe('生产工单')
+    expect(serviceTitle('processing')).toBe('工单记录')
     expect(serviceTitle('settlement')).toBe('费用中心')
   })
 
@@ -74,12 +74,12 @@ describe('service page helpers', () => {
 
     expect(visibleServiceSections({
       key: 'processing',
-      title: '生产工单',
+      title: '工单',
       products: [{}],
       orders: [{}],
       inventory: [{}],
       processing_requests: [{ request_no: 'PR-1' }],
-    })).toEqual([{ title: '生产工单', count: 1 }])
+    })).toEqual([{ title: '工单', count: 1 }])
   })
 
   it('keeps the retained spot-order form defaults behind the serviceForms factory', () => {

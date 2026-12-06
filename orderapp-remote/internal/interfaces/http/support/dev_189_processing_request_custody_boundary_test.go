@@ -60,20 +60,16 @@ func TestProcessingRequestCustodyBoundaryRequirementSeedsExist(t *testing.T) {
 }
 
 func TestProcessingRequestCustodyBoundaryManualsAndRequirementDocs(t *testing.T) {
-	for _, path := range []string{
-		filepath.Join("docs", "OP_MANUAL_CUSTOMER_PORTAL.md"),
-		filepath.Join("docs", "OP_MANUAL_CUSTOMER_PORTAL.md"),
-		filepath.Join("docs", "REQUIREMENTS.md"),
-		filepath.Join("docs", "ACCEPTANCE_TESTS.md"),
-	} {
-		doc := string(readOrderAppFileForTest(t, path))
-		for _, want := range []string{
-			"生产工单库存与目标产品范围",
-			"当前客户库存",
-			"其他客户库存",
-		} {
+	cases := map[string][]string{
+		"OP_MANUAL_CUSTOMER_PORTAL.md": {"从专属商品发起小程序生产", "代加工工单", "当前客户库存", "其他客户库存"},
+		"REQUIREMENTS.md":              {"生产工单库存与目标产品范围", "当前客户库存", "其他客户库存"},
+		"ACCEPTANCE_TESTS.md":          {"生产工单库存与目标产品范围", "当前客户库存", "其他客户库存"},
+	}
+	for file, markers := range cases {
+		doc := string(readOrderAppFileForTest(t, filepath.Join("docs", file)))
+		for _, want := range markers {
 			if !strings.Contains(doc, want) {
-				t.Fatalf("%s missing processing custody boundary marker %q", path, want)
+				t.Errorf("%s missing custody boundary %q", file, want)
 			}
 		}
 	}

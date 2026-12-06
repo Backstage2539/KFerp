@@ -28,7 +28,7 @@ describe('shared product-family picker sheet', () => {
     expect(employeeOrder).not.toContain('customer-facing-names')
     expect(directShip).toContain('customer-facing-names')
     expect(directShip).not.toContain('CustomerProductSelector')
-    expect(processing).toContain('CustomerProductSelector')
+    expect(processing).not.toContain('CustomerProductSelector')
   })
 
   it('keeps product, spec and quantity controls visible for every direct-shipment row', () => {

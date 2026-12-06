@@ -104,16 +104,9 @@ test('customer workspace separates pages and shares the employee order form', ()
   assert.doesNotMatch(source,/JSON\.stringify|submitCustomerDirectShipOrder|directShipItems/)
 })
 
-test('erp processing workspace reuses authoritative preview and reservation contract', () => {
-  const source = fs.readFileSync(path.join(currentDir, '..', 'views', 'CustomerProcessingPortalView.vue'), 'utf8')
-  for (const marker of [
-    '/processing-catalog',
-    '/processing-requests/preview',
-    'max_producible_qty',
-    '确认提交并预订原料',
-    'processingStatusLabel',
-    'partially_completed'
-  ]) assert.ok(source.includes(marker), marker)
+test('typed work orders use the existing authoritative preview and reservation actions', () => {
+  const source = fs.readFileSync(path.join(currentDir, '..', 'components', 'ProcessingTypeOrderForm.vue'), 'utf8')
+  for (const marker of ['/work-order-types','/processing-requests/preview','用料试算','确认提交']) assert.ok(source.includes(marker), marker)
   assert.doesNotMatch(source, /raw_bean_item_id|input_quantity_g|planned_output_units/)
 })
 

@@ -9,6 +9,7 @@ import (
 	cfapp "orderapp/internal/application/customerfulfillment"
 	app "orderapp/internal/application/customerportal"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -122,5 +123,26 @@ func TestMiniInventoryCardsUseExactCustomerAndPhysicalAvailability(t *testing.T)
 	}
 	if cards[1].DisplayCategory != "semi_finished" || cards[2].DisplayCategory != "bagged_coffee" || cards[2].DispatchAvailableQty != 40 || cards[4].DispatchAvailableQty != 0 {
 		t.Fatalf("incorrect stock cards %+v", cards)
+	}
+}
+
+func TestWorkOrderCardUsesOnlyPublishedCustomerTypeAndExactOwnedInput(t *testing.T) {
+	raw := app.ProcessingStockSource{InventoryType: "green_bean", ItemID: 31}
+	cards := []miniStockCard{
+		{CustomerAssetInventory: cfapp.CustomerAssetInventory{InventoryType: "green_bean", ItemID: 31}},
+		{CustomerAssetInventory: cfapp.CustomerAssetInventory{InventoryType: "green_bean", ItemID: 32}, StockActions: []string{"roast"}},
+		{CustomerAssetInventory: cfapp.CustomerAssetInventory{InventoryType: "finished_product", ItemID: 61}, StockActions: []string{"dispatch", "repeat"}},
+	}
+	setPublishedWorkOrderActions(cards, []app.ProcessingWorkOrderType{{OutputKind: "bulk_roasted", Sources: []app.ProcessingWorkOrderSource{{ProcessingStockSource: raw}}}})
+	if !reflect.DeepEqual(cards[0].StockActions, []string{"roast"}) || len(cards[1].StockActions) != 0 || !reflect.DeepEqual(cards[2].StockActions, []string{"dispatch", "repeat"}) {
+		t.Fatalf("actions: %+v", cards)
+	}
+}
+
+func TestMiniExpiredProcessingTypeRefreshesSelection(t *testing.T) {
+	r := httptest.NewRecorder()
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), r)
+	if err := miniBusinessError(c, app.ErrWorkOrderTypeUnavailable); err != nil || r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "重新选择") {
+		t.Fatalf("stale type response = %d %s (%v)", r.Code, r.Body.String(), err)
 	}
 }

@@ -7,7 +7,7 @@ import { menuMap, menuGroups, primaryMenuKeys } from './menu-ia.js'
 test('production owns processing fee templates and finance owns billing', () => {
   const keys = primaryMenuKeys(menuGroups)
 
-  assert.deepEqual(menuGroups.filter(group => group.items.some(row => row.key === 'outsourceSettings')).map(group => group.id), ['production'])
+  assert.deepEqual(menuGroups.filter(group => group.items.some(row => row.key === 'processingManagement')).map(group => group.id), ['production'])
   assert.deepEqual(menuGroups.filter(group => group.items.some(row => row.key === 'processingBilling')).map(group => group.id), ['finance'])
   assert.equal(menuMap.outsourceSettings.title, '代加工费用模板')
   assert.equal(keys.includes('costingSettings'), false)

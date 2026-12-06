@@ -1,3 +1,25 @@
+### PR-779-CUSTOMER-OWNED-PRODUCT-PROCESSING
+
+- 分支 `codex/customer-owned-product-processing`。负责人 Codex，验收人 Van。
+- DEV-PR779-CONFIG 从已发布的商品创建器模板绑定客户专属商品和规格。
+- DEV-PR779-PRODUCTION 客供和厂供混合拼配的试算、预留、排产和实物入库。
+- DEV-PR779-FEES 工厂料按净领用及冻结的约定单价计费。
+- DEV-PR779-WEB 客户网页和员工工作台的客户商品、生产和发货。
+- DEV-PR779-MINI 小程序客户商品、BOM、生产和发货。
+- DEV-PR779-ACCEPT 独立开发客户的生产 50 件、发货 20 件、库存和费用验收。
+
+### PR-778-FULFILLMENT-WORK-ORDER-TYPES
+
+- 分支 `codex/fulfillment-work-order-types`，开发环境，负责人 Codex，验收人 Van。
+- 核验类型发布、首单生成及次单复用、隔离、库存预订、完工入库、三端真实入口与开发包。
+- DEV-PR778-CONFIG 代加工配置、费用模板、工艺选择及版本发布
+- DEV-PR778-ENGINE 客户专属 BOM 生成复用、试算预订和并发提交
+- DEV-PR778-WEB 员工履约及客户网页工单入口和历史追溯
+- DEV-PR778-MINI 微信工单选类型、选原料、试算和库存快捷入口
+- DEV-PR778-ACCEPT 开发环境三端实单、库存、计价及开发包验收
+
+- 12 月 5 日开发环境实单。客户网页烘焙 PJ-0000000014、预计熟豆做挂耳 PJ-0000000016；员工分装 PJ-0000000015，实收 8 袋 SE-0000000383，正式账单 CPB-313-00000007（3.60 元）。微信开发包烘焙 PJ-0000000017；模板换版后新工单 PJ-0000000018 使用新 BOM，旧单保留原版本。详见 `orderapp-remote/docs/acceptance/2026-12-05-fulfillment-work-order-types.md`。
+
 ### PR-774-EMPLOYEE-CUSTOMER-CONTACT
 
 - 2026-11-26 已合入 main 并部署生产，运行提交 `1f5ada4cf65cd7d382efee3496eed41953de1331`。 生产后台创建接口逐项拒绝空白联系人、联系电话和联系地址。

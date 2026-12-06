@@ -19,6 +19,7 @@ func registerProcessingHistory(e *echo.Echo, svc Service) {
 		if err != nil {
 			return support.ProcessingHistoryScope{}, echo.NewHTTPError(401, "登录已失效")
 		}
-		return support.ProcessingHistoryScope{ID: current.CurrentCustomerID, Name: current.CurrentCustomerName, Sections: app.HistorySections(current.HasCapability)}, nil
+		sections, err := app.WorkOrderHistorySections(c.Request().Context(), svc, current.CurrentCustomerID, current.HasCapability)
+		return support.ProcessingHistoryScope{ID: current.CurrentCustomerID, Name: current.CurrentCustomerName, Sections: sections}, err
 	})
 }

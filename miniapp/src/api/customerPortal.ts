@@ -38,6 +38,7 @@ export type LoginResponse = {
 }
 
 export type MeResponse = {
+  has_processing_history?: boolean
  fulfillment_modes?: ('stock'|'on_demand')[]
  registration_complete?: boolean
  registration?: RegistrationProfile
@@ -420,9 +421,11 @@ export type InventoryItem = {
 
 export type ProcessingQuote = {
  template_name:string; version_no:number; total_amount:number; pending?:string[];
- lines:Array<{fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
+ lines:Array<{fee_type?:string; fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
 }
 export type ProcessingRequest = {
+  work_order_type_name?: string
+  work_order_type_id?: number
   pricing_quote?:ProcessingQuote
   id: number
   request_no: string
@@ -465,6 +468,7 @@ export type ProcessingRequest = {
     bom_version_no?: string
     material_reserved_g?: number
     material_reserved_units?: number
+    materials?: ProcessingMaterialPreview[]
     output_reserved_qty?: number
     output_converted_qty?: number
     output_released_qty?: number
@@ -592,6 +596,8 @@ export type CreateProcessingRequestPayload = {
 }
 
 export type ProcessingMaterialPreview = {
+  owner_type?: 'customer' | 'factory'
+  ratio_pct?: number
   virtual_available_g?: number
   virtual_available_units?: number
   material_id: number
@@ -2115,10 +2121,11 @@ export function buildCustomerInventoryBatchesPath(
   return specG > 0 ? `${path}?spec_g=${specG}` : path
 }
 
-export function buildCustomerAssetInventoryPath(inventoryType = '', q = ''): string {
+export function buildCustomerAssetInventoryPath(inventoryType = '', q = '', workOrderTypes = false): string {
   const params: string[] = []
   if (String(inventoryType || '').trim()) params.push(`type=${encodeURIComponent(String(inventoryType).trim())}`)
   if (String(q || '').trim()) params.push(`q=${encodeURIComponent(String(q).trim())}`)
+  if (workOrderTypes) params.push('work_order_types=1')
   return `/api/mini/customer-inventory/assets${params.length ? `?${params.join('&')}` : ''}`
 }
 
@@ -2265,9 +2272,11 @@ export function increaseProcessingRequest(token:string, id:number, itemId:number
     data:{item_id:itemId, expected_qty:expected, qty:quantity, idempotency_key:`increase-${id}-${itemId}-${expected}-${quantity}`}})
 }
 
+type TypedWorkOrderPayload = ReturnType<typeof import('../utils/workOrderTypes').makeCatalogWorkOrderPayload>
+
 export function createProcessingRequest(
   token: string,
-  payload: CreateProcessingRequestPayload,
+  payload: CreateProcessingRequestPayload | TypedWorkOrderPayload,
 ): Promise<ProcessingRequest> {
   return miniRequest<ProcessingRequest>(buildProcessingRequestsPath(), {
     method: 'POST',
@@ -2278,7 +2287,7 @@ export function createProcessingRequest(
 
 export function previewProcessingRequest(
   token: string,
-  payload: CreateProcessingRequestPayload,
+  payload: CreateProcessingRequestPayload | TypedWorkOrderPayload,
 ): Promise<ProcessingRequestPreview> {
   return miniRequest<ProcessingRequestPreview>(`${buildProcessingRequestsPath()}/preview`, {
     method: 'POST',
@@ -2287,8 +2296,13 @@ export function previewProcessingRequest(
   })
 }
 
-export function fetchProcessingRequests(token: string): Promise<{ rows: ProcessingRequest[] }> {
-  return miniRequest<{ rows: ProcessingRequest[] }>(buildProcessingRequestsPath(), { token })
+export function fetchWorkOrderTypes(token: string) {
+  return miniRequest<{ rows: import('../utils/workOrderTypes').WorkOrderType[] }>('/api/mini/processing/work-order-types', {token})
+}
+
+export function fetchProcessingRequests(token: string, page?:number): Promise<{ rows: ProcessingRequest[]; has_next?: boolean }> {
+  const path = buildProcessingRequestsPath()
+  return miniRequest<{ rows: ProcessingRequest[]; has_next?:boolean }>(page ? `${path}?page=${page}&limit=30` : path, { token })
 }
 
 export function fetchProcessingCatalog(token: string): Promise<DirectShipCatalog> {
@@ -2392,7 +2406,7 @@ export function fetchCustomerInventoryBatches(
 }
 
 export function fetchCustomerAssetInventory(token: string, inventoryType = '', q = ''): Promise<CustomerAssetInventoryResponse> {
-  return miniRequest<CustomerAssetInventoryResponse>(buildCustomerAssetInventoryPath(inventoryType, q), { token })
+  return miniRequest<CustomerAssetInventoryResponse>(buildCustomerAssetInventoryPath(inventoryType, q, true), { token })
 }
 
 export function fetchCustomerAssetInventoryLedger(token: string, item: CustomerAssetInventory): Promise<{ rows: CustomerAssetInventoryLedgerEntry[] }> {

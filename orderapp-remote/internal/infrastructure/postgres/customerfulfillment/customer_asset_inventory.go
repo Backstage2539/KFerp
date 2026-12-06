@@ -345,8 +345,51 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		}
 		rows.Close()
 	}
+	if relationExists(ctx, r.pool, r.schema+".customer_processing_supply_batch_holds") {
+		// Only materials with a grinding booking need a second balance. Within
+		// each warehouse the booking follows its posted transfers and work order.
+		tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT DISTINCT (to_jsonb(s)->>'supplier_material_id')::bigint,h.warehouse
+            FROM %[1]s.customer_processing_supply_reservations s JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=s.id
+            WHERE s.customer_id=$1 AND (to_jsonb(s)->>'supplier_material_id')::bigint>0
+            AND s.status IN ('reserved','partially_converted') AND h.warehouse=ANY($2::text[])`, r.schema), customerID, codes)
+		if err != nil {
+			return nil, err
+		}
+		type key struct {
+			material  int64
+			warehouse string
+		}
+		keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (key, error) {
+			var k key
+			err := row.Scan(&k.material, &k.warehouse)
+			return k, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range keys {
+			holds, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, r.schema, "material", k.material, 0, customerID, k.warehouse, 0, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			v := reserved[k.material]
+			for _, h := range holds {
+				v[0] += h.G
+				v[1] += h.Units
+			}
+			reserved[k.material] = v
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT m.id,COALESCE(m.code,''),m.name,COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false),
+        SELECT m.id,COALESCE(m.code,''),m.name,COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false),
 		       b.id,b.batch_code,COALESCE(NULLIF(b.quality_status,''),'unchecked'),
 		       to_char(b.received_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
 		       l.warehouse,COALESCE(NULLIF(w.name,''),l.warehouse),GREATEST(l.qty_g,0),GREATEST(l.qty_units,0)

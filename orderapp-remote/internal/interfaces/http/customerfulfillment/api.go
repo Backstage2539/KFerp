@@ -18,6 +18,7 @@ import (
 )
 
 type api struct {
+	authz            support.AuthzService
 	assetDir         string
 	svc              Service
 	customers        CustomerDirectory
@@ -138,13 +139,14 @@ func (a api) internalCustomerPortalOptions(c echo.Context) error {
 }
 
 type sharedProcessingRequestPayload struct {
+	customerportalapp.ProcessingWorkOrderInput
 	IdempotencyKey         string                                           `json:"idempotency_key"`
 	Items                  []customerportalapp.ProcessingRequestItemCommand `json:"items"`
 	Note                   string                                           `json:"note"`
 	ExpectedCompletionDate string                                           `json:"expected_completion_date"`
 }
 
-func (a api) sharedProcessingScope(c echo.Context) (app.CustomerPortalOverview, error) {
+func (a api) sharedProcessingReadScope(c echo.Context) (app.CustomerPortalOverview, error) {
 	if raw := strings.TrimSpace(c.Param("customer_id")); raw != "" {
 		id, err := parseID(raw, "customer")
 		if err != nil {
@@ -156,7 +158,18 @@ func (a api) sharedProcessingScope(c echo.Context) (app.CustomerPortalOverview, 
 		}
 		return overview, nil
 	}
-	return a.portalWorkbenchScope(c, customerportalapp.CapabilityProcessing)
+	return a.portalWorkbenchScope(c, "")
+}
+
+func (a api) sharedProcessingScope(c echo.Context) (app.CustomerPortalOverview, error) {
+	scope, err := a.sharedProcessingReadScope(c)
+	if err != nil {
+		return scope, err
+	}
+	if !portalHasCapability(scope, customerportalapp.CapabilityProcessing) {
+		return app.CustomerPortalOverview{}, echo.NewHTTPError(http.StatusForbidden, "客户未开通代加工")
+	}
+	return scope, nil
 }
 
 func (a api) sharedProcessingCatalog(c echo.Context) error {
@@ -226,7 +239,7 @@ func (a api) processingRequestByWorkOrder(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	scope, err := a.sharedProcessingScope(c)
+	scope, err := a.sharedProcessingReadScope(c)
 	if err != nil {
 		return err
 	}
@@ -248,7 +261,7 @@ func (a api) getSharedProcessingRequest(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	scope, err := a.sharedProcessingScope(c)
+	scope, err := a.sharedProcessingReadScope(c)
 	if err != nil {
 		return err
 	}
@@ -270,20 +283,64 @@ func (a api) listSharedProcessingRequests(c echo.Context) error {
 	if a.sharedProcessing == nil {
 		return customerFulfillmentError(c, http.StatusInternalServerError, fmt.Errorf("processing service unavailable"))
 	}
-	scope, err := a.sharedProcessingScope(c)
+	scope, err := a.sharedProcessingReadScope(c)
 	if err != nil {
 		return err
 	}
 	customerID := scope.CustomerID
+	if number := c.QueryParam("request_no"); number != "" {
+		reader, ok := a.sharedProcessing.(customerportalapp.ProcessingRequestNumberReader)
+		if !ok {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "工单号查询不可用")
+		}
+		refs, err := reader.ProcessingRequestWithNumber(c.Request().Context(), customerID, number)
+		if err != nil {
+			return customerPortalError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"rows": refs})
+	}
+	if value := c.QueryParam("order_id"); value != "" {
+		order, err := parseID(value, "order")
+		if err != nil {
+			return customerFulfillmentError(c, http.StatusBadRequest, err)
+		}
+		reader, ok := a.sharedProcessing.(customerportalapp.ProcessingOrderSourcesReader)
+		if !ok {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "工单来源查询不可用")
+		}
+		refs, err := reader.ProcessingSourcesForOrder(c.Request().Context(), customerID, order)
+		if err != nil {
+			return customerPortalError(c, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"rows": refs})
+	}
 	limit, _ := strconv.Atoi(strings.TrimSpace(c.QueryParam("limit")))
-	rows, err := a.sharedProcessing.ListProcessingRequestsForCustomer(c.Request().Context(), customerID, limit)
+	var rows []customerportalapp.ProcessingRequest
+	hasNext := false
+	if raw := c.QueryParam("page"); raw != "" {
+		page, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || page <= 0 || page > 1000000 || limit < 1 || limit > 200 {
+			return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("工单分页参数无效"))
+		}
+		reader, ok := a.sharedProcessing.(customerportalapp.ProcessingRequestPageReader)
+		if !ok {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "工单分页查询不可用")
+		}
+		rows, err = reader.ListProcessingRequestPage(c.Request().Context(), customerID, limit+1, (page-1)*limit)
+		if len(rows) > limit {
+			rows = rows[:limit]
+			hasNext = true
+		}
+	} else {
+		rows, err = a.sharedProcessing.ListProcessingRequestsForCustomer(c.Request().Context(), customerID, limit)
+	}
 	if err != nil {
 		return customerPortalError(c, err)
 	}
 	for i := range rows {
 		rows[i] = rows[i].WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))
 	}
-	return c.JSON(http.StatusOK, map[string]any{"rows": rows})
+	return c.JSON(http.StatusOK, map[string]any{"rows": rows, "has_next": hasNext})
 }
 
 func (a api) previewSharedProcessingRequest(c echo.Context) error {
@@ -299,7 +356,7 @@ func (a api) previewSharedProcessingRequest(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
-	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{CustomerID: customerID, Items: req.Items})
+	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, CustomerID: customerID, Items: req.Items})
 	if err != nil {
 		return customerPortalError(c, err)
 	}
@@ -320,7 +377,7 @@ func (a api) submitSharedProcessingRequest(c echo.Context) error {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
 	row, err := a.sharedProcessing.CreateProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{
-		CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
+		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
 		Items: req.Items, Note: req.Note, ExpectedCompletionDate: req.ExpectedCompletionDate,
 	})
 	if err != nil {
@@ -839,6 +896,13 @@ func customerFulfillmentError(c echo.Context, status int, err error) error {
 }
 
 func customerPortalError(c echo.Context, err error) error {
+	var pricingError customerportalapp.ProcessingPricingConfigurationError
+	if errors.As(err, &pricingError) {
+		return customerFulfillmentError(c, http.StatusConflict, pricingError)
+	}
+	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
+		return customerFulfillmentError(c, http.StatusConflict, customerportalapp.ErrWorkOrderTypeUnavailable)
+	}
 	if err == app.ErrCustomerERPBindingNotFound {
 		return customerFulfillmentError(c, http.StatusForbidden, err)
 	}

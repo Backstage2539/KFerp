@@ -19,3 +19,12 @@ func OpenProcessingBatchHoldsSQL(schema string) string {
  WHERE b.component_type='product' AND b.component_id=h.product_id AND b.component_bom_spec_id=h.bom_spec_id AND b.warehouse=h.warehouse AND b.owner_customer_id=h.customer_id
  AND (b.stock_batch_id=h.stock_batch_id OR h.stock_batch_id=0) AND (w.id=ANY(h.consumer_works) OR (w.production_plan_id>0 AND w.production_plan_id=ANY(h.consumer_plans))) AND b.status<>'released')assigned ON true`, schema)
 }
+
+// ProcessingSourceQuantitySQL converts one consumer reservation to the upstream
+// inventory unit. Round each commitment to a weighable gram or a whole piece
+// before combining orders or comparing it with measured receipts.
+func ProcessingSourceQuantitySQL(alias, prefix, unitSQL string) string {
+	// The caller supplies fixed SQL identifiers and a trusted inventory-unit expression.
+	precision := "(CASE WHEN lower(trim(" + unitSQL + ")) IN ('kg','公斤','千克') THEN 1000::numeric ELSE 1::numeric END)"
+	return fmt.Sprintf("(ceil(%[1]s.%[2]s_g * %[3]s / %[1]s.supplier_unit_factor) / %[3]s + %[1]s.%[2]s_units)", alias, prefix, precision)
+}

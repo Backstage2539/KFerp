@@ -15,10 +15,14 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory'].includes(name)) {
+    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
+  }
+  for (const [statement, path] of code.matchAll(/import\(['"]([^'"]+\.vue)['"]\)/g)) {
+    const dependency = await loadComponent(new URL(path, file).href)
+    code = code.replace(statement, 'import(' + JSON.stringify(dependency.url) + ')')
   }
   code = code.replace(/from (['"])([^'"]+)\1/g, (_, quote, path) => `from ${JSON.stringify(path.startsWith('.') ? new URL(/\.[a-z]+$/.test(path) ? path : `${path}.js`, file).href : path.startsWith('data:') ? path : import.meta.resolve(path))}`)
   const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
@@ -329,4 +333,160 @@ test('无结算权限隐藏加工账单入口，概览仍可查生产工单并�
       } finally {app.unmount()}
     }
   } finally {globalThis.fetch=originalFetch;window.HTMLAnchorElement.prototype.click=originalClick}
+})
+test('类型工单按原料预览和提交，试算前不预留原料', async()=>{
+  const {component}=await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const calls=[], saved=[]
+  const original=globalThis.fetch
+  globalThis.fetch=async(url,init)=>{
+    const path=String(url),body=init?.body && JSON.parse(init.body)
+    calls.push({path,body})
+    if(path.endsWith('/work-order-types')) return response({rows:[{id:7,version_id:15,name:'咖啡代烘焙',output_unit:'kg',output_kind:'bulk_roasted',yield_rate:0.85,sources:[{inventory_type:'green_bean',item_id:18,name:'生豆 A',available_qty_g:15000}]}]})
+    if(path.endsWith('/preview'))return response({can_submit:true,stock_input:{required_g:11765,available_g:15000},materials:[],items:[]})
+    return response({request:{id:87,request_no:'PJ-87'}})
+  }
+  const app=createApp(component,{base:'/api/customer-processing/internal/41',onCreated:r=>saved.push(r)})
+  try{
+    app.mount(document.querySelector('#app'));await flush()
+    const type=document.querySelector('input[type=radio]');type.click();await nextTick()
+    button('下一步').click();await nextTick()
+    const qty=document.querySelector('input[type=number]');qty.value='10';qty.dispatchEvent(new Event('input',{bubbles:true}));await flush()
+    button('用料试算').click();await flush()
+    assert.match(document.body.textContent,/11\.765 kg/);assert.match(document.body.textContent,/3\.235 kg/)
+    assert.ok(!calls.some(x=>x.path.endsWith('processing-requests')))
+    button('确认提交').click();await flush()
+    const cmd=calls.find(x=>x.path.endsWith('/processing-requests')).body
+    assert.equal(cmd.qty,10);assert.equal(cmd.work_order_type_id,7);assert.equal(cmd.type_version_id,15)
+    assert.deepEqual(cmd.stock_source,{inventory_type:'green_bean',item_id:18})
+    assert.ok(cmd.idempotency_key);assert.equal(saved[0].id,87)
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('客户工单停用后可通过旧单号打开本客户较早的详情，不提供新建操作', async () => {
+  const {component} = await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const original = globalThis.fetch, calls = []
+  globalThis.fetch = async url => {
+    const path = String(url); calls.push(path)
+    if (path.includes('request_no=PJ-OLD')) return response({rows:[{id:3,request_no:'PJ-OLD'}]})
+    if (path.endsWith('/processing-requests/3')) return response({request:{id:3,request_no:'PJ-OLD',status:'completed',items:[]}})
+    if (path.includes('page=2')) return response({rows:[{id:12,request_no:'PJ-PAGE2',items:[]}]})
+    return response({rows:[{id:52,request_no:'PJ-RECENT',items:[]}],has_next:true})
+  }
+  const app = createApp(component, {portalPage:'customerProcessing',embedded:true,customerAccountActor:true,customerContextId:41,
+    canManageRequests:false,viewParams:{tab:'orders',processing_request_no:'PJ-OLD'}})
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    assert.match(document.querySelector('.processing-detail-drawer').textContent,/PJ-OLD/)
+    assert.equal(button('新建工单'),undefined)
+    assert.ok(calls.every(path=>path.includes('/customer-processing/portal/')))
+    button('关闭').click(); await flush();button('下一页').click(); await flush()
+    assert.match(document.body.textContent,/PJ-PAGE2/)
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('停用代加工的有历史客户仍可在工单页查生产报表', async () => {
+  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue'), original=globalThis.fetch
+  const calls=[]
+  globalThis.fetch=async url=>{
+    const path=String(url);calls.push(path)
+    if(path.includes('/overview'))return response({customer_id:8,customer_name:'存档客户',has_processing_history:true,capabilities:[],operations:{},assets:[]})
+    if(path.includes('/history/production'))return response({sections:['production','operations'],columns:['单号'],rows:[],total:0})
+    return response({rows:[],customers:[{id:8,name:'存档客户'}],modes:[]})
+  }
+  const app=createApp(component,{customerContextId:8,customerAccountActor:true,actor:{permissions:['customer_processing.read']}})
+  app.config.warnHandler=()=>{}
+  try{
+    app.mount(document.querySelector('#app'));await flush();button('工单').click();await flush()
+    document.querySelector('.history-panel .toggle').click();await flush()
+    assert.ok(calls.some(path=>path.includes('/history/production')))
+    assert.ok(!calls.some(path=>path.includes('/history/inventory')||path.includes('/history/charges')))
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('客户专属商品直接提交 50 件生产，按 BOM 展示供料和缺口', async () => {
+  const {component} = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const original = globalThis.fetch, calls = [], saved = []
+  const type = {id:8,version_id:16,product_id:91,bom_spec_id:92,bom_variant_id:93,name:'客户拼配模板',product_name:'马孝金 A',spec_name:'500 g',output_unit:'件',bom_components:[
+    {material_id:1,name:'原料 1',owner_type:'customer',quantity_per_unit:.25,unit:'kg',ratio_pct:50},
+    {material_id:2,name:'原料 2',owner_type:'customer',quantity_per_unit:.15,unit:'kg',ratio_pct:30},
+    {material_id:3,name:'原料 3',owner_type:'factory',quantity_per_unit:.1,unit:'kg',ratio_pct:20},
+  ]}
+  globalThis.fetch = async (url, init) => {
+    const path = String(url), body = init?.body && JSON.parse(init.body)
+    calls.push({path,body})
+    if (path.endsWith('/work-order-types')) return response({rows:[type]})
+    if (path.endsWith('/preview')) return response({can_submit:true,items:[{materials:type.bom_components.map((row,i)=>({...row,material_name:row.name,required_g:[12500,7500,5000][i]}))}]})
+    return response({request:{id:88,request_no:'PJ-88'}})
+  }
+  const app = createApp(component,{base:'/api/customer-processing/portal',prefill:{product:type},onCreated:r=>saved.push(r)})
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    assert.match(document.body.textContent,/马孝金 A/)
+    assert.match(document.body.textContent,/原料 1.*客户提供/s)
+    assert.match(document.body.textContent,/原料 3.*工厂提供/s)
+    assert.doesNotMatch(document.querySelector('#app').textContent,/选择我的原料|收件人/)
+    const input = document.querySelector('input[type=number]')
+    input.value='50'; input.dispatchEvent(new Event('input',{bubbles:true})); await flush()
+    button('用料试算').click(); await flush()
+    assert.match(document.body.textContent,/12\.5 kg/)
+    button('确认提交').click(); await flush()
+    const request = calls.find(x=>x.path.endsWith('/processing-requests')).body
+    assert.deepEqual({ ...request, idempotency_key: null }, {work_order_type_id:8,type_version_id:16,product_id:91,bom_spec_id:92,qty:50,expected_completion_date:'',note:'',idempotency_key:null})
+    assert.equal(saved[0].id,88)
+  } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
+})
+
+for (const customerAccountActor of [false, true]) test(`${customerAccountActor ? '客户' : '员工'}从我的商品进入工单，客户工单历史没有新建入口`, async () => {
+  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original=globalThis.fetch, paths=[]
+  const customer={id:41,name:'马孝金开发验收'}
+  globalThis.fetch=async url=>{
+    const path=String(url);paths.push(path)
+    if(path.endsWith('/overview')) return response({customer_id:customer.id,customer_name:customer.name,capabilities:['processing','direct_ship'],operations:{},assets:[]})
+    if(path.endsWith('/settings')) return response({modes:[{mode:'stock',enabled:true}]})
+    if(path.includes('/customers')) return response({customers:[customer]})
+    if(path.endsWith('/work-order-types')) return response({rows:[
+      {id:8,version_id:9,product_id:10,bom_spec_id:11,bom_variant_id:12,name:'已发布模板',product_name:'客户 A',spec_name:'500 g'},
+      {id:1,version_id:2,name:'旧快捷加工类型',sources:[]},
+    ]})
+    return response({rows:[]})
+  }
+  const actor=customerAccountActor ? {account_type:'channel_customer',permissions:['customer_processing.read','customer_processing.submit']} : {basic_auth_admin:true}
+  const app=createApp(component,{customerContextId:customer.id,customerAccountActor,actor})
+  app.config.warnHandler=()=>{}
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    button('工单').click();await flush()
+    assert.equal(Boolean(button('新建工单')), !customerAccountActor)
+    button('我的商品').click();await flush()
+    const row=document.querySelector('.processing-product')
+    assert.match(row.textContent,/客户 A.*500 g/s)
+    assert.doesNotMatch(row.parentElement.textContent,/旧快捷加工类型/)
+    const scopedPath=paths.find(path=>path.endsWith('/work-order-types'))
+    assert.match(scopedPath,customerAccountActor ? /\/portal\/work-order-types$/ : /\/internal\/41\/work-order-types$/)
+    button('生产').click();await flush()
+    assert.equal(document.querySelector('[aria-selected=true]').textContent.trim(),'工单')
+  } finally {app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('商品创建器的客户选择可搜索首批列表以外的客户并保留其 ID', async () => {
+  const {component} = await loadComponent('../components/ProductCreatorCustomerPicker.vue')
+  const original=globalThis.fetch, paths=[], selected=[]
+  globalThis.fetch=async url=>{
+    paths.push(String(url))
+    return response({rows:[{id:314,name:'马孝金',contact:'客户联系人',phone:'13800000000',active:true}]})
+  }
+  const app=createApp(component,{options:[{id:41,name:'已载入客户'}],'onUpdate:modelValue':id=>selected.push(id)})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const input=document.querySelector('[role=combobox]')
+    input.value='孝金'
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    await new Promise(resolve=>setTimeout(resolve,240));await flush()
+    const option=document.querySelector('[role=option]')
+    assert.match(option.textContent,/马孝金/)
+    option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}))
+    assert.deepEqual(selected,[314])
+    assert.equal(new URL(paths[0]).searchParams.get('q'),'孝金')
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })

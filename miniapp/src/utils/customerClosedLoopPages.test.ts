@@ -45,32 +45,21 @@ describe('customer closed-loop miniapp pages', () => {
     expect(page).not.toContain('v-model="pastedRecipient"')
   })
 
-  it('selects multiple production targets and previews the server BOM without input-material controls', () => {
-    const page = source('src/components/CustomerProcessingPanel.vue')
+  it('keeps the work order list for history and starts production from the customer catalogue only', () => {
+    const list = source('src/components/CustomerProcessingPanel.vue')
+    const create = source('src/pages/processing-request-create/processing-request-create.vue')
+    const form = source('src/components/CustomerWorkOrderForm.vue')
 
-    expect(page).toContain('CustomerProductSelector')
-    expect(page).toContain('previewProcessingRequest')
-    expect(page).toContain('idempotency_key')
-    expect(page).toContain('newProcessingIdempotencyKey')
-    expect(page).toContain('mergeProcessingTargetLines')
-    expect(page).toContain('最大可生产')
-		expect(page).toContain('qty-stepper')
-		expect(page).toContain('changeLineQty')
-		expect(page).toContain('提交后立即预订物料')
-		expect(page).not.toContain('申请阶段不会占用物料')
-    expect(page).toContain('客户库存')
-    expect(page).toContain('工厂库存')
-    expect(page).toContain('在制品')
-    expect(page).toContain('schedulePreview')
-    expect(page).toContain('qty: 0')
-    expect(page).toContain('productionStatusLabel')
-    expect(page).toContain('bom_spec_id')
-    expect(page).toContain('bom_variant_id')
-    expect(page).toContain('inventory_unit')
-    expect(page).not.toContain('选择投入的物料')
-    expect(page).not.toContain('投入生豆克重')
-    expect(page).not.toContain('新建发货订单')
-		expect(page).toContain('processing-request-detail')
+    expect(list).toContain('工单记录')
+    expect(list).toContain('processing-request-detail')
+    expect(list).not.toContain('新建工单')
+    expect(list).not.toContain('previewProcessingRequest')
+    expect(list).not.toContain('按原规格再做一批')
+    expect(create).toContain('start.consume')
+    expect(create).toContain('sameWorkOrderProduct')
+    expect(form).toContain('makeCatalogWorkOrderPayload')
+    expect(form).toContain('CustomerWorkOrderReceipt')
+    expect(form).not.toContain('<picker')
   })
 
   it('shows the pre-order supply split and a real processing timeline on standalone pages', () => {
@@ -83,8 +72,7 @@ describe('customer closed-loop miniapp pages', () => {
     for (const label of ['现货可用', '工单可预订', '本次可下单', '本单拟占用现货', '本单拟占用在制', '提交后剩余', '价格来源']) {
       expect(directShip).toContain(label)
     }
-    expect(create).toContain('CustomerProcessingPanel')
-    expect(create).toContain('standalone')
+    expect(create).toContain('CustomerWorkOrderForm')
     for (const label of ['待接单', '已接单', '开始生产', '生产完成']) {
       expect(fulfillment).toContain(label)
     }
@@ -110,7 +98,7 @@ describe('customer closed-loop miniapp pages', () => {
     expect(list).toContain('生产中')
     expect(detail).toContain('库存批次')
     expect(detail).toContain('入库时间')
-    expect(list).toContain('processingPrefill.stage')
+    expect(list).not.toContain('processingPrefill.stage')
   })
 
   it('shows issued bills and exports the selected bill', () => {

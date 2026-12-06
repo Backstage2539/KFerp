@@ -83,12 +83,21 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		quote.TemplateVersionID = original.TemplateVersionID
 	} else {
 		id, err := r.processingTemplateIDTx(ctx, tx, cmd.CustomerID)
-		if err != nil || id == 0 {
+		if err != nil {
 			return prepared, err
+		}
+		if id == 0 {
+			if prepared.PrivateProduct {
+				return prepared, app.ProcessingPricingConfigurationError{Reason: "客户尚未配置代加工费用模板，请联系工厂"}
+			}
+			return prepared, nil
 		}
 		quote.TemplateID = id
 	}
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.name,v.id,v.version_no FROM %[1]s.outsource_templates t JOIN %[1]s.outsource_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND (($2::bigint>0 AND v.id=$2) OR ($2=0 AND t.active AND v.status='published')) ORDER BY v.version_no DESC LIMIT 1`, r.schema), quote.TemplateID, quote.TemplateVersionID).Scan(&quote.TemplateName, &quote.TemplateVersionID, &quote.VersionNo); err != nil {
+		if prepared.PrivateProduct && errors.Is(err, pgx.ErrNoRows) {
+			return prepared, app.ProcessingPricingConfigurationError{Reason: "客户代加工费用模板没有可用版本，请联系工厂"}
+		}
 		return prepared, fmt.Errorf("无有效加工价目版本: %w", err)
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,fee_type,name,basis,unit_price,pricing_json FROM %s.outsource_template_rules WHERE version_id=$1 ORDER BY sort_order,id`, r.schema), quote.TemplateVersionID)
@@ -104,7 +113,15 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		return prepared, err
 	}
 	if len(rules) == 0 {
+		if prepared.PrivateProduct {
+			return prepared, app.ProcessingPricingConfigurationError{Reason: "客户代加工费用模板缺少计价规则，请联系工厂"}
+		}
 		return prepared, fmt.Errorf("代加工模板缺少计价规则")
+	}
+	if prepared.PrivateProduct {
+		if err := r.validatePrivateProductMaterialPricesTx(ctx, tx, prepared.Preview.Materials, rules); err != nil {
+			return prepared, err
+		}
 	}
 	quote.Lines = []sales.ProcessingBillingLine{}
 	for i, item := range prepared.Preview.Items {
@@ -123,6 +140,11 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 			}
 		}
 		m := sales.ProcessingBillingMetrics{ActualInputKG: float64(inputGrams) / 1000, ActualOutputKG: outputGrams / 1000, ActualUnits: float64(item.Qty), InventoryUnit: item.InventoryUnit, GramsPerUnit: outputGrams / float64(item.Qty), Operations: map[int64]sales.ProcessingOperationMeasure{}}
+		rootInputKG := m.ActualInputKG
+		if prepared.TypeMeasure != nil {
+			rootInputKG, m.ActualInputKG, m.ActualOutputKG = prepared.TypeMeasure.quantities(item.Qty)
+			m.GramsPerUnit = prepared.TypeMeasure.NetGrams
+		}
 		var saved bool
 		if original != nil {
 			for _, entry := range original.Items {
@@ -137,23 +159,36 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				}
 			}
 		}
-		if !saved {
+		if !saved && item.ProductID > 0 {
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN p.product_kind='drip_bag' THEN COALESCE((to_jsonb(p)->>'drip_box_bag_count')::numeric,0)::float8 ELSE 0 END FROM %s.products p WHERE id=$1`, r.schema), item.ProductID).Scan(&m.BagsPerBox); err != nil {
 				return prepared, err
 			}
 		}
 		frozenItem := sales.ProcessingQuoteItem{LineNo: item.LineNo, BagsPerBox: m.BagsPerBox, InventoryUnit: item.InventoryUnit, GramsPerUnit: m.GramsPerUnit}
+		m.FactoryMaterialNet = forecastFactoryMaterials(item.Materials)
 		for _, op := range item.Operations {
 			if slices.Contains(item.OperationStepIDs, op.StepID) {
 				frozenItem.OperationIDs = append(frozenItem.OperationIDs, op.OperationID)
-				m.Operations[op.OperationID] = sales.ProcessingOperationMeasure{InputKG: m.ActualInputKG, OutputKG: m.ActualOutputKG, OutputQty: m.ActualUnits, OutputUnit: m.InventoryUnit}
+				measure := sales.ProcessingOperationMeasure{InputKG: rootInputKG, OutputKG: m.ActualOutputKG, OutputQty: m.ActualUnits, OutputUnit: m.InventoryUnit}
+				if prepared.TypeMeasure != nil && prepared.TypeMeasure.GrindYield > 0 && op.OutputType == "material" {
+					measure = sales.ProcessingOperationMeasure{InputKG: m.ActualInputKG, OutputKG: rootInputKG, OutputQty: rootInputKG, OutputUnit: "kg"}
+				}
+				m.Operations[op.OperationID] = measure
 			}
 		}
 		quote.Items = append(quote.Items, frozenItem)
 		applicable := false
+		processingMatched := false
 		for _, rule := range rules {
 			if _, ok := m.Operations[rule.OperationID]; rule.OperationID > 0 && !ok {
 				continue
+			}
+			if rule.Basis == sales.BillingBasisFactoryMaterialConsumed {
+				if _, ok := m.FactoryMaterialNet[rule.MaterialID]; !ok {
+					continue
+				}
+			} else if rule.FeeType != "material" {
+				processingMatched = true
 			}
 			applicable = true
 			if rule.Basis == sales.BillingBasisFactoryMaterialActualCost || rule.Basis == sales.BillingBasisActualMinutes || rule.Basis == sales.BillingBasisActualOutputKG && m.ActualOutputKG == 0 || rule.Basis == sales.BillingBasisActualInputKG && m.ActualInputKG == 0 {
@@ -169,6 +204,9 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				quote.Lines = append(quote.Lines, line)
 			}
 			quote.TotalAmount = math.Round((quote.TotalAmount+subtotal)*100) / 100
+		}
+		if prepared.PrivateProduct && !processingMatched {
+			return prepared, app.ProcessingPricingConfigurationError{Reason: fmt.Sprintf("%s 缺少与所选工序匹配的加工费，请联系工厂", item.ProductName)}
 		}
 		if !applicable {
 			return prepared, fmt.Errorf("%s 未匹配到所选工序的加工价目，请核对客户模板", item.ProductName)

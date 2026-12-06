@@ -3,6 +3,9 @@ package sales
 import (
 	"fmt"
 	"math"
+	"strings"
+
+	"orderapp/internal/domain/inventory"
 )
 
 type ProcessingTier struct {
@@ -16,6 +19,29 @@ type ProcessingRulePricing struct {
 	OperationName string           `json:"operation_name,omitempty"`
 	BillingUnit   string           `json:"billing_unit,omitempty"`
 	Tiers         []ProcessingTier `json:"tiers,omitempty"`
+	MaterialID    int64            `json:"material_id,omitempty"`
+	MaterialName  string           `json:"material_name,omitempty"`
+}
+
+type ProcessingMaterialMeasure struct {
+	Grams int64
+	Units int64
+}
+
+func (m ProcessingMaterialMeasure) Quantity(unit string) (float64, error) {
+	if m.Grams < 0 || m.Units < 0 {
+		return 0, fmt.Errorf("厂供物料净用量小于零，请核对领退料")
+	}
+	if factor := inventory.BulkWeightUnitGrams(unit); factor > 0 {
+		if m.Units != 0 {
+			return 0, fmt.Errorf("厂供物料计量记录与锁定的重量单位不符")
+		}
+		return float64(m.Grams) / float64(factor), nil
+	}
+	if m.Grams != 0 || strings.TrimSpace(unit) == "" {
+		return 0, fmt.Errorf("厂供物料计量记录与锁定的计件单位不符")
+	}
+	return float64(m.Units), nil
 }
 
 type ProcessingOperationMeasure struct {
@@ -48,6 +74,13 @@ func (r ProcessingRulePricing) Validate(basis string) error {
 	if r.OperationID < 0 {
 		return fmt.Errorf("请选择有效工序")
 	}
+	if basis == BillingBasisFactoryMaterialConsumed {
+		if r.MaterialID <= 0 || r.OperationID != 0 || r.BillingUnit == "" || len(r.Tiers) != 0 {
+			return fmt.Errorf("按净用量收费请选择厂供物料和计价单位，并填写固定单价")
+		}
+	} else if r.MaterialID != 0 {
+		return fmt.Errorf("此计费依据不能指定厂供物料")
+	}
 	if r.BillingUnit != "" {
 		valid := false
 		switch basis {
@@ -61,6 +94,8 @@ func (r ProcessingRulePricing) Validate(basis string) error {
 			valid = r.BillingUnit == "工单"
 		case BillingBasisFactoryMaterialActualCost:
 			valid = r.BillingUnit == "元"
+		case BillingBasisFactoryMaterialConsumed:
+			valid = true // The settings repository validates it against this material.
 		}
 		if !valid {
 			return fmt.Errorf("计价单位与计费来源不匹配")

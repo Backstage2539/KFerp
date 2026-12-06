@@ -208,4 +208,28 @@ func TestProcessingStockPackAndDripUseTheChosenLooseBean(t *testing.T) {
 	if _, err := repo.CreateProcessingRequest(ctx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, IdempotencyKey: "source-pack-4", Items: []app.ProcessingRequestItemCommand{packLine}}); err != nil {
 		t.Fatal(err)
 	}
+	// A customer may store the same kind of loose roast in their raw-material
+	// warehouse. The grinding hold must reduce its material balance, not the
+	// balance of a product with the same numeric identifier.
+	exec(`INSERT INTO %s.warehouses(code,name,kind,active,is_virtual,customer_id) VALUES('ROAST-MAT','半成品库','raw',true,true,$1)`, f.CustomerID)
+	roastMaterial := id(`INSERT INTO %s.materials(code,name,kind,unit,cost_unit,owner_customer_id,is_semi_finished) VALUES('ROAST-M','散装熟豆 M','roasted','kg','kg',$1,true) RETURNING id`, f.CustomerID)
+	seedPortalProcessingMaterialStock(t, ctx, pool, schema, roastMaterial, "ROAST-MAT-A", 2000, 0)
+	exec(`UPDATE %s.material_batches SET owner_customer_id=$1 WHERE material_id=$2`, f.CustomerID, roastMaterial)
+	exec(`UPDATE %s.material_batch_locations SET warehouse='ROAST-MAT' WHERE material_id=$1`, roastMaterial)
+	exec(`UPDATE %s.production_bom_version_items SET component_type='material',component_product_id=0,component_bom_spec_id=0,material_id=$2 WHERE version_id=$1`, grindVersion, roastMaterial)
+	matSource := app.ProcessingStockSource{InventoryType: "semi_finished", ItemID: roastMaterial}
+	dripLine.StockSource = &matSource
+	p, err := repo.PreviewProcessingRequest(ctx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, Items: []app.ProcessingRequestItemCommand{dripLine}})
+	if err != nil || !p.CanSubmit || p.StockInput == nil || p.StockInput.RequiredG != 1000 || p.StockInput.AvailableG != 2000 {
+		t.Fatalf("material grinding quote: %+v %v", p, err)
+	}
+	if _, err = repo.CreateProcessingRequest(ctx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, IdempotencyKey: "material-roast-drip-98", Items: []app.ProcessingRequestItemCommand{dripLine}}); err != nil {
+		t.Fatal(err)
+	}
+	dripLine.Qty = 99
+	p, err = repo.PreviewProcessingRequest(ctx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, Items: []app.ProcessingRequestItemCommand{dripLine}})
+	if err != nil || p.CanSubmit || p.StockInput == nil || p.StockInput.AvailableG != 1000 {
+		t.Fatalf("booked roasted material reused: %+v %v", p, err)
+	}
+
 }

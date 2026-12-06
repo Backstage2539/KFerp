@@ -37,14 +37,15 @@ func LockProcessingPlanCustomersTx(ctx context.Context, tx pgx.Tx, schema string
 // the actual receiving batch; at the source warehouse an unpicked hold is unbound.
 type ProcessingWarehouseHold struct{ RequestItemID, WorkOrderID, BatchID, G, Units int64 }
 
-func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind string, component, spec, owner int64, warehouse string, excludeRequest, excludeWork int64) ([]ProcessingWarehouseHold, error) {
+func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind string, component, spec, owner int64, warehouse string, excludeRequest, excludeWork int64, grindingOnly ...bool) ([]ProcessingWarehouseHold, error) {
 	if kind == "product" {
 		kind = "finished_product"
 	}
-	var reservations, transfer, generic bool
+	var reservations, transfer, generic, grinding bool
 	err := tx.QueryRow(ctx, `SELECT to_regclass($1||'.customer_processing_material_reservations') IS NOT NULL,
  to_regclass($1||'.production_plan_material_transfer_links') IS NOT NULL AND to_regclass($1||'.production_plan_items') IS NOT NULL AND to_regclass($1||'.stock_entries') IS NOT NULL AND to_regclass($1||'.stock_entry_items') IS NOT NULL AND to_regclass($1||$2) IS NOT NULL,
- to_regclass($1||'.work_order_material_reservation_batches') IS NOT NULL`, schema, map[bool]string{true: ".stock_entry_finished_batch_moves", false: ".stock_entry_batch_allocations"}[kind == "finished_product"]).Scan(&reservations, &transfer, &generic)
+ to_regclass($1||'.work_order_material_reservation_batches') IS NOT NULL,
+ to_regclass($1||'.customer_processing_supply_batch_holds') IS NOT NULL AND to_regclass($1||'.production_plan_items') IS NOT NULL AND to_regclass($1||'.work_orders') IS NOT NULL`, schema, map[bool]string{true: ".stock_entry_finished_batch_moves", false: ".stock_entry_batch_allocations"}[kind == "finished_product"]).Scan(&reservations, &transfer, &generic, &grinding)
 	if err != nil || !reservations {
 		return nil, err
 	}
@@ -84,6 +85,24 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
 		bindings = fmt.Sprintf(`SELECT work_order_id work,%[2]s batch,sum(greatest(0,reserved_g-returned_g))::bigint g,sum(greatest(0,reserved_units-returned_units))::bigint n FROM %[1]s.work_order_material_reservation_batches b
   WHERE COALESCE((to_jsonb(b)->>'component_id')::bigint,0)=$1 AND COALESCE(to_jsonb(b)->>'component_type','material')=CASE WHEN $7='finished_product' THEN 'product' ELSE 'material' END AND ($2<0 OR COALESCE((to_jsonb(b)->>'component_bom_spec_id')::bigint,0)=$2) AND owner_customer_id=$3 AND status IN('reserved','consumed') GROUP BY 1,2`, schema, batch)
 	}
+	// A grinding request can earmark loose roasted material before the child
+	// work order exists. Follow it through the same transfer and pick as a
+	// direct material hold, using the child that actually grinds this input.
+	ground := ""
+	if grinding && kind == "material" {
+		ground = fmt.Sprintf(` UNION ALL SELECT r.consumer_request_item_id,COALESCE(child.id,0),h.warehouse,
+           sum(h.source_g)::bigint,0::bigint,0::bigint,0::bigint
+           FROM %[1]s.customer_processing_supply_reservations r
+           JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=r.id
+           JOIN %[1]s.processing_job_request_items i ON i.id=r.consumer_request_item_id AND i.status<>'cancelled'
+           LEFT JOIN LATERAL (SELECT w.id FROM %[1]s.production_plan_items p JOIN %[1]s.work_orders w ON (to_jsonb(w)->>'production_plan_item_id')::bigint=p.id
+             WHERE (to_jsonb(w)->>'customer_id')::bigint=r.customer_id AND (to_jsonb(w)->>'output_material_id')::bigint=r.component_id AND to_jsonb(w)->>'output_type'='material'
+               AND (to_jsonb(p)->'sales_spec_snapshot_json'->>'processing_consumer_request_item_id')::bigint=r.consumer_request_item_id
+               AND w.status NOT IN ('cancelled','stopped') ORDER BY w.id DESC LIMIT 1) child ON true
+           WHERE r.customer_id=$3 AND COALESCE((to_jsonb(r)->>'supplier_material_id')::bigint,0)=$1 AND ($2<=0) AND r.status IN ('reserved','partially_converted')
+             AND ($5<=0 OR r.consumer_request_item_id<>$5) AND ($6<=0 OR COALESCE(child.id,0)<>$6)
+           GROUP BY r.consumer_request_item_id,child.id,h.warehouse`, schema)
+	}
 	// For legacy fixture schemas and rows the request and BOM identity may be
 	// absent. Their warehouse reserve remains effective and cannot join a movement.
 	query := fmt.Sprintf(`WITH holds AS (
@@ -95,8 +114,8 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
  FROM %[1]s.customer_processing_material_reservations r
  WHERE CASE WHEN $7='finished_product' THEN component_product_id ELSE material_id END=$1 AND COALESCE(to_jsonb(r)->>'component_type','material')=$7
  AND ($2::bigint<0 OR coalesce((to_jsonb(r)->>'component_bom_spec_id')::bigint,0)=$2) AND source_customer_id=$3 AND status IN ('reserved','consumed')
- AND ($5::bigint<=0 OR coalesce((to_jsonb(r)->>'request_item_id')::bigint,0)<>$5) AND ($6::bigint<=0 OR work_order_id<>$6)
- GROUP BY 1,2,3), moves AS (%[2]s), bindings AS (%[3]s),
+ AND NOT $8::boolean AND ($5::bigint<=0 OR coalesce((to_jsonb(r)->>'request_item_id')::bigint,0)<>$5) AND ($6::bigint<=0 OR work_order_id<>$6)
+ GROUP BY 1,2,3 %[4]s), moves AS (%[2]s), bindings AS (%[3]s),
  transfers AS (SELECT request,origin,sum(g) g,sum(n) n FROM moves GROUP BY 1,2),
  balances AS (SELECT h.*,least(h.g,greatest(0,coalesce(t.g,0)-h.spent_g)) staged_g,least(h.n,greatest(0,coalesce(t.n,0)-h.spent_n)) staged_n FROM holds h LEFT JOIN transfers t USING(request,origin)),
  stages AS (
@@ -118,8 +137,8 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
   greatest(0,s.g-s.bound_g-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.g,0)-coalesce(m.g,0)) ELSE 0 END),
   greatest(0,s.n-s.bound_n-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.n,0)-coalesce(m.n,0)) ELSE 0 END)
  FROM matched s LEFT JOIN total_binding t ON t.work=s.work AND s.work>0 LEFT JOIN matched_binding m ON m.work=s.work)
- SELECT request,work,batch,sum(g)::bigint,sum(n)::bigint FROM positions GROUP BY 1,2,3 HAVING sum(g)>0 OR sum(n)>0 ORDER BY 1,2,3`, schema, moves, bindings)
-	rows, err := tx.Query(ctx, query, component, spec, owner, warehouse, excludeRequest, excludeWork, kind)
+ SELECT request,work,batch,sum(g)::bigint,sum(n)::bigint FROM positions GROUP BY 1,2,3 HAVING sum(g)>0 OR sum(n)>0 ORDER BY 1,2,3`, schema, moves, bindings, ground)
+	rows, err := tx.Query(ctx, query, component, spec, owner, warehouse, excludeRequest, excludeWork, kind, len(grindingOnly) > 0 && grindingOnly[0])
 	if err != nil {
 		return nil, err
 	}

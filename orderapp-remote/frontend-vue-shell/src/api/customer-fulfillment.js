@@ -8,6 +8,20 @@ export function fetchCustomerFulfillmentOptions(customerId) {
   return apiGet(`/api/customer-fulfillment/${Number(customerId)}/options`)
 }
 
+export async function previewCustomerProcessingProduct(customerID, { productID, legacyProductID, specID, variantID }) {
+  const base = `/api/customer-processing/internal/${Number(customerID)}`
+  const catalog = await apiGet(`${base}/work-order-types`)
+  const type = (catalog.rows || []).find(row =>
+    Number(row.product_id) === productID && Number(row.bom_spec_id) === specID &&
+    Number(row.bom_variant_id) === variantID &&
+    Number(row.id) > 0 && Number(row.version_id) > 0,
+  )
+  const body = type
+    ? { work_order_type_id: type.id, type_version_id: type.version_id, product_id: productID, bom_spec_id: specID, qty: 1 }
+    : { items: [{ product_id: legacyProductID, bom_spec_id: specID, bom_variant_id: variantID, qty: 1 }] }
+  return apiSend(`${base}/processing-requests/preview`, { body })
+}
+
 export function fetchCustomerFulfillmentCustomers(query = '', limit = 200) {
   const params = new URLSearchParams()
   const q = String(query || '').trim()

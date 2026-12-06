@@ -23,10 +23,11 @@ export const saveProductCreatorRunDraft = (id, revision, inputs, variableValues 
   body: { revision, inputs, ...(variableValues ? { variable_values: variableValues } : {}) },
 })
 export const previewProductCreatorRun = (id, revision) => apiSend(`${base}/runs/${id}/preview`, { body: { revision } })
-export const commitProductCreatorRun = (id, revision, idempotencyKey) => apiSend(`${base}/runs/${id}/commit`, {
-  body: { revision },
+export const commitProductCreatorRun = (id, revision, idempotencyKey, { enableProcessing = false } = {}) => apiSend(`${base}/runs/${id}/commit`, {
+  body: { revision, ...(enableProcessing ? { enable_processing: true } : {}) },
   headers: { 'Idempotency-Key': idempotencyKey },
 })
+export const enableProductCreatorRunProcessing = (id) => apiSend(`${base}/runs/${id}/enable-processing`)
 export const executeProductCreatorRunStep = (id, nodeID, revision, action, inputs, idempotencyKey) => apiSend(`${['preview_pricing', 'save_price_draft', 'publish_price'].includes(action) ? `${base}/pricing` : base}/runs/${id}/nodes/${encodeURIComponent(nodeID)}/execute`, {
   body: { revision, action, inputs },
   headers: { 'Idempotency-Key': idempotencyKey },

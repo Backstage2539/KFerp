@@ -11,10 +11,14 @@ import { useSessionStore } from '../../stores/session'
 import { useCustomerOrderDraftStore } from '../../stores/customerOrderDraft'
 import { createDirectShipDraftLine } from '../../utils/directShipDraft'
 import { shanghaiToday } from '../../utils/employeeOrder'
-import { processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
+import { processingMaterialAmount, processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 import { customerDestinationURL } from '../../utils/customerNavigation'
+import { supplyOwnerLabel } from '../../utils/workOrderTypes'
 
+function backToWorkOrders(){
+  uni.redirectTo({url:'/pages/service/service?key=processing'})
+}
 function planStatusLabel(status:string) {
   return ({draft:'草稿',submitted:'已提交工单',in_progress:'生产中',completed:'已完成',cancelled:'已取消',replanned:'已撤回重排'} as Record<string,string>)[status] || status
 }
@@ -27,6 +31,7 @@ type ProcessingItem = NonNullable<ProcessingRequest['items']>[number]
 const stockKey = (id:number,spec:number) => id + ':' + spec
 const errorMessage = ref('')
 const request = ref<ProcessingRequest | null>(null)
+const justSubmitted = ref(false)
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -43,7 +48,7 @@ const currentOperation = computed(() => {
   const active = rows.find((item) => ['running', 'paused', 'partially_completed'].includes(item.status))
   if (active?.current_operation) return `当前工序：${active.current_operation}`
   if (active) return '生产工序执行中'
-  return productionStatusLabel(request.value?.status)
+  return productionStatusLabel(request.value?.status, request.value?.work_order_type_name)
 })
 
 async function load() {
@@ -113,7 +118,7 @@ function continueOrder(item: ProcessingItem) {
   })
   uni.navigateTo({ url: '/pages/service/service?key=directShip&fulfillment_mode=stock' })
 }
-onLoad((query) => { requestID.value = Number(query?.id || 0) })
+onLoad((query) => { requestID.value = Number(query?.id || 0); justSubmitted.value = query?.submitted === '1' })
 onShow(() => { void load(); void refreshMiniappShareMenu() })
 onShareAppMessage(defaultMiniappShare)
 onShareTimeline(defaultMiniappTimelineShare)
@@ -125,9 +130,10 @@ onShareTimeline(defaultMiniappTimelineShare)
     <view v-if="loading" class="state-card">生产工单加载中...</view>
     <view v-else-if="errorMessage" class="state-card error"><text>{{ errorMessage }}</text><button @tap="load">重试</button></view>
     <template v-else-if="request">
+      <view v-if="justSubmitted" class="submitted">✓ 工单已提交 <button class="return-list" @tap="backToWorkOrders">返回工单记录</button></view>
       <view class="hero">
-        <view><text class="eyebrow">生产工单</text><text class="title">{{ request.request_no }}</text><text class="hint">{{ request.created_at }} · {{ session.currentCustomerName }}</text></view>
-        <text class="status">{{ productionStatusLabel(request.status) }}</text>
+        <view><text class="eyebrow">{{ request.work_order_type_name ? request.request_no : '工单' }}</text><text class="title">{{ request.work_order_type_name || request.request_no }}</text><text class="hint">{{ request.created_at }} · {{ session.currentCustomerName }}</text></view>
+        <text class="status">{{ productionStatusLabel(request.status,request.work_order_type_name) }}</text>
       </view>
       <view class="timeline">
         <view v-for="step in timeline" :key="step.key" class="timeline-step" :class="step.state"><view class="dot" /><view><text class="step-label">{{ step.label }}</text><text class="hint">{{ step.time }}</text></view></view>
@@ -137,12 +143,24 @@ onShareTimeline(defaultMiniappTimelineShare)
       </view>
       <view class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
       <CustomerProcessingCharges v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :token="session.token" :customer-id="session.currentCustomerID" :request-no="request.request_no" :estimate="request.pricing_quote?.total_amount" />
-      <CustomerProcessingQuote :quote="request.pricing_quote" />
+      <CustomerProcessingQuote v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :quote="request.pricing_quote" />
       <view v-for="item in request.items || []" :key="item.id || item.line_no" class="card">
         <button v-if="dispatchableSpecs.has(stockKey(item.product_id,Number(item.bom_spec_id)))" class="continue-order" @tap="continueOrder(item)">使用现货或在制产出继续下单</button>
-        <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status) }}</text></view>
+        <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status,request.work_order_type_name) }}</text></view>
         <text class="hint">{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
-        <view class="line-grid"><text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text><text>入库 {{ item.actual_inbound_qty || 0 }}</text><text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text><text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text></view>
+        <view class="line-grid">
+          <text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text>
+          <text>已入库 {{ item.actual_inbound_qty || 0 }}/{{ item.qty }} {{ item.inventory_unit || '件' }}</text>
+          <text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text>
+          <text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text>
+        </view>
+        <view v-if="item.materials?.some(material => material.owner_type)" class="state-card">
+          <text class="product">当时的 BOM 组成</text>
+          <view v-for="(material,index) in item.materials" :key="index" class="line-grid">
+            <text>{{ material.material_name }}<template v-if="material.owner_type"> · {{ supplyOwnerLabel(material.owner_type) }}</template></text>
+            <text><template v-if="material.ratio_pct != null">{{ material.ratio_pct }}% · </template>{{ processingMaterialAmount(material,'required') }}</text>
+          </view>
+        </view>
         <text v-for="op in item.operations || []" :key="op.step_id" class="hint">{{ op.operation_name }} · {{ op.output_name }}</text>
         <view v-for="order in workOrders(item)" :key="order.id" class="state-card">
           <button size="mini" @tap="expandedWorkOrder=order.id">查看生产工单 {{ order.no }}</button>
@@ -152,7 +170,7 @@ onShareTimeline(defaultMiniappTimelineShare)
             <button size="mini" @tap="expandedWorkOrder=0">返回申请 {{ request.request_no }}</button>
           </view>
         </view>
-        <view v-if="item.can_increase && item.id" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <view v-if="item.can_increase && item.id && !session.isCustomerPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
         <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
         <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
           <text class="product">{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</text>
@@ -168,5 +186,7 @@ onShareTimeline(defaultMiniappTimelineShare)
 </template>
 
 <style scoped>
+.return-list{display:inline-block;float:right;margin:0;padding:0 14rpx;background:transparent;color:inherit;font-size:24rpx;line-height:1.5}.return-list::after{border:0}
+.submitted{color:#278456;font-size:33rpx;font-weight:700;padding:20rpx}
 .page{min-height:100vh;padding:26rpx;box-sizing:border-box;background:#f5f1eb;color:#2b2118}.hero,.timeline,.metrics,.card,.state-card,.notice{padding:26rpx;margin-bottom:20rpx;border:1rpx solid #e6ded3;border-radius:20rpx;background:#fff}.hero,.card-head,.order{display:flex;justify-content:space-between;gap:18rpx}.hero>view{display:flex;flex-direction:column;gap:8rpx}.eyebrow,.hint,.metrics text{color:#82776d;font-size:22rpx}.title{font-size:36rpx;font-weight:900}.status{align-self:flex-start;padding:8rpx 16rpx;border-radius:999rpx;background:#e8f2eb;color:#245c40;font-weight:850}.timeline{display:grid;grid-template-columns:repeat(4,1fr);gap:4rpx}.timeline-step{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10rpx}.timeline-step>view:last-child{display:flex;flex-direction:column;gap:5rpx}.dot{width:22rpx;height:22rpx;border-radius:50%;background:#d5cec5}.timeline-step.done .dot,.timeline-step.current .dot{background:#9a6938}.timeline-step.current .step-label{color:#9a6938}.step-label{font-size:22rpx;font-weight:850}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10rpx}.metrics view{display:flex;flex-direction:column;gap:8rpx;text-align:center}.metrics strong{font-size:32rpx}.notice{color:#315c44;background:#eef7f1}.notice.warning,.error{color:#a34432;background:#fff2ee}.continue-order{min-height:82rpx;margin:0 0 20rpx;border-radius:14rpx;background:#2b2118;color:#fff;font-size:26rpx;font-weight:850}.card{display:flex;flex-direction:column;gap:14rpx}.product{font-size:28rpx;font-weight:900}.line-grid{display:grid;grid-template-columns:1fr 1fr;gap:14rpx;font-size:23rpx}.order{align-items:center;padding:18rpx;border-radius:14rpx;background:#f8f5f0}.order>view{display:flex;flex-direction:column;gap:6rpx}.state-card{display:flex;flex-direction:column;gap:16rpx}
 </style>

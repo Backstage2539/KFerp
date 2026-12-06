@@ -71,7 +71,9 @@ func roastingReservationTargets(plannedG, reservedG, consumedG, currentBatchG in
 func recipeRatioTotal(rows []materialSnapshotRow) float64 {
 	total := 0.0
 	for _, row := range rows {
-		total += row.RatioPct
+		if normalizeBomConsumeUnit(row.ConsumeUnit) == "ratio_pct" {
+			total += row.RatioPct
+		}
 	}
 	return total
 }
@@ -472,7 +474,13 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	if err = json.Unmarshal([]byte(materialSnapshot), &frozenMaterials); err != nil {
 		return p, wo, err
 	}
-	if (!startPolicy && isRoastingOperationName(p.OperationName) || startPolicy && seq == first && recipeRatioTotal(frozenMaterials) > 0) && p.BomVersionID > 0 {
+	isRoasting := isRoastingOperationName(p.OperationName)
+	if startPolicy {
+		// A counted operation can use a blend with proportions for display.
+		// Its consumed quantity is still set by the frozen per-unit recipe.
+		isRoasting = seq == first && inputUnitFactor > 0 && recipeRatioTotal(frozenMaterials) > 0
+	}
+	if isRoasting && p.BomVersionID > 0 {
 		resolved, versionID, refresh, resolveErr := r.effectiveRoastingMaterialSnapshotTx(ctx, tx, wo, frozenMaterials)
 		if resolveErr != nil {
 			return p, wo, resolveErr
@@ -498,10 +506,6 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	p.EffectiveMaterialSnapshot = json.RawMessage(materialSnapshot)
 	consumedByReservation := map[int64]float64{}
 	effectiveRecipeKeys := map[string]struct{}{}
-	isRoasting := isRoastingOperationName(p.OperationName)
-	if startPolicy {
-		isRoasting = seq == first && recipeRatioTotal(frozenMaterials) > 0
-	}
 	if isRoasting {
 		effectiveRecipeKeys = effectiveRoastingMaterialKeys(frozenMaterials)
 	}
@@ -561,7 +565,9 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 				frozenComponent = frozen.ComponentProductID
 			}
 			if frozenComponent == component && frozen.ComponentBomSpecID == m.BomSpecID && frozen.ComponentBomVariantID == m.BomVariantID && frozen.ComponentSpecG == m.SpecG {
-				m.RatioPct = frozen.RatioPct
+				if normalizeBomConsumeUnit(frozen.ConsumeUnit) == "ratio_pct" {
+					m.RatioPct = frozen.RatioPct
+				}
 				break
 			}
 		}

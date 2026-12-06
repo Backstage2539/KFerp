@@ -14,6 +14,7 @@ import {
   fetchCustomerFulfillmentOverview,
   fetchCustomerProcessingPortalOverview,
   fetchCustomerProcessingPortalOptions,
+  previewCustomerProcessingProduct,
   submitCustomerFulfillmentDirectShipOrder,
   submitCustomerFulfillmentProcessingWorkOrder,
   resetCustomerFulfillmentExternalUserPassword,
@@ -22,6 +23,36 @@ import {
   submitCustomerProcessingWorkOrder,
   upsertCustomerFulfillmentERPBinding,
 } from './customer-fulfillment.js'
+
+test('archive readiness probes the exact published customer SKU and preserves legacy SKU preview', async () => {
+  const previousFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init={}) => {
+    const path = new URL(url).pathname
+    calls.push({path, body:init.body ? JSON.parse(init.body) : null})
+    const rows = [
+      {id:4,version_id:9,product_id:12,bom_spec_id:81,bom_variant_id:101},
+      {id:7,version_id:15,product_id:1169,bom_spec_id:481,bom_variant_id:582},
+      {id:8,version_id:16,product_id:1169,bom_spec_id:490,bom_variant_id:589},
+    ]
+    const data = path.endsWith('/work-order-types') ? {rows} : {can_submit:false,items:[{target_warehouse:'customer_314_finished'}],materials:[{required_g:250,shortage_g:250}]}
+    return new Response(JSON.stringify(data), {status:200,headers:{'Content-Type':'application/json'}})
+  }
+  const previousWindow = globalThis.window
+  globalThis.window = {location:{origin:'https://erp.qacoohee.com'},localStorage:{getItem:()=>''}}
+  try{
+    const preview=await previewCustomerProcessingProduct(314,{productID:1169,legacyProductID:12,specID:481,variantID:582})
+    assert.equal(preview.items[0].target_warehouse,'customer_314_finished')
+    assert.equal(preview.can_submit,false)
+    await previewCustomerProcessingProduct(314,{productID:16,legacyProductID:12,specID:81,variantID:101})
+    assert.deepEqual(calls,[
+      {path:'/api/customer-processing/internal/314/work-order-types',body:null},
+      {path:'/api/customer-processing/internal/314/processing-requests/preview',body:{work_order_type_id:7,type_version_id:15,product_id:1169,bom_spec_id:481,qty:1}},
+      {path:'/api/customer-processing/internal/314/work-order-types',body:null},
+      {path:'/api/customer-processing/internal/314/processing-requests/preview',body:{items:[{product_id:12,bom_spec_id:81,bom_variant_id:101,qty:1}]}},
+    ])
+  }finally{globalThis.fetch=previousFetch;globalThis.window=previousWindow}
+})
 
 function withMockFetch(fn) {
   const previousWindow = globalThis.window

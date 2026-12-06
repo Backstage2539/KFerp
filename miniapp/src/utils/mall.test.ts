@@ -239,7 +239,7 @@ describe('mini mall helpers', () => {
     expect(orderingPanel).toContain('价格由 ERP 自动计算')
     expect(productSelector).toContain('employeeOrderProductCategories')
     expect(productSelector).toContain('搜索商品名、拼音、编码或 SKU')
-    expect(processingPanel).toContain('CustomerProductSelector')
+    expect(processingPanel).not.toContain('CustomerWorkOrderForm')
     expect(processingPanel).not.toContain('投入物料')
     expect(servicePage).not.toContain('placeholder="生豆物料ID"')
     expect(servicePage).not.toContain('placeholder="目标产品ID"')

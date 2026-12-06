@@ -42,11 +42,11 @@ func (a api) portalWorkbenchOverview(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
-	result := app.Overview{CustomerID: bound.CustomerID, CustomerName: bound.CustomerName, Capabilities: bound.Capabilities}
+	result := app.Overview{CustomerID: bound.CustomerID, CustomerName: bound.CustomerName, Capabilities: bound.Capabilities, HasProcessingHistory: o.HasProcessingHistory}
 	if portalHasCapability(bound, "inventory_custody") || portalHasCapability(bound, "direct_ship") {
 		result.Assets = o.Assets
 	}
-	if portalHasCapability(bound, "processing") {
+	if o.HasProcessingHistory || portalHasCapability(bound, "processing") {
 		result.ProcessingOrders = o.ProcessingOrders
 	}
 	if portalHasCapability(bound, "settlement") {

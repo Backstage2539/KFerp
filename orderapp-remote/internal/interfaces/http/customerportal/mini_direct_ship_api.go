@@ -503,6 +503,17 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
+		if c.QueryParam("work_order_types") == "1" && current.HasCapability(customerportalapp.CapabilityProcessing) && len(cards) > 0 {
+			reader, ok := portal.(workOrderTypeReader)
+			if !ok {
+				return miniInternalError(c)
+			}
+			published, err := reader.ListProcessingWorkOrderTypesForCustomer(c.Request().Context(), current.CurrentCustomerID)
+			if err != nil {
+				return miniCustomerFulfillmentError(c, err)
+			}
+			setPublishedWorkOrderActions(cards, published)
+		}
 		types := append([]string{}, scope.InventoryTypes...)
 		for _, card := range cards {
 			if card.InventoryType == "finished_product" && card.DisplayCategory == "semi_finished" && !slices.Contains(types, "semi_finished") {
