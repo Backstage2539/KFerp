@@ -11,9 +11,10 @@ import { useSessionStore } from '../../stores/session'
 import { useCustomerOrderDraftStore } from '../../stores/customerOrderDraft'
 import { createDirectShipDraftLine } from '../../utils/directShipDraft'
 import { shanghaiToday } from '../../utils/employeeOrder'
-import { processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
+import { processingMaterialAmount, processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 import { customerDestinationURL } from '../../utils/customerNavigation'
+import { supplyOwnerLabel } from '../../utils/workOrderTypes'
 
 function backToWorkOrders(){
   uni.redirectTo({url:'/pages/service/service?key=processing'})
@@ -147,7 +148,19 @@ onShareTimeline(defaultMiniappTimelineShare)
         <button v-if="dispatchableSpecs.has(stockKey(item.product_id,Number(item.bom_spec_id)))" class="continue-order" @tap="continueOrder(item)">使用现货或在制产出继续下单</button>
         <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status,request.work_order_type_name) }}</text></view>
         <text class="hint">{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
-        <view class="line-grid"><text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text><text>入库 {{ item.actual_inbound_qty || 0 }}</text><text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text><text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text></view>
+        <view class="line-grid">
+          <text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text>
+          <text>已入库 {{ item.actual_inbound_qty || 0 }}/{{ item.qty }} {{ item.inventory_unit || '件' }}</text>
+          <text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text>
+          <text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text>
+        </view>
+        <view v-if="item.materials?.some(material => material.owner_type)" class="state-card">
+          <text class="product">当时的 BOM 组成</text>
+          <view v-for="(material,index) in item.materials" :key="index" class="line-grid">
+            <text>{{ material.material_name }}<template v-if="material.owner_type"> · {{ supplyOwnerLabel(material.owner_type) }}</template></text>
+            <text><template v-if="material.ratio_pct != null">{{ material.ratio_pct }}% · </template>{{ processingMaterialAmount(material,'required') }}</text>
+          </view>
+        </view>
         <text v-for="op in item.operations || []" :key="op.step_id" class="hint">{{ op.operation_name }} · {{ op.output_name }}</text>
         <view v-for="order in workOrders(item)" :key="order.id" class="state-card">
           <button size="mini" @tap="expandedWorkOrder=order.id">查看生产工单 {{ order.no }}</button>

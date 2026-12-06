@@ -15,8 +15,12 @@ import InventoryDetail from '../pages/customer-inventory-detail/customer-invento
 import CustomerProcessingPanel from '../components/CustomerProcessingPanel.vue'
 import CustomerWorkOrderForm from '../components/CustomerWorkOrderForm.vue'
 import CustomerWorkOrderReceipt from '../components/CustomerWorkOrderReceipt.vue'
+import CustomerProcessingQuote from '../components/CustomerProcessingQuote.vue'
+import ProcessingProducts from '../pages/customer-processing-products/customer-processing-products.vue'
+import ProcessingCreate from '../pages/processing-request-create/processing-request-create.vue'
 import ProcessingDetail from '../pages/processing-request-detail/processing-request-detail.vue'
 import { useSessionStore } from '../stores/session'
+import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
 
 const hooks = vi.hoisted(() => ({ load: [] as Array<(query: Record<string, string>) => void>, show: [] as Array<() => void> }))
 const api = vi.hoisted(() => ({ me: vi.fn(), services: vi.fn(), inventory: vi.fn(), assets: vi.fn(), shipCatalog: vi.fn(), batches: vi.fn(), processing: vi.fn(), processingDetail: vi.fn(), processingCatalog: vi.fn(), types:vi.fn(), quote:vi.fn(), create:vi.fn() }))
@@ -72,6 +76,9 @@ clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
 clientRender(CustomerProcessingPanel, '../components/CustomerProcessingPanel.vue')
 clientRender(CustomerWorkOrderForm, '../components/CustomerWorkOrderForm.vue')
+clientRender(CustomerProcessingQuote, '../components/CustomerProcessingQuote.vue')
+clientRender(ProcessingProducts, '../pages/customer-processing-products/customer-processing-products.vue')
+clientRender(ProcessingCreate, '../pages/processing-request-create/processing-request-create.vue')
 clientRender(ProcessingDetail, '../pages/processing-request-detail/processing-request-detail.vue')
 
 function text(node: Node): string { return (node.type === '#comment' ? '' : node.text || '') + node.children.map(text).join('') }
@@ -421,5 +428,87 @@ it('retains the real submitted order on the old exact-spec repeat entry', async 
     expect(uni.redirectTo).not.toHaveBeenCalled()
     click(button('查看工单详情'))
     expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/processing-request-detail/processing-request-detail?id=441'}))
+  } finally { view.app.unmount() }
+})
+
+const privateCatalogProduct = {
+  id: 42, version_id: 12, name: '袋装拼配', output_kind: 'bagged', output_unit: '件', output_grams: 500,
+  product_id: 27, product_name: 'A 产品', bom_spec_id: 193, bom_variant_id: 643, spec_name: '500 g',
+  bom_components: [
+    { material_id: 1, name: '客户原料一', owner_type: 'customer', unit: 'kg', quantity_per_unit: .25, ratio_pct: 50 },
+    { material_id: 2, name: '客户原料二', owner_type: 'customer', unit: 'kg', quantity_per_unit: .15, ratio_pct: 30 },
+    { material_id: 3, name: '厂供原料', owner_type: 'factory', unit: 'kg', quantity_per_unit: .1, ratio_pct: 20 },
+  ],
+}
+
+it('uses the same stable SKU from the product list for production and dispatch', async () => {
+  api.types.mockResolvedValue({ rows: [privateCatalogProduct, { id: 12, name: '单料焙炒' }] })
+  api.assets.mockResolvedValue({ rows: [{ product_id: 27, bom_spec_id: 193, bom_variant_id: 643, stock_actions: ['dispatch'], dispatch_available_qty: 50 }] })
+  const view = mount(ProcessingProducts, {}, ['processing', 'direct_ship'])
+  view.session.$patch({ fulfillmentModes: ['stock'] })
+  try {
+    await openPage({})
+    expect(text(view.root)).toContain('A 产品')
+    expect(text(view.root)).toContain('可发货 50 件')
+    expect(text(view.root)).not.toContain('单料焙炒')
+    click(find(view.root, node => node.type === 'button' && text(node) === '生产')[0])
+    const production = vi.mocked(uni.navigateTo).mock.calls[0][0]
+    expect(production.url).toContain('work_order_type_id=42&product_id=27&bom_spec_id=193')
+    production.complete?.({ errMsg: 'ok' })
+    await settle()
+    click(find(view.root, node => node.type === 'button' && text(node) === '发货')[0])
+    expect(uni.navigateTo).toHaveBeenLastCalledWith(expect.objectContaining({ url: '/pages/service/service?key=directShip&fulfillment_mode=stock&inventory_dispatch=1' }))
+    expect(useInventoryShipPrefillStore(view.pinia).consume(901)).toMatchObject({ product_id: 27, bom_spec_id: 193, available_qty: 50 })
+  } finally { view.app.unmount() }
+})
+
+it('opens product A already selected, quotes all three owners and submits 50 without a source picker', async () => {
+  const materials = privateCatalogProduct.bom_components.map((component, index) => ({
+    material_id: component.material_id, material_name: component.name, owner_type: component.owner_type, ratio_pct: component.ratio_pct,
+    unit: 'kg', component_type: 'material', required_g: [12500, 7500, 5000][index],
+  }))
+  api.types.mockResolvedValue({rows: [privateCatalogProduct, { ...privateCatalogProduct, product_id: 28, product_name: 'B 产品' }]})
+  api.quote.mockResolvedValue({can_submit:true, materials, pricing_quote: {
+    template_name: '测试计费', version_no: 1, total_amount: 180,
+    lines: [{ fee_type: 'processing', fee_name: '加工', base_quantity: 50, billing_unit: '件', unit_price: 3, amount: 150 },
+      { fee_type: 'material', fee_name: '厂供原料', base_quantity: 5, billing_unit: 'kg', unit_price: 6, amount: 30 }],
+  }})
+  api.create.mockResolvedValue({id:555, request_no:'PJ-0000000555', status:'awaiting_schedule'})
+  const view = mount(ProcessingCreate)
+  try {
+    await openPage({ work_order_type_id: '42', product_id: '27', bom_spec_id: '193' })
+    expect(text(view.root)).toContain('A 产品')
+    expect(text(view.root)).not.toContain('B 产品')
+    expect(find(view.root, el => el.type === 'picker')).toHaveLength(0)
+    find(view.root, el => el.type === 'input')[0].props['onUpdate:modelValue']('50')
+    await vi.waitFor(() => expect(text(view.root)).toContain('12.5 kg'))
+    expect(text(view.root)).toContain('客户原料二 · 客户提供 · 30%')
+    expect(text(view.root)).toContain('厂供原料 · 工厂提供 · 20%')
+    expect(text(view.root)).toContain('预计加工费 ¥150.00')
+    expect(text(view.root)).toContain('预计厂供材料费 ¥30.00')
+    click(find(view.root, el => el.type === 'button' && text(el) === '确认提交')[0])
+    await settle()
+    expect(api.create).toHaveBeenCalledWith('isolated', {
+      work_order_type_id:42, type_version_id:12, product_id:27, bom_spec_id:193, qty:50, idempotency_key:expect.any(String),
+    })
+    expect(api.create.mock.calls[0][1]).toEqual(api.quote.mock.calls[0][1])
+    expect(text(view.root)).toContain('PJ-0000000555')
+  } finally { view.app.unmount() }
+})
+
+it('shows the frozen mix and actual inbound quantity in processing detail', async () => {
+  api.processingDetail.mockResolvedValue({ request: {
+    id: 555, request_no: 'PJ-0000000555', work_order_type_name: '袋装拼配', status: 'in_progress',
+    items: [{ id: 1, product_id: 27, product_name: 'A 产品', bom_spec_id: 193, qty: 50, actual_inbound_qty: 30, inventory_unit: '件',
+      materials: [{ material_id: 3, material_name: '厂供原料', owner_type: 'factory', ratio_pct: 20, unit: 'kg', required_g: 5000 }] }],
+  } })
+  const view = mount(ProcessingDetail, {}, ['processing'])
+  try {
+    await openPage({ id: '555' })
+    expect(text(view.root)).toContain('入库 30')
+    expect(text(view.root)).toContain('当时的 BOM 组成')
+    expect(text(view.root)).toContain('厂供原料 · 工厂提供')
+    expect(text(view.root)).toContain('20% · 5 kg')
+    expect(text(view.root)).not.toContain('预计加工费')
   } finally { view.app.unmount() }
 })

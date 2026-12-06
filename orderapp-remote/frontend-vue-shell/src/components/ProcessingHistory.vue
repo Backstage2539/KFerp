@@ -9,10 +9,12 @@ const props = defineProps({
   customerId: { type: Number, required: true },
   customerPortal: Boolean,
   initialSection: { type: String, default: 'inventory' },
+  initialProduct: { type: String, default: '' },
 })
 const titles = { inventory:'库存收发存', movements:'库存流水', production:'生产工单', operations:'工序', expected:'预计占用', shipping:'发货包裹', fees:'费用明细', bills:'加工账单' }
 const open = ref(false), section = ref(props.initialSection), page = ref(1), limit = ref(20)
-const filters = ref({}), applied = ref({}), data = ref(null), bill = ref(null), error = ref(''), loading = ref(false), downloading = ref(false)
+const startingFilters = () => props.initialProduct ? { product: props.initialProduct } : {}
+const filters = ref(startingFilters()), applied = ref(startingFilters()), data = ref(null), bill = ref(null), error = ref(''), loading = ref(false), downloading = ref(false)
 let version = 0
 const path = (part, values) => historyPath(props.customerId, props.customerPortal, part, values)
 const matching = computed(() => data.value?.sections || [section.value])
@@ -41,11 +43,11 @@ async function download(part) {
  error.value='';downloading.value=true
  try {await downloadCustomerFile(path(part,part==='report.xlsx'?applied.value:{}))} catch(e){error.value=e.message} finally {downloading.value=false}
 }
-watch(()=>[props.customerId,props.initialSection],()=>{version++;data.value=null;bill.value=null;open.value=false;section.value=props.initialSection;filters.value={};applied.value={};page.value=1})
+watch(()=>[props.customerId,props.initialSection,props.initialProduct],()=>{version++;data.value=null;bill.value=null;open.value=false;section.value=props.initialSection;filters.value=startingFilters();applied.value=startingFilters();page.value=1})
 </script>
 <template>
  <section class="history-panel">
-  <button type="button" class="toggle" :aria-expanded="open" @click="toggle">{{ initialSection === 'bills' ? '加工账单与历史报表' : '代加工历史与报表' }} {{open?'收起':'查看'}}</button>
+  <button type="button" class="toggle" :aria-expanded="open" @click="toggle">{{ initialSection === 'bills' ? '加工账单与历史报表' : initialSection === 'movements' ? '库存流水' : '代加工历史与报表' }} {{open?'收起':'查看'}}</button>
   <template v-if="open">
    <form class="filters" @submit.prevent="search"><label>起始日期<input v-model="filters.date_from" type="date"></label><label>截止日期<input v-model="filters.date_to" type="date" :min="filters.date_from"></label><label>商品或物料<input v-model.trim="filters.product" type="search"></label><label>单号或运单号<input v-model.trim="filters.document" type="search"></label><label>状态<input v-model.trim="filters.status" type="search"></label><button type="submit">查询</button></form>
    <div class="sections"><button v-for="key in matching" :key="key" type="button" :aria-pressed="section===key" @click="select(key)">{{titles[key]}}</button><button :disabled="downloading || loading || !data" @click="download('report.xlsx')">下载综合 Excel</button></div>

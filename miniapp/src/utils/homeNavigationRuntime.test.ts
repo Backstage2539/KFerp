@@ -140,7 +140,7 @@ it.each(['coffee_factory', 'clean_ops', 'premium_partner'])('composed %s custome
   const view = mount(Home, context({ theme_key: theme }))
   try {
     await view.show()
-    expect(labels(view.root, 'entry')).toEqual(['一件代发', '无库存代发', '工单', '我的库存'])
+    expect(labels(view.root, 'entry')).toEqual(['一件代发', '无库存代发', '工单', '代加工商品', '我的库存'])
     expect(labels(view.root, 'tab-label')).toEqual(['首页', '价格表', '我的订单', '费用', '我的'])
     expect(find(view.root, node => hasClass(node, `theme-${theme.replaceAll('_', '-')}`))).toHaveLength(1)
     for (const duplicate of ['待处理订单', '生产进度', '客户库存', '待对账', '业务摘要加载中', '价格表中心 · 查看咖啡价格表']) expect(text(view.root)).not.toContain(duplicate)

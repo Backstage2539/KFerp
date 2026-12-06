@@ -250,3 +250,39 @@ func TestCalculateProcessingBillingLinesCoversAllSupportedActualBases(t *testing
 		t.Fatalf("factory material line=%+v", lines[5])
 	}
 }
+
+func TestNegotiatedFactoryMaterialFeeIsSeparateAndUsesOnlyMatchedNetQuantity(t *testing.T) {
+	const basis = "factory_material_consumed"
+	ctx := context.Background()
+	ruleInput := OutsourceTemplateRuleInput{
+		ProcessingRulePricing: ProcessingRulePricing{MaterialID: 3, BillingUnit: "kg"},
+		FeeType:               "material", Name: "工厂原料3", Basis: basis, UnitPrice: 18.5,
+	}
+	svc := NewService(&fakeRepo{})
+	if err := svc.SaveOutsourceTemplate(ctx, SaveOutsourceTemplateCommand{Name: "专属原料报价", Rules: []OutsourceTemplateRuleInput{ruleInput}}); err != nil {
+		t.Fatalf("negotiated charge rejected: %v", err)
+	}
+	for _, rules := range [][]OutsourceTemplateRuleInput{
+		{ruleInput, ruleInput},
+		{ruleInput, {FeeType: "material", Basis: BillingBasisFactoryMaterialActualCost, Name: "全部物料实际成本", UnitPrice: 1}},
+	} {
+		if err := svc.SaveOutsourceTemplate(ctx, SaveOutsourceTemplateCommand{Name: "重复材料收费", Rules: rules}); err == nil {
+			t.Fatalf("double charge allowed: %+v", rules)
+		}
+	}
+	unitFee := OutsourceTemplateRule{ID: 1, FeeType: "processing", Name: "包装加工", Basis: BillingBasisActualUnits, UnitPrice: 0.45}
+	rate := OutsourceTemplateRule{ProcessingRulePricing: ruleInput.ProcessingRulePricing, ID: 2, FeeType: ruleInput.FeeType, Name: ruleInput.Name, Basis: basis, UnitPrice: ruleInput.UnitPrice}
+	otherRate := rate
+	otherRate.MaterialID = 77
+	metrics := ProcessingBillingMetrics{
+		ActualUnits:        50,
+		FactoryMaterialNet: map[int64]ProcessingMaterialMeasure{3: {Grams: 4750}, 4: {Grams: 3000}},
+	}
+	lines, total, err := CalculateProcessingBillingLines(metrics, []OutsourceTemplateRule{unitFee, rate, otherRate})
+	if err != nil || len(lines) != 2 || total != 110.38 {
+		t.Fatalf("negotiated fee: lines=%+v total=%.2f err=%v", lines, total, err)
+	}
+	if got := lines[1]; got.FeeType != "material" || got.BaseQuantity != 4.75 || got.UnitPrice != 18.5 || got.BillingUnit != "kg" || got.Amount != 87.88 {
+		t.Fatalf("factory material line = %+v", got)
+	}
+}

@@ -896,6 +896,10 @@ func customerFulfillmentError(c echo.Context, status int, err error) error {
 }
 
 func customerPortalError(c echo.Context, err error) error {
+	var pricingError customerportalapp.ProcessingPricingConfigurationError
+	if errors.As(err, &pricingError) {
+		return customerFulfillmentError(c, http.StatusConflict, pricingError)
+	}
 	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
 		return customerFulfillmentError(c, http.StatusConflict, customerportalapp.ErrWorkOrderTypeUnavailable)
 	}

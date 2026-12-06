@@ -24,7 +24,18 @@
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
-      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :customer-portal="customerAccountActor" @process="openInventoryProcessing" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
+      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="openInventoryProcessing" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
+      <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
+        <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
+        <p v-else-if="!processingProducts.length">暂无已发布的客户专属商品。</p>
+        <div v-for="row in processingProducts" :key="row.id" class="processing-product">
+          <div><h4>{{ row.product_name }}</h4><p>{{ row.spec_name }} · {{ row.name }}</p></div>
+          <div class="head-actions">
+            <button v-if="canCreateProcessing" class="primary" type="button" @click="openInventoryProcessing({ product: row })">生产</button>
+            <button v-if="canDispatchProduct" class="secondary" type="button" @click="openProductDispatch(row)">发货</button>
+          </div>
+        </div>
+      </section>
       <div v-if="activeTab === 'fees'" class="fee-summary-grid billing-summary-grid">
         <div><span>履约待收合计</span><strong>¥ {{ moneyFromCents(billingTotals.total_unpaid_cents || 0) }}</strong></div>
         <div><span>履约待出账</span><strong>¥ {{ moneyFromCents(billingTotals.unbilled_cents || 0) }}</strong></div>
@@ -38,8 +49,10 @@
           <CustomerDirectShipForm
             :customer-portal="customerAccountActor"
             :allow-stock-purchase="!customerAccountActor || enabledCapabilities.includes('product_order')"
-            :key="`${customerId}:${dispatchMode}`"
+            :key="`${customerId}:${dispatchMode}:${dispatchProduct?.id || ''}`"
             :external-mode="dispatchMode"
+            :processing-product="dispatchProduct"
+            :can-read-processing-charges="canSeeProcessingBills"
             :customer-id="customerId"
             :customer-label="selectedCustomerLabel"
             @saved="onFulfillmentOrderSaved" />
@@ -97,7 +110,7 @@
 
     <CustomerProcessingPortalView v-if="activeTab === 'workOrders' && showWorkOrders" portal-page="customerProcessing" embedded
       :key="normalizedCustomerId" :customer-account-actor="customerAccountActor" :can-manage-requests="canCreateProcessing"
-      :can-read-charges="workbenchSections.settlement" :can-read-bills="canSeeProcessingBills" :customer-context-id="normalizedCustomerId"
+      :can-read-charges="canSeeProcessingBills" :can-read-bills="canSeeProcessingBills" :customer-context-id="normalizedCustomerId"
       :customer-context-label="overview.customer_name || selectedCustomerLabel" :view-params="processingParams" :prefill="processingPrefill"
       @open-related-order="openRelatedOrder" />
     <ProcessingHistory v-if="activeTab === 'workOrders' && showWorkOrders" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" initial-section="production" />
@@ -462,7 +475,10 @@ const canCustomerSubmit = computed(() => Boolean(props.actor?.permissions?.inclu
 const showWorkOrders = computed(() => Boolean(workbenchSections.value.processing || overview.value.has_processing_history || overview.value.processing_orders?.length))
 const canSeeProcessingBills = computed(() => workbenchSections.value.settlement && (props.customerAccountActor || canInternal('finance.read')))
 const canCreateProcessing = computed(() => workbenchSections.value.processing && (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
-const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value))
+const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value, workbenchSections.value.processing))
+const processingProducts = ref([])
+const productsLoading = ref(false)
+let productsLoadVersion = 0
 const processingPrefill = ref(null)
 const fromOrderRequest = ref(0)
 const processingParams = computed(() => fromOrderRequest.value ? {processing_request_id:fromOrderRequest.value} : props.viewParams)
@@ -474,9 +490,18 @@ const activeModule = computed(() => moduleTabs.value.find(tab => tab.key === act
 const actionTitles = { receive: '客户来料入库', inventory: '调整托管库存', directShip: '代发订单' }
 const parcelOrder=ref(null)
 const dispatchMode = ref('')
+const dispatchProduct = ref(null)
 const dispatchOptions = computed(() => [{ mode: 'stock', label: '库存代发' }, { mode: 'on_demand', label: '无库存代发' }].map(option => ({ ...option, enabled: Boolean(effectiveSettings.value?.modes?.some(row => row.mode === option.mode && row.enabled)) })))
-function openDirectShip(mode) { dispatchMode.value = mode; activeAction.value = 'directShip' }
-const moduleCanCreate = computed(() => ({workOrders: workbenchSections.value.processing, inventory: workbenchSections.value.inventory, orders: workbenchSections.value.orders, dispatch: workbenchSections.value.directShip, fees: workbenchSections.value.settlement})[activeTab.value])
+const canDispatchProduct = computed(() => workbenchSections.value.directShip &&
+  dispatchOptions.value.some(option => option.mode === 'stock' && option.enabled) &&
+  (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
+function openDirectShip(mode, product = null) { dispatchProduct.value = product; dispatchMode.value = mode; activeAction.value = 'directShip' }
+function openProductDispatch(product) {
+  if (!canDispatchProduct.value) return
+  changeTab('dispatch')
+  openDirectShip('stock', product)
+}
+const moduleCanCreate = computed(() => ({workOrders: workbenchSections.value.processing, processingProducts: workbenchSections.value.processing, inventory: workbenchSections.value.inventory, orders: workbenchSections.value.orders, dispatch: workbenchSections.value.directShip, fees: workbenchSections.value.settlement})[activeTab.value])
 const configurationCaption = computed(() => {
  if (!effectiveSettings.value) return '配置摘要未加载'
  const modes = (effectiveSettings.value.modes || []).filter(row => row.enabled)
@@ -498,11 +523,26 @@ function openOrderProcessing(id) {
   changeTab('workOrders')
   fromOrderRequest.value = Number(id)
 }
+async function loadProcessingProducts() {
+  const version = ++productsLoadVersion, id = normalizedCustomerId.value
+  processingProducts.value = []
+  if (activeTab.value !== 'processingProducts' || !id || !workbenchSections.value.processing || Number(overview.value.customer_id) !== id) { productsLoading.value = false; return }
+  productsLoading.value = true
+  try {
+    const base = props.customerAccountActor ? '/api/customer-processing/portal' : `/api/customer-processing/internal/${id}`
+    const data = await apiGet(`${base}/work-order-types`)
+    if (version === productsLoadVersion) processingProducts.value = (data.rows || []).filter(row => row.product_id && row.bom_spec_id)
+  } catch (e) {
+    if (version === productsLoadVersion) error.value = e.message
+  } finally {
+    if (version === productsLoadVersion) productsLoading.value = false
+  }
+}
 async function openRelatedOrder(order) {
   changeTab('dispatch')
   await openFulfillmentOrderDetail({id:order.order_id,order_no:order.order_no,portal_service_code:'processing_ship'})
 }
-function changeTab(key) { processingPrefill.value=null; fromOrderRequest.value=0; activeTab.value=key; activeAction.value=''; if (['orders','dispatch'].includes(key)) {orderQueue.value=key === 'dispatch' ? 'dispatch' : ''; loadFulfillmentOrders(1)} if(key==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1) }
+function changeTab(key) { processingPrefill.value=null; dispatchProduct.value=null; fromOrderRequest.value=0; activeTab.value=key; activeAction.value=''; if (['orders','dispatch'].includes(key)) {orderQueue.value=key === 'dispatch' ? 'dispatch' : ''; loadFulfillmentOrders(1)} if(key==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1); if (key === 'processingProducts') loadProcessingProducts() }
 function openTodo(item) { activeTab.value=item.tab; activeAction.value=''; orderQueue.value=item.queue || ''; if(['orders','dispatch'].includes(item.tab)) loadFulfillmentOrders(1); if(item.tab==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1) }
 function setOrderQueue(queue) { orderQueue.value=queue; loadFulfillmentOrders(1) }
 function handleSettingsChanged(data) { if (Number(data.customerId) !== normalizedCustomerId.value) return; effectiveSettings.value = {...effectiveSettings.value, modes: data.modes}; if(data.saved) loadAll() }
@@ -691,6 +731,7 @@ async function loadAll() {
     if (optionsError) error.value=optionsError
     effectiveSettings.value=settingsData
     rememberOverviewCustomer(overviewData)
+    if (activeTab.value === 'processingProducts') await loadProcessingProducts()
     if (['orders','dispatch'].includes(activeTab.value)) await loadFulfillmentOrders(fulfillmentOrdersPage.value)
     if (activeTab.value === 'fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) await loadBillingWorkspace(billingView.value === 'unbilled' ? billingPage.value : billPage.value)
     if (billPaymentNeedsRefresh.value && !error.value) {
@@ -1890,4 +1931,8 @@ td {
  .billing-summary-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 18px}.billing-summary-grid>div{padding:16px 18px}.billing-summary-grid strong{margin:9px 0 0}.billing-workspace{display:grid;gap:14px;margin:0 0 18px}.billing-tabs,.billing-period-picker{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.billing-tabs{border-bottom:1px solid #e1e7ee;padding-bottom:10px}.billing-tabs button,.billing-period-picker button{background:transparent;border:0;color:#718097;border-radius:6px;padding:8px 12px;font-size:12px}.billing-tabs button.active,.billing-period-picker button.active{background:#e8f6ed;color:#278456;font-weight:600}.billing-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.billing-filters label{min-width:160px}.billing-filters label span{display:block;color:#718097;font-size:11px;margin-bottom:4px}.billing-table{min-width:920px;width:100%;border-collapse:collapse}.billing-table th{background:#f7f9fb;color:#718097;font-size:11px;font-weight:550;white-space:nowrap}.billing-table td,.billing-table th{border-bottom:1px solid #edf0f4;padding:10px 9px;text-align:left}.billing-table td{font-size:12px;vertical-align:middle}.billing-table input[type=checkbox]{width:auto}.billing-pagination{display:flex;justify-content:flex-end;align-items:center;gap:8px;color:#718097;font-size:12px}.billing-preview{border:1px solid #d8e4dc;border-radius:9px;background:#fbfefc;padding:16px;display:grid;gap:12px}.billing-preview>.panel-head{margin:0}.billing-preview h4,.bill-pdf-settings h4{margin:0;font-size:15px}.billing-category-totals{display:flex;gap:8px;flex-wrap:wrap}.billing-category-totals span{background:#eef6f0;color:#267a4e;border-radius:5px;padding:5px 8px;font-size:11px}.billing-seal-pages{display:flex;gap:10px;flex-wrap:wrap;color:#526174;font-size:12px}.billing-seal-pages label{display:inline-flex;align-items:center;gap:5px}.billing-seal-pages input{width:auto}.billing-bill-mask{z-index:1200}.billing-bill-drawer{width:min(1160px,98vw);max-width:1160px}.billing-bill-summary{display:flex;gap:16px;flex-wrap:wrap;padding:12px 0;color:#526174;font-size:12px}.billing-bill-summary span:first-child{font-weight:650;color:#142033}.billing-bill-drawer>.table-scroll{max-height:42vh;overflow:auto;margin:12px 0 18px}.bill-pdf-settings{border-top:1px solid #e1e7ee;padding-top:16px;display:grid;gap:12px}.order-row-unpaid{background:#fff1f0;color:#b42318}.order-row-unpaid td{border-color:#f7d4d1}.order-row-unpaid .cell-meta,.order-row-unpaid .receiver-cell strong>span{color:#b42318}.order-row-unpaid .order-status-label.status-unpaid{color:#b42318;background:#fee4e2}.order-row-complete{background:#e8f6ed;color:#278456}.order-row-complete td{border-color:#d8efdf}.order-status-label.status-unpaid{color:#b42318;background:#fee4e2}
 @media(max-width:800px){.billing-summary-grid{grid-template-columns:1fr}.billing-filters{align-items:stretch}.billing-bill-drawer{padding:16px}.billing-bill-summary{gap:9px}}
 .bill-payment-mask{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;background:#14203380;padding:16px}.bill-payment-dialog{width:min(420px,100%);background:#fff;box-sizing:border-box;display:grid;gap:14px}.bill-payment-dialog h3,.bill-payment-dialog p{margin:0}.bill-payment-dialog label{display:grid;gap:6px}.bill-payment-dialog .head-actions{justify-content:flex-end}
+ .processing-product { display:flex;justify-content:space-between;gap:16px;align-items:center;padding:16px 0;border-bottom:1px solid #e5ebef }
+.processing-product:last-child { border-bottom:0 }
+.processing-product h4,.processing-product p { margin:0 }
+.processing-product p { margin-top:5px;color:#596b79 }
 </style>

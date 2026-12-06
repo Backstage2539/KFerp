@@ -26,6 +26,7 @@ import {
   type ProcessingPrefillItem,
 } from '../utils/customerInventory'
 import type { ProcessingStockPrefill } from '../utils/processingStockRoute'
+import type { WorkOrderProductPrefill } from '../utils/workOrderTypes'
 import CustomerWorkOrderForm from './CustomerWorkOrderForm.vue'
 import CustomerWorkOrderReceipt from './CustomerWorkOrderReceipt.vue'
 import { useSessionStore } from '../stores/session'
@@ -42,6 +43,7 @@ const props = withDefaults(defineProps<{
   prefillItems?: ProcessingPrefillItem[]
   standalone?: boolean
   stockSource?: ProcessingStockPrefill | null
+  productPrefill?: WorkOrderProductPrefill | null
 }>(), {
   prefillProductId: 0,
   prefillSpecG: 0,
@@ -286,7 +288,7 @@ onBeforeUnmount(() => { if (previewTimer) clearTimeout(previewTimer) })
   <view class="workspace">
     <view v-if="receipt" class="panel"><CustomerWorkOrderReceipt :order="receipt" type-name="按原规格再做一批" /></view>
     <view v-else-if="showCreate && !canCreate" class="panel">当前账号仅可查看工单</view>
-    <CustomerWorkOrderForm v-else-if="showCreate && !legacyPrefill" :token="token" :customer-id="customerId" :customer-name="session.currentCustomerName" :stock="stockSource" :show-fees="showFees" />
+    <CustomerWorkOrderForm v-else-if="showCreate && !legacyPrefill" :token="token" :customer-id="customerId" :customer-name="session.currentCustomerName" :stock="stockSource" :product-prefill="productPrefill" :show-fees="showFees" />
     <view v-else-if="showCreate" class="panel create-panel">
       <text class="title">按原规格再做一批</text>
       <text v-if="prefillWarning" class="warning">{{ prefillWarning }}</text>

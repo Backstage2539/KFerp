@@ -203,7 +203,7 @@ func seedReqRow(ctx context.Context, pool *pgxpool.Pool, schema string, row reqS
 	}
 	// Delivery and Van's review happen after startup. Preserve their actual
 	// progress when subsequent restarts re-run the built-in requirement seeds.
-	if row.code == "PR-778-FULFILLMENT-WORK-ORDER-TYPES" || strings.HasPrefix(row.code, "DEV-PR778-") || row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
+	if row.code == "PR-779-CUSTOMER-OWNED-PRODUCT-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR779-") || row.code == "PR-778-FULFILLMENT-WORK-ORDER-TYPES" || strings.HasPrefix(row.code, "DEV-PR778-") || row.code == "PR-777-CUSTOMER-PROCESSING" || strings.HasPrefix(row.code, "DEV-PR777-") || row.code == "PR-776-MINI-HOME-ORDER-SEARCH" || strings.HasPrefix(row.code, "DEV-PR776-") || row.code == "PR-775-MINI-ENTRY-CACHE" || strings.HasPrefix(row.code, "DEV-PR775-") || row.code == "PR-774-EMPLOYEE-CUSTOMER-CONTACT" || strings.HasPrefix(row.code, "DEV-PR774-") || row.code == "PR-771-SHIPPING-RETURN-BATCH-SELECTION" || strings.HasPrefix(row.code, "DEV-PR771-") || row.code == "PR-773-MINI-ORDER-CANCEL" || strings.HasPrefix(row.code, "DEV-PR773-") || row.code == "PR-768-ORDER-OTHER-FEE" || strings.HasPrefix(row.code, "DEV-PR768-") || row.code == "PR-WECHAT-AUTOBIND-20261122" || strings.HasPrefix(row.code, "DEV-WECHAT-AUTOBIND-") {
 		_, err := pool.Exec(ctx, fmt.Sprintf("INSERT INTO %s.%s(code,title,status,assignee,evidence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(code) DO NOTHING", schema, row.table), row.code, row.title, row.status, row.assignee, row.evidence)
 		return err
 	}
@@ -306,6 +306,13 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PRICE-LIST-SPEC-IDENTITY-20261111", title: "保留成本异常商品规格信息并修复勾选警告", status: "done", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PRICE-LIST-COST-VERIFY-20261111", title: "验证价格表成本与规格并更新手册", status: "done", assignee: "Codex"},
 		{table: "req_product", code: "PR-767-FINANCE-DAILY-LEDGER", title: "财务每日经营流水与利润曲线", status: "review", assignee: "Van"},
+		{table: "req_product", code: "PR-779-CUSTOMER-OWNED-PRODUCT-PROCESSING", title: "客户专属商品代加工", status: "pending", assignee: "Van"},
+		{table: "req_dev", code: "DEV-PR779-CONFIG", title: "商品创建器模板与客户专属规格", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR779-PRODUCTION", title: "混合货权拼配备料与入库", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR779-FEES", title: "厂供物料净领用和约定价", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR779-WEB", title: "员工和客户网页履约入口", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR779-MINI", title: "微信客户商品和生产发货入口", status: "doing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR779-ACCEPT", title: "50件生产和20件代发开发验收", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-778-FULFILLMENT-WORK-ORDER-TYPES", title: "履约工单按业务类型配置工艺、自动生成客户 BOM 并跨端建单", status: "doing", assignee: "Van", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
 		{table: "req_dev", code: "DEV-PR778-CONFIG", title: "代加工配置、费用模板、工艺选择及版本发布", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},
 		{table: "req_dev", code: "DEV-PR778-ENGINE", title: "客户专属 BOM 生成复用、试算预订和并发提交", status: "doing", assignee: "Codex", evidence: "docs/acceptance/2026-12-05-fulfillment-work-order-types.md"},

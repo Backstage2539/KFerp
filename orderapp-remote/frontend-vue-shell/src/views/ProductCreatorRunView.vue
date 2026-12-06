@@ -408,6 +408,7 @@ import ProductCreatorNode from './ProductCreatorNode.vue'
 const props = defineProps({
   run: { type: Object, required: true },
   modules: { type: Array, default: () => [] },
+  processingCustomerId: { type: Number, default: 0 },
   busy: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
@@ -656,7 +657,7 @@ function makeInitialValues(node) {
       return { action: node.config?.object_action || 'create', material_id: 0, name: '', name_mode: 'automatic', unit: node.config?.unit || outputBOMUnitForDataNode(node.id), kind: 'other', supply_mode: node.config?.supply_mode || 'manufacture', owner_type: node.config?.owner || 'factory', owner_customer_id: 0 }
     }
     if (node.kind === 'product' && node.config?.data_role === 'output') {
-      return { action: node.config?.object_action || 'create', product_id: 0, name: '', name_mode: 'automatic', product_kind: 'generic', owner: node.config?.owner || 'factory', customer_id: Number(node.config?.customer_id || 0), industry_fields: '' }
+      return { action: node.config?.object_action || 'create', product_id: 0, name: '', name_mode: 'automatic', product_kind: 'generic', owner: props.processingCustomerId ? 'customer' : node.config?.owner || 'factory', customer_id: props.processingCustomerId || Number(node.config?.customer_id || 0), industry_fields: '' }
     }
     if (node.kind === 'product') return { product_id: 0, bom_spec_id: 0 }
     if (node.kind === 'bom') {

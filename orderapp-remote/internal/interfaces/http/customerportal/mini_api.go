@@ -1146,6 +1146,10 @@ func miniProcessingIncreaseError(c echo.Context, err error) error {
 }
 
 func miniBusinessError(c echo.Context, err error) error {
+	var pricingError customerportalapp.ProcessingPricingConfigurationError
+	if errors.As(err, &pricingError) {
+		return c.JSON(http.StatusConflict, map[string]string{"error": pricingError.Error()})
+	}
 	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
 		return c.JSON(http.StatusConflict, map[string]string{"error": customerportalapp.ErrWorkOrderTypeUnavailable.Error()})
 	}

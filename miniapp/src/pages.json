@@ -51,6 +51,12 @@
       }
     },
     {
+      "path": "pages/customer-processing-products/customer-processing-products",
+      "style": {
+        "navigationBarTitleText": "我的商品"
+      }
+    },
+    {
       "path": "pages/factory-products/factory-products",
       "style": {
         "navigationBarTitleText": "工厂商品表"

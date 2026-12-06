@@ -1,0 +1,256 @@
+package customerportal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+
+	"github.com/jackc/pgx/v5"
+	app "orderapp/internal/application/customerportal"
+	pg "orderapp/internal/infrastructure/postgres"
+	dbprod "orderapp/internal/infrastructure/postgres/production"
+)
+
+func (r Repository) configurePrivateProcessingProduct(ctx context.Context, tx pgx.Tx, p *app.ProcessingWorkOrderType) error {
+	if p.AllCustomers || len(p.CustomerIDs) != 1 || p.CustomerIDs[0] <= 0 || p.ProductID <= 0 || p.BomSpecID <= 0 || p.BomVariantID <= 0 || p.CreatorTemplateID <= 0 || p.CreatorVersionID <= 0 {
+		return fmt.Errorf("请选择一个客户、已发布的商品创建器模板及客户商品规格")
+	}
+	customerID := p.CustomerIDs[0]
+	var templateName string
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT v.name FROM %[1]s.business_templates t JOIN %[1]s.business_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND v.id=$2 AND t.status='published' AND t.published_version=v.version FOR SHARE OF t`, r.schema), p.CreatorTemplateID, p.CreatorVersionID).Scan(&templateName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("商品创建器模板已换版或停用，请重新选择")
+	}
+	if err != nil {
+		return err
+	}
+	// The product creator also creates private roasted or drip SKUs. Publishing
+	// the processing binding enables that SKU's existing processing/stock routes.
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.products SET is_processing_product=true WHERE id=$1 AND customer_id=$2 AND active`, r.schema), p.ProductID, customerID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return app.ErrWorkOrderTypeUnavailable
+	}
+	identity, err := r.privateProcessingOutputTx(ctx, tx, customerID, *p)
+	if err != nil {
+		return err
+	}
+	var linked bool
+	err = tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT EXISTS(
+			SELECT 1 FROM %[1]s.product_creator_runs run
+			JOIN %[1]s.business_template_versions v ON v.template_id=run.template_id AND v.version=run.template_version
+			JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded'
+			WHERE v.id=$1 AND step.output_json @> jsonb_build_object('bom_id',$2::bigint,'version_id',$3::bigint,'default',true)
+		)`, r.schema), p.CreatorVersionID, identity.BomID, identity.BomVersionID).Scan(&linked)
+	if err != nil {
+		return err
+	}
+	if !linked {
+		return fmt.Errorf("请先用此商品创建器模板发布该商品的默认 BOM")
+	}
+	resolved, err := r.resolveProcessingBOMSpecTargetTx(ctx, tx, identity, 1)
+	if err != nil {
+		return err
+	}
+	_, components, err := r.privateProcessingComponentsTx(ctx, tx, customerID, &resolved)
+	if err != nil {
+		return err
+	}
+	operations, err := dbprod.OrderOperationOptionsTx(ctx, tx, r.schema, p.ProductID, p.BomSpecID, p.BomVariantID)
+	if err != nil {
+		return err
+	}
+	if len(operations) == 0 {
+		return fmt.Errorf("商品 BOM 没有发布可执行的工艺")
+	}
+	p.Name = templateName
+	p.ProductName, p.SpecName, p.OutputUnit = identity.ProductName, identity.SpecName, identity.InventoryUnit
+	p.OutputKind, p.InputKind = "private_product", "bom"
+	p.OutputGrams = int64(math.Round(identity.OutputGrams))
+	p.BOMComponents = components
+	p.Sources = nil
+	p.CanvasError = ""
+	return nil
+}
+
+func (r Repository) privateProcessingOutputTx(ctx context.Context, tx pgx.Tx, customerID int64, p app.ProcessingWorkOrderType) (portalProcessingOutputIdentity, error) {
+	var owner int64
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(customer_id,0) FROM %s.products WHERE id=$1 AND active FOR SHARE`, r.schema), p.ProductID).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (owner != customerID || customerID <= 0)) {
+		return portalProcessingOutputIdentity{}, app.ErrWorkOrderTypeUnavailable
+	}
+	if err != nil {
+		return portalProcessingOutputIdentity{}, err
+	}
+	return r.resolveProcessingOutputIdentityTx(ctx, tx, customerID, app.ProcessingRequestItemCommand{
+		ProductID: p.ProductID, BomSpecID: p.BomSpecID, BomVariantID: p.BomVariantID,
+	})
+}
+
+func (r Repository) privateProcessingComponentsTx(ctx context.Context, tx pgx.Tx, customer int64, item *dbprod.CustomerProcessingResolvedItem) (map[string]portalProcessingMaterialSnapshotRow, []app.ProcessingWorkOrderComponent, error) {
+	var lines []portalProcessingMaterialSnapshotRow
+	if err := json.Unmarshal([]byte(item.MaterialSnapshot), &lines); err != nil {
+		return nil, nil, err
+	}
+	byKey := make(map[string]portalProcessingMaterialSnapshotRow, len(lines))
+	view := make([]app.ProcessingWorkOrderComponent, 0, len(lines))
+	// Counted specifications store the blend as a weight per item. Calculate
+	// the displayed proportions from those native BOM values.
+	netWeights := make([]float64, len(lines))
+	totalNet := 0.0
+	for i := range lines {
+		line := lines[i]
+		if line.ComponentType != "material" {
+			continue
+		}
+		line.MaterialLossRate = 0
+		grams, _, err := processingMaterialRates(line)
+		if err != nil {
+			return nil, nil, err
+		}
+		netWeights[i] = grams
+		totalNet += grams
+	}
+	for i := range lines {
+		line := &lines[i]
+		var owner int64
+		ownerSQL := fmt.Sprintf(`SELECT coalesce(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR SHARE`, r.schema)
+		if line.ComponentType == "finished_product" {
+			ownerSQL = fmt.Sprintf(`SELECT coalesce(customer_id,0) FROM %s.products WHERE id=$1 AND active FOR SHARE`, r.schema)
+		}
+		if err := tx.QueryRow(ctx, ownerSQL, line.MaterialID).Scan(&owner); err != nil {
+			return nil, nil, err
+		}
+		line.OwnerType = "customer"
+		if owner == 0 && line.ComponentType == "material" {
+			line.OwnerType = "factory"
+		} else if owner != customer {
+			return nil, nil, fmt.Errorf("BOM 物料 %s 的货权不属于此客户或工厂", line.MaterialName)
+		}
+		if line.RatioPct == 0 && netWeights[i] > 0 && totalNet > 0 {
+			line.RatioPct = math.Round(netWeights[i]*10000/totalNet) / 100
+		}
+		key := processingComponentKey(line.ComponentType, line.MaterialID, line.ComponentSpecG, line.ComponentBomSpecID)
+		if other, ok := byKey[key]; ok {
+			other.RatioPct += line.RatioPct
+			byKey[key] = other
+		} else {
+			byKey[key] = *line
+		}
+		grams, units, err := processingMaterialRates(*line)
+		if err != nil {
+			return nil, nil, err
+		}
+		unit := line.Unit
+		quantity := units
+		if grams > 0 {
+			if factor := portalProcessingWeightUnitGrams(unit); factor > 0 {
+				quantity = grams / factor
+			} else {
+				unit, quantity = "g", grams
+			}
+		}
+		view = append(view, app.ProcessingWorkOrderComponent{MaterialID: line.MaterialID, Name: line.MaterialName, OwnerType: line.OwnerType, Unit: unit, QuantityPerUnit: quantity, RatioPct: line.RatioPct})
+	}
+	raw, err := json.Marshal(lines)
+	item.MaterialSnapshot = string(raw)
+	return byKey, view, err
+}
+
+func (r Repository) savePrivateProcessingProduct(ctx context.Context, tx pgx.Tx, p app.ProcessingWorkOrderType, publish bool, actor string) (app.ProcessingWorkOrderType, error) {
+	if !publish {
+		return p, fmt.Errorf("客户专属商品请先在商品创建器保存草稿，再回此处发布")
+	}
+	if err := r.configurePrivateProcessingProduct(ctx, tx, &p); err != nil {
+		return p, err
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("processing-private-product:%d:%d", p.ProductID, p.BomSpecID)); err != nil {
+		return p, err
+	}
+	var duplicate bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.processing_work_order_types WHERE id<>$1 AND draft @> jsonb_build_object('product_id',$2::bigint,'bom_spec_id',$3::bigint))`, r.schema), p.ID, p.ProductID, p.BomSpecID).Scan(&duplicate); err != nil {
+		return p, err
+	}
+	if duplicate {
+		return p, fmt.Errorf("此客户商品规格已配置，请编辑原工单类型")
+	}
+	if p.ID == 0 {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.processing_work_order_types(draft,creator_template_id) VALUES('{}',$1) RETURNING id`, r.schema), p.CreatorTemplateID).Scan(&p.ID); err != nil {
+			return p, err
+		}
+		p.Revision = 1
+	} else {
+		var current app.ProcessingWorkOrderType
+		var revision int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT draft,revision FROM %s.processing_work_order_types WHERE id=$1 FOR UPDATE`, r.schema), p.ID).Scan(&current, &revision); err != nil {
+			return p, err
+		}
+		if p.Revision != revision || current.ProductID != p.ProductID || current.BomSpecID != p.BomSpecID {
+			return p, app.ErrWorkOrderTypeConflict
+		}
+		p.Revision++
+	}
+	p.Status = "published"
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.processing_work_order_type_versions(type_id,config,published_by)VALUES($1,'{}',$2)RETURNING id`, r.schema), p.ID, actor).Scan(&p.VersionID); err != nil {
+		return p, err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_work_order_type_versions SET config=$2 WHERE id=$1`, r.schema), p.VersionID, p); err != nil {
+		return p, err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_work_order_types SET draft=$2,revision=$3,published_version_id=$4,creator_template_id=$5,active=true,updated_at=now() WHERE id=$1`, r.schema), p.ID, p, p.Revision, p.VersionID, p.CreatorTemplateID); err != nil {
+		return p, err
+	}
+	if err := pg.AuditInsertTx(ctx, tx, r.schema, actor, "processing_work_order_type", &p.ID, "publish", nil, nil, pg.StrPtr(p.Name), pg.AuditMeta{"product_id": p.ProductID, "bom_spec_id": p.BomSpecID, "bom_variant_id": p.BomVariantID, "customer_id": p.CustomerIDs[0], "creator_version_id": p.CreatorVersionID, "version_id": p.VersionID}); err != nil {
+		return p, err
+	}
+	return p, tx.Commit(ctx)
+}
+
+func (r Repository) privateProcessingProductOptions(ctx context.Context) ([]app.WorkOrderProductOption, error) {
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+		SELECT DISTINCT spec.id,p.id,p.customer_id,variant.id,v.id,p.name||' · '||COALESCE(NULLIF(variant.spec_name_snapshot,''),spec.name),
+		       COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit)
+		FROM %[1]s.business_templates t
+		JOIN %[1]s.business_template_versions v ON v.template_id=t.id AND v.version=t.published_version
+		JOIN %[1]s.product_creator_runs run ON run.template_id=t.id AND run.template_version=v.version
+		JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded' AND step.output_json @> '{"default":true}'::jsonb
+		JOIN %[1]s.production_bom_output_bindings b ON b.output_type='product' AND b.is_default
+		     AND step.output_json @> jsonb_build_object('bom_id',b.bom_id,'version_id',b.bom_version_id)
+		JOIN %[1]s.production_bom_versions ver ON ver.id=b.bom_version_id AND ver.status='published'
+		JOIN %[1]s.products p ON p.id=b.output_id AND p.active AND p.customer_id>0
+		JOIN %[1]s.production_bom_version_variants variant ON variant.version_id=ver.id
+		JOIN %[1]s.production_bom_specs spec ON spec.id=variant.bom_spec_id
+		WHERE t.status='published' ORDER BY 6,1,5`, r.schema))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (app.WorkOrderProductOption, error) {
+		var option app.WorkOrderProductOption
+		err := row.Scan(&option.ID, &option.ParentID, &option.CustomerID, &option.VariantID, &option.CreatorVersionID, &option.Name, &option.Unit)
+		return option, err
+	})
+}
+
+func privateMaterialDetails(snapshot string, qty float64) ([]app.ProcessingMaterialPreview, error) {
+	var lines []portalProcessingMaterialSnapshotRow
+	if err := json.Unmarshal([]byte(snapshot), &lines); err != nil {
+		return nil, nil // old imported rows need not have a convertible snapshot
+	}
+	var materials []app.ProcessingMaterialPreview
+	for _, line := range lines {
+		if line.OwnerType == "" {
+			continue
+		}
+		g, n, err := portalProcessingFixedMaterialNeed(line, qty)
+		if err != nil {
+			return nil, err
+		}
+		materials = append(materials, app.ProcessingMaterialPreview{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, OwnerType: line.OwnerType, RatioPct: line.RatioPct, ComponentType: line.ComponentType, RequiredG: g, RequiredUnits: n})
+	}
+	return materials, nil
+}

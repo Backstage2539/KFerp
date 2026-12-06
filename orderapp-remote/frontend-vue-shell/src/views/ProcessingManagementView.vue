@@ -41,7 +41,30 @@
             <h3>{{ form.name || '新增工单类型' }}</h3>
             <span class="state">{{ statusLabel(form.status) }}</span>
           </header>
-          <label>类型名称<input v-model.trim="form.name" placeholder="例如：咖啡代烘焙" required /></label>
+          <label v-if="!productBinding">类型名称<input v-model.trim="form.name" placeholder="例如：咖啡代烘焙" required /></label>
+          <label v-if="!form.version_id || productBinding">配置方式
+            <select v-model="productBinding" :disabled="Boolean(form.version_id)">
+              <option :value="true">商品创建器模板与客户商品</option>
+              <option :value="false">原料快捷工单</option>
+            </select>
+          </label>
+          <section v-if="productBinding">
+            <label>代加工客户<select v-model.number="bindingCustomerID" :disabled="Boolean(form.id)" required>
+              <option :value="0" disabled>选择一个客户</option>
+              <option v-for="row in customers" :key="row.id" :value="row.id">{{ row.name }}</option>
+            </select></label>
+            <label>已发布的商品创建器模板<select v-model.number="form.creator_version_id" @change="clearBoundProduct" required>
+              <option :value="0" disabled>选择商品创建器模板</option>
+              <option v-for="row in creatorTemplates" :key="row.id" :value="row.id">{{ row.name }}</option>
+            </select></label>
+            <button type="button" class="link" :disabled="!canCreateProduct || busy" @click="startCustomerProduct">用模板创建客户商品</button>
+            <label>客户商品及 BOM 规格<select :value="boundSpecKey" @change="chooseBoundProduct($event.target.value)" required>
+              <option value="" disabled>选择已发布的客户商品规格</option>
+              <option v-for="row in boundSpecs" :key="boundKey(row)" :value="boundKey(row)">{{ row.name }}</option>
+            </select></label>
+            <p v-if="!boundSpecs.length" class="hint">先在商品创建器指定客户归属及每种物料的供料方，再发布商品 BOM。</p>
+          </section>
+          <template v-else>
           <label
             >预选工艺<select v-model.number="form.operation_step_id">
               <option :value="0">请选择工艺及工序</option>
@@ -131,6 +154,7 @@
           </div>
           <p v-if="form.canvas_error" class="error" role="alert">{{ form.canvas_error }}</p>
           <button type="button" class="link" :disabled="busy" @click="editCreator">在商品创建器中编辑</button>
+          </template>
           <footer>
             <button
               v-if="form.version_id && form.status !== 'disabled'"
@@ -139,12 +163,17 @@
               @click="save(false, 'disabled')"
             >
               停用类型</button
-            ><button type="button" :disabled="busy" @click="save(false)">保存草稿</button
-            ><button type="submit" class="primary" :disabled="busy">发布类型</button>
+            ><button type="button" :disabled="busy || (productBinding && !selectedBoundSpec)" @click="save(false)">保存草稿</button
+            ><button type="submit" class="primary" :disabled="busy || (productBinding && !selectedBoundSpec)">发布类型</button>
           </footer>
         </form>
         <aside class="card preview">
           <h3>客户下单预览</h3>
+          <template v-if="productBinding">
+            <dl><dt>工单类型</dt><dd>{{ selectedCreator?.name || form.name || '请选择商品创建器模板' }}</dd><dt>客户商品</dt><dd>{{ selectedBoundSpec?.name || '请选择客户商品规格' }}</dd></dl>
+            <p v-if="selectedBoundSpec">客户填写生产件数后，系统按商品 BOM 试算用料和费用。</p>
+          </template>
+          <template v-else>
           <dl>
             <dt>工单类型</dt>
             <dd>{{ form.name || '未填写' }}</dd>
@@ -175,6 +204,7 @@
                 : (needed / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) + ' kg'
             }}</strong>
           </div>
+          </template>
         </aside>
       </div>
     </template>
@@ -194,6 +224,26 @@ const rows = ref([]),
   customers = ref([]),
   form = ref(newWorkOrderType()),
   customerQuery = ref('')
+const creatorTemplates = ref([]), products = ref([]), productBinding = ref(true)
+const lockedProduct = ref(null)
+const bindingCustomerID = computed({
+  get: () => Number(form.value.customer_ids?.[0] || 0),
+  set: (id) => {
+    form.value.customer_ids = id ? [id] : []
+    clearBoundProduct()
+  },
+})
+const selectedCreator = computed(() => creatorTemplates.value.find(row => row.id === form.value.creator_version_id))
+const canCreateProduct = computed(() => bindingCustomerID.value > 0 && selectedCreator.value)
+const boundSpecs = computed(() => products.value.filter(row =>
+  row.customer_id === bindingCustomerID.value && row.creator_version_id === form.value.creator_version_id &&
+  (!lockedProduct.value || (row.parent_id === lockedProduct.value.productID && row.id === lockedProduct.value.specID)),
+))
+const boundKey = (row) => [row.parent_id, row.id, row.variant_id].join(':')
+const selectedBoundSpec = computed(() => boundSpecs.value.find(row =>
+  row.id === form.value.bom_spec_id && row.variant_id === form.value.bom_variant_id && row.parent_id === form.value.product_id,
+))
+const boundSpecKey = computed(() => selectedBoundSpec.value ? boundKey(selectedBoundSpec.value) : '')
 const busy = ref(false),
   loading = ref(true),
   error = ref(''),
@@ -238,12 +288,39 @@ const needed = computed(() =>
 const savedForm = ref('')
 const statusLabel = (s) => ({ draft: '草稿', published: '已发布', disabled: '已停用' })[s] || '草稿'
 function choose(row) {
-  form.value = { ...newWorkOrderType(), ...row, customer_ids: [...(row.customer_ids || [])] }
+  form.value = { ...newWorkOrderType(), creator_version_id: 0, product_id: 0, bom_spec_id: 0, bom_variant_id: 0, ...row, customer_ids: [...(row.customer_ids || [])] }
+  productBinding.value = Boolean(row.product_id || (!row.id && !row.version_id))
+  lockedProduct.value = row.id && row.product_id ? {productID:row.product_id,specID:row.bom_spec_id} : null
   savedForm.value = JSON.stringify(form.value)
   customerQuery.value = ''
   error.value = ''
   notice.value = ''
   previewQty.value = form.value.output_kind === 'bulk_roasted' ? 10 : 100
+}
+function clearBoundProduct() {
+  Object.assign(form.value, {product_id:0, bom_spec_id:0, bom_variant_id:0})
+}
+function chooseBoundProduct(key) {
+  const row = boundSpecs.value.find(spec => boundKey(spec) === key)
+  if (!row) { clearBoundProduct(); return }
+  Object.assign(form.value, {product_id:row.parent_id, bom_spec_id:row.id, bom_variant_id:row.variant_id})
+  if (!form.value.name) form.value.name = selectedCreator.value?.name || row.name
+}
+function startCustomerProduct() {
+  if (!canCreateProduct.value) return
+  const returnParams = {
+    ...(form.value.id ? { type_id: form.value.id } : {}),
+    creator_version_id: selectedCreator.value.id,
+    customer_id: bindingCustomerID.value,
+    type_name: form.value.name,
+  }
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
+    detail: {
+      key: 'productCreator',
+      params: { template_id: selectedCreator.value.parent_id, start_run: true, processing_customer_id: bindingCustomerID.value },
+      returnNavigation: { key:'processingManagement', params:returnParams, label:'返回代加工配置' },
+    },
+  }))
 }
 function changeKind(k) {
   Object.assign(form.value, {
@@ -273,10 +350,22 @@ async function load() {
     steps.value = data.steps || []
     specs.value = data.specs || []
     customers.value = data.customers || []
+    creatorTemplates.value = data.creator_templates || []
+    products.value = data.products || []
     const returnId = Number(
       props.viewParams?.type_id || new URLSearchParams(window.location.search).get('type_id'),
     )
     choose(rows.value.find((r) => r.id === returnId) || rows.value[0] || newWorkOrderType())
+    if (props.viewParams?.creator_version_id && props.viewParams.customer_id) {
+      if (!returnId) choose(newWorkOrderType())
+      productBinding.value = true
+      form.value.creator_version_id = Number(props.viewParams.creator_version_id)
+      bindingCustomerID.value = Number(props.viewParams.customer_id)
+      form.value.name = props.viewParams.type_name || form.value.name
+      if (boundSpecs.value.length === 1) {
+        chooseBoundProduct(boundKey(boundSpecs.value[0]))
+      }
+    }
   } catch (e) {
     error.value = e.message || '工单类型读取失败'
   } finally {
@@ -289,7 +378,19 @@ async function save(publish, status) {
   notice.value = ''
   busy.value = true
   try {
-    const body = publicationPayload({ ...form.value, status: status || 'draft' }, steps.value)
+    const body = productBinding.value ? {
+      id: form.value.id,
+      revision: form.value.revision,
+      name: selectedCreator.value?.name || form.value.name,
+      status: status || 'draft',
+      output_kind: 'private_product',
+      creator_template_id: selectedCreator.value?.parent_id || form.value.creator_template_id,
+      creator_version_id: form.value.creator_version_id,
+      customer_ids: form.value.customer_ids,
+      product_id: form.value.product_id,
+      bom_spec_id: form.value.bom_spec_id,
+      bom_variant_id: form.value.bom_variant_id,
+    } : publicationPayload({ ...form.value, status: status || 'draft' }, steps.value)
     const row = await apiSend('/api/outsource/work-order-types', { body: { ...body, publish } })
     rows.value = [...rows.value.filter((r) => r.id !== row.id), row].sort((a, b) => a.id - b.id)
     choose(row)

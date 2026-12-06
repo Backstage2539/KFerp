@@ -1659,10 +1659,14 @@ func (s *Service) SaveOutsourceTemplate(ctx context.Context, cmd SaveOutsourceTe
 	if cmd.RoastUnitPrice < 0 || cmd.BeanPackUnitPrice < 0 || cmd.DripPackUnitPrice < 0 || cmd.SCUnitPrice < 0 {
 		return fmt.Errorf("prices must be non-negative")
 	}
+	materialRules := map[int64]bool{}
+	var actualFactoryCost bool
 	for i := range cmd.Rules {
 		cmd.Rules[i].FeeType = strings.TrimSpace(cmd.Rules[i].FeeType)
 		cmd.Rules[i].Name = strings.TrimSpace(cmd.Rules[i].Name)
 		cmd.Rules[i].Basis = strings.TrimSpace(cmd.Rules[i].Basis)
+		cmd.Rules[i].BillingUnit = strings.TrimSpace(cmd.Rules[i].BillingUnit)
+		cmd.Rules[i].MaterialName = ""
 		if cmd.Rules[i].Name == "" {
 			return fmt.Errorf("rule name required")
 		}
@@ -1675,12 +1679,25 @@ func (s *Service) SaveOutsourceTemplate(ctx context.Context, cmd SaveOutsourceTe
 		if err := cmd.Rules[i].ProcessingRulePricing.Validate(cmd.Rules[i].Basis); err != nil {
 			return err
 		}
+		switch cmd.Rules[i].Basis {
+		case BillingBasisFactoryMaterialActualCost:
+			actualFactoryCost = true
+		case BillingBasisFactoryMaterialConsumed:
+			rule := cmd.Rules[i]
+			if rule.FeeType != "material" || materialRules[rule.MaterialID] {
+				return fmt.Errorf("每种厂供物料只可设置一条按净用量计算的材料费")
+			}
+			materialRules[rule.MaterialID] = true
+		}
 		if cmd.Rules[i].UnitPrice < 0 {
 			return fmt.Errorf("rule unit price must be non-negative")
 		}
 		if cmd.Rules[i].SortOrder <= 0 {
 			cmd.Rules[i].SortOrder = (i + 1) * 10
 		}
+	}
+	if len(materialRules) > 0 && actualFactoryCost {
+		return fmt.Errorf("按厂供物料净用量收费与按全部厂供物料实际成本收费会重复")
 	}
 	return s.repo.SaveOutsourceTemplate(ctx, cmd)
 }

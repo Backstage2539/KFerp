@@ -1,3 +1,13 @@
+### PR-779-CUSTOMER-OWNED-PRODUCT-PROCESSING
+
+- 分支 `codex/customer-owned-product-processing`。负责人 Codex，验收人 Van。
+- DEV-PR779-CONFIG 从已发布的商品创建器模板绑定客户专属商品和规格。
+- DEV-PR779-PRODUCTION 客供和厂供混合拼配的试算、预留、排产和实物入库。
+- DEV-PR779-FEES 工厂料按净领用及冻结的约定单价计费。
+- DEV-PR779-WEB 客户网页和员工工作台的客户商品、生产和发货。
+- DEV-PR779-MINI 小程序客户商品、BOM、生产和发货。
+- DEV-PR779-ACCEPT 独立开发客户的生产 50 件、发货 20 件、库存和费用验收。
+
 ### PR-778-FULFILLMENT-WORK-ORDER-TYPES
 
 - 分支 `codex/fulfillment-work-order-types`，开发环境，负责人 Codex，验收人 Van。

@@ -421,7 +421,7 @@ export type InventoryItem = {
 
 export type ProcessingQuote = {
  template_name:string; version_no:number; total_amount:number; pending?:string[];
- lines:Array<{fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
+ lines:Array<{fee_type?:string; fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
 }
 export type ProcessingRequest = {
   work_order_type_name?: string
@@ -468,6 +468,7 @@ export type ProcessingRequest = {
     bom_version_no?: string
     material_reserved_g?: number
     material_reserved_units?: number
+    materials?: ProcessingMaterialPreview[]
     output_reserved_qty?: number
     output_converted_qty?: number
     output_released_qty?: number
@@ -595,6 +596,8 @@ export type CreateProcessingRequestPayload = {
 }
 
 export type ProcessingMaterialPreview = {
+  owner_type?: 'customer' | 'factory'
+  ratio_pct?: number
   virtual_available_g?: number
   virtual_available_units?: number
   material_id: number
@@ -2269,9 +2272,13 @@ export function increaseProcessingRequest(token:string, id:number, itemId:number
     data:{item_id:itemId, expected_qty:expected, qty:quantity, idempotency_key:`increase-${id}-${itemId}-${expected}-${quantity}`}})
 }
 
+type TypedWorkOrderPayload =
+  | ReturnType<typeof import('../utils/workOrderTypes').makeWorkOrderPayload>
+  | ReturnType<typeof import('../utils/workOrderTypes').makeCatalogWorkOrderPayload>
+
 export function createProcessingRequest(
   token: string,
-  payload: CreateProcessingRequestPayload | ReturnType<typeof import('../utils/workOrderTypes').makeWorkOrderPayload>,
+  payload: CreateProcessingRequestPayload | TypedWorkOrderPayload,
 ): Promise<ProcessingRequest> {
   return miniRequest<ProcessingRequest>(buildProcessingRequestsPath(), {
     method: 'POST',
@@ -2282,7 +2289,7 @@ export function createProcessingRequest(
 
 export function previewProcessingRequest(
   token: string,
-  payload: CreateProcessingRequestPayload | ReturnType<typeof import('../utils/workOrderTypes').makeWorkOrderPayload>,
+  payload: CreateProcessingRequestPayload | TypedWorkOrderPayload,
 ): Promise<ProcessingRequestPreview> {
   return miniRequest<ProcessingRequestPreview>(`${buildProcessingRequestsPath()}/preview`, {
     method: 'POST',

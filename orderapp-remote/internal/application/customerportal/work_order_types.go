@@ -19,32 +19,47 @@ type ProcessingWorkOrderSource struct {
 	AvailableQtyG   int64  `json:"available_qty_g"`
 	SourceRequestNo string `json:"source_request_no,omitempty"`
 }
+type ProcessingWorkOrderComponent struct {
+	MaterialID      int64   `json:"material_id"`
+	Name            string  `json:"name"`
+	OwnerType       string  `json:"owner_type"`
+	Unit            string  `json:"unit"`
+	QuantityPerUnit float64 `json:"quantity_per_unit"`
+	RatioPct        float64 `json:"ratio_pct,omitempty"`
+}
+
 type ProcessingWorkOrderType struct {
-	ID                    int64                       `json:"id"`
-	VersionID             int64                       `json:"version_id,omitempty"`
-	Revision              int64                       `json:"revision,omitempty"`
-	Name                  string                      `json:"name"`
-	Status                string                      `json:"status,omitempty"`
-	InputKind             string                      `json:"input_kind"`
-	OutputKind            string                      `json:"output_kind"`
-	OutputUnit            string                      `json:"output_unit"`
-	OutputGrams           int64                       `json:"output_grams"`
-	YieldRate             float64                     `json:"yield_rate"`
-	RouteID               int64                       `json:"route_id"`
-	OperationStepID       int64                       `json:"operation_step_id"`
-	GrindRouteID          int64                       `json:"grind_route_id,omitempty"`
-	GrindStepID           int64                       `json:"grind_step_id,omitempty"`
-	GrindYieldRate        float64                     `json:"grind_yield_rate,omitempty"`
-	SpecTemplateVersionID int64                       `json:"spec_template_version_id,omitempty"`
-	SpecTemplateVariantID int64                       `json:"spec_template_variant_id,omitempty"`
-	CreatorTemplateID     int64                       `json:"creator_template_id,omitempty"`
-	CreatorRevision       int64                       `json:"creator_revision,omitempty"`
-	CreatorVersionID      int64                       `json:"creator_version_id,omitempty"`
-	OutputNodeID          string                      `json:"output_node_id,omitempty"`
-	AllCustomers          bool                        `json:"all_customers,omitempty"`
-	CustomerIDs           []int64                     `json:"customer_ids,omitempty"`
-	CanvasError           string                      `json:"canvas_error,omitempty"`
-	Sources               []ProcessingWorkOrderSource `json:"sources,omitempty"`
+	ProductID             int64                          `json:"product_id,omitempty"`
+	BomSpecID             int64                          `json:"bom_spec_id,omitempty"`
+	BomVariantID          int64                          `json:"bom_variant_id,omitempty"`
+	ProductName           string                         `json:"product_name,omitempty"`
+	SpecName              string                         `json:"spec_name,omitempty"`
+	BOMComponents         []ProcessingWorkOrderComponent `json:"bom_components,omitempty"`
+	ID                    int64                          `json:"id"`
+	VersionID             int64                          `json:"version_id,omitempty"`
+	Revision              int64                          `json:"revision,omitempty"`
+	Name                  string                         `json:"name"`
+	Status                string                         `json:"status,omitempty"`
+	InputKind             string                         `json:"input_kind"`
+	OutputKind            string                         `json:"output_kind"`
+	OutputUnit            string                         `json:"output_unit"`
+	OutputGrams           int64                          `json:"output_grams"`
+	YieldRate             float64                        `json:"yield_rate"`
+	RouteID               int64                          `json:"route_id"`
+	OperationStepID       int64                          `json:"operation_step_id"`
+	GrindRouteID          int64                          `json:"grind_route_id,omitempty"`
+	GrindStepID           int64                          `json:"grind_step_id,omitempty"`
+	GrindYieldRate        float64                        `json:"grind_yield_rate,omitempty"`
+	SpecTemplateVersionID int64                          `json:"spec_template_version_id,omitempty"`
+	SpecTemplateVariantID int64                          `json:"spec_template_variant_id,omitempty"`
+	CreatorTemplateID     int64                          `json:"creator_template_id,omitempty"`
+	CreatorRevision       int64                          `json:"creator_revision,omitempty"`
+	CreatorVersionID      int64                          `json:"creator_version_id,omitempty"`
+	OutputNodeID          string                         `json:"output_node_id,omitempty"`
+	AllCustomers          bool                           `json:"all_customers,omitempty"`
+	CustomerIDs           []int64                        `json:"customer_ids,omitempty"`
+	CanvasError           string                         `json:"canvas_error,omitempty"`
+	Sources               []ProcessingWorkOrderSource    `json:"sources,omitempty"`
 }
 type WorkOrderConfigOption struct {
 	ID       int64  `json:"id"`
@@ -53,11 +68,20 @@ type WorkOrderConfigOption struct {
 	Unit     string `json:"unit,omitempty"`
 	Grams    int64  `json:"grams,omitempty"`
 }
+type WorkOrderProductOption struct {
+	WorkOrderConfigOption
+	CustomerID       int64 `json:"customer_id"`
+	VariantID        int64 `json:"variant_id"`
+	CreatorVersionID int64 `json:"creator_version_id"`
+}
+
 type WorkOrderTypeSettings struct {
-	Rows      []ProcessingWorkOrderType `json:"rows"`
-	Steps     []WorkOrderConfigOption   `json:"steps"`
-	Specs     []WorkOrderConfigOption   `json:"specs"`
-	Customers []WorkOrderConfigOption   `json:"customers"`
+	CreatorTemplates []WorkOrderConfigOption   `json:"creator_templates"`
+	Products         []WorkOrderProductOption  `json:"products"`
+	Rows             []ProcessingWorkOrderType `json:"rows"`
+	Steps            []WorkOrderConfigOption   `json:"steps"`
+	Specs            []WorkOrderConfigOption   `json:"specs"`
+	Customers        []WorkOrderConfigOption   `json:"customers"`
 }
 
 func (p ProcessingWorkOrderType) ValidatePublication() error {

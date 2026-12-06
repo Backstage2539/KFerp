@@ -24,13 +24,16 @@ const loading = ref(false),
 const note = ref(''),
   date = ref('')
 const type = computed(() => types.value.find((t) => t.id === typeID.value))
+const boundProduct = computed(() => Number(type.value?.product_id) > 0)
 const sources = computed(() =>
   (type.value?.sources || []).filter((s) => !props.prefill || sourceKey(s) === sourceKey(props.prefill.source)),
 )
 const source = computed(() => sources.value.find((row) => sourceKey(row) === sourceID.value))
 const unit = computed(() => type.value?.output_unit || '')
-const valid = computed(() => source.value && validProcessingQuantity(qty.value, unit.value))
-const materials = computed(() => preview.value?.materials || [])
+const valid = computed(() => (boundProduct.value || source.value) && validProcessingQuantity(qty.value, unit.value))
+const materials = computed(() => boundProduct.value
+  ? preview.value?.items?.[0]?.materials || preview.value?.materials || []
+  : preview.value?.materials || [])
 const maxQty = computed(() => preview.value?.items?.[0]?.max_producible_qty)
 const stock = computed(() => preview.value?.stock_input)
 let sequence = 0,
@@ -50,7 +53,9 @@ function body() {
   return {
     work_order_type_id: type.value.id,
     type_version_id: type.value.version_id,
-    stock_source: workOrderStockSource(source.value),
+    ...(boundProduct.value
+      ? { product_id: type.value.product_id, bom_spec_id: type.value.bom_spec_id }
+      : { stock_source: workOrderStockSource(source.value) }),
     qty: Number(qty.value),
     expected_completion_date: date.value,
     note: note.value,
@@ -87,7 +92,9 @@ watch(
       types.value = (res.rows || []).filter(
         (t) =>
           !props.prefill ||
-          (props.prefill.typeIDs.includes(t.id) &&
+          (props.prefill.product
+            ? t.id === props.prefill.product.id && t.product_id === props.prefill.product.product_id && t.bom_spec_id === props.prefill.product.bom_spec_id
+            : props.prefill.typeIDs.includes(t.id) &&
             t.sources?.some((s) => sourceKey(s) === sourceKey(props.prefill.source))),
       )
       if (props.prefill && types.value.length === 1) {
@@ -142,7 +149,7 @@ async function submit() {
 <template>
   <section class="type-order" aria-label="新建工单">
     <header>
-      <h3>{{ step === 1 ? '选择工单类型' : type?.name }}</h3>
+      <h3>{{ step === 1 ? '选择工单类型' : type?.product_name || type?.name }}</h3>
       <button type="button" class="quiet" :disabled="submitting" @click="emit('cancel')">返回工单</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -154,7 +161,8 @@ async function submit() {
           row.name
         }}</strong>
         <span>{{
-          row.output_kind === 'bulk_roasted'
+          row.product_id ? [row.product_name, row.spec_name].filter(Boolean).join(' · ')
+            : row.output_kind === 'bulk_roasted'
             ? '散装熟豆'
             : row.output_grams
               ? row.output_grams + ' g/' + row.output_unit
@@ -165,7 +173,18 @@ async function submit() {
     </template>
     <form v-else @submit.prevent="submit">
       <fieldset :disabled="submitting">
-        <label
+        <section v-if="boundProduct" class="bom-summary">
+          <p>{{ type.spec_name }} · {{ type.name }}</p>
+          <h4>BOM 组成</h4>
+          <ul>
+            <li v-for="row in type.bom_components || []" :key="row.material_id">
+              {{ row.name }} · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }} ·
+              {{ row.quantity_per_unit }} {{ row.unit }}/{{ unit }}
+              <span v-if="row.ratio_pct > 0">（{{ row.ratio_pct }}%）</span>
+            </li>
+          </ul>
+        </section>
+        <label v-else
           >我的原料<select v-model="sourceID">
             <option value="" disabled>选择我的原料</option>
             <option v-for="row in sources" :key="sourceKey(row)" :value="sourceKey(row)">
@@ -173,7 +192,7 @@ async function submit() {
             </option>
           </select></label
         >
-        <p v-if="!sources.length">当前没有适用的原料库存。</p>
+        <p v-if="!boundProduct && !sources.length">当前没有适用的原料库存。</p>
         <label
           >{{ type?.output_kind === 'bulk_roasted' ? '目标熟豆重量' : '目标产量' }}（{{ unit }}）<input
             v-model="qty"
@@ -195,7 +214,7 @@ async function submit() {
         <p v-if="type.output_kind === 'drip' && source?.kind === 'roasted' && type.grind_route_id">
           工序 <strong>研磨 → 挂耳生产</strong>
         </p>
-        <p>
+        <p v-if="!boundProduct">
           {{ type.output_kind === 'drip' ? '制袋出成率' : '预计出成率' }}
           <strong>{{ Number((type.yield_rate * 100).toFixed(3)) }}%</strong>
         </p>
@@ -217,10 +236,10 @@ async function submit() {
         <p v-if="maxQty != null && !preview.can_submit">
           当前最多可做 <strong>{{ maxQty }} {{ unit }}</strong>
         </p>
-        <details v-if="materials.length">
+        <details v-if="materials.length" :open="boundProduct">
           <summary>原料及包材明细</summary>
           <p v-for="(row, index) in materials" :key="index">
-            {{ row.material_name }} · 需 {{ processingMaterialQuantities(row).required
+            {{ row.material_name || row.name }}<template v-if="row.owner_type"> · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }}</template> · 需 {{ processingMaterialQuantities(row).required
             }}<span v-if="row.shortage_g || row.shortage_units"
               >缺 {{ processingMaterialQuantities(row).shortage }}</span
             >
@@ -231,7 +250,7 @@ async function submit() {
       </section>
       <footer>
         <button
-          v-if="types.length > 1"
+          v-if="types.length > 1 && !prefill?.product"
           type="button"
           :disabled="submitting"
           @click="back"

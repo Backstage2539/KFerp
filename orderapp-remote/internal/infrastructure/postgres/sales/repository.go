@@ -4173,6 +4173,11 @@ func (r Repository) SaveOutsourceTemplate(ctx context.Context, cmd salesapp.Save
 		rules = legacyOutsourceTemplateRules(cmd)
 	}
 	for _, rule := range rules {
+		if rule.Basis == salesapp.BillingBasisFactoryMaterialConsumed {
+			if err := r.bindNegotiatedMaterialRuleTx(ctx, tx, &rule); err != nil {
+				return err
+			}
+		}
 		if rule.OperationID > 0 {
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT name FROM %s.manufacturing_operations WHERE id=$1 AND status='active' FOR SHARE`, r.schema), rule.OperationID).Scan(&rule.OperationName); err != nil {
 				return fmt.Errorf("计费工序无效: %w", err)

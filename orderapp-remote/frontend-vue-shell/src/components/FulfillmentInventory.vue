@@ -31,6 +31,7 @@
         <table v-if="selected.order_sources?.length"><thead><tr><th>订单号</th><th>付款状态</th><th>待入库</th><th>累计入库</th><th>货权已退回</th></tr></thead><tbody><tr v-for="source in selected.order_sources" :key="source.order_id"><td>{{ source.order_no }}</td><td>{{ source.pay_status || '未设置' }}</td><td>{{ source.pending_inbound_qty }}</td><td>{{ source.received_qty }}</td><td>{{ source.returned_qty || 0 }}</td></tr></tbody></table>
         <p v-else>无可关联订单</p>
         <h4>已入库批次</h4><table><thead><tr><th>批次 / 入库时间</th><th>仓库</th><th>实存</th><th>可用</th><th>状态</th></tr></thead><tbody><tr v-for="batch in selected.batches" :key="`${batch.batch_id}-${batch.warehouse_code}`"><td>{{ batch.batch_no }}<small>{{ batch.inbound_at || '未记录入库时间' }}</small></td><td>{{ batch.warehouse_name || batch.warehouse_code }}</td><td>{{ batch.total_qty }}</td><td>{{ batch.available_qty }}</td><td>{{ label(batch.quality_status) }}</td></tr><tr v-if="!selected.batches?.length"><td colspan="5" class="inventory-empty">暂无已入库批次</td></tr></tbody></table>
+        <ProcessingHistory v-if="canReadHistory && type === 'green_bean'" :customer-id="customerId" :customer-portal="customerPortal" initial-section="movements" :initial-product="selected.item_name" />
       </aside>
     </div>
   </section>
@@ -41,10 +42,11 @@ import { inventoryWorkOrderActions } from '../lib/work-order-types'
 defineEmits(['process'])
 import { computed, ref, watch } from 'vue'
 import PaginationControls from './PaginationControls.vue'
+import ProcessingHistory from './ProcessingHistory.vue'
 import { useDialogFocus } from '../lib/dialog-focus.js'
 import { IconSearch, IconX } from '@tabler/icons-vue'
 import { fulfillmentInventoryTab, fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
-const props = defineProps({ receiptFocus: Object, customerId: Number, canProcess: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
+const props = defineProps({ receiptFocus: Object, customerId: Number, canProcess: Boolean, canReadHistory: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
 const typesForProcessing = ref([])
 watch(() => [props.customerId, props.canProcess, props.customerPortal], async ([id, enabled, portal],_,onCleanup) => {
   let current = true

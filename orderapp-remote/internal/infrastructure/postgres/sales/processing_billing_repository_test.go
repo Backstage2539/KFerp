@@ -314,4 +314,5 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 		t.Fatalf("original lifecycle status=%s paid_at=%v err=%v", originalStatus, paidAtPresent, err)
 	}
 	t.Run("locked service pricing", func(t *testing.T) { verifyLockedServicePrice(t, pool, schema) })
+	t.Run("locked factory material price", func(t *testing.T) { verifyLockedFactoryMaterialPrice(t, pool, schema) })
 }

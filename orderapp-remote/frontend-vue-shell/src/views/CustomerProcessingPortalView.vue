@@ -314,6 +314,15 @@
           <p v-else-if="selectedProcessingRequest.started_at || item.started_at">工序已开工，工单数量已锁定。</p>
           <div class="portal-head"><div><strong>{{ item.product_name }}</strong><small>{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '-' }}</small></div><span>{{ processingStatusLabel(item.status, selectedProcessingRequest.work_order_type_name) }}</span></div>
           <div class="processing-detail-grid"><span>目标仓库 <strong>{{ item.target_warehouse || '-' }}</strong></span><span>物料预订 <strong>{{ item.material_reserved_g || item.material_reserved_units || 0 }}</strong></span><span>生产计划 <strong>{{ item.production_plan_id || '-' }}</strong></span><span>生产工单 <strong>{{ item.work_order_no || '-' }}</strong></span></div>
+          <details v-if="item.materials?.some(row => row.owner_type)">
+            <summary>BOM 组成</summary>
+            <ul>
+              <li v-for="(row,index) in item.materials" :key="index">
+                {{ row.material_name || row.name }} · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }}
+                · {{ processingMaterialQuantities(row).required }}<template v-if="row.ratio_pct > 0"> · {{ row.ratio_pct }}%</template>
+              </li>
+            </ul>
+          </details>
           <div v-for="order in processingWorkOrders(item)" :key="order.id" class="related-order">
             <button type="button" @click="navigateWorkOrder(order.id)">查看生产工单 {{ order.no || order.id }}</button>
             <section v-if="!customerAccountActor || expandedWorkOrder === order.id">
@@ -400,7 +409,7 @@ import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
-import { increasedQuantity, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
+import { increasedQuantity, processingMaterialQuantities, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 const props = defineProps({
   canReadCharges: Boolean,

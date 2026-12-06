@@ -9,12 +9,15 @@ import { useProcessingPrefillStore } from '../../stores/processingPrefill'
 import { useSessionStore } from '../../stores/session'
 import { processingStockLabels, type ProcessingStockPrefill } from '../../utils/processingStockRoute'
 import type { ProcessingPrefillItem } from '../../utils/customerInventory'
+import { parseWorkOrderProductPrefill, type WorkOrderProductPrefill } from '../../utils/workOrderTypes'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 
 const session = useSessionStore()
 const prefill = useProcessingPrefillStore()
 const items = ref<ProcessingPrefillItem[]>([])
 const stockSource = ref<ProcessingStockPrefill | null>(null)
+const productPrefill = ref<WorkOrderProductPrefill | null>(null)
+const invalidProduct = ref(false)
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -23,7 +26,12 @@ const {
   handlePullUpBrandTouchCancel,
 } = usePullUpBrandGesture()
 
-onLoad(() => {
+onLoad((query) => {
+  if (query && ('product_id' in query || 'bom_spec_id' in query || 'work_order_type_id' in query)) {
+    productPrefill.value = parseWorkOrderProductPrefill(query)
+    invalidProduct.value = !productPrefill.value
+    return
+  }
   stockSource.value = prefill.consumeSource(session.currentCustomerID)
   if (stockSource.value) {
     uni.setNavigationBarTitle({ title: processingStockLabels[stockSource.value.action] })
@@ -39,7 +47,8 @@ onShareTimeline(defaultMiniappTimelineShare)
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
-    <CustomerProcessingPanel :key="session.currentCustomerID" :token="session.token" :customer-id="session.currentCustomerID" :prefill-items="items" :stock-source="stockSource" standalone />
+    <text v-if="invalidProduct">商品或规格信息不完整，请返回商品列表。</text>
+    <CustomerProcessingPanel v-else :key="session.currentCustomerID" :token="session.token" :customer-id="session.currentCustomerID" :prefill-items="items" :stock-source="stockSource" :product-prefill="productPrefill" standalone />
     <view class="pull-up-brand-footer-anchor"><PullUpBrandFooter :revealed="pullUpBrandRevealed" /></view>
   </view>
 </template>

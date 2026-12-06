@@ -18,14 +18,15 @@ import (
 
 func ensureWorkOrderTypesSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error {
 	_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %[1]s.processing_work_order_types (
- id bigserial PRIMARY KEY, draft jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, creator_template_id bigint NOT NULL UNIQUE, published_version_id bigint NOT NULL DEFAULT 0, active boolean NOT NULL DEFAULT true, updated_at timestamptz NOT NULL DEFAULT now());
- CREATE TABLE IF NOT EXISTS %[1]s.processing_work_order_type_versions (id bigserial PRIMARY KEY, type_id bigint NOT NULL REFERENCES %[1]s.processing_work_order_types(id), config jsonb NOT NULL, published_at timestamptz NOT NULL DEFAULT now(), published_by text NOT NULL)`, schema))
+ id bigserial PRIMARY KEY, draft jsonb NOT NULL, revision bigint NOT NULL DEFAULT 1, creator_template_id bigint NOT NULL, published_version_id bigint NOT NULL DEFAULT 0, active boolean NOT NULL DEFAULT true, updated_at timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS %[1]s.processing_work_order_type_versions (id bigserial PRIMARY KEY, type_id bigint NOT NULL REFERENCES %[1]s.processing_work_order_types(id), config jsonb NOT NULL, published_at timestamptz NOT NULL DEFAULT now(), published_by text NOT NULL);
+ ALTER TABLE %[1]s.processing_work_order_types DROP CONSTRAINT IF EXISTS processing_work_order_types_creator_template_id_key`, schema))
 	return err
 }
 
 func (r Repository) SaveWorkOrderType(ctx context.Context, p app.ProcessingWorkOrderType, publish bool, actor string) (app.ProcessingWorkOrderType, error) {
 	p.Name = strings.TrimSpace(p.Name)
-	if p.Name == "" || !validTypeStatus(p.Status) {
+	if (p.Name == "" && p.ProductID <= 0) || !validTypeStatus(p.Status) {
 		return p, fmt.Errorf("请填写有效的工单类型名称与状态")
 	}
 	tx, err := r.pool.Begin(ctx)
@@ -39,6 +40,9 @@ func (r Repository) SaveWorkOrderType(ctx context.Context, p app.ProcessingWorkO
 			return p, fmt.Errorf("请选择已保存的工单类型")
 		}
 		return r.disableWorkOrderType(ctx, tx, p.ID, p.Revision, actor)
+	}
+	if p.ProductID != 0 || p.OutputKind == "private_product" {
+		return r.savePrivateProcessingProduct(ctx, tx, p, publish, actor)
 	}
 	if p.OutputKind == "bulk_roasted" {
 		p.OutputUnit = "kg"
@@ -93,6 +97,9 @@ func (r Repository) SaveWorkOrderType(ctx context.Context, p app.ProcessingWorkO
 		}
 		if err = json.Unmarshal(cfg, &existingCfg); err != nil {
 			return p, err
+		}
+		if existingCfg.ProductID > 0 {
+			return p, app.ErrWorkOrderTypeConflict
 		}
 		p.VersionID = currentVersion
 		p.CreatorVersionID = existingCfg.CreatorVersionID
@@ -307,7 +314,7 @@ func (r Repository) WorkOrderTypeSettings(ctx context.Context) (app.WorkOrderTyp
 			rows.Close()
 			return result, err
 		}
-		if rev != p.CreatorRevision {
+		if p.ProductID == 0 && rev != p.CreatorRevision {
 			if e := checkTypeCanvasEdits(p.CreatorWorkflow(), g, p.OutputKind == "bulk_roasted"); e != nil {
 				p.CanvasError = e.Error()
 			}
@@ -349,6 +356,13 @@ func (r Repository) WorkOrderTypeSettings(ctx context.Context) (app.WorkOrderTyp
 		return result, err
 	}
 	result.Customers, err = opts(`SELECT id,name,0::bigint,'',0::bigint FROM %s.customers ORDER BY name,id`)
+	if err != nil {
+		return result, err
+	}
+	result.CreatorTemplates, err = opts(`SELECT v.id,v.name,t.id,'',0::bigint FROM %[1]s.business_templates t JOIN %[1]s.business_template_versions v ON v.template_id=t.id AND v.version=t.published_version WHERE t.status='published' ORDER BY v.name,v.id`)
+	if err == nil {
+		result.Products, err = r.privateProcessingProductOptions(ctx)
+	}
 	return result, err
 }
 func syncTypeFromGraph(p *app.ProcessingWorkOrderType, g creator.Workflow) {

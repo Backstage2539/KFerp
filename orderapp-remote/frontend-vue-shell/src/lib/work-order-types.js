@@ -25,7 +25,7 @@ export function inventoryWorkOrderActions(asset, types) {
 
 export function workOrderTab(params = {}) {
   if (params.processing_request_id || params.processing_request_no) return 'workOrders'
-  return ['inventory', 'workOrders', 'orders', 'dispatch', 'fees'].includes(params.tab) ? params.tab : 'overview'
+  return ['inventory', 'processingProducts', 'workOrders', 'orders', 'dispatch', 'fees'].includes(params.tab) ? params.tab : 'overview'
 }
 
 export function workOrderSourceLabel(row) {

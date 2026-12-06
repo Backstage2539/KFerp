@@ -386,6 +386,7 @@
       v-else
       :run="run"
       :modules="modules"
+      :processing-customer-id="Number(props.viewParams.processing_customer_id || 0)"
       :busy="saving"
       :error="errorMessage"
       @back="leaveRun"
@@ -582,7 +583,9 @@ onMounted(async () => {
   const id = Number(props.viewParams.template_id || new URLSearchParams(window.location.search).get('template_id'))
   if (id > 0) {
     const item = templates.value.find(row => Number(row.id) === id)
-    if (item) editTemplate(item)
+    if (item && props.viewParams.start_run && item.status === 'published') await startRun(item)
+    else if (item && props.viewParams.start_run) loadError.value = '指定模板尚未发布'
+    else if (item) editTemplate(item)
     else if (!loadError.value) loadError.value = '指定的商品创建器模板不可用'
   }
 })

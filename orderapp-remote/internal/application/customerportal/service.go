@@ -941,30 +941,32 @@ type ProcessingRelatedOrder struct {
 }
 
 type ProcessingMaterialPreview struct {
-	VirtualAvailableG      int64  `json:"virtual_available_g,omitempty"`
-	VirtualAvailableUnits  int64  `json:"virtual_available_units,omitempty"`
-	MaterialID             int64  `json:"material_id"`
-	MaterialName           string `json:"material_name"`
-	Unit                   string `json:"unit"`
-	ComponentType          string `json:"component_type"`
-	ComponentProductID     int64  `json:"component_product_id,omitempty"`
-	ComponentSpecG         int64  `json:"component_spec_g,omitempty"`
-	RequiredG              int64  `json:"required_g"`
-	RequiredUnits          int64  `json:"required_units"`
-	FactoryInventoryG      int64  `json:"factory_inventory_g"`
-	FactoryInventoryUnits  int64  `json:"factory_inventory_units"`
-	FactoryWIPG            int64  `json:"factory_wip_g"`
-	FactoryWIPUnits        int64  `json:"factory_wip_units"`
-	CustomerInventoryG     int64  `json:"customer_inventory_g"`
-	CustomerInventoryUnits int64  `json:"customer_inventory_units"`
-	CustomerWIPG           int64  `json:"customer_wip_g"`
-	CustomerWIPUnits       int64  `json:"customer_wip_units"`
-	ReservedG              int64  `json:"reserved_g"`
-	ReservedUnits          int64  `json:"reserved_units"`
-	AvailableG             int64  `json:"available_g"`
-	AvailableUnits         int64  `json:"available_units"`
-	ShortageG              int64  `json:"shortage_g"`
-	ShortageUnits          int64  `json:"shortage_units"`
+	OwnerType              string  `json:"owner_type,omitempty"`
+	RatioPct               float64 `json:"ratio_pct,omitempty"`
+	VirtualAvailableG      int64   `json:"virtual_available_g,omitempty"`
+	VirtualAvailableUnits  int64   `json:"virtual_available_units,omitempty"`
+	MaterialID             int64   `json:"material_id"`
+	MaterialName           string  `json:"material_name"`
+	Unit                   string  `json:"unit"`
+	ComponentType          string  `json:"component_type"`
+	ComponentProductID     int64   `json:"component_product_id,omitempty"`
+	ComponentSpecG         int64   `json:"component_spec_g,omitempty"`
+	RequiredG              int64   `json:"required_g"`
+	RequiredUnits          int64   `json:"required_units"`
+	FactoryInventoryG      int64   `json:"factory_inventory_g"`
+	FactoryInventoryUnits  int64   `json:"factory_inventory_units"`
+	FactoryWIPG            int64   `json:"factory_wip_g"`
+	FactoryWIPUnits        int64   `json:"factory_wip_units"`
+	CustomerInventoryG     int64   `json:"customer_inventory_g"`
+	CustomerInventoryUnits int64   `json:"customer_inventory_units"`
+	CustomerWIPG           int64   `json:"customer_wip_g"`
+	CustomerWIPUnits       int64   `json:"customer_wip_units"`
+	ReservedG              int64   `json:"reserved_g"`
+	ReservedUnits          int64   `json:"reserved_units"`
+	AvailableG             int64   `json:"available_g"`
+	AvailableUnits         int64   `json:"available_units"`
+	ShortageG              int64   `json:"shortage_g"`
+	ShortageUnits          int64   `json:"shortage_units"`
 }
 
 type ProcessingRequestPreview struct {
@@ -1093,6 +1095,8 @@ type CreateDirectShipBatchCommand struct {
 
 // ProcessingWorkOrderInput identifies one published service offered to the customer.
 type ProcessingWorkOrderInput struct {
+	ProductID       int64                  `json:"product_id,omitempty"`
+	BomSpecID       int64                  `json:"bom_spec_id,omitempty"`
 	WorkOrderTypeID int64                  `json:"work_order_type_id,omitempty"`
 	TypeVersionID   int64                  `json:"type_version_id,omitempty"`
 	StockSource     *ProcessingStockSource `json:"stock_source,omitempty"`
@@ -3371,8 +3375,15 @@ func (s *Service) ListProcessingCatalogTargetsForCustomer(ctx context.Context, c
 
 func normalizeProcessingTarget(cmd *CreateProcessingRequestCommand) error {
 	if cmd.ProcessingWorkOrderInput != (ProcessingWorkOrderInput{}) {
-		if cmd.WorkOrderTypeID <= 0 || cmd.TypeVersionID <= 0 || cmd.StockSource == nil || cmd.StockSource.ItemID <= 0 || cmd.Qty <= 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) || len(cmd.Items) > 0 {
-			return ProcessingQuantityError("请选择有效工单类型、客户原料和目标数量")
+		if cmd.WorkOrderTypeID <= 0 || cmd.TypeVersionID <= 0 || cmd.Qty <= 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) || len(cmd.Items) > 0 {
+			return ProcessingQuantityError("请选择有效工单类型和目标数量")
+		}
+		if cmd.ProductID != 0 || cmd.BomSpecID != 0 {
+			if cmd.ProductID <= 0 || cmd.BomSpecID <= 0 || cmd.StockSource != nil {
+				return ProcessingQuantityError("请选择已发布的客户商品和规格")
+			}
+		} else if cmd.StockSource == nil || cmd.StockSource.ItemID <= 0 {
+			return ProcessingQuantityError("请选择客户原料")
 		}
 		return nil
 	}

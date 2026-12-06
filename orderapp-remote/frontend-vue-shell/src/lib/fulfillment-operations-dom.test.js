@@ -402,3 +402,98 @@ test('停用代加工的有历史客户仍可在工单页查生产报表', async
     assert.ok(!calls.some(path=>path.includes('/history/inventory')||path.includes('/history/charges')))
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
+
+test('客户专属商品直接提交 50 件生产，按 BOM 展示供料和缺口', async () => {
+  const {component} = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const original = globalThis.fetch, calls = [], saved = []
+  const type = {id:8,version_id:16,product_id:91,bom_spec_id:92,bom_variant_id:93,name:'客户拼配模板',product_name:'马孝金 A',spec_name:'500 g',output_unit:'件',bom_components:[
+    {material_id:1,name:'原料 1',owner_type:'customer',quantity_per_unit:.25,unit:'kg',ratio_pct:50},
+    {material_id:2,name:'原料 2',owner_type:'customer',quantity_per_unit:.15,unit:'kg',ratio_pct:30},
+    {material_id:3,name:'原料 3',owner_type:'factory',quantity_per_unit:.1,unit:'kg',ratio_pct:20},
+  ]}
+  globalThis.fetch = async (url, init) => {
+    const path = String(url), body = init?.body && JSON.parse(init.body)
+    calls.push({path,body})
+    if (path.endsWith('/work-order-types')) return response({rows:[type]})
+    if (path.endsWith('/preview')) return response({can_submit:true,items:[{materials:type.bom_components.map((row,i)=>({...row,material_name:row.name,required_g:[12500,7500,5000][i]}))}]})
+    return response({request:{id:88,request_no:'PJ-88'}})
+  }
+  const app = createApp(component,{base:'/api/customer-processing/portal',prefill:{product:type},onCreated:r=>saved.push(r)})
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    assert.match(document.body.textContent,/马孝金 A/)
+    assert.match(document.body.textContent,/原料 1.*客户提供/s)
+    assert.match(document.body.textContent,/原料 3.*工厂提供/s)
+    assert.doesNotMatch(document.querySelector('#app').textContent,/选择我的原料|收件人/)
+    const input = document.querySelector('input[type=number]')
+    input.value='50'; input.dispatchEvent(new Event('input',{bubbles:true})); await flush()
+    button('用料试算').click(); await flush()
+    assert.match(document.body.textContent,/12\.5 kg/)
+    button('确认提交').click(); await flush()
+    const request = calls.find(x=>x.path.endsWith('/processing-requests')).body
+    assert.deepEqual({ ...request, idempotency_key: null }, {work_order_type_id:8,type_version_id:16,product_id:91,bom_spec_id:92,qty:50,expected_completion_date:'',note:'',idempotency_key:null})
+    assert.equal(saved[0].id,88)
+  } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
+})
+
+test('代加工配置仅允许绑定本客户使用该已发布模板创建的商品规格', async () => {
+  const {component}=await loadComponent('../views/ProcessingManagementView.vue')
+  const original=globalThis.fetch, calls=[]
+  globalThis.fetch=async(url,init)=>{
+    const body=init?.body && JSON.parse(init.body); calls.push(body)
+    if(body) return response({...body,id:10})
+    return response({rows:[],customers:[{id:41,name:'验收客户'}],creator_templates:[{id:4,parent_id:14,name:'配方模板 V4'}],products:[
+      {id:8,parent_id:10,variant_id:18,customer_id:41,creator_version_id:4,name:'客户 A'},
+      {id:9,parent_id:11,variant_id:19,customer_id:99,creator_version_id:4,name:'另一客户 A'},
+      {id:10,parent_id:12,variant_id:20,customer_id:41,creator_version_id:5,name:'其他模板 A'},
+    ]})
+  }
+  const app=createApp(component)
+  const choose = (idx,id) => {
+    const select=document.querySelectorAll('.form select')[idx]
+    select.value=id
+    select.dispatchEvent(new Event('change',{bubbles:true}))
+  }
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    choose(1,'41'); await nextTick()
+    choose(2,'4'); await nextTick()
+    const spec=document.querySelectorAll('.form select')[3]
+    assert.match(spec.textContent,/客户 A/)
+    assert.doesNotMatch(spec.textContent,/另一客户 A|其他模板 A/)
+    choose(3,'10:8:18'); await nextTick()
+    document.querySelector('.form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); await flush()
+    const sent=calls.find(Boolean)
+    assert.deepEqual({template:sent.creator_template_id,version:sent.creator_version_id,product:sent.product_id,spec:sent.bom_spec_id,variant:sent.bom_variant_id,customers:sent.customer_ids}, {template:14,version:4,product:10,spec:8,variant:18,customers:[41]})
+  } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
+})
+
+test('履约运营台的我的商品与工单共用同一份客户专属列表', async () => {
+  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original=globalThis.fetch, paths=[]
+  const customer={id:41,name:'马孝金开发验收'}
+  globalThis.fetch=async url=>{
+    const path=String(url);paths.push(path)
+    if(path.endsWith('/overview')) return response({customer_id:customer.id,customer_name:customer.name,capabilities:['processing','direct_ship'],operations:{},assets:[]})
+    if(path.endsWith('/settings')) return response({modes:[{mode:'stock',enabled:true}]})
+    if(path.includes('/customers')) return response({customers:[customer]})
+    if(path.endsWith('/work-order-types')) return response({rows:[
+      {id:8,version_id:9,product_id:10,bom_spec_id:11,bom_variant_id:12,name:'已发布模板',product_name:'客户 A',spec_name:'500 g'},
+      {id:1,version_id:2,name:'旧快捷加工类型',sources:[]},
+    ]})
+    return response({rows:[]})
+  }
+  const app=createApp(component,{customerContextId:customer.id,actor:{basic_auth_admin:true}})
+  app.config.warnHandler=()=>{}
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    button('我的商品').click();await flush()
+    const row=document.querySelector('.processing-product')
+    assert.match(row.textContent,/客户 A.*500 g/s)
+    assert.doesNotMatch(row.parentElement.textContent,/旧快捷加工类型/)
+    const scopedPath=paths.find(path=>path.endsWith('/work-order-types'))
+    assert.match(scopedPath,/\/internal\/41\/work-order-types$/)
+    button('生产').click();await flush()
+    assert.equal(document.querySelector('[aria-selected=true]').textContent.trim(),'工单')
+  } finally {app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>'}
+})

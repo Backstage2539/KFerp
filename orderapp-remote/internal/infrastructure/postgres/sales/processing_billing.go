@@ -232,7 +232,7 @@ func (r Repository) ConfirmProcessingBilling(ctx context.Context, cmd salesapp.C
 			"base_quantity": line.BaseQuantity,
 			"unit_price":    line.UnitPrice,
 			"amount":        line.Amount,
-			"metrics":       metrics,
+			"metrics":       metrics, "material_id": line.MaterialID,
 		})
 		if err != nil {
 			return salesapp.ProcessingBillingConfirmation{}, err
@@ -355,6 +355,9 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 			return salesapp.ProcessingBillingPreview{}, err
 		}
 		if err := r.addProcessingServiceMetricsTx(ctx, tx, customerID, workOrderID, rules, &metrics); err != nil {
+			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if err := r.loadFactoryMaterialNetTx(ctx, tx, customerID, workOrderID, rules, &metrics); err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
 		lines, subtotal, err := salesapp.CalculateProcessingBillingLines(metrics, rules)

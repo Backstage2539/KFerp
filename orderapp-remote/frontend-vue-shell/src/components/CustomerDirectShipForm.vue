@@ -9,7 +9,7 @@ import SearchableSelect from './SearchableSelect.vue'
 import CustomerRecipientPicker from './CustomerRecipientPicker.vue'
 import OrderEntryView from '../views/OrderEntryView.vue'
 
-const props = defineProps({ customerId: { type: [Number, String], required: true }, customerLabel: { type: String, default: '' }, customerPortal: { type: Boolean, default: false }, allowStockPurchase: { type: Boolean, default: true }, externalMode: { type: String, default: '' } })
+const props = defineProps({ customerId: { type: [Number, String], required: true }, customerLabel: { type: String, default: '' }, customerPortal: { type: Boolean, default: false }, allowStockPurchase: { type: Boolean, default: true }, externalMode: { type: String, default: '' }, processingProduct: Object, canReadProcessingCharges: { type: Boolean, default: false } })
 const emit = defineEmits(['saved'])
 const settings = ref(null)
 const catalog = ref({ product_families: [], price_tables: [] })
@@ -26,6 +26,7 @@ const override=reactive({enabled:false,surcharge:'0.00',free:false,reason:''})
 const form = reactive({ order_date: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' }), receiver_name: '', receiver_phone: '', receiver_address: '', receiver_company: '', province: '', city: '', district: '', note: '' })
 const lines = ref([newLine()])
 const requestID = ref(newRequestID())
+const allowExpected = ref(false)
 let version = 0
 let previewVersion = 0
 let loadCycle = 0
@@ -35,6 +36,23 @@ const addressURL = computed(() => props.customerPortal ? `${baseURL.value}/recip
 const modes = computed(() => enabledFulfillmentModes(settings.value))
 const activeMode = computed(() => modes.value.find(row => row.mode === mode.value))
 const families = computed(() => catalog.value.product_families || [])
+const selectedProductSpec = computed(() => {
+  const selected = props.processingProduct
+  if (!selected) return null
+  for (const family of families.value) {
+    const spec = family.specs?.find(row =>
+      Number(row.sku_id || row.product_id) === Number(selected.product_id) &&
+      Number(row.bom_spec_id) === Number(selected.bom_spec_id) &&
+      (!selected.bom_variant_id || Number(row.bom_variant_id) === Number(selected.bom_variant_id)),
+    )
+    if (spec) return { family, spec }
+  }
+  return null
+})
+const productSupply = computed(() => stockSupplySummary(selectedProductSpec.value?.spec))
+const productUnit = computed(() => selectedProductSpec.value?.spec.inventory_unit || props.processingProduct?.output_unit || '件')
+const expectedAvailable = computed(() => Math.max(0, productSupply.value.pending - productSupply.value.reserved))
+const productAvailable = computed(() => productSupply.value.physical + (allowExpected.value ? expectedAvailable.value : 0))
 const recipientLine = computed(() => [form.receiver_name, form.receiver_phone, form.receiver_company, [form.province, form.city, form.district, form.receiver_address].filter(Boolean).join('')].filter(Boolean).join(' · '))
 const goodsAmount = computed(() => Number(preview.value?.total_amount || 0))
 const serviceAmount = computed(() => Number(preview.value?.fees?.service_fee_cents || 0) / 100)
@@ -55,8 +73,8 @@ function quantityFor(line) { return stockSupplySummary(specFor(line), line.qty) 
 function purchasedFor(line) { return stockPurchaseSummary(specFor(line)) }
 function stockIdentity(spec) { const product = Number(spec?.sku_id || spec?.product_id || 0), id = Number(spec?.bom_spec_id || 0); return `${product}:${id}:${id ? 0 : Number(spec?.spec_g || spec?.unit_bean_g || 0)}` }
 function shortageFor(line) { const key = stockIdentity(specFor(line)); return stockGroupShortage(specFor(line), lines.value.filter(other => stockIdentity(specFor(other)) === key).map(other => other.qty)) }
-function draftKey(customerID = props.customerId, scenario = mode.value) { return `customer-direct-ship:${Number(customerID)}:${scenario || 'unselected'}` }
-function saveDraft(customerID = props.customerId, scenario = mode.value) { if (Number(customerID) > 0) { saveFormDraft(draftKey(customerID, scenario), { form: { ...form }, lines: lines.value, request_id: requestID.value, recipient_selected: recipientSelected.value }); if (scenario) saveFormDraft(`customer-direct-ship:${Number(customerID)}:selection`, { mode: scenario }) } }
+function draftKey(customerID = props.customerId, scenario = mode.value) { return `customer-direct-ship:${Number(customerID)}:${scenario || 'unselected'}${props.processingProduct ? ':product:' + props.processingProduct.product_id + ':' + props.processingProduct.bom_spec_id + ':' + props.processingProduct.bom_variant_id : ''}` }
+function saveDraft(customerID = props.customerId, scenario = mode.value) { if (Number(customerID) > 0) { saveFormDraft(draftKey(customerID, scenario), { form: { ...form }, lines: lines.value, request_id: requestID.value, recipient_selected: recipientSelected.value }); if (scenario && !props.processingProduct) saveFormDraft(`customer-direct-ship:${Number(customerID)}:selection`, { mode: scenario }) } }
 function restoreDraft() { const draft = readFormDraft(draftKey()); if (draft) { Object.assign(form, draft.form || {}); lines.value = draft.lines?.length ? draft.lines : [newLine()]; requestID.value = draft.request_id || newRequestID(); recipientSelected.value = Boolean(draft.recipient_selected) } }
 function invalidate() { previewVersion += 1; preview.value = null; saveDraft() }
 function recipientEdited() { recipientSelected.value = false; invalidate() }
@@ -67,7 +85,15 @@ async function loadCatalog() {
   const current = ++version
   if (!mode.value) { catalog.value = { product_families: [], price_tables: [] }; return }
   loading.value = true
-  try { const value = await apiGet(`${baseURL.value}/direct-ship/catalog?fulfillment_mode=${mode.value}`); if (current === version) catalog.value = value }
+  try {
+    const value = await apiGet(`${baseURL.value}/direct-ship/catalog?fulfillment_mode=${mode.value}`)
+    if (current !== version) return
+    catalog.value = value
+    if (props.processingProduct) {
+      const selected = selectedProductSpec.value, line = lines.value[0] || newLine()
+      lines.value = [{ ...line, family_key: selected ? familyKey(selected.family) : '', spec_key: selected ? specKey(selected.spec) : '' }]
+    }
+  }
   catch (cause) { if (current === version) { catalog.value = { product_families: [], price_tables: [] }; error.value = cause.message || '商品加载失败' } }
   finally { if (current === version) loading.value = false }
 }
@@ -81,7 +107,7 @@ async function load() {
 }
 async function changeMode(next) { if (saving.value || mode.value === next) return; saveDraft(); mode.value = next; lines.value = [newLine()]; requestID.value = newRequestID(); preview.value = null; error.value = ''; restoreDraft(); await loadCatalog() }
 function buildItems() { return lines.value.map(line => { const spec = specFor(line); return { product_id: Number(spec?.sku_id || spec?.product_id || 0), bom_spec_id: Number(spec?.bom_spec_id || 0), bom_variant_id: Number(spec?.bom_variant_id || 0), inventory_unit: spec?.inventory_unit || '', sales_unit: spec?.sales_unit || '', spec_g: Number(spec?.bom_spec_id || 0) > 0 ? 0 : Number(spec?.spec_g || spec?.unit_bean_g || (spec?.net_content_unit === 'kg' ? Number(spec?.net_content_qty) * 1000 : spec?.net_content_qty) || 0), qty: Number(line.qty) } }) }
-function command() { return { ...(override.enabled?{freight_override:{surcharge_cents:explicitMoneyCents(override.surcharge),free_shipping:override.free,reason:override.reason}}:{}), fulfillment_mode: mode.value, idempotency_key: requestID.value, order_date: form.order_date, recipient_name: form.receiver_name.trim(), recipient_phone: form.receiver_phone.trim(), province: form.province.trim(), city: form.city.trim(), district: form.district.trim(), detail_address: form.receiver_address.trim(), recipient_company: form.receiver_company.trim(), items: buildItems(), note: form.note.trim() } }
+function command() { return { ...(override.enabled?{freight_override:{surcharge_cents:explicitMoneyCents(override.surcharge),free_shipping:override.free,reason:override.reason}}:{}), ...(props.processingProduct ? { physical_stock_only: !allowExpected.value } : {}), fulfillment_mode: mode.value, idempotency_key: requestID.value, order_date: form.order_date, recipient_name: form.receiver_name.trim(), recipient_phone: form.receiver_phone.trim(), province: form.province.trim(), city: form.city.trim(), district: form.district.trim(), detail_address: form.receiver_address.trim(), recipient_company: form.receiver_company.trim(), items: buildItems(), note: form.note.trim() } }
 function validation() { if (!activeMode.value) return modes.value.length ? '请选择库存代发或无库存代发场景' : '请先在履约设置中启用代发场景'; if (!recipientSelected.value) return '请从地址簿选择已保存的收件地址'; if (!form.receiver_name.trim() || !form.receiver_phone.trim() || !form.receiver_address.trim()) return '请填写完整收件信息'; if (!lines.value.length || buildItems().some(item => !item.product_id || !Number.isInteger(item.qty) || item.qty <= 0)) return '请完整选择商品规格，数量须为正整数'; return '' }
 async function previewForSubmit() {
   const problem = validation(); if (problem) { error.value = problem; return null }
@@ -97,12 +123,16 @@ async function submit() {
   const submittedCustomerID = Number(props.customerId)
   try {
     const checked = await previewForSubmit(); if (!checked) return
-    if (!checked.can_submit) { error.value = checked.needs_topup ? '购买权益不足，请先补购留厂订单' : '当前订单无法提交，请查看库存缺口'; return }
+    if (!checked.can_submit) { error.value = props.processingProduct ? '当前可发数量不足，请核对库存缺口' : checked.needs_topup ? '购买权益不足，请先补购留厂订单' : '当前订单无法提交，请查看库存缺口'; return }
     const saved = await apiSend(`${baseURL.value}/direct-ship/requests`, { body: { ...command(), freight_protocol:'deferred_freight_v1', price_quote_token: checked.price_quote_token, fee_quote_token: checked.fee_quote_token || checked.fees?.fee_quote_token } })
     if (submittedCustomerID !== Number(props.customerId)) return
     notice.value = `代发订单已提交：${saved.order_no || saved.request_no || saved.id || ''}`
     clearFormDraft(draftKey()); lines.value = [newLine()]; form.note = ''; requestID.value = newRequestID(); preview.value = null; emit('saved', saved); await loadCatalog()
-  } catch (cause) { error.value = cause.message || '提交失败'; saveDraft() }
+  } catch (cause) {
+    error.value = cause.message || '提交失败'
+    saveDraft()
+    if (props.processingProduct && (cause.status === 400 || cause.status === 409)) await loadCatalog()
+  }
   finally { saving.value = false }
 }
 function startTopup() {
@@ -130,18 +160,30 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
     <div v-if="topup" class="topup-panel"><div class="form-head"><h4>{{ topup.kind === 'purchase' ? '下单到库存' : '补购留厂订单' }}</h4><button type="button" class="secondary" @click="topup = null">返回代发草稿</button></div><p>{{ topup.kind === 'purchase' ? '按正常销售价格表购买，商品入客户仓后可安排代发。' : '只带入超出已购权益的缺口，按正常销售价格表购买。' }}保存后返回原代发草稿。</p><OrderEntryView :key="`${customerId}:topup`" embedded :customer-portal="customerPortal" :fulfillment-mode="customerPortal" portal-service="product_order" :customer-context-id="customerId" :customer-context-label="customerLabel" :delivery-prefill="topup" @saved="topupSaved" /></div>
     <template v-else>
       <div v-if="!externalMode" class="mode-choices"><button v-for="option in modes" :key="option.mode" type="button" :class="{ selected: mode === option.mode }" :disabled="loading || saving" @click="changeMode(option.mode)">{{ modeLabel(option.mode) }}</button><span v-if="!loading && !modes.length">请在门户客户配置的履约设置中启用库存代发或无库存代发。</span></div>
-      <button v-if="mode === 'stock' && allowStockPurchase" type="button" class="secondary" :disabled="loading || saving" @click="startStockPurchase">下单到库存</button>
-      <p v-if="mode === 'stock'" class="explanation">从绑定客户仓选择已购商品。实物优先，待入库权益可预订；超权益先补购。商品货款不重复收取。</p>
+      <button v-if="mode === 'stock' && allowStockPurchase && !processingProduct" type="button" class="secondary" :disabled="loading || saving" @click="startStockPurchase">下单到库存</button>
+      <p v-if="mode === 'stock' && !processingProduct" class="explanation">从绑定客户仓选择已购商品。实物优先，待入库权益可预订；超权益先补购。商品货款不重复收取。</p>
       <p v-if="mode === 'on_demand'" class="explanation">每个商品规格使用代发价格表中的唯一固定单价，任意正数量均可下单，另计代发服务费和运费。</p>
       <fieldset v-if="mode" class="entry-grid" :disabled="saving">
         <label>订单日期<input v-model="form.order_date" type="date" @change="invalidate" /></label><label v-if="mode === 'stock'">客户仓库<input :value="activeMode?.warehouse_code || '尚未绑定客户仓库'" readonly /></label>
         <div class="wide"><CustomerRecipientPicker ref="recipientPicker" :customer-id="customerId" :current-recipient="form" :api-base="addressURL" :require-saved="true" :require-valid-region="true" :customer-portal="customerPortal" @select="selectRecipient" /><p class="recipient-line" :title="recipientLine">{{ recipientSelected ? recipientLine : '请选择地址簿中的收件地址' }}</p></div>
-        <div v-for="(line,index) in lines" :key="line.key" class="line wide"><label>商品<SearchableSelect v-model="line.family_key" :options="families" :option-label="familyLabel" :option-value="familyKey" placeholder="搜索商品" @select="selectFamily(line,$event)" /></label><label>规格<select v-model="line.spec_key" @change="invalidate"><option value="">请选择规格</option><option v-for="spec in familyFor(line)?.specs || []" :key="specKey(spec)" :value="specKey(spec)">{{ specLabel(spec) }}</option></select></label><label>数量<input v-model.number="line.qty" type="number" min="1" step="1" @input="invalidate" /></label><button type="button" class="secondary" :disabled="saving" @click="lines.splice(index,1); invalidate()">删除</button><div v-if="mode === 'stock' && specFor(line)" class="supply wide"><span>净购买 {{ purchasedFor(line).purchased ?? '未记录' }}</span><span>净入库 {{ purchasedFor(line).received ?? '未记录' }}</span><span v-if="purchasedFor(line).returned">货权已退回 {{ purchasedFor(line).returned }}</span><span v-if="shortageFor(line) > 0" class="shortage">需补购 {{ shortageFor(line) }}</span></div></div>
-        <button type="button" class="secondary" :disabled="saving" @click="lines.push(newLine()); invalidate()">新增商品</button><label class="wide">备注<textarea v-model.trim="form.note" rows="2" @input="invalidate" /></label>
+        <div v-if="processingProduct" class="wide">
+          <strong>{{ processingProduct.product_name }} · {{ processingProduct.spec_name }}</strong>
+          <p>实物可发 {{ productSupply.physical }} {{ productUnit }}</p>
+          <p v-if="!loading && !selectedProductSpec">当前规格暂无可发库存。</p>
+          <label v-if="expectedAvailable > 0 && selectedProductSpec?.spec.allow_expected !== false"><span><input v-model="allowExpected" type="checkbox" @change="invalidate" /> 预约在制产出（{{ expectedAvailable }} {{ productUnit }}）</span></label>
+          <label>寄出数量<input v-model.number="lines[0].qty" :disabled="loading || !selectedProductSpec" type="number" min="1" step="1" @input="invalidate" /></label>
+          <p v-if="selectedProductSpec && lines[0].qty <= productAvailable">寄出后剩余 {{ productAvailable - Number(lines[0].qty || 0) }} {{ productUnit }}</p>
+          <p v-else-if="selectedProductSpec" class="shortage">当前缺 {{ Number(lines[0].qty || 0) - productAvailable }} {{ productUnit }}</p>
+        </div>
+        <template v-else>
+          <div v-for="(line,index) in lines" :key="line.key" class="line wide"><label>商品<SearchableSelect v-model="line.family_key" :options="families" :option-label="familyLabel" :option-value="familyKey" placeholder="搜索商品" @select="selectFamily(line,$event)" /></label><label>规格<select v-model="line.spec_key" @change="invalidate"><option value="">请选择规格</option><option v-for="spec in familyFor(line)?.specs || []" :key="specKey(spec)" :value="specKey(spec)">{{ specLabel(spec) }}</option></select></label><label>数量<input v-model.number="line.qty" type="number" min="1" step="1" @input="invalidate" /></label><button type="button" class="secondary" :disabled="saving" @click="lines.splice(index,1); invalidate()">删除</button><div v-if="mode === 'stock' && specFor(line)" class="supply wide"><span>净购买 {{ purchasedFor(line).purchased ?? '未记录' }}</span><span>净入库 {{ purchasedFor(line).received ?? '未记录' }}</span><span v-if="purchasedFor(line).returned">货权已退回 {{ purchasedFor(line).returned }}</span><span v-if="shortageFor(line) > 0" class="shortage">需补购 {{ shortageFor(line) }}</span></div></div>
+          <button type="button" class="secondary" :disabled="saving" @click="lines.push(newLine()); invalidate()">新增商品</button>
+        </template>
+        <label class="wide">备注<textarea v-model.trim="form.note" rows="2" @input="invalidate" /></label>
         <details v-if="!props.customerPortal" class="wide"><summary>本单运费调整</summary><label><input v-model="override.enabled" type="checkbox" @change="invalidate" />本单调整附加运费／包邮</label><template v-if="override.enabled"><label>附加运费（元）<input v-model="override.surcharge" type="number" min="0" step="0.01" @input="invalidate" /></label><label><input v-model="override.free" type="checkbox" @change="invalidate" />本单包邮</label><label>调整原因<input v-model.trim="override.reason" @input="invalidate" /></label></template></details>
-        <div v-if="customerPortal && preview" class="quote wide"><span>商品货款 ¥{{ money(goodsAmount) }}</span><span>代发服务费 ¥{{ money(serviceAmount) }}</span><span>{{preview.fees?.freight?freightLabel(preview.fees.freight):`运费 ¥${money(freightAmount)}`}}</span><span v-if="preview.fees?.freight">预估不计当前应付，实际运费出账后另收</span><strong>本次应付 ¥{{ money(totalAmount) }}</strong><span v-if="mode === 'stock' && !preview.stock_ready" class="wide">已购待入库商品将预订权益，实际入库后才能发货。</span></div>
-        <div v-if="preview?.needs_topup" class="shortage wide">超出已购权益，待补购 {{ preview.purchase_gap_qty || 0 }} 件。<button type="button" class="secondary" @click="startTopup">保存草稿并补购</button></div>
-        <div class="form-actions wide"><button v-if="customerPortal" type="button" class="secondary" :disabled="loading || saving" @click="previewForSubmit">预览费用</button><button type="button" class="primary" :disabled="loading || saving || Boolean(preview && !preview.can_submit)" @click="submit">{{ saving ? '提交中…' : '提交代发订单' }}</button></div>
+        <div v-if="(processingProduct ? canReadProcessingCharges : customerPortal) && preview" class="quote wide"><span v-if="!processingProduct">商品货款 ¥{{ money(goodsAmount) }}</span><span>代发服务费 ¥{{ money(serviceAmount) }}</span><span>{{preview.fees?.freight?freightLabel(preview.fees.freight):`运费 ¥${money(freightAmount)}`}}</span><span v-if="preview.fees?.freight">预估不计当前应付，实际运费出账后另收</span><strong>本次应付 ¥{{ money(totalAmount) }}</strong><span v-if="mode === 'stock' && !preview.stock_ready && preview.can_submit" class="wide">{{ processingProduct ? '预约产出实际入库后才能发货。' : '已购待入库商品将预订权益，实际入库后才能发货。' }}</span></div>
+        <div v-if="!processingProduct && preview?.needs_topup" class="shortage wide">超出已购权益，待补购 {{ preview.purchase_gap_qty || 0 }} 件。<button type="button" class="secondary" @click="startTopup">保存草稿并补购</button></div>
+        <div class="form-actions wide"><button v-if="processingProduct ? canReadProcessingCharges : customerPortal" type="button" class="secondary" :disabled="loading || saving" @click="previewForSubmit">预览费用</button><button type="button" class="primary" :disabled="loading || saving || Boolean(preview && !preview.can_submit) || Boolean(processingProduct && (lines[0].qty > productAvailable || !selectedProductSpec))" @click="submit">{{ saving ? '提交中…' : '提交代发订单' }}</button></div>
       </fieldset>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }} <button v-if="isRecipientRegionError(error)" type="button" @click="editRecipientRegion">编辑地址，选择省市区</button></p><p v-if="notice" class="notice">{{ notice }}</p>
@@ -150,5 +192,6 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
 
 <style scoped>
 .direct-ship-form,.entry-grid{display:grid;gap:12px}.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:repeat(3,minmax(0,1fr))}.direct-ship-form label{display:grid;gap:6px;font-size:13px}.wide{grid-column:1/-1}.direct-ship-form input,.direct-ship-form select,.direct-ship-form textarea{width:100%;box-sizing:border-box;min-height:38px;padding:8px;border:1px solid #cbd8d0;border-radius:6px;background:#fff}.mode-choices,.form-actions,.form-head,.supply,.quote{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.mode-choices button,.direct-ship-form button{padding:9px 14px;border:1px solid #cbd9d0;border-radius:6px;cursor:pointer}.mode-choices .selected,.primary{background:#28624a;color:#fff}.secondary{background:#fff;color:#315844}.explanation{margin:0;padding:12px;border-radius:7px;background:#f0f7f2;color:#496453;font-size:13px;line-height:1.6}.line{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:10px;align-items:end;padding:12px;border:1px solid #dfe8e2;border-radius:8px}.supply{padding-top:10px;color:#65766c;font-size:12px}.quote{justify-content:space-between;padding:14px;background:#edf5f0;border-radius:8px}.quote strong{color:#1c6544}.shortage,.error{color:#b42318;background:#fff4f1;padding:10px;border-radius:6px}.notice{color:#28624a}.form-head{justify-content:space-between}.topup-panel>p{font-size:13px;color:#64756a}@media(max-width:900px){.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:1fr 1fr}.line{grid-template-columns:1fr 1fr}.line>label:first-child{grid-column:1/-1}}@media(max-width:560px){.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:1fr}.form-actions button{flex:1}}
+.direct-ship-form input[type=checkbox]{width:auto;min-height:0}
 .recipient-line{margin:10px 0 0;white-space:nowrap;overflow-x:auto;color:#315844}
 </style>

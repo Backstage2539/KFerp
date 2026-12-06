@@ -167,3 +167,27 @@ func TestProcessingAPIKeepsFractionalKilograms(t *testing.T) {
 		}
 	}
 }
+
+func TestMiniPrivateProductProcessingKeepsExactPublishedIdentity(t *testing.T) {
+	var cmd customerportalapp.CreateProcessingRequestCommand
+	e := echo.New()
+	RegisterRoutes(e, Dependencies{CustomerPortal: fakeService{
+		processingCmd: &cmd,
+		processingPreview: customerportalapp.ProcessingRequestPreview{CanSubmit: true, Materials: []customerportalapp.ProcessingMaterialPreview{
+			{MaterialID: 3, MaterialName: "厂供原料", RequiredG: 5000, OwnerType: "factory", RatioPct: 20},
+		}},
+	}})
+	for _, path := range []string{"/api/mini/processing-requests/preview", "/api/mini/processing-requests"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"work_order_type_id":11,"type_version_id":12,"product_id":13,"bom_spec_id":14,"qty":50}`))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		req.Header.Set(echo.HeaderAuthorization, "Bearer mini-token")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != 200 || cmd.ProductID != 13 || cmd.BomSpecID != 14 || cmd.Qty != 50 || cmd.StockSource != nil {
+			t.Fatalf("%s: %d %s command=%+v", path, rec.Code, rec.Body.String(), cmd)
+		}
+		if strings.HasSuffix(path, "/preview") && (!strings.Contains(rec.Body.String(), `"owner_type":"factory"`) || !strings.Contains(rec.Body.String(), `"ratio_pct":20`)) {
+			t.Fatalf("BOM ownership breakdown unavailable: %s", rec.Body.String())
+		}
+	}
+}

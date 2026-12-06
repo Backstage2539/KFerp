@@ -16,6 +16,10 @@ import (
 // Available batches and outstanding commitments use the same owner and warehouse keys.
 // Customers' beans can only be supplemented by another batch owned by that customer.
 func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID, specG int64, lock bool, exactVariant ...int64) ([]processingAvailabilitySource, app.ProcessingMaterialPreview, error) {
+	return r.processingOwnerScopedSupplyTx(ctx, tx, customerID, id, kind, specID, specG, lock, "", exactVariant...)
+}
+
+func (r Repository) processingOwnerScopedSupplyTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID, specG int64, lock bool, owner string, exactVariant ...int64) ([]processingAvailabilitySource, app.ProcessingMaterialPreview, error) {
 	var summary app.ProcessingMaterialPreview
 	if lock {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)),pg_advisory_xact_lock(hashtextextended($2,0))`, fmt.Sprintf("mini-direct-ship:%d", customerID), fmt.Sprintf("customer-processing:%s:%d:%d", kind, id, specG)); err != nil {
@@ -26,7 +30,10 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
  FROM %[1]s.material_batches b JOIN %[1]s.material_batch_locations loc ON loc.material_batch_id=b.id
  JOIN %[1]s.materials m ON m.id=b.material_id JOIN %[1]s.warehouses w ON w.code=loc.warehouse
  WHERE b.material_id=$2 AND b.status='active' AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
- AND w.active AND w.customer_id IN (0,$1) AND (b.owner_customer_id=$1 OR (b.owner_customer_id=0 AND lower(m.kind) IN ('pack','packaging','packaging_material','package','包材','包装材料')))
+ AND w.active AND w.customer_id IN(0,$1)
+ AND CASE $3::text WHEN 'factory' THEN b.owner_customer_id=0 AND w.customer_id=0
+ WHEN 'customer' THEN b.owner_customer_id=$1
+ ELSE b.owner_customer_id=$1 OR (b.owner_customer_id=0 AND lower(m.kind) IN ('pack','packaging','packaging_material','package','包材','包装材料')) END
  GROUP BY loc.warehouse,w.kind,b.owner_customer_id,w.is_virtual,w.customer_id`
 	if kind == "finished_product" {
 		query = `SELECT coalesce(last_move.warehouse,'finished_goods') AS warehouse,w.kind,b.owner_customer_id,w.is_virtual AND w.customer_id=$1,SUM(b.remaining_g)::bigint,SUM(b.remaining_units)::bigint
@@ -43,6 +50,8 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
 			variant = exactVariant[0]
 		}
 		args = append(args, specID, specG, variant)
+	} else {
+		args = append(args, owner)
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(query+` ORDER BY 3 DESC,1`, r.schema), args...)
 	if err != nil {
@@ -120,7 +129,7 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
 			summary.FactoryInventoryUnits += s.AvailableUnits
 		}
 	}
-	if len(exactVariant) > 0 {
+	if len(exactVariant) > 0 || owner == "factory" {
 		return sources, summary, nil
 	}
 	// A published one-input, weight-based manufacturing BOM can supply its intermediate
