@@ -66,7 +66,7 @@ func TestPrivateProcessingProductBlendReservesBothOwners(t *testing.T) {
 	version := id(`INSERT INTO %s.business_template_versions(template_id,version,name,workflow)VALUES($1,1,'拼配生产','{}')RETURNING id`, template)
 	run := id(`INSERT INTO %s.product_creator_runs(template_id,template_version,status,workflow_snapshot)VALUES($1,1,'completed','{}')RETURNING id`, template)
 	exec(`INSERT INTO %s.product_creator_run_steps(run_id,node_id,status,output_json)
-	 VALUES($1,'publish','succeeded',jsonb_build_object('bom_id',$2::bigint,'version_id',$3::bigint,'default',true))`, run, f.BomID, f.VersionID)
+	 VALUES($1,'publish','succeeded',jsonb_build_object('publication',jsonb_build_object('bom_id',$2::bigint,'version_id',$3::bigint,'default',true)))`, run, f.BomID, f.VersionID)
 	exec(`INSERT INTO %s.outsource_templates(id,name,active) VALUES(779,'A加工费用',true)`)
 	exec(`INSERT INTO %s.outsource_template_versions(id,template_id,version_no,status)VALUES(779,779,1,'published')`)
 	exec(`INSERT INTO %s.outsource_template_rules(version_id,fee_type,name,basis,unit_price,pricing_json)VALUES(779,'processing','拼配加工','actual_units',1,'{}'),

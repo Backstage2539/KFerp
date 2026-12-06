@@ -45,8 +45,9 @@ func (r Repository) configurePrivateProcessingProduct(ctx context.Context, tx pg
 			SELECT 1 FROM %[1]s.product_creator_runs run
 			JOIN %[1]s.business_template_versions v ON v.template_id=run.template_id AND v.version=run.template_version
 			JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded'
-			WHERE v.id=$1 AND step.output_json @> jsonb_build_object('bom_id',$2::bigint,'version_id',$3::bigint,'default',true)
-		)`, r.schema), p.CreatorVersionID, identity.BomID, identity.BomVersionID).Scan(&linked)
+			WHERE run.template_id=$1 AND COALESCE(step.output_json->'publication',step.output_json)
+				@> jsonb_build_object('bom_id',$2::bigint,'default',true)
+		)`, r.schema), p.CreatorTemplateID, identity.BomID).Scan(&linked)
 	if err != nil {
 		return err
 	}
@@ -217,10 +218,10 @@ func (r Repository) privateProcessingProductOptions(ctx context.Context) ([]app.
 		       COALESCE(NULLIF(variant.inventory_unit,''),spec.inventory_unit)
 		FROM %[1]s.business_templates t
 		JOIN %[1]s.business_template_versions v ON v.template_id=t.id AND v.version=t.published_version
-		JOIN %[1]s.product_creator_runs run ON run.template_id=t.id AND run.template_version=v.version
-		JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded' AND step.output_json @> '{"default":true}'::jsonb
+		JOIN %[1]s.product_creator_runs run ON run.template_id=t.id
+		JOIN %[1]s.product_creator_run_steps step ON step.run_id=run.id AND step.status='succeeded'
 		JOIN %[1]s.production_bom_output_bindings b ON b.output_type='product' AND b.is_default
-		     AND step.output_json @> jsonb_build_object('bom_id',b.bom_id,'version_id',b.bom_version_id)
+		     AND COALESCE(step.output_json->'publication',step.output_json) @> jsonb_build_object('bom_id',b.bom_id,'default',true)
 		JOIN %[1]s.production_bom_versions ver ON ver.id=b.bom_version_id AND ver.status='published'
 		JOIN %[1]s.products p ON p.id=b.output_id AND p.active AND p.customer_id>0
 		JOIN %[1]s.production_bom_version_variants variant ON variant.version_id=ver.id
