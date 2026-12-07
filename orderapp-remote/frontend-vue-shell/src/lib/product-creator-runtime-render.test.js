@@ -25,12 +25,30 @@ for (const version of [6, 7]) {
   const html = await renderToString(app)
   assert.match(html,/樱桃-成品/)
   assert.match(html,/商品名/)
+  assert.ok(html.indexOf('本次变量') < html.indexOf('本次建品归属'))
   if(version===7) {
    assert.match(html, /搜索物料名称、编码或规格/)
    assert.doesNotMatch(html,/默认物料行/)
   }
  })
 }
+
+test('variables used by saved naming combinations remain editable at the top of the run', async () => {
+ const variable={id:'shared-name', name:'商品名称'}
+ const parts=[{type:'variable',variable_id:variable.id}]
+ const workflow={version:8,variables:[variable],nodes:[
+  {id:'raw',kind:'material',name:'原料',config:{data_role:'input',supply_mode:'purchase'}},
+  {id:'output',kind:'product',name:'成品',config:{data_role:'output'}},
+ ],edges:[]}
+ const modules=['material','product'].map(kind=>({kind,name:kind,workflow_version:8,inputs:[],outputs:[],fields:[]}))
+ const render = (inputs) => renderToString(createSSRApp({render:()=>h(Run,{run:{
+  id:56,status:'draft',workflow,inputs,variable_values:{'shared-name':'验收烘焙豆'},
+ },modules})}))
+ const raw = await render({raw:{rows:[{row_id:'new-raw',action:'create',name_parts:parts,name_parts_overridden:true}]}})
+ assert.match(raw,/本次变量[^]*placeholder="填写商品名称" value="验收烘焙豆"/)
+ const output = await render({output:{name_parts:parts}})
+ assert.match(output,/本次变量[^]*placeholder="填写商品名称" value="验收烘焙豆"/)
+})
 
 test('V8 reuse disables dedicated upstream forms and their variables, retaining the selection control', async () => {
  const workflow = {version:8,variables:[{id:'upstream',name:'仅上游名称'}],nodes:[

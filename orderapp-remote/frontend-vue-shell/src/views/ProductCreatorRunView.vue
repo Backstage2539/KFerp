@@ -65,16 +65,16 @@
       <main class="pc-run-form">
         <fieldset class="pc-run-readonly" :disabled="run.status !== 'draft'">
         <div class="pc-run-section-heading"><div><h2>创建信息</h2><p>带 <b>*</b> 的字段需要补齐后才能预览。</p></div><span>运行草稿 #{{ run.id }} · 修订 {{ run.revision }}</span></div>
+        <section v-if="workflowVersion >= 3 && usedWorkflowVariables.length" class="pc-run-variables">
+          <header><div><strong>本次变量</strong><small>每个变量只需填写一次，名称会自动带入对应物料和商品。</small></div></header>
+          <label v-for="variable in usedWorkflowVariables" :key="variable.id"><span>{{ variable.name }}<small v-if="variable.default_value">默认：{{ variable.default_value }}</small></span><input v-model="variableValues[variable.id]" :placeholder="variable.default_value || `填写${variable.name}`" /></label>
+        </section>
         <section class="pc-run-variables pc-run-ownership">
           <header><div><strong>本次建品归属</strong><small>新建档案默认沿用，可在对应档案改为本公司。</small></div></header>
           <div class="pc-run-field-pair">
             <label><span>默认归属</span><select :value="ownershipMode" @change="changeOwnershipMode($event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
             <label v-if="ownershipMode === 'customer'"><span>归属客户 *</span><ProductCreatorCustomerPicker :model-value="defaultCustomerID" :options="customerOptions" @update:model-value="setRunCustomer" @select="rememberCustomer" /></label>
           </div>
-        </section>
-        <section v-if="workflowVersion >= 3 && usedWorkflowVariables.length" class="pc-run-variables">
-          <header><div><strong>本次变量</strong><small>每个变量只需填写一次，名称会自动带入对应物料和商品。</small></div></header>
-          <label v-for="variable in usedWorkflowVariables" :key="variable.id"><span>{{ variable.name }}<small v-if="variable.default_value">默认：{{ variable.default_value }}</small></span><input v-model="variableValues[variable.id]" :placeholder="variable.default_value || `填写${variable.name}`" /></label>
         </section>
         <section v-for="(node, index) in orderedNodes" :key="node.id" class="pc-run-step" :class="{ 'has-issue': issueForNode(node.id), 'is-inactive': isInactive(node.id) }">
           <header class="pc-run-step-heading">
@@ -522,10 +522,18 @@ const productSearchText = ref({})
 const productSearchRevisions = new Map()
 const usedWorkflowVariables = computed(() => {
   const used = new Set()
-  for (const node of props.run.workflow?.nodes || []) {
-    if (executionPlan.value[node.id]?.status === 'skipped' || isReusedOutput(props.run.workflow, node, inputValues.value) || inputValues.value[node.id]?.name_mode === 'manual') continue
-    for (const part of inputValues.value[node.id]?.name_parts_overridden ? inputValues.value[node.id].name_parts || [] : node.config?.name_parts || []) if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
-    for (const row of node.config?.default_rows || []) for (const part of row.name_parts || []) if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
+  for (const node of graph.value.nodes) {
+    if (isInactive(node.id) || isReusedNode(node.id)) continue
+    const values = inputValues.value[node.id] || {}
+    const targets = node.data.module.kind === 'material' && node.data.config.data_role !== 'output'
+      ? (values.rows || []).filter(row => row.action !== 'reuse')
+      : [values]
+    for (const target of targets) {
+      if (target.name_mode === 'manual') continue
+      for (const part of runtimeNameParts(node, target)) {
+        if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
+      }
+    }
   }
   return (props.run.workflow?.variables || []).filter((variable) => used.has(variable.id))
 })
@@ -1495,8 +1503,9 @@ function applyVariableNames() {
   }
   if (workflowVersion.value >= 6) {
     for (const node of graph.value.nodes.filter((item) => item.data.module.kind === 'material' && item.data.config.data_role !== 'output')) {
+      if (isInactive(node.id)) continue
       for (const row of ensureMaterialRows(node.id)) {
-        if (row.name_mode === 'manual') continue
+        if (row.action === 'reuse' || row.name_mode === 'manual') continue
         const parts = rowDefaultNameParts(node, row)
         if (!parts.length && !row.name_parts_overridden) continue
         row.name = renderNameParts(parts, props.run.workflow?.variables || [], variableValues.value).value
