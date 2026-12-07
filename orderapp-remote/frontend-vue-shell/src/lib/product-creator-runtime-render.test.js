@@ -50,6 +50,34 @@ test('variables used by saved naming combinations remain editable at the top of 
  assert.match(output,/本次变量[^]*placeholder="填写商品名称" value="验收烘焙豆"/)
 })
 
+test('PR778 V2 offers the single output name at the top without template variables', async () => {
+ const nodes=[
+  {id:'raw',kind:'material',name:'客户寄存的生豆',config:{data_role:'input',supply_mode:'purchase'}},
+  {id:'route',kind:'process',name:'预选工艺',config:{route_id:4}},
+  {id:'bom',kind:'bom',name:'加工 BOM',config:{output_type:'product'}},
+  {id:'output',kind:'product',name:'咖啡代烘焙产出',config:{data_role:'output'}},
+ ]
+ const edges=[
+  {id:'raw-bom',source:'raw',source_handle:'material',target:'bom',target_handle:'components',kind:'data'},
+  {id:'route-bom',source:'route',source_handle:'route',target:'bom',target_handle:'route',kind:'data'},
+  {id:'bom-output',source:'bom',source_handle:'assembly',target:'output',target_handle:'from_bom',kind:'data'},
+ ]
+ const modules=nodes.map(({kind})=>({kind,name:kind,workflow_version:8,inputs:[],outputs:[],fields:[]}))
+ const render=(inputs,workflowNodes=nodes)=>renderToString(createSSRApp({render:()=>h(Run,{
+  run:{id:83,status:'draft',workflow:{version:8,nodes:workflowNodes,edges},inputs},modules,
+ })}))
+ const draft=await render({})
+ assert.match(draft,/本次变量[^]*placeholder="填写商品名称"[^]*本次建品归属/)
+ assert.equal((draft.match(/placeholder="填写商品名称"/g)||[]).length,1)
+ const reopened=await render({output:{name:'验收商品名称',name_mode:'manual'}})
+ assert.match(reopened,/placeholder="填写商品名称" value="验收商品名称"/)
+ assert.match(reopened,/<output[^>]*>验收商品名称<\/output>/)
+ assert.doesNotMatch(await render({output:{action:'reuse'}}),/本次变量/)
+ const multiple=await render({},[...nodes,{...nodes[3],id:'second-output'}])
+ assert.doesNotMatch(multiple,/本次变量/)
+ assert.equal((multiple.match(/placeholder="输入成品名称"/g)||[]).length,2)
+})
+
 test('V8 reuse disables dedicated upstream forms and their variables, retaining the selection control', async () => {
  const workflow = {version:8,variables:[{id:'upstream',name:'仅上游名称'}],nodes:[
   {id:'raw',kind:'material',name:'生豆',config:{data_role:'input',supply_mode:'purchase'}},
