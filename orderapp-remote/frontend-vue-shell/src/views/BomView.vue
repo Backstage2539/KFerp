@@ -787,6 +787,7 @@
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -928,6 +929,8 @@ const recipeConsumeModeLabel = computed(() => ({
   mixed_legacy: '历史混合配方，需拆分后才能保存或发布',
 })[recipeConsumeMode.value] || '尚未选择')
 const isWorkspaceCustomerLocked = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE && Number(props.customerContextId || 0) > 0)
+const productionBomClassificationCustomerID = computed(() => isWorkspaceCustomerLocked.value ? Number(props.customerContextId) : 0)
+const customerClassificationCatalog = reactive({ customerID: 0, groups: [] })
 const selectableProductionBomGroupTemplates = computed(() => businessGroupControlOptions(productionBomBusinessGroups.value).templateOptions)
 const productionBomGroupFeatureSelectionHasChanges = computed(() => (
   JSON.stringify(businessGroupFeatureSelectionIDs({ group_template_ids: productionBomGroupFeatureSelectionDraft.value }))
@@ -937,6 +940,10 @@ const productionBomSelectedBusinessGroups = computed(() => businessGroupRowsForF
   productionBomBusinessGroups.value,
   productionBomGroupFeatureSelectionTemplateIDs.value,
 ))
+const productionBomDisplayClassifications = computed(() => {
+  if (!productionBomClassificationCustomerID.value) return productionBomSelectedBusinessGroups.value
+  return customerClassificationCatalog.customerID === productionBomClassificationCustomerID.value ? customerClassificationCatalog.groups : []
+})
 
 function filterProductionBomRows(rows = []) {
   return filterProductionBomCatalog(rows, {
@@ -946,10 +953,15 @@ function filterProductionBomRows(rows = []) {
 }
 
 const productionBomRows = computed(() => {
-  return filterProductionBomRows(productionBoms.value)
+  const customerID = productionBomClassificationCustomerID.value
+  const rows = customerID ? productionBoms.value.filter(row => {
+    const output = row.output_type === 'material' ? materialByID(row.output_id) : productByID(row.output_id)
+    return Number(row.owner_customer_id ?? output?.owner_customer_id ?? output?.customer_id ?? 0) === customerID
+  }) : productionBoms.value
+  return filterProductionBomRows(rows)
 })
 const fullProductionBomDisplayGroups = computed(() => groupRowsByBusinessGroupTemplates(productionBomRows.value, {
-  templates: productionBomSelectedBusinessGroups.value,
+  templates: productionBomDisplayClassifications.value,
   usageKey: 'production_bom',
   objectKey: 'production_bom',
   objectIDForRow: (row) => Number(row.production_bom_id || row.id || 0),
@@ -3370,6 +3382,17 @@ watch([() => filters.status, productionBomSearchQuery], () => {
   selectedBomRowKeys.value = []
   resetProductionBomGroupPages()
 })
+watch(productionBomClassificationCustomerID, async (customerID, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  if (!customerID || props.specTemplatePage) return
+  try {
+    const catalog = await fetchCustomerCatalogProjection(customerID)
+    if (current) Object.assign(customerClassificationCatalog, { customerID, groups: catalog.groups })
+  } catch (err) {
+    if (current) error.value = err.message || '读取客户分类失败'
+  }
+}, { immediate: true })
 
 watch(() => productionBomInlineListState.value.pagination, (pagination) => {
   if (JSON.stringify(pagination) === JSON.stringify(productionBomPaginationByGroup.value)) return

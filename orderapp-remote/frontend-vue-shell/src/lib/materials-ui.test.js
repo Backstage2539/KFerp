@@ -164,7 +164,7 @@ test('materials archive classification uses the shared inline category list with
 
 test('materials archive aligns every selected template into the category workspace', () => {
   assert.match(materialsSource, /const materialCatalogBusinessGroups = computed\(\(\) => businessGroupRowsForFeatureSelection\(/)
-  assert.match(materialsSource, /templates:\s*materialCatalogBusinessGroups\.value/)
+  assert.match(materialsSource, /templates:\s*materialDisplayClassifications\.value/)
   assert.match(materialsSource, /:groups="paginatedMaterialGroups"/)
   assert.match(materialsSource, /#group="\{ group \}"/)
   assert.match(materialsSource, /openMaterialGroupFeatureSelectionDrawer/)

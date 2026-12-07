@@ -903,6 +903,9 @@ func customerPortalError(c echo.Context, err error) error {
 	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
 		return customerFulfillmentError(c, http.StatusConflict, customerportalapp.ErrWorkOrderTypeUnavailable)
 	}
+	if errors.Is(err, customerportalapp.ErrProcessingProductDisabled) {
+		return customerFulfillmentError(c, http.StatusConflict, customerportalapp.ErrProcessingProductDisabled)
+	}
 	if err == app.ErrCustomerERPBindingNotFound {
 		return customerFulfillmentError(c, http.StatusForbidden, err)
 	}

@@ -132,6 +132,38 @@ func TestCustomerCatalogCopyAtomicAndIndependent(t *testing.T) {
 		t.Fatal("restoration duplicated reference")
 	}
 }
+func TestCopyCustomerClassificationCreatesOnlyOwnedNodes(t *testing.T) {
+	r, p, schema := customerCatalogFixture(t)
+	ctx := context.Background()
+	copy := app.CopyCustomerCatalogCommand{CustomerID: 42, Mode: "classification", GroupID: 10, Actor: "tester"}
+	if _, err := r.CopyCustomerCatalog(ctx, copy); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := r.CustomerCatalog(ctx, 42)
+	if err != nil || len(catalog.Nodes) != 5 || len(catalog.Assignments) != 0 {
+		t.Fatalf("expected only the five template nodes: %+v %v", catalog, err)
+	}
+	node := catalog.Nodes[0]
+	if err := r.RenameCustomerCatalogNode(ctx, app.RenameCustomerCatalogNodeCommand{ID: node.ID, CustomerID: 42, Name: "客户分类", Actor: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CopyCustomerCatalog(ctx, copy); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err = r.CustomerCatalog(ctx, 42)
+	if err != nil || len(catalog.Nodes) != 5 || catalog.Nodes[0].Name != "客户分类" {
+		t.Fatalf("copy changed a customer name: %+v %v", catalog, err)
+	}
+	var companies, references, audits int
+	err = p.QueryRow(ctx, fmt.Sprintf(`SELECT
+		(SELECT count(*) FROM %[1]s.customer_product_catalog_nodes WHERE customer_id<>42),
+		(SELECT count(*) FROM %[1]s.product_customer_references),
+		(SELECT count(*) FROM %[1]s.audit_logs WHERE action='copy_classification_to_customer')`, schema)).Scan(&companies, &references, &audits)
+	if err != nil || companies != 0 || references != 0 || audits != 2 {
+		t.Fatalf("cross-customer side effects or missing audit: %d %d %d %v", companies, references, audits, err)
+	}
+}
+
 func TestCustomerCatalogBackfillIsPreviewableAndIdempotent(t *testing.T) {
 	r, p, s := customerCatalogFixture(t)
 	ctx := context.Background()

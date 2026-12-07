@@ -4473,7 +4473,11 @@ test('processing product flag stays on the base product production configuration
 
   const source = fs.readFileSync(new URL('../views/ProductSettingsView.vue', import.meta.url), 'utf8')
   assert.match(source, /v-model="productProductionConfigForm\.is_processing_product"/)
-  assert.match(source, /已在商品创建器启用代加工且配置完整后，客户可选此商品申请生产/)
+  assert.match(source, /<span>用于代加工<\/span>/)
+  assert.match(source, /该商品退出新工单选品，已提交工单可继续/)
+  assert.match(source, /代加工设置尚未保存/)
+  assert.match(source, /if \(!productProcessingSwitchTouched\.value\) delete basicsPayload\.is_processing_product/)
+  assert.match(source, /productProductionConfigProduct\.value\?\.is_processing_product/)
   assert.match(source, /materials_ready === false[\s\S]*当前库存有缺料/)
 })
 

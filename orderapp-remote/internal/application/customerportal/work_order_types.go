@@ -11,6 +11,7 @@ import (
 
 var ErrWorkOrderTypeConflict = errors.New("工单类型或商品创建器模板已有更新，请刷新后再试")
 var ErrWorkOrderTypeUnavailable = errors.New("当前客户不能使用此工单类型或版本，请重新选择")
+var ErrProcessingProductDisabled = errors.New("该商品已关闭代加工，请重新选择商品")
 
 type ProcessingWorkOrderSource struct {
 	ProcessingStockSource

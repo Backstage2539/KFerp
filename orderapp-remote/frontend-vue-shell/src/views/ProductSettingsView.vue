@@ -1492,8 +1492,18 @@
       <aside class="settings-drawer" aria-label="客户分类名称">
         <div class="drawer-head"><h3>客户分类名称 · {{ customerName(catalogCustomerID) }}</h3><button class="secondary" type="button" @click="customerCategoryNamesOpen = false">关闭</button></div>
         <div class="drawer-body"><p>仅修改当前客户的分类名称。</p>
+          <form class="form-row" @submit.prevent="copyCustomerClassification">
+            <label><span>分类模板</span>
+              <select v-model.number="customerClassificationSource">
+                <option :value="0">选择分类模板</option>
+                <option v-for="group in businessGroups.filter(group => group.active !== false)" :key="group.id" :value="Number(group.id)">{{ group.name }}</option>
+              </select>
+            </label>
+            <button class="secondary" type="submit" :disabled="catalogCopySaving || !customerClassificationSource">复制分类到客户</button>
+          </form>
           <div v-for="node in customerCategoryNameDrafts" :key="node.id" class="form-row"><label><span>{{ node.path_label }}</span><input v-model.trim="node.name" /></label><button class="text-button" type="button" :disabled="catalogCopySaving" @click="saveCustomerCategoryName(node)">保存</button></div>
-          <p v-if="!customerCategoryNameDrafts.length">暂无客户分类，请先复制商品到客户。</p>
+          <p v-if="!customerCategoryNameDrafts.length">暂无客户分类，可先复制分类模板。</p>
+          <p v-if="error" class="error" role="alert">{{ error }}</p>
         </div>
       </aside>
     </div>
@@ -1639,6 +1649,7 @@
           <button class="secondary compact-action" type="button" @click="closeProductProductionConfigDrawer">关闭</button>
         </div>
         <div class="drawer-body product-production-config-body">
+          <p v-if="error" class="error" role="alert">{{ error }}</p>
           <section class="drawer-section">
             <div class="field-group-head">
               <div class="field-group-copy">
@@ -1674,9 +1685,9 @@
                 <small>规格统一来自默认制造 BOM 的规格组，到 BOM 维护；商品档案不再单独选择规格模板。</small>
               </label>
               <label class="checkline wide-field">
-                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" />
-                <span>是否代加工商品</span>
-                <small>已在商品创建器启用代加工且配置完整后，客户可选此商品申请生产。</small>
+                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" :disabled="!canEditSkuRow(productProductionConfigProduct || {}) || productProductionConfigSaving" @change="productProcessingSwitchTouched = true" />
+                <span>用于代加工</span>
+                <small v-if="Number(productProductionConfigProduct?.customer_id || 0) > 0">保存后，开启时客户可按已发布的默认 BOM 下单。关闭时该商品退出新工单选品，已提交工单可继续。</small>
               </label>
               <div class="wide-field product-config-readiness" :class="{ blocked: !productProductionConfigurationReady }">
                 <strong>{{ productProductionConfigurationReady ? '生产配置完整' : '生产配置尚未完成' }}</strong>
@@ -2308,6 +2319,7 @@ const customerCatalogView = computed(() => customerCatalogProjection(customerCat
 const catalogCopy = ref({ open: false, customerID: 0, mode: 'selected', ids: [] })
 const catalogCopySaving = ref(false)
 const customerCategoryNamesOpen = ref(false)
+const customerClassificationSource = ref(0)
 const customerCategoryNameDrafts = ref([])
 let customerCatalogLoadRevision = 0
 const productConfigTemplateForm = ref(defaultProductConfigTemplateForm())
@@ -2619,6 +2631,9 @@ const productProductionComponents = computed(() => {
   return (Array.isArray(defaultVariant.items) ? defaultVariant.items : (Array.isArray(detail.items) ? detail.items : [])).slice(0, 12)
 })
 const productProductionProcessingPreviewItem = computed(() => productProductionProcessingPreview.value.data?.items?.[0] || {})
+const savedProductProcessingEnabled = computed(() => Boolean(productProductionConfigProduct.value?.is_processing_product))
+const productProcessingSwitchTouched = ref(false)
+const productProcessingSwitchChanged = computed(() => productProductionConfigForm.value.is_processing_product !== savedProductProcessingEnabled.value)
 const productProductionTargetWarehouseLabel = computed(() => {
   if (productProductionProcessingPreview.value.loading) return '校验客户货权仓中…'
   const warehouse = String(productProductionProcessingPreviewItem.value.target_warehouse || '').trim()
@@ -2631,16 +2646,17 @@ const productProductionConfigurationReady = computed(() => Boolean(
   && productProductionBomSpecs.value.length
   && productProductionProcessRouteLabel.value !== '未配置工艺路线'
   && productProductionProcessingPreview.value.data?.configuration_valid !== false
-  && (!productProductionConfigForm.value.is_processing_product || Number(productProductionConfigProduct.value?.customer_id || 0) <= 0 || Boolean(productProductionProcessingPreviewItem.value.target_warehouse))
+  && (!savedProductProcessingEnabled.value || Number(productProductionConfigProduct.value?.customer_id || 0) <= 0 || Boolean(productProductionProcessingPreviewItem.value.target_warehouse))
 ))
 const productProductionConfigurationReason = computed(() => {
   if (!productProductionDefaultBomUsageRow.value) return '缺少默认已发布 BOM，请先到 BOM 配置并设为默认。'
   if (!productProductionBomSpecs.value.length) return '默认 BOM 缺少有效规格与库存单位。'
   if (productProductionProcessRouteLabel.value === '未配置工艺路线') return '默认 BOM 缺少有效工艺路线。'
-  if (productProductionConfigForm.value.is_processing_product && Number(productProductionConfigProduct.value?.customer_id || 0) > 0 && !productProductionProcessingPreviewItem.value.target_warehouse) return productProductionProcessingPreview.value.error || '客户货权目标仓尚未配置。'
+  if (productProcessingSwitchChanged.value) return '代加工设置尚未保存。'
+  if (savedProductProcessingEnabled.value && Number(productProductionConfigProduct.value?.customer_id || 0) > 0 && !productProductionProcessingPreviewItem.value.target_warehouse) return productProductionProcessingPreview.value.error || '客户货权目标仓尚未配置。'
   if (productProductionProcessingPreview.value.data?.configuration_valid === false) return '请核对该规格的已发布 BOM 和生产配置。'
   if (productProductionProcessingPreviewItem.value.target_warehouse && productProductionProcessingPreview.value.data?.materials_ready === false) return '当前库存有缺料，备齐原料后即可生产。'
-  return productProductionConfigForm.value.is_processing_product ? '代加工已启用，客户可选此商品申请生产。' : '可在商品创建器启用代加工。'
+  return savedProductProcessingEnabled.value ? '代加工已启用，客户可选此商品申请生产。' : '代加工已关闭，可在此开启。'
 })
 const aliasDisplayCategoryOptions = computed(() => flattenCategoryNodes(categories.value).map((category) => ({
   id: Number(category.id || 0),
@@ -6643,6 +6659,7 @@ async function openProductProductionConfig(row) {
   const industryFieldTemplateSignature = industryFieldTemplateIDs.join(',')
   const industryFieldTemplatesAvailableAtOpen = industryFieldTemplatesForConfig(config).length === industryFieldTemplateIDs.length
   productProductionConfigProduct.value = row || null
+  productProcessingSwitchTouched.value = false
   productProductionConfigForm.value = defaultProductProductionConfigForm(config, row)
   const parentID = Number(row?.parent_product_id || row?.parentProductID || row?.id || 0)
   const parentProduct = products.value.find((product) => Number(product.id || 0) === parentID) || row || {}
@@ -6711,7 +6728,7 @@ async function loadProductProductionProcessingPreview() {
   const productID = Number(row?.id || 0)
   const generation = productProductionConfigOpenGeneration
   const spec = productProductionBomSpecs.value.find((row) => row.is_default) || productProductionBomSpecs.value[0]
-  if (!customerID || !productID || !spec || !productProductionConfigForm.value.is_processing_product) return
+  if (!customerID || !productID || !spec || !savedProductProcessingEnabled.value) return
   productProductionProcessingPreview.value = { loading: true, data: null, error: '' }
   try {
     const data = await previewCustomerProcessingProduct(customerID, {
@@ -7106,6 +7123,7 @@ async function saveProductProductionConfig() {
 	    const originalProduct = productProductionConfigProduct.value || {}
 	    const renameContext = productReferenceRenameContext.value
 	    const basicsPayload = buildProductProductionConfigBasicsPayload(originalProduct, productProductionConfigForm.value)
+	    if (!productProcessingSwitchTouched.value) delete basicsPayload.is_processing_product
 	    if (renameContext) {
 	      delete basicsPayload.name
 	      const customerDisplayName = String(productProductionConfigForm.value.name || '').trim()
@@ -8326,6 +8344,26 @@ async function saveCustomerCategoryName(node) {
     await loadCustomerCatalog(); ok.value = `已保存客户「${customerName(catalogCustomerID.value)}」的分类名称`
   } catch (err) { error.value = err.message || '保存失败' } finally { catalogCopySaving.value = false }
 }
+async function copyCustomerClassification() {
+  const customerID = catalogCustomerID.value
+  if (!customerID || !customerClassificationSource.value) return
+  catalogCopySaving.value = true
+  error.value = ''
+  try {
+    await apiSend('/api/product-settings/customer-catalog/copy', { body: {
+      customer_id: customerID, mode: 'classification', group_id: customerClassificationSource.value,
+    } })
+    if (catalogCustomerID.value !== customerID) return
+    await loadCustomerCatalog()
+    if (catalogCustomerID.value !== customerID) return
+    customerClassificationSource.value = 0
+    openCustomerCategoryNames()
+  } catch (err) {
+    error.value = err.message || '复制客户分类失败'
+  } finally {
+    catalogCopySaving.value = false
+  }
+}
 watch(catalogCustomerID, () => { customerCategoryNamesOpen.value = false; loadCustomerCatalog().catch(err => { error.value = err.message }) })
 
 watch(skuOwnerFilter, resetSkuGroupPages)
@@ -8443,6 +8481,15 @@ watch(selectedProductGroupTemplateID, () => {
 
 async function applyProductSettingsViewParams(params = {}) {
   if (await restorePricingRuleTrialReturnState(params)) return
+  const categoryCustomerID = Number(params.customer_id || 0)
+  if (params.open_customer_categories && categoryCustomerID > 0) {
+    if (catalogCustomerID.value !== categoryCustomerID) skuOwnerFilter.value = `customer:${categoryCustomerID}`
+    if (catalogCustomerID.value === categoryCustomerID) {
+      await loadCustomerCatalog()
+      if (catalogCustomerID.value === categoryCustomerID) openCustomerCategoryNames()
+    }
+    return
+  }
   const productID = Number(params.open_product_config_id || params.return_product_id || 0)
   if (!productID) return
   const row = products.value.find((product) => Number(product.id || 0) === productID)

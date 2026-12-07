@@ -6,9 +6,8 @@
       <div class="pc-run-actions">
         <template v-if="run.status === 'draft'">
           <button class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('save', cloneRunDraft())"><IconDeviceFloppy :size="16" /> 保存草稿</button>
-          <button class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('preview', cloneRunDraft())"><IconEye :size="16" /> 业务预览</button>
-          <label v-if="canEnableProcessing && draftHasCustomerProduct" class="pc-processing-choice"><input v-model="enableProcessing" type="checkbox" :disabled="busy" /> 用于代加工</label>
-          <button v-if="run.preview?.valid" class="pc-run-primary" type="button" :disabled="busy" @click="$emit('commit', { ...cloneRunDraft(), enable_processing: enableProcessing && draftHasCustomerProduct })"><IconSend :size="16" /> 提交创建</button>
+          <button class="pc-run-secondary" type="button" :disabled="busy || hasClassificationConflict || hasMissingCustomer" @click="$emit('preview', cloneRunDraft())"><IconEye :size="16" /> 业务预览</button>
+          <button v-if="run.preview?.valid" class="pc-run-primary" type="button" :disabled="busy || hasClassificationConflict || hasMissingCustomer || previewDraftChanged" @click="$emit('commit', cloneRunDraft())"><IconSend :size="16" /> 提交创建</button>
         </template>
         <span v-else class="pc-run-committed-badge"><IconCircleCheck :size="16" /> {{ run.status === 'in_progress' ? '配置已提交 · 后续步骤待处理' : '配置已完成' }}</span>
       </div>
@@ -19,8 +18,6 @@
 
     <section v-if="run.status !== 'draft'" class="pc-run-result-card">
       <header><IconCircleCheck :size="19" /><div><strong>生产配置已完成</strong><span>配置结果已保存；同一档案合并展示，重复刷新或恢复不会再次创建。</span></div></header>
-      <p v-if="run.business_results?.processing_type_ids?.length" class="pc-run-help">已启用代加工，客户可在「我的商品」生产。</p>
-      <button v-else-if="canEnableProcessing && publishedCustomerProducts.length" class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('enable-processing')">用于代加工</button>
       <button v-for="product in publishedCustomerProducts" :key="product.id" class="pc-run-secondary" type="button" @click="$emit('open-customer-product', product)">
         查看客户商品档案<template v-if="publishedCustomerProducts.length > 1"> · {{ product.name }}</template>
       </button>
@@ -68,9 +65,20 @@
       <main class="pc-run-form">
         <fieldset class="pc-run-readonly" :disabled="run.status !== 'draft'">
         <div class="pc-run-section-heading"><div><h2>创建信息</h2><p>带 <b>*</b> 的字段需要补齐后才能预览。</p></div><span>运行草稿 #{{ run.id }} · 修订 {{ run.revision }}</span></div>
-        <section v-if="workflowVersion >= 3 && usedWorkflowVariables.length" class="pc-run-variables">
-          <header><div><strong>本次变量</strong><small>每个变量只需填写一次，名称会自动带入对应物料和商品。</small></div></header>
+        <section v-if="usedWorkflowVariables.length || directNameProducts.length" class="pc-run-variables">
+          <header><div><strong>本次变量</strong><small>{{ usedWorkflowVariables.length ? '每个变量只需填写一次，名称会自动带入对应物料和商品。' : '填写的名称会带入对应的商品档案。' }}</small></div></header>
           <label v-for="variable in usedWorkflowVariables" :key="variable.id"><span>{{ variable.name }}<small v-if="variable.default_value">默认：{{ variable.default_value }}</small></span><input v-model="variableValues[variable.id]" :placeholder="variable.default_value || `填写${variable.name}`" /></label>
+          <label v-for="node in directNameProducts" :key="`name-${node.id}`">
+            <span>商品名称 *<small v-if="directNameProducts.length > 1 || usedWorkflowVariables.length">{{ node.data.label }}</small></span>
+            <input v-model.trim="valuesFor(node.id).name" placeholder="填写商品名称" @input="markNameManual(node)" />
+          </label>
+        </section>
+        <section class="pc-run-variables pc-run-ownership">
+          <header><div><strong>本次建品归属</strong><small>新建档案默认沿用，可在对应档案改为本公司。</small></div></header>
+          <div class="pc-run-field-pair">
+            <label><span>默认归属</span><select :value="ownershipMode" @change="changeOwnershipMode($event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+            <label v-if="ownershipMode === 'customer'"><span>归属客户 *</span><ProductCreatorCustomerPicker :model-value="defaultCustomerID" :options="customerOptions" @update:model-value="setRunCustomer" @select="rememberCustomer" /></label>
+          </div>
         </section>
         <section v-for="(node, index) in orderedNodes" :key="node.id" class="pc-run-step" :class="{ 'has-issue': issueForNode(node.id), 'is-inactive': isInactive(node.id) }">
           <header class="pc-run-step-heading">
@@ -81,6 +89,11 @@
           <p v-if="isInactive(node.id)" class="pc-run-skip-reason">{{ inactiveReason(node.id) }}</p>
           <fieldset class="pc-run-step-body" :disabled="isInactive(node.id)">
             <div v-if="workflowVersion >= 2" class="pc-bom-run-fields">
+              <div v-if="workflowVersion >= 6 && node.data.module.kind === 'bom' && valuesFor(node.id).action !== 'reuse'" class="pc-stage-category">
+                <div class="pc-row-classification"><span>{{ stageCategoryTitle(node.id) }}</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('production_bom', node.id)">{{ stageCategoryLabel(node.id) }}</button><small>{{ ownershipLabel(archiveOwner(node.id)) }}</small></div>
+                <small v-if="stageCategory(node.id).conflict" class="pc-run-field-error">旧 BOM 分类：{{ archiveClassificationLabel(valuesFor(node.id), 'production_bom', archiveOwner(node.id)) }}；旧产出分类：{{ archiveClassificationLabel(valuesFor(stageOutput(node.id)), outputCategoryUsage(stageOutput(node.id)), archiveOwner(node.id)) }}。请选择一次本阶段分类。</small>
+                <small v-else-if="valuesFor(node.id).classification_reselect" class="pc-run-field-error">归属已变更，请核对本阶段分类。</small>
+              </div>
               <template v-if="node.data.module.kind === 'material' && node.data.config.data_role !== 'output'">
                 <div class="pc-repeater-caption">投入配方物料 <small>这里填写生产所消耗的原料；新建默认外购，自制物料需要上游制造 BOM。</small></div>
                 <div v-for="row in ensureMaterialRows(node.id)" :key="row.row_id" class="pc-material-row">
@@ -91,7 +104,7 @@
                       <button v-for="option in materialSearchResults[materialSearchKey(node.id, row.row_id)]" :key="option.id" type="button" @click="selectMaterialForRow(node.id, row, option)"><strong>{{ option.name }}</strong><span>{{ option.code || '无编码' }} · {{ option.unit || '无单位' }} · {{ option.owner_label }}</span></button>
                       <button v-if="materialSearchHasMore[materialSearchKey(node.id, row.row_id)]" class="pc-material-search-more" type="button" @click="searchMoreMaterials(node.id, row)">查看更多</button>
                     </div>
-                    <small v-if="row.material_id" class="pc-run-help pc-row-wide">已选择：{{ selectedMaterialLabel(row) }} · 库存单位 {{ row.unit }}</small>
+                    <small v-if="row.material_id" class="pc-run-help pc-row-wide">已选择：{{ selectedMaterialLabel(row) }} · 库存单位 {{ row.unit }} · {{ ownershipLabel(knownMaterialOwner(row)) }}<template v-if="outsideRunOwner(knownMaterialOwner(row))"> · 请重选本客户或本公司的物料</template></small>
                   </template>
                   <template v-else>
                     <label class="pc-row-field"><span>物料名称 * <button v-if="workflowVersion === 6 && row.name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreMaterialRowName(node, row)">恢复模板命名</button></span><input v-model.trim="row.name" :placeholder="generatedMaterialRowName(node, row) || '例如：云南水洗豆'" @input="markMaterialRowNameManual(row)" /></label>
@@ -99,10 +112,10 @@
                     <label v-if="workflowVersion < 3" class="pc-row-field"><span>物料类别</span><select v-model="row.kind"><option value="bean">原料</option><option value="pack">包材</option><option value="other">其他</option></select></label>
                     <label v-if="workflowVersion < 7" class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
                     <label class="pc-row-field"><span>库存单位 *</span><select v-model="row.unit"><option value="">选择单位</option><option v-for="unit in unitOptions" :key="unit.code" :value="unit.code">{{ unit.name || unit.code }}</option></select></label>
-                    <label class="pc-row-field"><span>归属</span><select v-model="row.owner_type"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                    <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="row.owner_customer_id" :options="customerOptions" @select="rememberCustomer" /></label>
+                    <label class="pc-row-field"><span>归属</span><select :value="row.owner_type || 'factory'" @change="changeArchiveOwner(row, false, $event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+                    <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><span>{{ ownershipLabel(Number(row.owner_customer_id), true) }}</span></label>
                     <label v-if="workflowVersion >= 6 && row.supply_mode === 'purchase'" class="pc-row-field"><span>暂估采购单价（元／{{ row.unit || '库存单位' }}）</span><input v-model.number="row.estimated_unit_price" type="number" min="0" step="0.01" placeholder="可留空或填写 0" /></label>
-                    <div v-if="workflowVersion >= 6" class="pc-row-field pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id, row.row_id)">{{ classificationLabel(row.classification_group_id, row.classification_item_id, 'material_catalog') || '未分类 · 选择分类' }}</button></div>
+                    <div v-if="workflowVersion >= 6" class="pc-row-field pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id, row.row_id)">{{ archiveClassificationLabel(row, 'material_catalog', Number(row.owner_customer_id)) || '未分类 · 选择分类' }}</button><small v-if="row.classification_reselect">归属已变更，请核对分类。</small></div>
                   </template>
                   <button class="pc-run-icon-button" type="button" aria-label="删除物料行" @click="removeMaterialRow(node.id, row.row_id)"><IconTrash :size="17" /></button>
                 </div>
@@ -123,8 +136,13 @@
                 <div v-if="!isReusedNode(node.id)" class="pc-run-field-pair">
                   <label v-if="workflowVersion < 3"><span>物料类别</span><select v-model="valuesFor(node.id).kind" :disabled="isNodeFieldFixed(node, 'kind')"><option value="other">通用物料（含半成品）</option><option value="pack">包装物料</option><option value="bean">原料</option></select></label>
                   <label><span>取得方式</span><select v-model="valuesFor(node.id).supply_mode" :disabled="isNodeFieldFixed(node, 'supply_mode')"><option value="manufacture">自制</option><option value="purchase">外购</option></select></label>
+                  <label><span>归属</span><select :value="valuesFor(node.id).owner_type || 'factory'" @change="changeArchiveOwner(valuesFor(node.id), false, $event.target.value, node.id)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+                  <label v-if="valuesFor(node.id).owner_type === 'customer'"><span>归属客户 *</span><strong>{{ ownershipLabel(Number(valuesFor(node.id).owner_customer_id), true) }}</strong></label>
                 </div>
-                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id)">{{ classificationLabel(valuesFor(node.id).classification_group_id, valuesFor(node.id).classification_item_id, 'material_catalog') || '未分类 · 选择分类' }}</button></div>
+                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification">
+                  <template v-if="stageBOM(node.id)"><span>沿用{{ stageCategoryTitle(stageBOM(node.id)) }}</span><strong>{{ stageCategoryLabel(stageBOM(node.id)) }}</strong></template>
+                  <template v-else><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id)">{{ archiveClassificationLabel(valuesFor(node.id), 'material_catalog', archiveOwner(node.id)) || '未分类 · 选择分类' }}</button></template>
+                </div>
                 <div v-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ selectedMaterialLabel(valuesFor(node.id)) || '请选择已有自制物料' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有默认制造 BOM；原配方、库存、分类及默认绑定保持不变。</small></div><small v-else class="pc-run-help">该物料由上游 BOM 生成；物料档案保持一个库存规格。</small>
               </template>
 
@@ -132,21 +150,29 @@
                 <label class="pc-run-field-inline"><span>产出商品处理</span><select v-model="valuesFor(node.id).action" :disabled="isNodeFieldFixed(node, 'action')" @change="handleOutputAction(node)"><option value="create">{{ workflowVersion >= 8 ? '本次新建' : '自动新建商品' }}</option><option value="reuse">选择已有商品</option></select></label>
                 <div v-if="isReusedNode(node.id)" class="pc-run-field-inline"><label>搜索已有商品 *<input :value="productSearchText[node.id] || ''" placeholder="输入商品名称或编码" @input="searchExistingProducts(node.id, $event.target.value)" /></label><select v-model.number="valuesFor(node.id).product_id" @change="selectProductOutput(node)"><option :value="0">选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></div>
                 <label v-else-if="valuesFor(node.id).action === 'reuse'" class="pc-run-field-inline"><span>已有商品 *</span><select v-model.number="valuesFor(node.id).product_id" @change="setProductReferenceOwner(node.id)"><option :value="0">选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                <div v-else-if="directNameProducts.includes(node) && !hasProductNamingVariable(node)" class="pc-run-field-inline">
+                  <span>商品名称 <button v-if="valuesFor(node.id).name_mode === 'manual' && runtimeNameParts(node, valuesFor(node.id)).length" class="pc-reset-name" type="button" @click="restoreVariableName(node)">恢复模板命名</button></span>
+                  <output>{{ valuesFor(node.id).name || generatedOutputName(node) || '待填写顶部商品名称' }}</output>
+                </div>
                 <label v-else class="pc-run-field-inline"><span>商品名称 * <button v-if="workflowVersion >= 3 && valuesFor(node.id).name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreVariableName(node)">恢复变量默认值</button></span><input v-model.trim="valuesFor(node.id).name" :placeholder="generatedOutputName(node) || '输入成品名称'" :disabled="isNodeFieldFixed(node, 'name')" @input="markNameManual(node)" /></label>
                 <details v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-runtime-name-editor"><summary>调整本次命名组合</summary><div class="pc-name-parts-editor"><template v-for="(part, partIndex) in runtimeNameParts(node, valuesFor(node.id))" :key="`${node.id}-${partIndex}`"><span v-if="part.type === 'variable'" class="pc-name-variable-chip">{{ variableName(part.variable_id) }}</span><input v-else class="pc-control pc-name-literal" :value="part.value" placeholder="固定文字" @input="updateRuntimeNameText(node, valuesFor(node.id), partIndex, $event.target.value)" /><span class="pc-name-part-actions"><button type="button" :disabled="partIndex === 0" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, -1)">↑</button><button type="button" :disabled="partIndex === runtimeNameParts(node, valuesFor(node.id)).length - 1" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, 1)">↓</button><button type="button" @click="removeRuntimeNamePart(node, valuesFor(node.id), partIndex)">×</button></span></template><button class="pc-run-add" type="button" @click="appendRuntimeNameText(node, valuesFor(node.id))">＋ 固定文字</button><select class="pc-control" value="" @change="appendRuntimeNameVariable(node, valuesFor(node.id), $event.target.value); $event.target.value = ''"><option value="">＋ 插入变量</option><option v-for="variable in props.run.workflow?.variables || []" :key="variable.id" :value="variable.id">{{ variable.name }}</option></select></div><small>仅修改本次运行；恢复变量默认值可还原模板组合。</small></details>
                 <div v-if="valuesFor(node.id).action !== 'reuse'" class="pc-run-field-pair">
                   <label v-if="workflowVersion < 3"><span>商品类型</span><select v-model="valuesFor(node.id).product_kind" :disabled="isNodeFieldFixed(node, 'product_kind')"><option value="generic">通用商品／装配件</option><option value="roasted">熟豆</option><option value="green_bean">生豆</option><option value="drip_bag">挂耳</option><option value="instant_coffee">速溶咖啡</option></select></label>
-                  <label><span>归属</span><select v-model="valuesFor(node.id).owner" :disabled="isNodeFieldFixed(node, 'owner')"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                  <label v-if="valuesFor(node.id).owner === 'customer'"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="valuesFor(node.id).customer_id" :options="customerOptions" :disabled="isNodeFieldFixed(node, 'customer_id')" @select="rememberCustomer" /></label>
+                  <label><span>归属</span><select :value="valuesFor(node.id).owner || 'factory'" :disabled="isNodeFieldFixed(node, 'owner')" @change="changeArchiveOwner(valuesFor(node.id), true, $event.target.value, node.id)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+                  <label v-if="valuesFor(node.id).owner === 'customer'"><span>归属客户 *</span><strong>{{ ownershipLabel(Number(valuesFor(node.id).customer_id), true) }}</strong></label>
+                  <label v-if="run.status === 'draft' && canEnableProcessing && archiveOwner(node.id)" class="pc-processing-choice"><input v-model="valuesFor(node.id).enable_processing" type="checkbox" :disabled="busy" /> 用于代加工</label>
                 </div>
-                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification"><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('product_catalog', node.id)">{{ classificationLabel(valuesFor(node.id).classification_group_id, valuesFor(node.id).classification_item_id, 'product_catalog') || '未分类 · 选择分类' }}</button></div>
+                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification">
+                  <template v-if="stageBOM(node.id)"><span>沿用{{ stageCategoryTitle(stageBOM(node.id)) }}</span><strong>{{ stageCategoryLabel(stageBOM(node.id)) }}</strong></template>
+                  <template v-else><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('product_catalog', node.id)">{{ archiveClassificationLabel(valuesFor(node.id), 'product_catalog', archiveOwner(node.id)) || '未分类 · 选择分类' }}</button></template>
+                </div>
                 <div v-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ valuesFor(node.id).product_name || '请选择已有商品' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有制造配置；下游选择具体的已发布规格。{{ productSpecOptions[node.id]?.length || 0 }} 个规格可用。</small></div><small v-else class="pc-run-help">商品规格和包装由上游 BOM 引用的规格模板生成。</small>
               </template>
 
               <template v-else-if="node.data.module.kind === 'product'">
-                <label class="pc-run-field-inline"><span>选择已有商品 *</span><select v-model.number="valuesFor(node.id).product_id" @change="loadProductSpecs(node.id)"><option :value="0">搜索或选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
+                <label class="pc-run-field-inline"><span>选择已有商品 *</span><select v-model.number="valuesFor(node.id).product_id" @change="setProductReferenceOwner(node.id); loadProductSpecs(node.id)"><option :value="0">搜索或选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
                 <label class="pc-run-field-inline"><span>商品规格 *</span><select v-model.number="valuesFor(node.id).bom_spec_id" @change="syncProductInputComponents(node.id)"><option :value="0">选择商品的已发布规格</option><option v-for="option in productSpecOptions[node.id] || []" :key="option.bom_spec_id" :value="option.bom_spec_id">{{ option.label }}</option></select></label>
-                <small class="pc-run-help">商品作为 BOM 组件时，必须引用具体的已发布规格。</small>
+                <small class="pc-run-help"><template v-if="valuesFor(node.id).product_id">{{ ownershipLabel(archiveOwner(node.id)) }} · </template>商品作为 BOM 组件时，必须引用具体的已发布规格。</small>
               </template>
 
               <template v-else-if="node.data.module.kind === 'process'">
@@ -165,7 +191,7 @@
                 <div v-if="workflowVersion >= 5" class="pc-bom-run-defaults pc-bom-route-override">
                   <label><span>工艺路线 · 可单独改选</span><select v-model.number="valuesFor(node.id).route_override_id"><option :value="0">{{ defaultBOMRouteSource(node) }} · {{ defaultBOMRouteLabel(node) }}</option><option v-for="route in routeOptions" :key="route.id" :value="route.id">本次改选 · {{ route.label }}</option></select></label>
                 </div>
-                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification"><span>BOM 分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('production_bom', node.id)">{{ classificationLabel(valuesFor(node.id).classification_group_id, valuesFor(node.id).classification_item_id, 'production_bom') || '未分类 · 选择分类' }}</button></div>
+
                 <section v-if="specificationTemplateForBOM(node.id)" class="pc-template-run-preview">
                   <header><strong>{{ specificationTemplateForBOM(node.id).name }}</strong><span>已发布 {{ specificationTemplateForBOM(node.id).selected_version?.version_no || '' }} · {{ specificationTemplateForBOM(node.id).variants?.length || 0 }} 个规格</span></header>
                   <article v-for="variant in specificationTemplateForBOM(node.id).variants || []" :key="variant.spec_key">
@@ -189,7 +215,7 @@
                   <label><span>工艺路线</span><select v-if="workflowVersion >= 5" v-model.number="valuesFor(node.id).route_override_id"><option :value="0">{{ defaultBOMRouteSource(node) }} · {{ defaultBOMRouteLabel(node) }}</option><option v-for="route in routeOptions" :key="route.id" :value="route.id">本次改选 · {{ route.label }}</option></select><select v-else v-model.number="valuesFor(node.id).route_id"><option :value="0">使用模板预设工艺</option><option v-for="route in routeOptions" :key="route.id" :value="route.id">{{ route.label }}</option></select></label>
                   <label><span>比例配方损耗 %</span><input :value="Number(valuesFor(node.id).material_loss_rate || 0) * 100" type="number" min="0" max="99.99" step="0.01" :disabled="isNodeFieldFixed(node, 'material_loss_rate')" @input="setBOMLossPercent(node.id, $event.target.value)" /></label>
                 </div>
-                <div v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-row-classification"><span>BOM 分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('production_bom', node.id)">{{ classificationLabel(valuesFor(node.id).classification_group_id, valuesFor(node.id).classification_item_id, 'production_bom') || '未分类 · 选择分类' }}</button></div>
+
                 <div v-if="node.data.config.output_type === 'product'" class="pc-bom-variant-list">
                   <div class="pc-repeater-caption">商品规格 <small>各规格分别维护用量，可共用同一配方行</small></div>
                   <div v-for="variant in ensureVariants(node)" :key="variant.row_id" class="pc-bom-variant-row">
@@ -240,8 +266,8 @@
                       <label v-if="workflowVersion < 3" class="pc-row-field"><span>物料类别</span><select v-model="row.kind"><option value="bean">原料</option><option value="pack">包材</option><option value="other">其他</option></select></label>
                       <label class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
                       <label class="pc-row-field"><span>库存单位 *</span><input v-model.trim="row.unit" placeholder="kg / 个 / 袋" /></label>
-                      <label class="pc-row-field"><span>归属</span><select v-model="row.owner_type"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                      <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><ProductCreatorCustomerPicker v-model="row.owner_customer_id" :options="customerOptions" @select="rememberCustomer" /></label>
+                      <label class="pc-row-field"><span>归属</span><select :value="row.owner_type || 'factory'" @change="changeArchiveOwner(row, false, $event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+                      <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><span>{{ ownershipLabel(Number(row.owner_customer_id), true) }}</span></label>
                     </template>
                     <button class="pc-run-icon-button" type="button" aria-label="删除物料行" @click="removeRow(node.id, 'rows', row.row_id)"><IconTrash :size="17" /></button>
                   </div>
@@ -285,16 +311,17 @@
                   <small class="pc-run-help">规则试算使用已发布 BOM 与当前成本；若连接了收货步骤，需先完成收货后再试算。</small>
                 </div>
               </template>
+              <output v-else-if="field.key === 'name' && directNameProducts.includes(node)" :id="`run-${node.id}-name`">{{ valuesFor(node.id).name || '待填写顶部商品名称' }}</output>
               <template v-else-if="field.type === 'choice'">
                 <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]" @change="handleRunFieldChange(node, field.key)">
                   <option v-for="option in choicesFor(node, field.key)" :key="option.value" :value="option.value">{{ option.label }}</option>
                 </select>
               </template>
               <template v-else-if="field.type === 'owner'">
-                <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]"><option value="factory">本公司</option><option value="customer">客户</option></select>
+                <select :id="`run-${node.id}-${field.key}`" :value="valuesFor(node.id)[field.key]" @change="changeArchiveOwner(valuesFor(node.id), isProductOutput(node), $event.target.value, node.id)"><option value="factory">本公司</option><option value="customer">客户</option></select>
               </template>
               <template v-else-if="node.data.module.kind === 'product' && field.key === 'customer_id'">
-                <ProductCreatorCustomerPicker :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]" :options="customerOptions" @select="rememberCustomer" />
+                <strong :id="`run-${node.id}-${field.key}`">{{ ownershipLabel(Number(valuesFor(node.id).customer_id), true) }}</strong>
               </template>
               <template v-else-if="node.data.module.kind === 'purchase' && field.key === 'material_source_row_id'">
                 <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id).material_source_row_id"><option value="">选择已连接物料</option><option v-for="option in purchaseMaterialRows(node.id)" :key="option.row_id" :value="option.row_id">{{ option.label }}</option></select>
@@ -336,14 +363,28 @@
                 <select v-model.number="valuesFor(node.id).product_id" @change="setProductReferenceOwner(node.id)"><option :value="0">选择商品名称</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select>
               </div>
             </div>
+              <label v-if="isProductOutput(node) && valuesFor(node.id).action !== 'reuse' && run.status === 'draft' && canEnableProcessing && archiveOwner(node.id)" class="pc-processing-choice"><input v-model="valuesFor(node.id).enable_processing" type="checkbox" :disabled="busy" /> 用于代加工</label>
             </template>
           </fieldset>
           <div v-if="dependencySummary(node).length" class="pc-run-dependencies"><IconLink :size="14" /> 数据来源：{{ dependencySummary(node).join('、') }}</div>
         </section>
 
+        <p v-if="previewDraftChanged" class="pc-run-help">表单有新的改动，请重新业务预览。</p>
         <section v-if="run.preview" class="pc-run-preview-result" :class="{ invalid: !run.preview.valid }">
           <header><component :is="run.preview.valid ? IconCircleCheck : IconAlertTriangle" :size="19" /><div><strong>{{ run.preview.valid ? '业务预览通过' : '还有信息需要补齐' }}</strong><span>预览只做校验，不会创建正式商品、物料、BOM 或单据。</span></div></header>
-          <div class="pc-run-preview-steps"><div v-for="step in run.preview.steps" :key="step.node_id"><span>{{ step.name }}</span><strong>{{ step.action }}</strong><small v-if="step.status === 'skipped'">{{ inactiveReason(step.node_id) }}</small><small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small><small v-if="step.details?.specification_template">规格模板：{{ step.details.specification_template.name }} · {{ step.details.specification_template.version_no }}（{{ step.details.specification_template.variant_count }} 个规格）<template v-if="step.details.main_input?.source_node_name"> · 主体来源：{{ step.details.main_input.source_node_name }}</template></small></div></div>
+          <div class="pc-run-preview-steps">
+            <div v-for="step in run.preview.steps" :key="step.node_id">
+              <span>{{ step.name }}</span><strong>{{ step.action }}</strong>
+              <small v-if="step.status === 'skipped'">{{ inactiveReason(step.node_id) }}</small>
+              <template v-else><small v-for="row in archivePreviewRows(step)" :key="row.key">{{ row.name }} · {{ row.owner }} · {{ row.category }}</small></template>
+              <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
+              <small v-if="step.details?.specification_template">规格模板：{{ step.details.specification_template.name }} · {{ step.details.specification_template.version_no }}（{{ step.details.specification_template.variant_count }} 个规格）<template v-if="step.details.main_input?.source_node_name"> · 主体来源：{{ step.details.main_input.source_node_name }}</template></small>
+            </div>
+          </div>
+          <div v-if="processingPreviewRows.length && !previewDraftChanged" class="pc-run-preview-processing">
+            <strong>本次开放代加工</strong>
+            <div v-for="row in processingPreviewRows" :key="row.id">{{ row.name }}<span v-if="row.specs.length"> · {{ row.specs.join('、') }}</span><span v-else> · 待确认默认 BOM 规格</span></div>
+          </div>
           <div v-for="issue in run.preview.issues" :key="`${issue.node_id}-${issue.field}-${issue.code}`" class="pc-run-preview-issue">{{ issue.message }}</div>
         </section>
         </fieldset>
@@ -370,7 +411,13 @@
     <div v-if="classificationDrawer.open" class="pc-classification-mask" @click.self="classificationDrawer.open = false" @keydown.esc.stop.prevent="classificationDrawer.open = false">
       <section class="pc-classification-drawer" role="dialog" aria-modal="true" :aria-label="classificationTitle">
         <header><div><strong>{{ classificationTitle }}</strong><small>分类会随档案与 BOM 配置一起提交；引用已有对象时沿用原分类。</small></div><button class="pc-run-icon-button" type="button" aria-label="关闭分类选择" @click="classificationDrawer.open = false"><IconX :size="16" /></button></header>
-        <BusinessGroupClassificationPicker :groups="businessGroups" :selectedTemplateIDs="businessGroupSelections[classificationDrawer.usage] || []" :usage-key="classificationDrawer.usage" :value="classificationSelection" @select="selectClassification" />
+        <p v-if="classificationScopeOwner" class="pc-run-help">{{ ownershipLabel(classificationScopeOwner) }}的分类</p>
+        <p v-if="classificationScopeLoading" class="pc-run-help">正在读取客户分类…</p>
+        <p v-else-if="classificationScopeError" class="pc-run-field-error">{{ classificationScopeError }}</p>
+        <template v-else>
+          <BusinessGroupClassificationPicker :key="classificationScopeOwner + ':' + classificationDrawer.nodeID" :groups="classificationPickerGroups" :selectedTemplateIDs="classificationPickerGroups.map(group => group.id)" :usage-key="classificationDrawer.usage" :value="classificationSelection" @select="selectClassification" />
+          <button v-if="classificationScopeOwner && !classificationPickerGroups.length" class="pc-run-secondary" type="button" :disabled="busy" @click="$emit('open-customer-classifications', classificationScopeOwner, cloneRunDraft())">打开客户商品分类</button>
+        </template>
       </section>
     </div>
   </section>
@@ -409,8 +456,9 @@ import { canonicalInputPortID, cloneValue, makeNodeId, toCanvasGraph } from '../
 import { appendDuplicatedBOMComponentRow } from '../lib/product-creator-component-rows.js'
 import { buildExecutionPlan, isReusedOutput } from '../lib/product-creator-execution-plan.js'
 import { renderNameParts } from '../lib/product-creator-variables.js'
-import { businessGroupClassificationOptions, businessGroupFeatureSelectionIDs } from '../lib/business-grouping.js'
+import { businessGroupClassificationOptions, businessGroupFeatureSelectionIDs, businessGroupRowsForUsage } from '../lib/business-grouping.js'
 import ProductCreatorNode from './ProductCreatorNode.vue'
+import { customerCatalogProjection } from '../lib/customer-catalog.js'
 
 const props = defineProps({
   run: { type: Object, required: true },
@@ -419,16 +467,15 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
-defineEmits(['back', 'save', 'preview', 'commit', 'execute', 'enable-processing', 'open-customer-product'])
+defineEmits(['back', 'save', 'preview', 'commit', 'execute', 'open-customer-product', 'open-customer-classifications'])
 
 const nodeTypes = { business: markRaw(ProductCreatorNode) }
 const inputValues = ref({})
-const enableProcessing = ref(false)
-const draftHasCustomerProduct = computed(() => (props.run.workflow?.nodes || []).some(node => {
-  const item = inputValues.value[node.id]
-  return node.kind === 'product' && (node.config?.data_role === 'output' || workflowVersion.value === 1) &&
-    item?.owner === 'customer' && Number(item.customer_id) > 0
-}))
+const ownershipMode = ref('factory')
+const defaultCustomerID = computed(() => Number(inputValues.value.__run_settings?.default_customer_id || 0))
+const hasMissingCustomer = computed(() => ownershipMode.value === 'customer' && !defaultCustomerID.value)
+const previewDraftSnapshot = ref('')
+const previewDraftChanged = computed(() => Boolean(props.run.preview && previewDraftSnapshot.value && JSON.stringify(inputValues.value) !== previewDraftSnapshot.value))
 const publishedCustomerProducts = computed(() => {
   const products = new Map()
   for (const step of Object.values(props.run.business_results?.steps || {})) {
@@ -456,7 +503,11 @@ const optionError = ref('')
 const originalBomVariants = ref({})
 const businessGroups = ref([])
 const businessGroupSelections = ref({})
-const classificationDrawer = ref({ open: false, usage: '', nodeID: '', rowID: '', query: '' })
+const classificationDrawer = ref({ open: false, usage: '', nodeID: '', rowID: '' })
+const customerClassifications = ref({})
+const classificationLoads = new Set()
+const classificationErrors = ref({})
+const classificationPending = ref({})
 let activeRunID = 0
 let priceTargetLoadRevision = 0
 const bomOptions = ref([])
@@ -479,21 +530,81 @@ const executionPlan = computed(() => buildExecutionPlan(props.run.workflow, inpu
 const productSearchText = ref({})
 const productSearchRevisions = new Map()
 const usedWorkflowVariables = computed(() => {
+  if (workflowVersion.value < 3) return []
   const used = new Set()
-  for (const node of props.run.workflow?.nodes || []) {
-    if (executionPlan.value[node.id]?.status === 'skipped' || isReusedOutput(props.run.workflow, node, inputValues.value) || inputValues.value[node.id]?.name_mode === 'manual') continue
-    for (const part of inputValues.value[node.id]?.name_parts_overridden ? inputValues.value[node.id].name_parts || [] : node.config?.name_parts || []) if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
-    for (const row of node.config?.default_rows || []) for (const part of row.name_parts || []) if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
+  for (const node of graph.value.nodes) {
+    if (isInactive(node.id) || isReusedNode(node.id)) continue
+    const values = inputValues.value[node.id] || {}
+    const targets = node.data.module.kind === 'material' && node.data.config.data_role !== 'output'
+      ? (values.rows || []).filter(row => row.action !== 'reuse')
+      : [values]
+    for (const target of targets) {
+      if (target.name_mode === 'manual') continue
+      for (const part of runtimeNameParts(node, target)) {
+        if (part.type === 'variable' && part.variable_id) used.add(part.variable_id)
+      }
+    }
   }
   return (props.run.workflow?.variables || []).filter((variable) => used.has(variable.id))
 })
-const classificationTitle = computed(() => ({ material_catalog: '选择物料分类', product_catalog: '选择商品分类', production_bom: '选择 BOM 分类' }[classificationDrawer.value.usage] || '选择分类'))
+const directNameProducts = computed(() => orderedNodes.value.filter(node => {
+  if (!isProductOutput(node) || isInactive(node.id) || isNodeFieldFixed(node, 'name')) return false
+  const values = valuesFor(node.id)
+  return values.action !== 'reuse' && (values.name_mode === 'manual' || !hasProductNamingVariable(node))
+}))
+
+function hasProductNamingVariable(node) {
+  if (workflowVersion.value < 3) return false
+  return runtimeNameParts(node, valuesFor(node.id)).some(part =>
+    part.type === 'variable' && props.run.workflow?.variables?.some(variable => variable.id === part.variable_id))
+}
+const classificationTitle = computed(() => classificationDrawer.value.usage === 'production_bom'
+  ? `选择${stageCategoryTitle(classificationDrawer.value.nodeID)}`
+  : classificationDrawer.value.usage === 'product_catalog' ? '选择商品分类' : '选择物料分类')
 const classificationSelection = computed(() => {
-  const {nodeID,rowID}=classificationDrawer.value
-  return rowID ? ensureMaterialRows(nodeID).find(row=>row.row_id===rowID) || {} : inputValues.value[nodeID] || {}
+  const { nodeID, rowID, usage } = classificationDrawer.value
+  if (rowID) return ensureMaterialRows(nodeID).find(row => row.row_id === rowID) || {}
+  if (usage === 'production_bom') return stageCategory(nodeID).value
+  return inputValues.value[nodeID] || {}
+})
+const classificationScopeOwner = computed(() => {
+  const { nodeID, rowID } = classificationDrawer.value
+  return rowID ? Number(classificationSelection.value.owner_customer_id || 0) : archiveOwner(nodeID)
+})
+const classificationScopeLoading = computed(() => classificationPending.value[classificationScopeOwner.value])
+const classificationScopeError = computed(() => classificationErrors.value[classificationScopeOwner.value])
+const classificationPickerGroups = computed(() => {
+  const { usage, nodeID } = classificationDrawer.value
+  const otherUsage = usage === 'production_bom' ? outputCategoryUsage(stageOutput(nodeID)) : ''
+  return availableClassificationGroups(usage, otherUsage, classificationScopeOwner.value)
 })
 
 const graph = computed(() => toCanvasGraph(props.run.workflow || { nodes: [], edges: [] }, props.modules))
+const stagePairs = computed(() => {
+  const outputs = new Map(graph.value.nodes
+    .filter(node => ['material', 'product'].includes(node.data.module.kind) && node.data.config.data_role === 'output')
+    .map(node => [node.id, node]))
+  return new Map(graph.value.edges
+    .filter(edge => edge.data.kind === 'data' && edge.sourceHandle === 'assembly' && edge.targetHandle === 'from_bom' &&
+      outputs.has(edge.target) && inputValues.value[edge.source]?.action !== 'reuse' &&
+      inputValues.value[edge.target]?.action !== 'reuse' && !isInactive(edge.source) && !isInactive(edge.target))
+    .map(edge => [edge.source, edge.target]))
+})
+const hasClassificationConflict = computed(() => Array.from(stagePairs.value.keys())
+  .some(bomID => stageCategory(bomID).conflict))
+const processingPreviewRows = computed(() => graph.value.nodes
+  .filter(node => isProductOutput(node) && valuesFor(node.id).action !== 'reuse' && valuesFor(node.id).enable_processing === true && archiveOwner(node.id) && !isInactive(node.id))
+  .map(node => {
+    const step = props.run.preview?.steps?.find(item => item.node_id === node.id)
+    const bomID = stageBOM(node.id)
+    const bomStep = props.run.preview?.steps?.find(item => item.node_id === bomID)
+    const candidates = step?.details?.processing?.spec_names || bomStep?.details?.specification_template?.variants || specificationTemplateForBOM(bomID)?.variants || inputValues.value[bomID]?.variants || []
+    return {
+      id: node.id,
+      name: valuesFor(node.id).name || node.data.label,
+      specs: candidates.map(spec => typeof spec === 'string' ? spec : spec.name || spec.spec_name || spec.spec_key).filter(Boolean),
+    }
+  }))
 const progressNodes = computed(() => graph.value.nodes.map((node) => ({
   ...node,
   position: { ...node.position },
@@ -537,13 +648,15 @@ watch(() => props.run, (run) => {
   const replacingRun = activeRunID > 0 && activeRunID !== Number(run.id)
   if (activeRunID !== Number(run.id)) {
     activeRunID = Number(run.id)
-    enableProcessing.value = false
     originalBomVariants.value = {}
     specificationTemplateDetails.value = {}
     optionError.value = ''
   }
   const saved = cloneValue(run.inputs || {})
+  const restoredOwner = run.status === 'draft' && !saved.__run_settings ? inferLegacyRunOwner(saved, run.workflow?.nodes || []) : 0
   inputValues.value = saved
+  ownershipMode.value = Number(saved.__run_settings?.default_customer_id) > 0 ? 'customer' : 'factory'
+  if (defaultCustomerID.value) void loadCustomerClassifications(defaultCustomerID.value)
   variableValues.value = { ...Object.fromEntries((run.workflow?.variables || []).map((variable) => [variable.id, variable.default_value || ''])), ...(run.variable_values || {}) }
   for (const node of run.workflow?.nodes || []) {
     const initial = makeInitialValues(node)
@@ -560,6 +673,9 @@ watch(() => props.run, (run) => {
     if (node.kind === 'purchase' && !Object.prototype.hasOwnProperty.call(values, 'material_source_row_id')) values.material_source_row_id = purchaseMaterialRows(node.id)[0]?.row_id || ''
     if (node.kind === 'pricing' && !Array.isArray(values.prices)) values.prices = initialPricingRows(node.id)
   }
+  if (restoredOwner) setRunCustomer(restoredOwner)
+  if (run.preview) previewDraftSnapshot.value = JSON.stringify(inputValues.value)
+  else previewDraftSnapshot.value = ''
   void loadSpecificationTemplatesForRun(run)
   if (replacingRun && workflowVersion.value >= 8) {
     for (const node of graph.value.nodes) if (node.data.module.kind === 'product' && isReusedNode(node.id)) void selectProductOutput(node)
@@ -602,8 +718,11 @@ function inactiveReason(id) {
   return `已使用现有${names}，本步骤本次不执行`
 }
 function handleOutputAction(node) {
-  if (workflowVersion.value < 8) return
   const values = valuesFor(node.id)
+  if (workflowVersion.value < 8) {
+    if (values.action === 'create') inheritArchiveOwner(values, node.data.module.kind === 'product')
+    return
+  }
   if (values.action === 'reuse') {
     const saved = cloneValue(values); delete saved.creation_draft
     values.creation_draft = saved
@@ -612,6 +731,7 @@ function handleOutputAction(node) {
     const saved = values.creation_draft
     inputValues.value[node.id] = { ...cloneValue(saved), action: 'create' }
   }
+  if (valuesFor(node.id).action === 'create') inheritArchiveOwner(valuesFor(node.id), node.data.module.kind === 'product', node.id)
   applyVariableNames()
   void loadSpecificationTemplatesForRun(props.run)
 }
@@ -1299,6 +1419,7 @@ function handleMaterialAction(nodeID, row) {
     row.material_name = ''
     row.material_code = ''
     row.unit = ''
+    inheritArchiveOwner(row, false)
   } else {
     row.name = ''
   }
@@ -1403,8 +1524,9 @@ function applyVariableNames() {
   }
   if (workflowVersion.value >= 6) {
     for (const node of graph.value.nodes.filter((item) => item.data.module.kind === 'material' && item.data.config.data_role !== 'output')) {
+      if (isInactive(node.id)) continue
       for (const row of ensureMaterialRows(node.id)) {
-        if (row.name_mode === 'manual') continue
+        if (row.action === 'reuse' || row.name_mode === 'manual') continue
         const parts = rowDefaultNameParts(node, row)
         if (!parts.length && !row.name_parts_overridden) continue
         row.name = renderNameParts(parts, props.run.workflow?.variables || [], variableValues.value).value
@@ -1494,37 +1616,296 @@ function rememberCustomer(item) {
   else customerOptions.value[index] = option
 }
 
+function ownershipLabel(customerID, required = false) {
+  if (!(customerID > 0)) return required ? '请在顶部选择归属客户' : '本公司'
+  return customerOptions.value.find(item => Number(item.id) === customerID)?.label || `客户 #${customerID}`
+}
+
+function knownMaterialOwner(row) {
+  const existing = materialOptions.value.find(item => Number(item.id) === Number(row.material_id))
+  return Number(existing?.owner_customer_id ?? row.owner_customer_id ?? 0)
+}
+
+function outsideRunOwner(owner) {
+  return owner > 0 && defaultCustomerID.value > 0 && owner !== defaultCustomerID.value
+}
+
+function isProductOutput(node) {
+  return node.data.module.kind === 'product' && (node.data.config.data_role === 'output' || workflowVersion.value === 1)
+}
+
+function stageOutput(bomID) {
+  return stagePairs.value.get(bomID) || ''
+}
+
+function stageBOM(outputID) {
+  return Array.from(stagePairs.value).find(([, id]) => id === outputID)?.[0] || ''
+}
+
+function archiveOwner(nodeID) {
+  const outputID = stageOutput(nodeID) || nodeID
+  const values = inputValues.value[outputID] || {}
+  return Number(values.customer_id || values.owner_customer_id || 0)
+}
+
+function outputCategoryUsage(outputID) {
+  const kind = graph.value.nodes.find(node => node.id === outputID)?.data.module.kind
+  if (kind === 'material') return 'material_catalog'
+  if (kind === 'product') return 'product_catalog'
+  return ''
+}
+
+function stageCategoryTitle(bomID) {
+  const outputID = stageOutput(bomID)
+  const output = graph.value.nodes.find(node => node.id === outputID)
+  if (!output) return 'BOM 分类'
+  const label = `${sourceNodeName(bomID)} ${output.data.label || ''}`
+  if (output.data.module.kind === 'material' && label.includes('烘焙')) return '烘焙半成品分类'
+  if (output.data.module.kind === 'product' && label.includes('包装')) return '袋装成品分类'
+  return 'BOM 与产出分类'
+}
+
+function stageCategory(bomID) {
+  const bom = inputValues.value[bomID] || {}
+  const output = inputValues.value[stageOutput(bomID)] || {}
+  const bomSet = Number(bom.classification_group_id) > 0
+  const outputSet = Number(output.classification_group_id) > 0
+  const conflict = bomSet && outputSet &&
+    (Number(bom.classification_group_id) !== Number(output.classification_group_id) ||
+      Number(bom.classification_item_id || 0) !== Number(output.classification_item_id || 0) ||
+      (bom.classification_customer_node_id && output.classification_customer_node_id &&
+        Number(bom.classification_customer_node_id) !== Number(output.classification_customer_node_id)))
+  return { value: bomSet ? bom : output, conflict }
+}
+
+function stageCategoryLabel(bomID) {
+  const current = stageCategory(bomID)
+  if (current.conflict) return '确认本阶段分类'
+  return archiveClassificationLabel(current.value, 'production_bom', archiveOwner(bomID)) || '未分类 · 选择分类'
+}
+
+function clearArchiveCategory(values) {
+  if (!Number(values.classification_group_id) && !Number(values.classification_customer_node_id)) return
+  values.classification_group_id = 0
+  values.classification_item_id = 0
+  values.classification_customer_node_id = 0
+  values.classification_shared = false
+  values.classification_reselect = true
+}
+
+function assignArchiveOwner(values, product, customerID, nodeID = '') {
+  const idKey = product ? 'customer_id' : 'owner_customer_id'
+  const typeKey = product ? 'owner' : 'owner_type'
+  if (Number(values[idKey] || 0) !== customerID) {
+    clearArchiveCategory(values)
+    const bomID = nodeID && stageBOM(nodeID)
+    if (bomID) clearArchiveCategory(valuesFor(bomID))
+  }
+  values[idKey] = customerID
+  values[typeKey] = customerID > 0 || (ownershipMode.value === 'customer' && !values.owner_override) ? 'customer' : 'factory'
+  if (product && !customerID) values.enable_processing = false
+}
+
+function changeArchiveOwner(values, product, owner, nodeID = '') {
+  values.owner_override = owner === 'factory'
+  assignArchiveOwner(values, product, owner === 'customer' ? defaultCustomerID.value : 0, nodeID)
+  if (owner === 'customer') values[product ? 'owner' : 'owner_type'] = 'customer'
+}
+
+function inheritArchiveOwner(values, product, nodeID = '') {
+  if (values.action !== 'reuse' && !values.owner_override) assignArchiveOwner(values, product, defaultCustomerID.value, nodeID)
+}
+
+function changeOwnershipMode(mode) {
+  ownershipMode.value = mode
+  if (mode === 'factory') setRunCustomer(0)
+}
+
+function inferLegacyRunOwner(inputs, nodes) {
+  const customers = new Set()
+  const explicitFactory = []
+  for (const node of nodes) {
+    const values = inputs[node.id]
+    if (!values) continue
+    const output = (node.kind === 'product' && workflowVersion.value === 1) ||
+      (['product', 'material'].includes(node.kind) && node.config?.data_role === 'output')
+    const rows = node.kind === 'material' && node.config?.data_role !== 'output'
+      ? values.rows || []
+      : output ? [values] : []
+    for (const row of rows) {
+      if (row.action === 'reuse') continue
+      const owner = row.owner || row.owner_type
+      const customer = Number(row.customer_id || row.owner_customer_id || 0)
+      if (owner === 'customer' && customer > 0) customers.add(customer)
+      if (owner === 'factory') explicitFactory.push(row)
+    }
+  }
+  if (customers.size !== 1) return 0
+  for (const row of explicitFactory) row.owner_override = true
+  return customers.values().next().value
+}
+
+function setRunCustomer(id) {
+  const customerID = Number(id || 0)
+  inputValues.value.__run_settings = { default_customer_id: customerID }
+  if (customerID > 0) ownershipMode.value = 'customer'
+  for (const node of graph.value.nodes) {
+    const kind = node.data.module.kind
+    if (kind === 'material' && node.data.config.data_role !== 'output') {
+      for (const row of ensureMaterialRows(node.id)) inheritArchiveOwner(row, false)
+    } else if (isProductOutput(node) || (node.data.config.data_role === 'output' && kind === 'material')) {
+      inheritArchiveOwner(valuesFor(node.id), kind === 'product', node.id)
+    }
+  }
+  if (customerID) void loadCustomerClassifications(customerID)
+}
+
 function cloneRunDraft() {
   const draft = { inputs: cloneValue(inputValues.value) }
+  for (const node of graph.value.nodes) {
+    if (!isProductOutput(node)) continue
+    const values = draft.inputs[node.id]
+    values.enable_processing = Boolean(!isInactive(node.id) && values.action !== 'reuse' &&
+      Number(values.customer_id) > 0 && values.enable_processing === true)
+  }
+  for (const [bomID, outputID] of stagePairs.value) {
+    const current = stageCategory(bomID)
+    if (current.conflict || !draft.inputs[bomID] || !draft.inputs[outputID]) continue
+    const groupID = Number(current.value.classification_group_id || 0)
+    const itemID = Number(current.value.classification_item_id || 0)
+    if (!groupID) continue
+    const owner = archiveOwner(bomID)
+    const customerNodeID = owner ? Number(current.value.classification_customer_node_id || 0)
+      || customerClassificationNodeID(customerClassifications.value[owner] || [], groupID, itemID) : 0
+    if (owner && !customerNodeID) continue
+    const selection = { classification_group_id: groupID, classification_item_id: itemID, classification_customer_node_id: customerNodeID, classification_shared: true }
+    Object.assign(draft.inputs[bomID], selection)
+    Object.assign(draft.inputs[outputID], selection)
+  }
   if (workflowVersion.value >= 3) draft.variable_values = cloneValue(variableValues.value)
   return draft
 }
 
-function openClassificationDrawer(usage, nodeID, rowID = '') {
-  classificationDrawer.value = { open: true, usage, nodeID, rowID, query: '' }
+async function loadCustomerClassifications(customerID, refresh = false) {
+  if (!customerID || (!refresh && customerClassifications.value[customerID]) || classificationLoads.has(customerID)) return
+  classificationLoads.add(customerID)
+  classificationPending.value[customerID] = true
+  delete classificationErrors.value[customerID]
+  try {
+    const data = await apiGet(`/api/product-settings/customer-catalog?customer_id=${customerID}`)
+    customerClassifications.value[customerID] = customerCatalogProjection(data).groups
+  } catch (error) {
+    classificationErrors.value[customerID] = error.message || '读取客户分类失败'
+  } finally {
+    classificationLoads.delete(customerID)
+    delete classificationPending.value[customerID]
+  }
 }
 
-function classificationLabel(groupID, itemID, usage) {
-  const group = businessGroups.value.find((row) => Number(row.id || 0) === Number(groupID || 0))
+function openClassificationDrawer(usage, nodeID, rowID = '') {
+  classificationDrawer.value = { open: true, usage, nodeID, rowID }
+  if (classificationScopeOwner.value) void loadCustomerClassifications(classificationScopeOwner.value, true)
+}
+
+function availableClassificationGroups(usage, otherUsage, customerID) {
+  let groups = businessGroupRowsForUsage(businessGroups.value, usage)
+  if (otherUsage) {
+    const eligible = new Set(businessGroupRowsForUsage(businessGroups.value, otherUsage).map(group => Number(group.id)))
+    groups = groups.filter(group => eligible.has(Number(group.id)))
+  }
+  const eligibleIDs = new Set(groups.map(group => Number(group.id)))
+  if (customerID) return (customerClassifications.value[customerID] || []).filter(group => eligibleIDs.has(Number(group.id)))
+  const selected = new Set(businessGroupSelections.value[usage] || [])
+  if (!selected.size) return []
+  return groups.filter(group => selected.has(Number(group.id)))
+}
+
+function classificationLabel(groupID, itemID, usage, customerID = 0) {
+  const groups = customerID ? customerClassifications.value[customerID] || [] : businessGroups.value
+  const group = groups.find(row => Number(row.id) === Number(groupID))
   if (!group) return ''
-  const options = businessGroupClassificationOptions(businessGroups.value, {
-    selectedTemplateIDs: [group.id],
-    usageKey: usage,
-  })
-  const selected = options.find((row) => Number(row.group_item_id || 0) === Number(itemID || 0))
-  return selected ? [selected.group_name, selected.label].filter(Boolean).join(' / ') : ''
+  const options = businessGroupClassificationOptions(groups, { selectedTemplateIDs: [group.id], usageKey: usage })
+  const selected = options.find(row => Number(row.group_item_id || 0) === Number(itemID || 0))
+  if (!selected) return ''
+  return selected.group_item_id ? [selected.group_name, selected.path_label].filter(Boolean).join(' / ') : selected.label
+}
+
+function archiveClassificationLabel(values, usage, owner) {
+  const group = Number(values.classification_group_id || 0)
+  const item = Number(values.classification_item_id || 0)
+  if (!group) return ''
+  return classificationLabel(group, item, usage, owner) || `分类 #${group}${item > 0 ? ` / #${item}` : ''}`
+}
+
+function customerClassificationNodeID(groups, groupID, itemID) {
+  const group = groups.find(row => Number(row.id) === groupID)
+  if (!group) return 0
+  if (!itemID) return Number(group.customer_catalog_node_id || 0)
+  const stack = [...(group.items || [])]
+  while (stack.length) {
+    const item = stack.pop()
+    if (Number(item.id) === itemID) return Number(item.customer_catalog_node_id || 0)
+    stack.push(...(item.children || []))
+  }
+  return 0
 }
 
 function selectClassification(option) {
   const { usage, nodeID, rowID } = classificationDrawer.value
-  const selection = option ? { classification_group_id: Number(option.group_id), classification_item_id: Number(option.group_item_id) } : { classification_group_id: 0, classification_item_id: 0 }
-  if (usage === 'material_catalog' && rowID) {
-    const row = ensureMaterialRows(nodeID).find((item) => item.row_id === rowID)
-    if (row) Object.assign(row, selection)
-  } else {
-    Object.assign(valuesFor(nodeID), selection)
+  const groupID = Number(option?.group_id || 0)
+  const itemID = Number(option?.group_item_id || 0)
+  const owner = classificationScopeOwner.value
+  const customerNodeID = owner ? customerClassificationNodeID(classificationPickerGroups.value, groupID, itemID) : 0
+  const selection = {
+    classification_group_id: groupID,
+    classification_item_id: itemID,
+    classification_customer_node_id: customerNodeID,
+    classification_reselect: false,
+  }
+  const target = rowID ? ensureMaterialRows(nodeID).find(item => item.row_id === rowID) : valuesFor(nodeID)
+  if (target) Object.assign(target, selection)
+  const output = usage === 'production_bom' && stageOutput(nodeID)
+  if (output && valuesFor(output).action !== 'reuse') {
+    target.classification_shared = true
+    Object.assign(valuesFor(output), selection, { classification_shared: true })
   }
   classificationDrawer.value.open = false
+}
+
+function archivePreviewRows(step) {
+  const nodeID = step.node_id
+  const node = graph.value.nodes.find(item => item.id === nodeID)
+  if (!node) return []
+  const kind = node.data.module.kind
+  if (!['material', 'product', 'bom'].includes(kind)) return []
+  const values = valuesFor(nodeID)
+  const nodeName = node.data.label || node.data.module.name
+  const assignments = step.details?.assignments || []
+  if (kind === 'material' && node.data.config.data_role !== 'output') {
+    return ensureMaterialRows(nodeID).map(row => {
+      const assignment = assignments.find(item => item.row_id === row.row_id)
+      const reused = row.action === 'reuse'
+      const owner = reused ? knownMaterialOwner(row) : Number(row.owner_customer_id)
+      return {
+        key: row.row_id,
+        name: reused ? selectedMaterialLabel(row) : row.name,
+        owner: assignment?.owner_name || ownershipLabel(owner),
+        category: assignment?.classification_name || (reused
+          ? row.existing_classification || '沿用原分类'
+          : archiveClassificationLabel(row, 'material_catalog', owner) || '未分类'),
+      }
+    })
+  }
+  const owner = archiveOwner(nodeID)
+  const assignment = assignments[0]
+  let category = assignment?.classification_name
+  if (!category) {
+    if (values.action === 'reuse') category = values.existing_classification || '沿用原分类'
+    else if (kind === 'bom' || stageBOM(nodeID)) category = stageCategoryLabel(kind === 'bom' ? nodeID : stageBOM(nodeID)).replace(' · 选择分类', '')
+    else category = archiveClassificationLabel(values, `${kind}_catalog`, owner) || '未分类'
+  }
+  return [{ key: nodeID, name: values.name || values.product_name || values.material_name || nodeName,
+    owner: assignment?.owner_name || ownershipLabel(owner), category }]
 }
 
 function bomIdentity(node) {
@@ -1894,5 +2275,10 @@ function cloneInputs() {
   .pc-bom-variant-row input { padding-inline: 5px; }
   .pc-component-row { grid-template-columns: repeat(2, minmax(0, 1fr)) 62px; }
 }
-.pc-processing-choice { display: flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
+.pc-run-field-pair label.pc-processing-choice, .pc-processing-choice { display: flex; gap: 6px; align-items: center; font-size: 13px; align-self: end; min-height: 35px; }
+.pc-bom-run-fields .pc-processing-choice input { width: 16px; min-height: 16px; accent-color: #257651; }
+.pc-run-ownership .pc-run-field-pair { grid-column: 1 / -1; }
+.pc-run-ownership select { min-height: 35px; border: 1px solid #dce4ed; border-radius: 6px; padding: 7px 9px; color: #26364b; background: white; }
+.pc-stage-category { display: grid; gap: 5px; }
+.pc-run-preview-processing { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #b9dec6; }
 </style>

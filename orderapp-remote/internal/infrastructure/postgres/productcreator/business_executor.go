@@ -48,6 +48,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 		}
 	}
 	if run.Workflow.Version < 4 || e.bom == nil {
+		issues = append(issues, e.inspectRunAssignments(ctx, run, details)...)
 		return details, issues
 	}
 	if run.Workflow.Version >= 5 {
@@ -271,6 +272,8 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 		}
 	}
 	issues = append(issues, e.inspectPreviewRouteCapacities(ctx, details)...)
+	issues = append(issues, e.inspectRunAssignments(ctx, run, details)...)
+	issues = append(issues, inspectProcessingOutputPreview(run, details)...)
 	return details, issues
 }
 
@@ -375,6 +378,9 @@ func (e BusinessExecutor) executeBOMCentricConfiguration(ctx context.Context, ru
 	inspectedRun := run
 	inspectedRun.Workflow = creatorapp.ActiveWorkflow(run.Workflow, run.Inputs)
 	if _, issues := e.inspectMaterialSources(ctx, inspectedRun); len(issues) > 0 {
+		return nil, creatorapp.ExecutionError{Issues: issues}
+	}
+	if issues := e.inspectRunAssignments(ctx, inspectedRun, map[string]map[string]any{}); len(issues) > 0 {
 		return nil, creatorapp.ExecutionError{Issues: issues}
 	}
 	order, err := creatorapp.TopologicalOrder(run.Workflow)
@@ -1098,13 +1104,26 @@ func (e BusinessExecutor) executeProduct(ctx context.Context, node creatorapp.No
 	product, err := e.catalog.CreateProduct(ctx, catalogapp.CreateProductCommand{
 		Actor: actor, OwnershipType: owner, Name: stringValue(values["name"]), CustomerID: customerID,
 		CustomerDisplayName: stringValue(values["name"]), ProductKind: productKind,
-		SpecialAttrsJSON: specialAttrs, IsProcessingProduct: productKind == "generic",
+		SpecialAttrsJSON: specialAttrs, IsProcessingProduct: productKind == "generic" && customerID == 0,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if err := e.assignBusinessGroup(ctx, actor, "product_catalog", "product", product.ID, positiveNumber(values["classification_group_id"]), positiveNumber(values["classification_item_id"])); err != nil {
 		return nil, err
+	}
+	if nodeID := positiveNumber(values["classification_customer_node_id"]); customerID > 0 && nodeID > 0 {
+		updated, err := queryWithTransaction(ctx).Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.product_customer_references r
+			SET customer_catalog_node_id=n.id,updated_at=now(),updated_by=$4
+			FROM %[1]s.customer_product_catalog_nodes n WHERE r.customer_id=$1 AND r.product_id=$2 AND r.active
+			AND n.customer_id=r.customer_id AND n.id=$3 AND n.source_group_id=$5 AND n.source_item_id=$6`, e.schema),
+			customerID, product.ID, nodeID, actor, positiveNumber(values["classification_group_id"]), positiveNumber(values["classification_item_id"]))
+		if err != nil {
+			return nil, err
+		}
+		if updated.RowsAffected() != 1 {
+			return nil, fmt.Errorf("所选客户分类已变更，请重新预览")
+		}
 	}
 	refs[node.ID]["product"] = createdReference{Type: "product", RowID: "product", ID: product.ID, Name: product.Name, Code: product.SKUCode, OwnerID: customerID, ProductID: product.ID, New: true}
 	return map[string]any{"object": refs[node.ID]["product"]}, nil

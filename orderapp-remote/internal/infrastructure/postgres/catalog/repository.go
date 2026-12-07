@@ -19,8 +19,14 @@ import (
 )
 
 type Repository struct {
-	pool   *pgxpool.Pool
-	schema string
+	pool                    *pgxpool.Pool
+	schema                  string
+	enablePrivateProcessing func(context.Context, pgx.Tx, int64, int64, string) error
+}
+
+func (r Repository) WithPrivateProcessingEnrollment(enroll func(context.Context, pgx.Tx, int64, int64, string) error) Repository {
+	r.enablePrivateProcessing = enroll
+	return r
 }
 
 func jsonTextOrDefaultArray(raw string) string {
@@ -334,29 +340,52 @@ func (r Repository) UpdateProductBasics(ctx context.Context, cmd catalogapp.Upda
 	}
 	var oldUnitRuleOverrideJSON string
 	var oldUnitTemplateID int64
+	var ownerID int64
+	var wasProcessing bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		SELECT COALESCE(unit_rule_override_json::text,'{}'), COALESCE(unit_template_id,0)
+		SELECT COALESCE(unit_rule_override_json::text,'{}'), COALESCE(unit_template_id,0), COALESCE(customer_id,0), is_processing_product
 		FROM %s.products
 		WHERE id=$1
 		FOR UPDATE
-	`, r.schema), cmd.ProductID).Scan(&oldUnitRuleOverrideJSON, &oldUnitTemplateID); err != nil {
+	`, r.schema), cmd.ProductID).Scan(&oldUnitRuleOverrideJSON, &oldUnitTemplateID, &ownerID, &wasProcessing); err != nil {
 		return err
 	}
 	if migrationState == productspecmigrationapp.StateCutover && cmd.UnitTemplateID > 0 && oldUnitTemplateID != cmd.UnitTemplateID {
 		return catalogapp.ValidationError{Message: "商品已切换到 BOM 规格，销售规格模板不能修改；请在 BOM 中维护规格"}
+	}
+	processing := wasProcessing
+	if cmd.IsProcessingProduct != nil {
+		processing = *cmd.IsProcessingProduct
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.products
 		SET roast_level=$2, retail_price_100g=$3, retail_price_200g=$4, retail_price_227g=$5, retail_price_250g=$6,
 		    product_kind=$7, drip_bag_grams=$8, drip_box_bag_count=$9, allow_fulfillment_order=$10, allow_mall_order=$11, is_processing_product=$17,
 		    green_bean_type=$12, green_bean_bom_product_id=$13, remark=$14, name=COALESCE(NULLIF($15,''), name),
 		    special_attrs_json=$16::jsonb
-		WHERE id=$1`, r.schema), cmd.ProductID, roastLevel, cmd.RetailPrice100G, cmd.RetailPrice200G, cmd.RetailPrice227G, cmd.RetailPrice250G, productKind, cmd.DripBagGrams, cmd.DripBoxBagCount, cmd.AllowFulfillmentOrder, cmd.AllowMallOrder, greenBeanType, greenBeanBomProductID, cmd.Remark, cmd.Name, cmd.SpecialAttrsJSON, cmd.IsProcessingProduct); err != nil {
+		WHERE id=$1`, r.schema), cmd.ProductID, roastLevel, cmd.RetailPrice100G, cmd.RetailPrice200G, cmd.RetailPrice227G, cmd.RetailPrice250G, productKind, cmd.DripBagGrams, cmd.DripBoxBagCount, cmd.AllowFulfillmentOrder, cmd.AllowMallOrder, greenBeanType, greenBeanBomProductID, cmd.Remark, cmd.Name, cmd.SpecialAttrsJSON, processing); err != nil {
 		return err
+	}
+	if ownerID > 0 && processing && cmd.IsProcessingProduct != nil {
+		if r.enablePrivateProcessing == nil {
+			return fmt.Errorf("代加工商品配置服务不可用")
+		}
+		if err := r.enablePrivateProcessing(ctx, tx, cmd.ProductID, ownerID, cmd.Actor); err != nil {
+			return catalogapp.ValidationError{Message: err.Error()}
+		}
 	}
 	if catalogdomain.ProductKindSupportsBomParams(productKind) && yieldRate > 0 {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.product_bom(product_id,yield_rate,updated_at)
 			VALUES($1,$2,now())
 			ON CONFLICT (product_id) DO UPDATE SET yield_rate=excluded.yield_rate, status='active', updated_at=now()`, r.schema), cmd.ProductID, yieldRate); err != nil {
+			return err
+		}
+	}
+	if wasProcessing != processing {
+		action := "disable_processing"
+		if processing {
+			action = "enable_processing"
+		}
+		if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "product", &cmd.ProductID, action, postgresinfra.StrPtr("is_processing_product"), postgresinfra.StrPtr(fmt.Sprint(wasProcessing)), postgresinfra.StrPtr(fmt.Sprint(processing)), postgresinfra.AuditMeta{"customer_id": ownerID}); err != nil {
 			return err
 		}
 	}
@@ -394,7 +423,7 @@ func (r Repository) UpdateProductBasics(ctx context.Context, cmd catalogapp.Upda
 	meta["drip_box_bag_count"] = cmd.DripBoxBagCount
 	meta["allow_fulfillment_order"] = cmd.AllowFulfillmentOrder
 	meta["allow_mall_order"] = cmd.AllowMallOrder
-	meta["is_processing_product"] = cmd.IsProcessingProduct
+	meta["is_processing_product"] = processing
 	meta["sales_units"] = cmd.SalesUnits
 	meta["green_bean_type"] = greenBeanType
 	meta["green_bean_bom"] = greenBeanBomProductID

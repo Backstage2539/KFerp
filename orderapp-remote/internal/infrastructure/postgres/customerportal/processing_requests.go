@@ -349,6 +349,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		if len(cmd.Items) > 0 || cmd.StockSource != nil {
 			return preparedProcessingRequest{}, customerportalapp.ErrWorkOrderTypeUnavailable
 		}
+		if err := r.lockPrivateProcessingProductTx(ctx, tx, cmd.CustomerID, cmd.ProductID); err != nil {
+			return preparedProcessingRequest{}, err
+		}
 		p, err := r.processingWorkOrderTypeTx(ctx, tx, cmd.CustomerID, cmd.WorkOrderTypeID, cmd.TypeVersionID)
 		if err != nil {
 			return preparedProcessingRequest{}, err

@@ -1,3 +1,11 @@
+### PR-780-CUSTOMER-PRODUCT-PROCESSING-CONTROLS
+
+- 分支 `codex/customer-product-processing-controls`。负责人 Codex，验收人 Van。
+- DEV-PR780-SWITCH 从商品创建器和客户商品档案维护同一个代加工开关。
+- DEV-PR780-CLASSIFICATION 本次建品归属、BOM 与产出共享客户分类。
+- DEV-PR780-ACCEPT 独立客户 A/B、历史工单和库存代发开发环境验收。
+- 验证详见 `orderapp-remote/docs/acceptance/2026-12-07-customer-product-processing-controls.md`。
+
 ### PR-779-CUSTOMER-OWNED-PRODUCT-PROCESSING
 
 - 分支 `codex/customer-owned-product-processing`。负责人 Codex，验收人 Van。

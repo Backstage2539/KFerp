@@ -799,7 +799,7 @@ type UpdateProductBasicsCommand struct {
 	DripBoxBagCount             int
 	AllowFulfillmentOrder       bool
 	AllowMallOrder              bool
-	IsProcessingProduct         bool
+	IsProcessingProduct         *bool
 	SalesUnits                  []string
 	RetailPrice100G             float64
 	RetailPrice200G             float64
@@ -1644,6 +1644,9 @@ func (s *Service) CreateProduct(ctx context.Context, cmd CreateProductCommand) (
 	case "customer":
 		if cmd.CustomerID <= 0 {
 			return Product{}, ValidationError{Message: "customer_id required for customer product"}
+		}
+		if cmd.IsProcessingProduct {
+			return Product{}, ValidationError{Message: "请先发布该客户商品的默认 BOM，再在客户商品配置中开启代加工"}
 		}
 	default:
 		return Product{}, ValidationError{Message: "invalid ownership_type"}

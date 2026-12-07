@@ -325,8 +325,10 @@ func (s *Service) CommitConfiguration(ctx context.Context, id, revision int64, i
 	if run.Preview == nil || !run.Preview.Valid {
 		return Run{}, InvalidWorkflowError{Issues: []ValidationIssue{{Code: "preview_required", Message: "请先完成有效的业务预览"}}}
 	}
-	if issues := ValidateRunInputs(run.Workflow, run.Inputs); hasRunFatalIssue(issues) {
-		return Run{}, InvalidWorkflowError{Issues: issues}
+	if run.Status == "draft" {
+		if issues := ValidateRunInputs(run.Workflow, run.Inputs); hasRunFatalIssue(issues) {
+			return Run{}, InvalidWorkflowError{Issues: issues}
+		}
 	}
 	if workflowVersion(run.Workflow) >= 3 {
 		if issues := ValidateWorkflowVariableValues(run.Workflow, run.Inputs, run.VariableValues); len(issues) != 0 {
@@ -461,7 +463,7 @@ func (e ExecutionError) Error() string { return "business step execution failed"
 
 func ValidateRunInputs(workflow Workflow, inputs map[string]map[string]any) []ValidationIssue {
 	if workflowVersion(workflow) >= 2 {
-		return validateBOMRunInputs(workflow, inputs)
+		return append(validateBOMRunInputs(workflow, inputs), validateStageClassifications(workflow, inputs)...)
 	}
 	issues := ValidateWorkflow(workflow)
 	nodes := make(map[string]Node, len(workflow.Nodes))
@@ -604,6 +606,7 @@ func ResolveWorkflowInputDefaults(workflow Workflow, inputs map[string]map[strin
 			}
 		}
 	}
+	applyRunScopeDefaults(workflow, resolved)
 	return resolved
 }
 

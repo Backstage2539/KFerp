@@ -243,11 +243,16 @@ func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
 			return err
 		}
 		ctx := c.Request().Context()
-		if request.EnableProcessing {
+		processingNodes := app.ProcessingPublicationNodes(run)
+		if request.EnableProcessing || len(processingNodes) > 0 {
 			if err := requireCreatorPermissions(c, dependencies.Authz, []string{"settings.write"}); err != nil || c.Response().Committed {
 				return err
 			}
-			ctx = app.WithProcessingPublication(ctx)
+			if len(processingNodes) > 0 {
+				ctx = app.WithSelectedProcessingPublication(ctx, processingNodes)
+			} else {
+				ctx = app.WithProcessingPublication(ctx)
+			}
 		}
 		row, err := service.CommitConfiguration(ctx, id, request.Revision, idempotencyKey, support.ActorOf(c))
 		if err != nil {

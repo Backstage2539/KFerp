@@ -1,3 +1,12 @@
+import { apiGet } from '../api/client.js'
+
+export async function fetchCustomerCatalogProjection(customerID) {
+  const id = Number(customerID || 0)
+  if (!id) return customerCatalogProjection()
+  const data = await apiGet(`/api/product-settings/customer-catalog?customer_id=${id}`)
+  return customerCatalogProjection(data)
+}
+
 export function customerCatalogCustomerID(ownership, contextID = 0) {
   return Number(contextID || (String(ownership).startsWith('customer:') ? String(ownership).slice(9) : 0)) || 0
 }

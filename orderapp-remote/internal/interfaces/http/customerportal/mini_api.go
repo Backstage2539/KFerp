@@ -1153,6 +1153,9 @@ func miniBusinessError(c echo.Context, err error) error {
 	if errors.Is(err, customerportalapp.ErrWorkOrderTypeUnavailable) {
 		return c.JSON(http.StatusConflict, map[string]string{"error": customerportalapp.ErrWorkOrderTypeUnavailable.Error()})
 	}
+	if errors.Is(err, customerportalapp.ErrProcessingProductDisabled) {
+		return c.JSON(http.StatusConflict, map[string]string{"error": customerportalapp.ErrProcessingProductDisabled.Error()})
+	}
 	var quantityError customerportalapp.ProcessingQuantityError
 	if errors.As(err, &quantityError) {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": quantityError.Error()})

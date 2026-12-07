@@ -393,8 +393,8 @@
       @save="saveRunInputs"
       @preview="previewRun"
       @commit="commitRun"
-      @enable-processing="enableProcessing"
       @open-customer-product="openCustomerProduct"
+      @open-customer-classifications="openCustomerClassifications"
       @execute="executeRunStep" />
   </section>
 </template>
@@ -473,7 +473,6 @@ import {
   listProductCreatorVersions,
   listRecentProductCreatorRuns,
   getProductCreatorRun,
-  enableProductCreatorRunProcessing,
   previewProductCreatorRun,
   publishProductCreatorTemplate,
   saveProductCreatorRunDraft,
@@ -806,8 +805,10 @@ async function saveRunInputs(payload) {
   errorMessage.value = ''
   try {
     run.value = await saveProductCreatorRunDraft(run.value.id, run.value.revision, draft.inputs, draft.variable_values)
+    return true
   } catch (error) {
     errorMessage.value = error.message || '草稿保存失败'
+    return false
   } finally {
     saving.value = false
   }
@@ -843,9 +844,7 @@ async function commitRun(payload) {
     }
     const idempotencyKey = `product-creator-${run.value.id}-revision-${run.value.revision}`
     try {
-      run.value = await commitProductCreatorRun(run.value.id, run.value.revision, idempotencyKey, {
-        enableProcessing: canEnableProcessing.value && payload?.enable_processing === true,
-      })
+      run.value = await commitProductCreatorRun(run.value.id, run.value.revision, idempotencyKey)
     } catch (error) {
       // A lost response can occur after the server has committed. Refreshing
       // the run first makes recovery safe and avoids creating another set.
@@ -865,22 +864,17 @@ async function commitRun(payload) {
   }
 }
 
-async function enableProcessing() {
-  if (!run.value || !canEnableProcessing.value || saving.value) return
-  const id = run.value.id
-  saving.value = true
-  errorMessage.value = ''
-  try {
-    const result = await enableProductCreatorRunProcessing(id)
-    if (run.value?.id === id) run.value = {
-      ...run.value,
-      business_results: { ...run.value.business_results, processing_type_ids: result.processing_type_ids },
-    }
-  } catch (error) {
-    errorMessage.value = error.message || '启用代加工失败'
-  } finally {
-    saving.value = false
-  }
+async function openCustomerClassifications(customerID, draft) {
+  if (!run.value?.id || !(customerID > 0) || saving.value) return
+  if (run.value.status === 'draft' && !await saveRunInputs(draft)) return
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
+    detail: {
+      key: 'productSettings',
+      params: { customer_id: customerID, open_customer_categories: true },
+      customerContext: { customerID },
+      returnNavigation: { key: 'productCreator', params: { run_id: run.value.id }, label: '返回商品创建记录' },
+    },
+  }))
 }
 
 function openCustomerProduct(product) {

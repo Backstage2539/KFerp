@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
+	catalogapp "orderapp/internal/application/catalog"
 	app "orderapp/internal/application/customerportal"
+	creator "orderapp/internal/application/productcreator"
+	catalogpg "orderapp/internal/infrastructure/postgres/catalog"
 	"orderapp/internal/infrastructure/postgres/manufacturing"
 	"orderapp/internal/infrastructure/postgres/productcreator"
 
@@ -149,5 +153,109 @@ func TestPrivateProcessingProductBlendReservesBothOwners(t *testing.T) {
 	cmd.CustomerID = foreign
 	if _, err = repo.PreviewProcessingRequest(ctx, cmd); !errors.Is(err, app.ErrWorkOrderTypeUnavailable) {
 		t.Fatalf("foreign preview: %v", err)
+	}
+	catalog := catalogpg.NewRepository(pool, schema).WithPrivateProcessingEnrollment(repo.EnablePrivateProcessingProductTx)
+	setProcessing := func(productID int64, enabled bool) error {
+		return catalog.UpdateProductBasics(ctx, catalogapp.UpdateProductBasicsCommand{Actor: "test archive", ProductID: productID, ProductKind: "generic", SpecialAttrsJSON: "{}", IsProcessingProduct: &enabled})
+	}
+	if err := setProcessing(f.ProductID, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("disabled product still listed: %+v, %v", rows, err)
+	}
+	cmd.CustomerID, cmd.IdempotencyKey = f.CustomerID, "disabled-A-50"
+	if _, err = repo.PreviewProcessingRequest(ctx, cmd); !errors.Is(err, app.ErrProcessingProductDisabled) {
+		t.Fatalf("stale preview disabled error: %v", err)
+	}
+	if _, err = repo.CreateProcessingRequest(ctx, cmd); !errors.Is(err, app.ErrProcessingProductDisabled) {
+		t.Fatalf("stale submission disabled error: %v", err)
+	}
+	history, err := repo.GetProcessingRequest(ctx, f.CustomerID, job.ID)
+	if err != nil || history.ID != job.ID || history.Items[0].BomVersionID != f.VersionID {
+		t.Fatalf("disabling a product affected the submitted work order: %+v, %v", history, err)
+	}
+	archiveProduct := id(`INSERT INTO %s.products(name,sku_name,sku_code,product_kind,active,customer_id,visibility) VALUES('B','B','B-ARCH','generic',true,$1,'customer_only') RETURNING id`, f.CustomerID)
+	if err := setProcessing(archiveProduct, true); !catalogapp.IsValidationError(err) || !strings.Contains(err.Error(), "默认 BOM") {
+		t.Fatalf("enable product without BOM: %v", err)
+	}
+	if got := id(`SELECT count(*) FROM %s.products WHERE id=$1 AND is_processing_product`, archiveProduct); got != 0 {
+		t.Fatal("failed archive enable wrote an enabled switch")
+	}
+	archiveBOM := id(`INSERT INTO %s.production_boms(code,name,output_type,output_product_id,status) VALUES('BOM-B','B recipe','product',$1,'active') RETURNING id`, archiveProduct)
+	archiveVersion := id(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,output_qty,output_unit,process_route_id) VALUES($1,'v1','published',1,'袋',$2) RETURNING id`, archiveBOM, route)
+	archiveSpec := id(`INSERT INTO %s.production_bom_specs(bom_id,code,spec_key,name,inventory_unit) VALUES($1,'B-SPEC','bag','B 500g','袋') RETURNING id`, archiveBOM)
+	archiveVariant := id(`INSERT INTO %s.production_bom_version_variants(version_id,bom_spec_id,spec_name_snapshot,inventory_unit,is_default,logistics_weight_g,process_route_id) VALUES($1,$2,'B 500g','袋',true,510,$3) RETURNING id`, archiveVersion, archiveSpec, route)
+	exec(`INSERT INTO %s.production_bom_version_items(version_id,variant_id,material_id,component_type,consume_unit,qty_per_unit) VALUES($1,$2,$3,'material','kg',0.5)`, archiveVersion, archiveVariant, f.BeanID)
+	exec(`INSERT INTO %s.production_bom_output_bindings(output_type,output_id,bom_id,bom_version_id,is_default,updated_by) VALUES('product',$1,$2,$3,true,'test')`, archiveProduct, archiveBOM, archiveVersion)
+	if err := setProcessing(archiveProduct, true); err != nil {
+		t.Fatalf("enable existing archive product without a creator run: %v", err)
+	}
+	rows, err = repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+	if err != nil || len(rows) != 1 || rows[0].ProductID != archiveProduct || rows[0].BomSpecID != archiveSpec || rows[0].BomVariantID != archiveVariant {
+		t.Fatalf("expected only newly enabled B production specification: %+v, %v", rows, err)
+	}
+	rows, err = repo.ListProcessingWorkOrderTypesForCustomer(ctx, foreign)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("other customer's catalogue contained private product: %+v, %v", rows, err)
+	}
+	if got := id(`SELECT count(*) FROM %s.audit_logs WHERE entity_type='product' AND entity_id=$1 AND action='enable_processing'`, archiveProduct); got != 1 {
+		t.Fatalf("archive enable audit count: %d", got)
+	}
+	if err := setProcessing(archiveProduct, false); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO %s.product_creator_run_steps(run_id,node_id,status,output_json)
+	    VALUES($1,'output-a','succeeded',jsonb_build_object('object',jsonb_build_object('id',$2::bigint,'type','product','new',true))),
+	          ($1,'output-b','succeeded',jsonb_build_object('object',jsonb_build_object('id',$3::bigint,'type','product','new',true)))`, run, f.ProductID, archiveProduct)
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	selected := creator.WithSelectedProcessingPublication(ctx, []string{"output-b"})
+	selectedIDs, err := repo.EnableProcessingForCreatorRunTx(selected, tx, run, "test selector")
+	if err != nil || len(selectedIDs) != 1 {
+		t.Fatalf("product-specific creator activation: %+v, %v", selectedIDs, err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+	if err != nil || len(rows) != 1 || rows[0].ProductID != archiveProduct {
+		t.Fatalf("creator made unselected A available: %+v, %v", rows, err)
+	}
+	beforeRevision := rows[0]
+	revisedVersion := id(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,output_qty,output_unit,process_route_id) VALUES($1,'v2','draft',1,'袋',$2) RETURNING id`, archiveBOM, route)
+	revisedVariant := id(`INSERT INTO %s.production_bom_version_variants(version_id,bom_spec_id,spec_name_snapshot,inventory_unit,is_default,logistics_weight_g,process_route_id) VALUES($1,$2,'B 500g','袋',true,510,$3) RETURNING id`, revisedVersion, archiveSpec, route)
+	exec(`INSERT INTO %s.production_bom_version_items(version_id,variant_id,material_id,component_type,consume_unit,qty_per_unit) VALUES($1,$2,$3,'material','kg',0.5)`, revisedVersion, revisedVariant, f.BeanID)
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET status='archived' WHERE id=$1`, schema), archiveVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET status='published' WHERE id=$1`, schema), revisedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_output_bindings SET bom_version_id=$2 WHERE output_type='product' AND output_id=$1`, schema), archiveProduct, revisedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RefreshPrivateProcessingDefaultBOMTx(ctx, tx, archiveProduct, revisedVersion, "test BOM publisher"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+	if err != nil || len(rows) != 1 || rows[0].ID != beforeRevision.ID || rows[0].VersionID == beforeRevision.VersionID || rows[0].BomVariantID != revisedVariant {
+		t.Fatalf("enabled product did not follow the new default version: %+v, %v", rows, err)
+	}
+	cmd.ProcessingWorkOrderInput = app.ProcessingWorkOrderInput{WorkOrderTypeID: beforeRevision.ID, TypeVersionID: beforeRevision.VersionID, ProductID: beforeRevision.ProductID, BomSpecID: beforeRevision.BomSpecID, Qty: 1}
+	if _, err = repo.PreviewProcessingRequest(ctx, cmd); !errors.Is(err, app.ErrWorkOrderTypeUnavailable) {
+		t.Fatalf("preview accepted stale revision after replacing default BOM: %v", err)
 	}
 }

@@ -62,11 +62,11 @@ func buildMiniStockCards(ctx context.Context, principal portal.CurrentContext, p
 		if canProcess && card.DisplayCategory == "drip_bag" && card.CanCreateProcessingRequest && card.BomSpecID > 0 {
 			repeatProducts = append(repeatProducts, card.ProductID)
 		}
-		if card.DisplayCategory == "bagged_coffee" || card.DisplayCategory == "drip_bag" {
-			if card.PhysicalAvailableQty > 0 {
-				shipItems = append(shipItems, fulfillment.MiniDirectShipItemCommand{ProductID: card.ProductID, BomSpecID: card.BomSpecID, BomVariantID: card.BomVariantID, SpecG: card.SpecG})
-				shipCardIndexes = append(shipCardIndexes, i)
-			}
+		stockedGenericSKU := card.DisplayCategory == "finished_product" && card.ProductKind == catalog.ProductKindGeneric &&
+			card.BomSpecID > 0 && inventory.BulkWeightUnitGrams(card.Unit) == 0
+		if card.PhysicalAvailableQty > 0 && (card.DisplayCategory == "bagged_coffee" || card.DisplayCategory == "drip_bag" || stockedGenericSKU) {
+			shipItems = append(shipItems, fulfillment.MiniDirectShipItemCommand{ProductID: card.ProductID, BomSpecID: card.BomSpecID, BomVariantID: card.BomVariantID, SpecG: card.SpecG})
+			shipCardIndexes = append(shipCardIndexes, i)
 		}
 	}
 	if reader, ok := stock.(miniInventoryDispatchReader); ok && principal.HasCapability(portal.CapabilityDirectShip) && len(shipItems) > 0 {

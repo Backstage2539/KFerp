@@ -9,6 +9,7 @@ type CopyCustomerCatalogCommand struct {
 	CustomerID int64   `json:"customer_id"`
 	Mode       string  `json:"mode"`
 	ProductIDs []int64 `json:"product_ids"`
+	GroupID    int64   `json:"group_id,omitempty"`
 	Actor      string  `json:"-"`
 }
 type CopyCustomerCatalogResult struct {
@@ -63,8 +64,21 @@ func (s *Service) CopyCustomerCatalog(ctx context.Context, c CopyCustomerCatalog
 	if e != nil {
 		return CopyCustomerCatalogResult{}, e
 	}
-	if c.CustomerID <= 0 || (c.Mode != "all" && c.Mode != "selected") || (c.Mode == "selected" && len(c.ProductIDs) == 0) {
-		return CopyCustomerCatalogResult{}, ValidationError{Message: "请选择有效客户和复制商品范围"}
+	if c.CustomerID <= 0 {
+		return CopyCustomerCatalogResult{}, ValidationError{Message: "请选择有效客户"}
+	}
+	switch c.Mode {
+	case "classification":
+		if c.GroupID <= 0 || len(c.ProductIDs) > 0 {
+			return CopyCustomerCatalogResult{}, ValidationError{Message: "请选择一个分类模板"}
+		}
+	case "selected":
+		if len(c.ProductIDs) == 0 {
+			return CopyCustomerCatalogResult{}, ValidationError{Message: "请选择复制商品范围"}
+		}
+	case "all":
+	default:
+		return CopyCustomerCatalogResult{}, ValidationError{Message: "请选择有效复制范围"}
 	}
 	return r.CopyCustomerCatalog(ctx, c)
 }
