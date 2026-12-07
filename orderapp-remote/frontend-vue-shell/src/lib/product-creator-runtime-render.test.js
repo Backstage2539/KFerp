@@ -73,9 +73,105 @@ test('PR778 V2 offers the single output name at the top without template variabl
  assert.match(reopened,/placeholder="填写商品名称" value="验收商品名称"/)
  assert.match(reopened,/<output[^>]*>验收商品名称<\/output>/)
  assert.doesNotMatch(await render({output:{action:'reuse'}}),/本次变量/)
- const multiple=await render({},[...nodes,{...nodes[3],id:'second-output'}])
- assert.doesNotMatch(multiple,/本次变量/)
- assert.equal((multiple.match(/placeholder="输入成品名称"/g)||[]).length,2)
+})
+
+function renderNameForm(workflow, inputs = {}) {
+  const nameField = { key: 'name', label: '商品名称', type: 'text', required: true }
+  const modules = [...new Set(workflow.nodes.map(node => node.kind))].map(kind => ({
+    kind, name: kind, workflow_version: workflow.version || 1, inputs: [], outputs: [],
+    fields: kind === 'product' ? [nameField] : [],
+  }))
+  return renderToString(createSSRApp({ render: () => h(Run, {
+    run: { id: 85, status: 'draft', workflow, inputs }, modules,
+  }) }))
+}
+
+function namePanel(html) {
+  return html.match(/<section[^>]*class="pc-run-variables"[^>]*>[^]*?<\/section>/)?.[0] || ''
+}
+
+test('draft 85 published V6 without a workflow version puts the legacy product name above ownership', async () => {
+  const workflow = { nodes: [
+    { id: 'roast', kind: 'process', name: '半成品工艺：烘焙路线' },
+    { id: 'green', kind: 'material', name: '原料物料：咖啡生豆', config: { action: '新建物料' } },
+    { id: 'sku', kind: 'product', name: '商品档案', config: { action: '新建商品', variants: [] } },
+    { id: 'semi', kind: 'material', name: '半成品物料：烘焙咖啡豆' },
+  ], edges: [] }
+  const blank = await renderNameForm(workflow)
+  assert.match(namePanel(blank), /placeholder="填写商品名称"/)
+  assert.ok(blank.indexOf('本次变量') < blank.indexOf('本次建品归属'))
+  const reopened = await renderNameForm(workflow, { sku: { name: '已保存的商品名' } })
+  assert.match(namePanel(reopened), /value="已保存的商品名"/)
+  assert.equal((reopened.match(/<input[^>]*value="已保存的商品名"/g) || []).length, 1)
+  assert.doesNotMatch(namePanel(await renderNameForm(workflow, { sku: { action: 'reuse' } })), /<input/)
+})
+
+for (const version of [2, 8]) {
+  test(`V${version} names a product independently of intermediate material outputs`, async () => {
+    const workflow = { version, nodes: [
+      { id: 'semi', kind: 'material', name: '烘焙半成品', config: { data_role: 'output' } },
+      { id: 'sku', kind: 'product', name: '袋装商品', config: { data_role: 'output' } },
+    ], edges: [] }
+    const html = await renderNameForm(workflow, {
+      semi: { name: '散装半成品' }, sku: { name: '袋装咖啡' },
+    })
+    const panel = namePanel(html)
+    assert.match(panel, /value="袋装咖啡"/)
+    assert.doesNotMatch(panel, /散装半成品/)
+    assert.match(html, /<input[^>]*value="散装半成品"/)
+    if (version === 2) {
+      workflow.nodes[1].config = { data_role: 'output', fixed_fields: ['name'], name: '固定成品名' }
+      const fixed = await renderNameForm(workflow)
+      assert.doesNotMatch(namePanel(fixed), /<input(?![^>]*(?:disabled|readonly))[^>]*>/)
+      assert.match(fixed, /固定成品名/)
+    }
+  })
+}
+
+test('multiple new products render independently identifiable names and skip reused or inactive outputs', async () => {
+  const nodes = ['A', 'B', 'upstream', 'reuse'].map(id => ({
+    id, kind: 'product', name: `商品节点${id}`, config: { data_role: 'output' },
+  }))
+  const edges = [{ id: 'upstream-reuse', source: 'upstream', target: 'reuse', kind: 'prerequisite' }]
+  const html = await renderNameForm({ version: 8, nodes, edges }, {
+    A: { name: '浅烘豆' }, B: { name: '深烘豆' }, upstream: { name: '不执行的产出' },
+    reuse: { action: 'reuse', name: '已存在的商品' },
+  })
+  const panel = namePanel(html)
+  assert.equal((panel.match(/<input\b/g) || []).length, 2)
+  for (const text of ['商品节点A', '浅烘豆', '商品节点B', '深烘豆']) assert.ok(panel.includes(text), text)
+  assert.doesNotMatch(panel, /不执行的产出|已存在的商品/)
+})
+
+test('an unrelated template variable does not suppress an independent product name', async () => {
+  const variable = { id: 'origin', name: '生豆产区', default_value: '普洱' }
+  const workflow = { version: 8, variables: [variable], nodes: [
+    { id: 'sku', kind: 'product', name: '袋装商品', config: { data_role: 'output' } },
+    { id: 'semi', kind: 'material', name: '烘焙半成品', config: {
+      data_role: 'output', name_parts: [{ type: 'variable', variable_id: 'origin' }],
+    } },
+  ], edges: [] }
+  const panel = namePanel(await renderNameForm(workflow, { sku: { name: '袋装咖啡' } }))
+  assert.match(panel, /value="普洱"/)
+  assert.match(panel, /value="袋装咖啡"/)
+  const unused = namePanel(await renderNameForm(workflow, { sku: { name: '袋装咖啡' }, semi: { action: 'reuse' } }))
+  assert.match(unused, /value="袋装咖啡"/)
+  assert.doesNotMatch(unused, /value="普洱"/)
+})
+
+test('composed and manually overridden product names each keep their source of truth', async () => {
+  const workflow = { version: 8, variables: [{ id: 'base', name: '商品系列', default_value: '春季' }], nodes: [
+    { id: 'sku', kind: 'product', name: '客户商品', config: { data_role: 'output', name_parts: [
+      { type: 'variable', variable_id: 'base' }, { type: 'text', value: '挂耳' },
+    ] } },
+  ], edges: [] }
+  const automatic = await renderNameForm(workflow)
+  assert.match(namePanel(automatic), /value="春季"/)
+  assert.doesNotMatch(namePanel(automatic), /value="春季挂耳"/)
+  assert.match(automatic, /value="春季挂耳"/)
+  const manual = await renderNameForm(workflow, { sku: { name: '限定挂耳', name_mode: 'manual' } })
+  assert.match(namePanel(manual), /value="限定挂耳"/)
+  assert.match(manual, /恢复(?:变量默认值|模板命名)/)
 })
 
 test('V8 reuse disables dedicated upstream forms and their variables, retaining the selection control', async () => {

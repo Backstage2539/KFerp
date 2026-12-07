@@ -65,15 +65,13 @@
       <main class="pc-run-form">
         <fieldset class="pc-run-readonly" :disabled="run.status !== 'draft'">
         <div class="pc-run-section-heading"><div><h2>创建信息</h2><p>带 <b>*</b> 的字段需要补齐后才能预览。</p></div><span>运行草稿 #{{ run.id }} · 修订 {{ run.revision }}</span></div>
-        <section v-if="workflowVersion >= 3 && (usedWorkflowVariables.length || fallbackNameOutput)" class="pc-run-variables">
-          <header><div><strong>本次变量</strong><small>{{ fallbackNameOutput ? '填写一次，名称会自动带入产出商品。' : '每个变量只需填写一次，名称会自动带入对应物料和商品。' }}</small></div></header>
-          <label v-if="fallbackNameOutput">
-            <span>商品名称 *</span>
-            <input v-model.trim="valuesFor(fallbackNameOutput.id).name" placeholder="填写商品名称" @input="markNameManual(fallbackNameOutput)" />
+        <section v-if="usedWorkflowVariables.length || directNameProducts.length" class="pc-run-variables">
+          <header><div><strong>本次变量</strong><small>{{ usedWorkflowVariables.length ? '每个变量只需填写一次，名称会自动带入对应物料和商品。' : '填写的名称会带入对应的商品档案。' }}</small></div></header>
+          <label v-for="variable in usedWorkflowVariables" :key="variable.id"><span>{{ variable.name }}<small v-if="variable.default_value">默认：{{ variable.default_value }}</small></span><input v-model="variableValues[variable.id]" :placeholder="variable.default_value || `填写${variable.name}`" /></label>
+          <label v-for="node in directNameProducts" :key="`name-${node.id}`">
+            <span>商品名称 *<small v-if="directNameProducts.length > 1 || usedWorkflowVariables.length">{{ node.data.label }}</small></span>
+            <input v-model.trim="valuesFor(node.id).name" placeholder="填写商品名称" @input="markNameManual(node)" />
           </label>
-          <template v-else>
-            <label v-for="variable in usedWorkflowVariables" :key="variable.id"><span>{{ variable.name }}<small v-if="variable.default_value">默认：{{ variable.default_value }}</small></span><input v-model="variableValues[variable.id]" :placeholder="variable.default_value || `填写${variable.name}`" /></label>
-          </template>
         </section>
         <section class="pc-run-variables pc-run-ownership">
           <header><div><strong>本次建品归属</strong><small>新建档案默认沿用，可在对应档案改为本公司。</small></div></header>
@@ -152,7 +150,10 @@
                 <label class="pc-run-field-inline"><span>产出商品处理</span><select v-model="valuesFor(node.id).action" :disabled="isNodeFieldFixed(node, 'action')" @change="handleOutputAction(node)"><option value="create">{{ workflowVersion >= 8 ? '本次新建' : '自动新建商品' }}</option><option value="reuse">选择已有商品</option></select></label>
                 <div v-if="isReusedNode(node.id)" class="pc-run-field-inline"><label>搜索已有商品 *<input :value="productSearchText[node.id] || ''" placeholder="输入商品名称或编码" @input="searchExistingProducts(node.id, $event.target.value)" /></label><select v-model.number="valuesFor(node.id).product_id" @change="selectProductOutput(node)"><option :value="0">选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></div>
                 <label v-else-if="valuesFor(node.id).action === 'reuse'" class="pc-run-field-inline"><span>已有商品 *</span><select v-model.number="valuesFor(node.id).product_id" @change="setProductReferenceOwner(node.id)"><option :value="0">选择商品</option><option v-for="option in productOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
-                <div v-else-if="fallbackNameOutput?.id === node.id" class="pc-run-field-inline"><span>商品名称</span><output>{{ valuesFor(node.id).name || '待填写顶部商品名称' }}</output></div>
+                <div v-else-if="directNameProducts.includes(node) && !hasProductNamingVariable(node)" class="pc-run-field-inline">
+                  <span>商品名称 <button v-if="valuesFor(node.id).name_mode === 'manual' && runtimeNameParts(node, valuesFor(node.id)).length" class="pc-reset-name" type="button" @click="restoreVariableName(node)">恢复模板命名</button></span>
+                  <output>{{ valuesFor(node.id).name || generatedOutputName(node) || '待填写顶部商品名称' }}</output>
+                </div>
                 <label v-else class="pc-run-field-inline"><span>商品名称 * <button v-if="workflowVersion >= 3 && valuesFor(node.id).name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreVariableName(node)">恢复变量默认值</button></span><input v-model.trim="valuesFor(node.id).name" :placeholder="generatedOutputName(node) || '输入成品名称'" :disabled="isNodeFieldFixed(node, 'name')" @input="markNameManual(node)" /></label>
                 <details v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-runtime-name-editor"><summary>调整本次命名组合</summary><div class="pc-name-parts-editor"><template v-for="(part, partIndex) in runtimeNameParts(node, valuesFor(node.id))" :key="`${node.id}-${partIndex}`"><span v-if="part.type === 'variable'" class="pc-name-variable-chip">{{ variableName(part.variable_id) }}</span><input v-else class="pc-control pc-name-literal" :value="part.value" placeholder="固定文字" @input="updateRuntimeNameText(node, valuesFor(node.id), partIndex, $event.target.value)" /><span class="pc-name-part-actions"><button type="button" :disabled="partIndex === 0" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, -1)">↑</button><button type="button" :disabled="partIndex === runtimeNameParts(node, valuesFor(node.id)).length - 1" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, 1)">↓</button><button type="button" @click="removeRuntimeNamePart(node, valuesFor(node.id), partIndex)">×</button></span></template><button class="pc-run-add" type="button" @click="appendRuntimeNameText(node, valuesFor(node.id))">＋ 固定文字</button><select class="pc-control" value="" @change="appendRuntimeNameVariable(node, valuesFor(node.id), $event.target.value); $event.target.value = ''"><option value="">＋ 插入变量</option><option v-for="variable in props.run.workflow?.variables || []" :key="variable.id" :value="variable.id">{{ variable.name }}</option></select></div><small>仅修改本次运行；恢复变量默认值可还原模板组合。</small></details>
                 <div v-if="valuesFor(node.id).action !== 'reuse'" class="pc-run-field-pair">
@@ -310,6 +311,7 @@
                   <small class="pc-run-help">规则试算使用已发布 BOM 与当前成本；若连接了收货步骤，需先完成收货后再试算。</small>
                 </div>
               </template>
+              <output v-else-if="field.key === 'name' && directNameProducts.includes(node)" :id="`run-${node.id}-name`">{{ valuesFor(node.id).name || '待填写顶部商品名称' }}</output>
               <template v-else-if="field.type === 'choice'">
                 <select :id="`run-${node.id}-${field.key}`" v-model="valuesFor(node.id)[field.key]" @change="handleRunFieldChange(node, field.key)">
                   <option v-for="option in choicesFor(node, field.key)" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -528,6 +530,7 @@ const executionPlan = computed(() => buildExecutionPlan(props.run.workflow, inpu
 const productSearchText = ref({})
 const productSearchRevisions = new Map()
 const usedWorkflowVariables = computed(() => {
+  if (workflowVersion.value < 3) return []
   const used = new Set()
   for (const node of graph.value.nodes) {
     if (isInactive(node.id) || isReusedNode(node.id)) continue
@@ -544,13 +547,17 @@ const usedWorkflowVariables = computed(() => {
   }
   return (props.run.workflow?.variables || []).filter((variable) => used.has(variable.id))
 })
-const fallbackNameOutput = computed(() => {
-  if (workflowVersion.value < 3 || props.run.workflow?.variables?.length) return null
-  const outputs = graph.value.nodes.filter(node =>
-    node.data.config.data_role === 'output' && ['material', 'product'].includes(node.data.module.kind) &&
-    !isInactive(node.id) && valuesFor(node.id).action !== 'reuse')
-  return outputs.length === 1 && isProductOutput(outputs[0]) ? outputs[0] : null
-})
+const directNameProducts = computed(() => orderedNodes.value.filter(node => {
+  if (!isProductOutput(node) || isInactive(node.id) || isNodeFieldFixed(node, 'name')) return false
+  const values = valuesFor(node.id)
+  return values.action !== 'reuse' && (values.name_mode === 'manual' || !hasProductNamingVariable(node))
+}))
+
+function hasProductNamingVariable(node) {
+  if (workflowVersion.value < 3) return false
+  return runtimeNameParts(node, valuesFor(node.id)).some(part =>
+    part.type === 'variable' && props.run.workflow?.variables?.some(variable => variable.id === part.variable_id))
+}
 const classificationTitle = computed(() => classificationDrawer.value.usage === 'production_bom'
   ? `选择${stageCategoryTitle(classificationDrawer.value.nodeID)}`
   : classificationDrawer.value.usage === 'product_catalog' ? '选择商品分类' : '选择物料分类')
