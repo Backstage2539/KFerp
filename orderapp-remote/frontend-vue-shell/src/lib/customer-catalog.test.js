@@ -6,6 +6,16 @@ test('customer catalog projects source identities with independent names and ful
  const data={nodes:[{id:90,source_group_id:10,source_item_id:0,name:'客户豆单',sort_order:1},{id:91,source_group_id:10,source_item_id:11,parent_source_item_id:0,name:'客户精品',sort_order:1},{id:92,source_group_id:10,source_item_id:12,parent_source_item_id:11,name:'客户产地',sort_order:1}],assignments:[{object_id:1,group_id:10,group_item_id:12}]}
  const p=customerCatalogProjection(data);assert.equal(p.groups[0].id,10);assert.equal(p.groups[0].name,'客户豆单');assert.equal(p.groups[0].items[0].children[0].name,'客户产地');assert.deepEqual(p.assignments,data.assignments)
 })
+test('BOM and material archives use customer classification names for their scoped rows', () => {
+  const materials = readFileSync(new URL('../views/MaterialsView.vue', import.meta.url), 'utf8')
+  const boms = readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
+  assert.match(materials, /groupRowsByBusinessGroupTemplates\(filteredMaterialRows\.value[\s\S]*?templates: materialDisplayClassifications\.value/)
+  assert.match(boms, /groupRowsByBusinessGroupTemplates\(productionBomRows\.value[\s\S]*?templates: productionBomDisplayClassifications\.value/)
+  for (const source of [materials, boms]) {
+    assert.match(source, /fetchCustomerCatalogProjection/)
+    assert.match(source, /customerClassificationCatalog\.customerID === /)
+  }
+})
 test('all copy never uses loaded or selected products; selected copy deduplicates',()=>{
  assert.deepEqual(customerCatalogCopyPayload(42,'all',[1]),{customer_id:42,mode:'all',product_ids:[]})
  assert.deepEqual(customerCatalogCopyPayload(42,'selected',[1,1,2]),{customer_id:42,mode:'selected',product_ids:[1,2]})

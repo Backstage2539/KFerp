@@ -97,10 +97,15 @@ func (stockCardCatalog) ListProcessingCatalogTargetsForCustomer(_ context.Contex
 type stockCardDispatch struct{ miniCustomerFulfillmentFake }
 
 func (stockCardDispatch) ListInventoryDispatchAvailable(_ context.Context, customer int64, items []cfapp.MiniDirectShipItemCommand) ([]int64, error) {
-	if customer == 9 && len(items) == 2 && items[0].ProductID == 62 && items[0].BomSpecID == 82 && items[1].ProductID == 63 {
-		return []int64{40, 460}, nil
+	if customer != 9 {
+		return nil, nil
 	}
-	return nil, nil
+	limits := map[[2]int64]int64{{62, 82}: 40, {63, 83}: 460, {65, 85}: 3}
+	available := make([]int64, len(items))
+	for i, item := range items {
+		available[i] = limits[[2]int64{item.ProductID, item.BomSpecID}]
+	}
+	return available, nil
 }
 
 func TestMiniInventoryCardsUseExactCustomerAndPhysicalAvailability(t *testing.T) {
@@ -110,13 +115,14 @@ func TestMiniInventoryCardsUseExactCustomerAndPhysicalAvailability(t *testing.T)
 		{InventoryType: "finished_product", ItemID: 62, ProductID: 62, ProductKind: "roasted", Unit: "袋", BomSpecID: 82, AvailableQty: 60, PhysicalAvailableQty: 40},
 		{InventoryType: "finished_product", ItemID: 63, ProductID: 63, ProductKind: "drip_bag", Unit: "袋", BomSpecID: 83, PhysicalAvailableQty: 460, CanCreateProcessingRequest: true},
 		{InventoryType: "finished_product", ItemID: 64, ProductID: 64, ProductKind: "roasted", Unit: "袋", BomSpecID: 84, AvailableQty: 20},
+		{InventoryType: "finished_product", ItemID: 65, ProductID: 65, ProductKind: "generic", Unit: "件", BomSpecID: 85, PhysicalAvailableQty: 3},
 	}
 	principal := app.CurrentContext{CurrentCustomerID: 9, Capabilities: []app.Capability{{Code: app.CapabilityDirectShip, Enabled: true}, {Code: app.CapabilityProcessing, Enabled: true}}}
 	cards, err := buildMiniStockCards(context.Background(), principal, stockCardCatalog{}, &stockCardDispatch{}, assets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range [][]string{{"roast"}, {"pack", "drip"}, {"dispatch"}, {"dispatch", "repeat"}, {}} {
+	for i, want := range [][]string{{"roast"}, {"pack", "drip"}, {"dispatch"}, {"dispatch", "repeat"}, {}, {"dispatch"}} {
 		if !reflect.DeepEqual(cards[i].StockActions, want) {
 			t.Fatalf("row %d actions %+v, want %+v", i, cards[i], want)
 		}
@@ -140,9 +146,14 @@ func TestWorkOrderCardUsesOnlyPublishedCustomerTypeAndExactOwnedInput(t *testing
 }
 
 func TestMiniExpiredProcessingTypeRefreshesSelection(t *testing.T) {
-	r := httptest.NewRecorder()
-	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), r)
-	if err := miniBusinessError(c, app.ErrWorkOrderTypeUnavailable); err != nil || r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "重新选择") {
-		t.Fatalf("stale type response = %d %s (%v)", r.Code, r.Body.String(), err)
+	for _, tc := range []struct {
+		err  error
+		text string
+	}{{app.ErrWorkOrderTypeUnavailable, "重新选择"}, {app.ErrProcessingProductDisabled, "该商品已关闭代加工"}} {
+		r := httptest.NewRecorder()
+		c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), r)
+		if err := miniBusinessError(c, tc.err); err != nil || r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), tc.text) {
+			t.Fatalf("stale type response = %d %s (%v)", r.Code, r.Body.String(), err)
+		}
 	}
 }

@@ -35,7 +35,8 @@ func TestCustomerCatalogCopyAPI(t *testing.T) {
 	for _, tc := range []struct {
 		body   string
 		status int
-	}{{`{"customer_id":42,"mode":"all"}`, 200}, {`{"customer_id":42,"mode":"selected","product_ids":[1]}`, 200}, {`{"customer_id":42,"mode":"selected"}`, 400}, {`{"customer_id":0,"mode":"all"}`, 400}} {
+	}{{`{"customer_id":42,"mode":"all"}`, 200}, {`{"customer_id":42,"mode":"selected","product_ids":[1]}`, 200}, {`{"customer_id":42,"mode":"selected"}`, 400}, {`{"customer_id":0,"mode":"all"}`, 400},
+		{`{"customer_id":42,"mode":"classification","group_id":11}`, 200}, {`{"customer_id":42,"mode":"classification"}`, 400}} {
 		req := httptest.NewRequest(http.MethodPost, "/api/product-settings/customer-catalog/copy", strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()

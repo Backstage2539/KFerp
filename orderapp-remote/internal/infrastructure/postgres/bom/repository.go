@@ -18,14 +18,20 @@ import (
 )
 
 type Repository struct {
-	pool   *pgxpool.Pool
-	schema string
+	pool                     *pgxpool.Pool
+	schema                   string
+	refreshPrivateProcessing func(context.Context, pgx.Tx, int64, int64, string) error
 }
 
 var ErrLegacyProductionBomGroupsReadonly = fmt.Errorf("production BOM groups are legacy readonly")
 
 func NewRepository(pool *pgxpool.Pool, schema string) Repository {
 	return Repository{pool: pool, schema: schema}
+}
+
+func (r Repository) WithPrivateProcessingBOMRefresh(refresh func(context.Context, pgx.Tx, int64, int64, string) error) Repository {
+	r.refreshPrivateProcessing = refresh
+	return r
 }
 
 func (r Repository) List(ctx context.Context) ([]bomapp.ListItem, error) {
@@ -3303,6 +3309,11 @@ func (r Repository) publishProductionBomVersionTx(ctx context.Context, tx pgx.Tx
 		`, r.schema), bomID, strings.TrimSpace(cmd.Actor)); err != nil {
 			return err
 		}
+		if r.refreshPrivateProcessing != nil {
+			if err := r.refreshPrivateProcessing(ctx, tx, outputID, cmd.VersionID, cmd.Actor); err != nil {
+				return err
+			}
+		}
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom_version", &cmd.VersionID, "publish_production_bom_version", postgresinfra.StrPtr("status"), nil, postgresinfra.StrPtr("published"), postgresinfra.AuditMeta{"bom_id": bomID, "version_id": cmd.VersionID, "output_type": outputType, "specification_mode": specificationMode, "output_id": outputID, "operation_cost_snapshot_count": snapshotCount}); err != nil {
 		return err
@@ -3709,6 +3720,11 @@ func (r Repository) BindProductProductionBom(ctx context.Context, cmd bomapp.Bin
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "product", &cmd.ProductID, "set_default_production_bom", postgresinfra.StrPtr("default_production_bom_id"), nil, postgresinfra.StrPtr(fmt.Sprintf("%d", cmd.BomID)), postgresinfra.AuditMeta{"product_id": cmd.ProductID, "production_bom_id": cmd.BomID, "production_bom_version_id": latestVersionID, "production_bom_version_no": versionNo, "specification_mode": specificationMode, "spec_identity_mode": identityMode}); err != nil {
 		return bomapp.ProductProductionBomBinding{}, err
 	}
+	if r.refreshPrivateProcessing != nil {
+		if err := r.refreshPrivateProcessing(ctx, tx, cmd.ProductID, latestVersionID, cmd.Actor); err != nil {
+			return bomapp.ProductProductionBomBinding{}, err
+		}
+	}
 	if inheritedTx {
 		return bomapp.ProductProductionBomBinding{ProductID: cmd.ProductID, BomID: cmd.BomID, BomVersionID: latestVersionID, LatestBomVersionID: latestVersionID, LatestBomVersionNo: versionNo, IsLatestBomVersion: true}, nil
 	}
@@ -3841,6 +3857,11 @@ func (r Repository) BindProductionBomOutput(ctx context.Context, cmd bomapp.Bind
 			ON CONFLICT(product_id) DO UPDATE SET bom_id=excluded.bom_id, bom_version_id=excluded.bom_version_id, bound_at=now(), bound_by=excluded.bound_by
 		`, r.schema), cmd.OutputID, cmd.BomID, latestVersionID, strings.TrimSpace(cmd.Actor)); err != nil {
 			return bomapp.ProductionBomOutputBinding{}, err
+		}
+		if r.refreshPrivateProcessing != nil {
+			if err := r.refreshPrivateProcessing(ctx, tx, cmd.OutputID, latestVersionID, cmd.Actor); err != nil {
+				return bomapp.ProductionBomOutputBinding{}, err
+			}
 		}
 	}
 	entityType := outputType

@@ -54,20 +54,43 @@ test('completed run separates reused archives from created results',async()=>{
  assert.doesNotMatch(html,/正式业务档案已创建/)
 })
 
-test('customer-owned publication explicitly enables processing and links to the original product record', async () => {
- const workflow={version:8,nodes:[{id:'sku',kind:'product',name:'成品',config:{data_role:'output'}}],edges:[]}
+test('processing is chosen independently on each new customer output', async () => {
+ const workflow={version:8,nodes:['A','B'].map(id=>({id,kind:'product',name:id,config:{data_role:'output'}})),edges:[]}
  const modules=[{kind:'product',name:'商品',workflow_version:8,inputs:[],outputs:[],fields:[]}]
- const inputs={sku:{owner:'customer',customer_id:41}}
+ const inputs={__run_settings:{default_customer_id:41},A:{name:'A',owner:'customer',customer_id:41,enable_processing:true},B:{name:'B',owner:'customer',customer_id:41}}
  const render = (run, canEnableProcessing) => renderToString(createSSRApp({render:()=>h(Run,{run:{id:26,workflow,inputs,...run},modules,canEnableProcessing})}))
- const draft=await render({status:'draft',preview:{valid:true}},true)
- assert.match(draft,/checkbox[^]*用于代加工[^]*提交创建/)
+ const draft=await render({status:'draft',preview:{valid:true,steps:[
+  {node_id:'A',name:'A',details:{processing:{enabled:true,spec_names:['250g','500g']}}},
+  {node_id:'B',name:'B'},
+ ],issues:[]}},true)
+ assert.match(draft,/本次建品归属/)
+ assert.equal((draft.match(/用于代加工/g) || []).length,2)
+ assert.match(draft,/input type="checkbox" checked[^>]*> 用于代加工/)
+ assert.match(draft,/input type="checkbox"[^>]*> 用于代加工/)
+ assert.match(draft,/本次开放代加工[^]*A[^]*250g、500g/)
+ assert.doesNotMatch(draft,/本次开放代加工[^]*>B<span/)
  assert.doesNotMatch(await render({status:'draft',preview:{valid:true}},false),/用于代加工/)
  const steps={bom:{publication:{default:true,specifications:[{type:'product',id:97,product_id:97,owner_customer_id:41,published:true,name:'A'}]}}}
  const published=await render({status:'completed',business_results:{steps}},true)
- assert.match(published,/用于代加工[^]*查看客户商品档案/)
- const enabled=await render({status:'completed',business_results:{steps,processing_type_ids:[54]}},true)
- assert.match(enabled,/已启用代加工[^]*查看客户商品档案/)
- assert.doesNotMatch(enabled,/>用于代加工</)
+ assert.match(published,/查看客户商品档案/)
+ assert.doesNotMatch(published,/用于代加工/)
+})
+
+test('paired stages show one category control each, with both old values on conflict', async () => {
+ const nodes = [
+  {id:'roast',kind:'bom',name:'烘焙',config:{output_type:'material'}},
+  {id:'semi',kind:'material',name:'散装熟豆',config:{data_role:'output'}},
+  {id:'pack',kind:'bom',name:'包装',config:{output_type:'product'}},
+  {id:'sku',kind:'product',name:'成品',config:{data_role:'output'}},
+ ]
+ const modules=['bom','material','product'].map(kind=>({kind,name:kind,workflow_version:8,inputs:[],outputs:[],fields:[]}))
+ const workflow={version:8,nodes,edges:[{id:'a',source:'roast',source_handle:'assembly',target:'semi',target_handle:'from_bom',kind:'data'},{id:'b',source:'pack',source_handle:'assembly',target:'sku',target_handle:'from_bom',kind:'data'}]}
+ const inputs={roast:{classification_group_id:9},semi:{classification_group_id:10}}
+ const html=await renderToString(createSSRApp({render:()=>h(Run,{run:{id:50,status:'draft',workflow,inputs},modules})}))
+ assert.equal((html.match(/class="pc-classification-pick"/g)||[]).length, 2)
+ assert.match(html,/烘焙半成品分类/)
+ assert.match(html,/袋装成品分类/)
+ assert.match(html,/旧 BOM 分类[^]*分类 #9[^]*旧产出分类[^]*分类 #10/)
 })
 
 test('客户商品档案按钮使用商品维护角色可访问的路由和同一商品 ID', () => {

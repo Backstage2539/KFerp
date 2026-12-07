@@ -375,6 +375,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { customerCatalogCustomerID, fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
 import { fetchAllCustomerOptions } from '../api/view-context'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import PaginationControls from '../components/PaginationControls.vue'
@@ -444,6 +445,8 @@ const materialBomReferencesLoading = ref(false)
 const materialReturnNavigation = computed(() => props.viewParams?.return_navigation || null)
 const materialReturnLabel = computed(() => String(materialReturnNavigation.value?.label || '返回来源操作'))
 const materialContextCustomerID = computed(() => props.workspaceMode === 'customer' ? Number(props.customerContextId || 0) : 0)
+const materialClassificationCustomerID = computed(() => customerCatalogCustomerID(materialAssociationFilter.value, materialContextCustomerID.value))
+const customerClassificationCatalog = reactive({ customerID: 0, groups: [] })
 const materialContextLabel = computed(() => materialContextCustomerID.value > 0
   ? (customerOptions.value.find((customer) => Number(customer.id || 0) === materialContextCustomerID.value)?.name || String(props.customerContextLabel || '').trim() || `客户 #${materialContextCustomerID.value}`)
   : '')
@@ -458,6 +461,10 @@ const materialCatalogBusinessGroups = computed(() => businessGroupRowsForFeature
   materialBusinessGroups.value,
   materialGroupFeatureSelectionTemplateIDs.value,
 ))
+const materialDisplayClassifications = computed(() => {
+  if (!materialClassificationCustomerID.value) return materialCatalogBusinessGroups.value
+  return customerClassificationCatalog.customerID === materialClassificationCustomerID.value ? customerClassificationCatalog.groups : []
+})
 const materialOwnershipFilterOptions = computed(() => [
   { value: 'all', label: '全部' },
   { value: 'factory', label: '仅工厂' },
@@ -481,7 +488,7 @@ const filteredMaterialRows = computed(() => {
   return visible
 })
 const materialDisplayGroups = computed(() => groupRowsByBusinessGroupTemplates(filteredMaterialRows.value, {
-  templates: materialCatalogBusinessGroups.value,
+  templates: materialDisplayClassifications.value,
   assignments: materialBusinessGroupAssignments.value,
   usageKey: MATERIAL_CATALOG_USAGE,
   objectKey: MATERIAL_OBJECT_KEY,
@@ -804,6 +811,17 @@ async function saveMaterialOwner() {
 }
 
 watch(materialAssociationFilter, resetMaterialGroupPages)
+watch(materialClassificationCustomerID, async (customerID, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  if (!customerID) return
+  try {
+    const catalog = await fetchCustomerCatalogProjection(customerID)
+    if (current) Object.assign(customerClassificationCatalog, { customerID, groups: catalog.groups })
+  } catch (err) {
+    if (current) error.value = err.message || '读取客户分类失败'
+  }
+}, { immediate: true })
 
 function selectMaterial(row, options = {}) {
   selected.value = row

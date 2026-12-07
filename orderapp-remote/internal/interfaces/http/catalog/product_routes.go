@@ -677,7 +677,6 @@ func (h productHandler) updateAPI(c echo.Context) error {
 	dripBoxBagCount := existing.DripBoxBagCount
 	allowFulfillmentOrder := existing.AllowFulfillmentOrder
 	allowMallOrder := existing.AllowMallOrder
-	isProcessingProduct := existing.IsProcessingProduct
 	if req.DripBagGrams != nil {
 		dripBagGrams = *req.DripBagGrams
 	}
@@ -689,9 +688,6 @@ func (h productHandler) updateAPI(c echo.Context) error {
 	}
 	if req.AllowMallOrder != nil {
 		allowMallOrder = *req.AllowMallOrder
-	}
-	if req.IsProcessingProduct != nil {
-		isProcessingProduct = *req.IsProcessingProduct
 	}
 	if err := validateExplicitDripConfig(productKind, req.DripBagGrams, req.DripBoxBagCount); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -737,7 +733,7 @@ func (h productHandler) updateAPI(c echo.Context) error {
 		DripBoxBagCount:             dripBoxBagCount,
 		AllowFulfillmentOrder:       allowFulfillmentOrder,
 		AllowMallOrder:              allowMallOrder,
-		IsProcessingProduct:         isProcessingProduct,
+		IsProcessingProduct:         req.IsProcessingProduct,
 		RetailPrice100G:             retailPrice100G,
 		RetailPrice200G:             retailPrice200G,
 		RetailPrice227G:             retailPrice227G,

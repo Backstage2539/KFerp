@@ -134,7 +134,19 @@ func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context,
 	if err = r.requireProcessingTypeAccessTx(ctx, tx, customerID); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT v.config FROM %[1]s.processing_work_order_types t JOIN %[1]s.processing_work_order_type_versions v ON t.published_version_id=v.id WHERE t.active AND (v.config->>'all_customers'='true' OR v.config->'customer_ids' @> to_jsonb(ARRAY[$1::bigint])) ORDER BY t.id`, r.schema), customerID)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT v.config FROM %[1]s.processing_work_order_types t
+		JOIN %[1]s.processing_work_order_type_versions v ON t.published_version_id=v.id
+		WHERE t.active AND (v.config->>'all_customers'='true' OR v.config->'customer_ids' @> to_jsonb(ARRAY[$1::bigint]))
+		  AND (COALESCE((v.config->>'product_id')::bigint,0)=0 OR EXISTS (
+			SELECT 1 FROM %[1]s.products p
+			JOIN %[1]s.production_bom_output_bindings b ON b.output_type='product' AND b.output_id=p.id AND b.is_default
+			JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.status='active'
+			JOIN %[1]s.production_bom_versions ver ON ver.id=b.bom_version_id AND ver.status='published'
+			JOIN %[1]s.production_bom_version_variants variant ON variant.version_id=ver.id
+			WHERE p.id=(v.config->>'product_id')::bigint AND p.active AND p.customer_id=$1 AND p.is_processing_product
+			  AND variant.id=(v.config->>'bom_variant_id')::bigint AND variant.bom_spec_id=(v.config->>'bom_spec_id')::bigint
+		  )) ORDER BY t.id`, r.schema), customerID)
 	if err != nil {
 		return nil, err
 	}

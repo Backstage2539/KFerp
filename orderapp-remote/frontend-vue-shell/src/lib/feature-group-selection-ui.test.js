@@ -33,6 +33,7 @@ const featureViews = [
     title: '物料档案使用的分组模板',
     draft: 'materialGroupFeatureSelectionDraft',
     selectedRows: 'materialCatalogBusinessGroups',
+    scopedRows: 'materialDisplayClassifications',
     displayGroups: 'paginatedMaterialGroups',
     collapsed: 'collapsedMaterialCategoryKeys',
     legacySelectedCategory: 'selectedMaterialCategoryKey',
@@ -48,6 +49,7 @@ const featureViews = [
     title: '生产 BOM 使用的分组模板',
     draft: 'productionBomGroupFeatureSelectionDraft',
     selectedRows: 'productionBomSelectedBusinessGroups',
+    scopedRows: 'productionBomDisplayClassifications',
     displayGroups: 'productionBomDisplayGroups',
     collapsed: 'collapsedProductionBomGroups',
     legacySelectedCategory: 'selectedProductionBomCategoryKey',
@@ -104,7 +106,10 @@ for (const view of featureViews) {
     assert.ok(source.includes(`${view.draft}.value`))
     assert.match(source, /type="checkbox"/)
     assert.match(source, new RegExp(`${view.selectedRows}[^]*businessGroupRowsForFeatureSelection`))
-    assert.ok(source.includes(`templates: ${view.selectedRows}.value`))
+    assert.ok(source.includes(`templates: ${view.scopedRows || view.selectedRows}.value`))
+    if (view.scopedRows) {
+      assert.match(source, new RegExp(`const ${view.scopedRows} = computed[^]*?return ${view.selectedRows}\\.value`))
+    }
     assert.doesNotMatch(source, /preferredBusinessGroupTemplateID/)
 
     assert.match(source, /BusinessGroupInlineWorkspace/)

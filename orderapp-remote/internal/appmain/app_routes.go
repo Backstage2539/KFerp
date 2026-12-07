@@ -82,8 +82,9 @@ func registerAppRoutes(e *echo.Echo, pool *pgxpool.Pool, cfg appConfig) func(con
 	schema := cfg.Schema
 	assetDir := cfg.AssetDir
 	authzSvc := authzapp.NewService(postgresauthz.NewRepository(pool, schema))
-	bomSvc := bomapp.NewService(postgresbom.NewRepository(pool, schema))
-	catalogSvc := catalogapp.NewService(postgrescatalog.NewRepository(pool, schema))
+	customerPortalRepo := postgrescustomerportal.NewRepository(pool, schema)
+	bomSvc := bomapp.NewService(postgresbom.NewRepository(pool, schema).WithPrivateProcessingBOMRefresh(customerPortalRepo.RefreshPrivateProcessingDefaultBOMTx))
+	catalogSvc := catalogapp.NewService(postgrescatalog.NewRepository(pool, schema).WithPrivateProcessingEnrollment(customerPortalRepo.EnablePrivateProcessingProductTx))
 	companySvc := companyapp.NewService(postgrescompany.NewRepository(pool, schema))
 	contractConverter := contractsapp.PDFConverter(docconvert.NewLibreOfficeConverter(cfg.DocxConverterCommand))
 	if cfg.DocxConverterURL != "" {
@@ -94,7 +95,6 @@ func registerAppRoutes(e *echo.Echo, pool *pgxpool.Pool, cfg appConfig) func(con
 	customerSvc := customerapp.NewService(postgrescustomer.NewRepository(pool, schema, assetDir))
 	customerFulfillmentSvc := customerfulfillmentapp.NewService(postgrescustomerfulfillment.NewRepository(pool, schema))
 	customerPortalIdentity := customerPortalIdentityProvider(cfg)
-	customerPortalRepo := postgrescustomerportal.NewRepository(pool, schema)
 	customerPortalSvc := customerportalapp.NewService(customerPortalRepo, customerPortalIdentity)
 	financeSvc := financeapp.NewService(postgresfinance.NewRepository(pool, schema))
 	inventorySvc := inventoryapp.NewService(postgresinventory.NewRepository(pool, schema))

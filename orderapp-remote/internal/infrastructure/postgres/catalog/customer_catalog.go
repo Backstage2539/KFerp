@@ -25,7 +25,7 @@ func ensureCustomerCatalogSchema(ctx context.Context, p *pgxpool.Pool, s string)
 }
 func (r Repository) CopyCustomerCatalog(ctx context.Context, c app.CopyCustomerCatalogCommand) (app.CopyCustomerCatalogResult, error) {
 	out := app.CopyCustomerCatalogResult{CustomerID: c.CustomerID, ProductIDs: []int64{}}
-	if c.CustomerID <= 0 || (c.Mode != "all" && c.Mode != "selected") || (c.Mode == "selected" && len(c.ProductIDs) == 0) {
+	if c.CustomerID <= 0 || (c.Mode != "all" && c.Mode != "selected" && c.Mode != "classification") || (c.Mode == "selected" && len(c.ProductIDs) == 0) {
 		return out, app.ValidationError{Message: "请选择客户和商品"}
 	}
 	tx, e := r.pool.Begin(ctx)
@@ -40,6 +40,12 @@ func (r Repository) CopyCustomerCatalog(ctx context.Context, c app.CopyCustomerC
 	}
 	if e != nil {
 		return out, e
+	}
+	if c.Mode == "classification" {
+		if e = r.copyCustomerClassificationTx(ctx, tx, c); e != nil {
+			return out, e
+		}
+		return out, tx.Commit(ctx)
 	}
 	ids := append([]int64{}, c.ProductIDs...)
 	if c.Mode == "all" {
@@ -106,6 +112,31 @@ func (r Repository) CopyCustomerCatalog(ctx context.Context, c app.CopyCustomerC
 	}
 	return out, nil
 }
+func (r Repository) copyCustomerClassificationTx(ctx context.Context, tx pgx.Tx, c app.CopyCustomerCatalogCommand) error {
+	var active bool
+	err := tx.QueryRow(ctx, "SELECT active FROM "+r.schema+".business_groups WHERE id=$1 FOR SHARE", c.GroupID).Scan(&active)
+	if err == pgx.ErrNoRows || (err == nil && !active) {
+		return app.ValidationError{Message: "分类模板不存在或已停用"}
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, "SELECT id FROM "+r.schema+".business_group_items WHERE group_id=$1 AND active ORDER BY id", c.GroupID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, id := range append([]int64{0}, ids...) {
+		if _, err = r.ensureCustomerNodeTx(ctx, tx, c.CustomerID, c.GroupID, id, c.Actor, map[int64]bool{}); err != nil {
+			return err
+		}
+	}
+	return infra.AuditInsertTx(ctx, tx, r.schema, c.Actor, "customer_product_catalog", &c.CustomerID, "copy_classification_to_customer", nil, nil, nil, infra.AuditMeta{"source_group_id": c.GroupID})
+}
+
 func (r Repository) attachCustomerCatalogTx(ctx context.Context, tx pgx.Tx, refID, cid, pid int64, actor string) error {
 	var existing int64
 	if e := tx.QueryRow(ctx, "SELECT COALESCE(customer_catalog_node_id,0) FROM "+r.schema+".product_customer_references WHERE id=$1", refID).Scan(&existing); e != nil {
