@@ -1685,7 +1685,7 @@
                 <small>规格统一来自默认制造 BOM 的规格组，到 BOM 维护；商品档案不再单独选择规格模板。</small>
               </label>
               <label class="checkline wide-field">
-                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" :disabled="!canEditSkuRow(productProductionConfigProduct || {}) || productProductionConfigSaving" />
+                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" :disabled="!canEditSkuRow(productProductionConfigProduct || {}) || productProductionConfigSaving" @change="productProcessingSwitchTouched = true" />
                 <span>用于代加工</span>
                 <small v-if="Number(productProductionConfigProduct?.customer_id || 0) > 0">保存后，开启时客户可按已发布的默认 BOM 下单。关闭时该商品退出新工单选品，已提交工单可继续。</small>
               </label>
@@ -2632,6 +2632,7 @@ const productProductionComponents = computed(() => {
 })
 const productProductionProcessingPreviewItem = computed(() => productProductionProcessingPreview.value.data?.items?.[0] || {})
 const savedProductProcessingEnabled = computed(() => Boolean(productProductionConfigProduct.value?.is_processing_product))
+const productProcessingSwitchTouched = ref(false)
 const productProcessingSwitchChanged = computed(() => productProductionConfigForm.value.is_processing_product !== savedProductProcessingEnabled.value)
 const productProductionTargetWarehouseLabel = computed(() => {
   if (productProductionProcessingPreview.value.loading) return '校验客户货权仓中…'
@@ -6658,6 +6659,7 @@ async function openProductProductionConfig(row) {
   const industryFieldTemplateSignature = industryFieldTemplateIDs.join(',')
   const industryFieldTemplatesAvailableAtOpen = industryFieldTemplatesForConfig(config).length === industryFieldTemplateIDs.length
   productProductionConfigProduct.value = row || null
+  productProcessingSwitchTouched.value = false
   productProductionConfigForm.value = defaultProductProductionConfigForm(config, row)
   const parentID = Number(row?.parent_product_id || row?.parentProductID || row?.id || 0)
   const parentProduct = products.value.find((product) => Number(product.id || 0) === parentID) || row || {}
@@ -7121,6 +7123,7 @@ async function saveProductProductionConfig() {
 	    const originalProduct = productProductionConfigProduct.value || {}
 	    const renameContext = productReferenceRenameContext.value
 	    const basicsPayload = buildProductProductionConfigBasicsPayload(originalProduct, productProductionConfigForm.value)
+	    if (!productProcessingSwitchTouched.value) delete basicsPayload.is_processing_product
 	    if (renameContext) {
 	      delete basicsPayload.name
 	      const customerDisplayName = String(productProductionConfigForm.value.name || '').trim()

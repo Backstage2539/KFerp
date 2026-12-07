@@ -4476,6 +4476,7 @@ test('processing product flag stays on the base product production configuration
   assert.match(source, /<span>用于代加工<\/span>/)
   assert.match(source, /该商品退出新工单选品，已提交工单可继续/)
   assert.match(source, /代加工设置尚未保存/)
+  assert.match(source, /if \(!productProcessingSwitchTouched\.value\) delete basicsPayload\.is_processing_product/)
   assert.match(source, /productProductionConfigProduct\.value\?\.is_processing_product/)
   assert.match(source, /materials_ready === false[\s\S]*当前库存有缺料/)
 })
