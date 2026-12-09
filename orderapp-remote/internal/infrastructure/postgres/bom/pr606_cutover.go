@@ -661,7 +661,7 @@ func (r Repository) applyPR606Entry(ctx context.Context, tx pgx.Tx, manifest PR6
 			return PR606CutoverEntryResult{}, err
 		}
 	}
-	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, newBomID, manifest.ProductionGroupID, entry.GroupItemID); err != nil {
+	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, newBomID, manifest.ProductionGroupID, entry.GroupItemID, nil, 0); err != nil {
 		return PR606CutoverEntryResult{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "production_bom", &newBomID, "create_replacement_draft", postgresinfra.StrPtr("source_bom_id"), postgresinfra.StrPtr(fmt.Sprintf("%d", entry.SourceBomID)), postgresinfra.StrPtr(fmt.Sprintf("%d", newBomID)), postgresinfra.AuditMeta{"manifest_id": manifest.ManifestID, "source_bom_id": entry.SourceBomID, "source_bom_version_id": entry.SourceVersionID, "target_bom_version_id": newVersionID, "output_type": "material", "output_material_id": materialID}); err != nil {

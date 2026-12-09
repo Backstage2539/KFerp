@@ -28,8 +28,8 @@ func TestCreatorAssignsBusinessGroupRoot(t *testing.T) {
 	}
 	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
 	_, err = pool.Exec(ctx, fmt.Sprintf(`
-CREATE TABLE %[1]s.business_groups(id bigint PRIMARY KEY, active boolean NOT NULL);
-CREATE TABLE %[1]s.business_group_items(id bigint PRIMARY KEY, group_id bigint NOT NULL, active boolean NOT NULL);
+CREATE TABLE %[1]s.business_groups(id bigint PRIMARY KEY, active boolean NOT NULL, name text default '分组');
+CREATE TABLE %[1]s.business_group_items(id bigint PRIMARY KEY, group_id bigint NOT NULL, active boolean NOT NULL, name text);
 CREATE TABLE %[1]s.business_group_usages(group_id bigint NOT NULL, usage_key text NOT NULL, active boolean NOT NULL);
 CREATE TABLE %[1]s.business_group_assignments(
 	id bigserial PRIMARY KEY, group_id bigint NOT NULL, group_item_id bigint NOT NULL DEFAULT 0,
@@ -52,7 +52,7 @@ INSERT INTO %[1]s.business_group_usages VALUES(30, 'material_catalog', true);`, 
 	}
 	defer tx.Rollback(ctx)
 	txCtx := postgresinfra.WithTransaction(ctx, tx)
-	if err := (BusinessExecutor{pool: pool, schema: schema}).assignBusinessGroup(txCtx, "tester", "material_catalog", "material", 15, 30, 0); err != nil {
+	if err := (BusinessExecutor{pool: pool, schema: schema}).assignBusinessGroup(txCtx, "tester", "material_catalog", "material", 15, 0, map[string]any{"classification_group_id": 30}); err != nil {
 		t.Fatal(err)
 	}
 	var groupID, itemID int64

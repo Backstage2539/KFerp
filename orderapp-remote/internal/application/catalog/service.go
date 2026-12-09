@@ -233,19 +233,21 @@ type BusinessGroupItem struct {
 }
 
 type BusinessGroupAssignment struct {
-	ID                  int64  `json:"id"`
-	Actor               string `json:"-"`
-	GroupID             int64  `json:"group_id"`
-	GroupName           string `json:"group_name,omitempty"`
-	GroupItemID         int64  `json:"group_item_id"`
-	GroupItemName       string `json:"group_item_name,omitempty"`
-	ParentGroupItemID   int64  `json:"parent_group_item_id,omitempty"`
-	ParentGroupItemName string `json:"parent_group_item_name,omitempty"`
-	UsageKey            string `json:"usage_key"`
-	ObjectKey           string `json:"object_key"`
-	ObjectID            int64  `json:"object_id"`
-	ObjectRef           string `json:"object_ref"`
-	SortOrder           int    `json:"sort_order"`
+	OwnerCustomerID       *int64 `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64  `json:"customer_catalog_node_id,omitempty"`
+	ID                    int64  `json:"id"`
+	Actor                 string `json:"-"`
+	GroupID               int64  `json:"group_id"`
+	GroupName             string `json:"group_name,omitempty"`
+	GroupItemID           int64  `json:"group_item_id"`
+	GroupItemName         string `json:"group_item_name,omitempty"`
+	ParentGroupItemID     int64  `json:"parent_group_item_id,omitempty"`
+	ParentGroupItemName   string `json:"parent_group_item_name,omitempty"`
+	UsageKey              string `json:"usage_key"`
+	ObjectKey             string `json:"object_key"`
+	ObjectID              int64  `json:"object_id"`
+	ObjectRef             string `json:"object_ref"`
+	SortOrder             int    `json:"sort_order"`
 }
 
 const (

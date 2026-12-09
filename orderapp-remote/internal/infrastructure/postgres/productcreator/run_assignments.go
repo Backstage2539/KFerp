@@ -9,6 +9,7 @@ import (
 
 	bomapp "orderapp/internal/application/bom"
 	app "orderapp/internal/application/productcreator"
+	postgresinfra "orderapp/internal/infrastructure/postgres"
 )
 
 type creatorAssignmentReader interface {
@@ -255,6 +256,9 @@ func (e BusinessExecutor) runClassification(ctx context.Context, ownerID int64, 
 		return "", 0, fmt.Errorf("分类与归属不匹配，请重新选择")
 	}
 	reader := e.assignmentReader(ctx)
+	if ownerID > 0 {
+		return postgresinfra.CustomerClassification(ctx, reader, e.schema, ownerID, groupID, itemID, nodeID)
+	}
 	var groupName, itemName string
 	query := fmt.Sprintf(`SELECT g.name,COALESCE(i.name,'') FROM %[1]s.business_groups g
 		JOIN %[1]s.business_group_usages u ON u.group_id=g.id AND u.active AND lower(u.usage_key)=lower($3)
@@ -266,26 +270,10 @@ func (e BusinessExecutor) runClassification(ctx context.Context, ownerID int64, 
 		}
 		return "", 0, err
 	}
-	if ownerID == 0 {
-		if itemName != "" {
-			return groupName + " / " + itemName, 0, nil
-		}
-		return groupName, 0, nil
+
+	if itemName != "" {
+		return groupName + " / " + itemName, 0, nil
 	}
-	var name string
-	query = fmt.Sprintf(`WITH RECURSIVE category_path AS (
-		SELECT id,source_group_id,source_item_id,parent_source_item_id,name,ARRAY[id] visited,0 depth
-		FROM %[1]s.customer_product_catalog_nodes WHERE customer_id=$1 AND source_group_id=$2 AND source_item_id=$3 AND ($4=0 OR id=$4)
-		UNION ALL
-		SELECT c.id,c.source_group_id,c.source_item_id,c.parent_source_item_id,c.name,p.visited||c.id,p.depth+1
-		FROM %[1]s.customer_product_catalog_nodes c JOIN category_path p ON c.customer_id=$1 AND c.source_group_id=p.source_group_id
-			AND c.source_item_id=p.parent_source_item_id AND p.source_item_id<>0 AND NOT c.id=ANY(p.visited)
-	) SELECT min(id) FILTER (WHERE depth=0),string_agg(name,' / ' ORDER BY depth DESC) FROM category_path HAVING count(*)>0`, e.schema)
-	if err := reader.QueryRow(ctx, query, ownerID, groupID, itemID, nodeID).Scan(&nodeID, &name); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", 0, fmt.Errorf("分类不属于当前客户，请选择该客户的目录")
-		}
-		return "", 0, err
-	}
-	return name, nodeID, nil
+	return groupName, 0, nil
+
 }

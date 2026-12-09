@@ -1671,6 +1671,9 @@ func (r Repository) ListProductionBomsFiltered(ctx context.Context, filter bomap
 		args = append(args, value)
 		return fmt.Sprintf("$%d", len(args))
 	}
+	if filter.OwnerCustomerID != nil {
+		where = append(where, "ownership.customer_id="+addArg(*filter.OwnerCustomerID))
+	}
 	outputType := strings.ToLower(strings.TrimSpace(filter.OutputType))
 	if outputType != "" {
 		where = append(where, "pb.output_type="+addArg(outputType))
@@ -1875,7 +1878,7 @@ func (r Repository) CreateProductionBom(ctx context.Context, cmd bomapp.CreatePr
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom", &bomID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"bom_id": bomID, "bom_version_id": versionID, "name": strings.TrimSpace(cmd.Name), "output_type": cmd.OutputType, "specification_mode": cmd.SpecificationMode, "output_id": cmd.OutputID, "output_product_id": cmd.OutputProductID, "output_material_id": cmd.OutputMaterialID, "output_qty": cmd.OutputQty, "output_unit": strings.TrimSpace(cmd.OutputUnit), "group_id": groupID, "group_category_id": groupCategoryID, "spec_template_version_id": cmd.SpecTemplateVersionID, "main_input_material_id": cmd.MainInputMaterialID, "process_route_override_id": cmd.ProcessRouteOverrideID, "process_route_source": cmd.ProcessRouteSource, "process_route_node_id": cmd.ProcessRouteNodeID, "variant_count": len(cmd.Variants)}); err != nil {
 		return bomapp.ProductionBomSummary{}, err
 	}
-	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), bomID, groupID, groupCategoryID); err != nil {
+	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), bomID, groupID, groupCategoryID, cmd.OwnerCustomerID, cmd.CustomerCatalogNodeID); err != nil {
 		return bomapp.ProductionBomSummary{}, err
 	}
 	if inheritedTx {
@@ -2030,7 +2033,7 @@ func (r Repository) updateProductionBomTx(ctx context.Context, tx pgx.Tx, cmd bo
 		return bomapp.ProductionBomSummary{}, err
 	}
 	if cmd.UpdateGroupAssignment {
-		if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), cmd.ID, groupID, groupCategoryID); err != nil {
+		if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), cmd.ID, groupID, groupCategoryID, cmd.OwnerCustomerID, cmd.CustomerCatalogNodeID); err != nil {
 			return bomapp.ProductionBomSummary{}, err
 		}
 	}
@@ -2079,6 +2082,16 @@ func (r Repository) CopyProductionBom(ctx context.Context, cmd bomapp.CopyProduc
 		WHERE pb.id=$1
 	`, r.schema, r.schema), cmd.ID).Scan(&sourceName, &sourceOutputType, &sourceSpecificationMode, &sourceOutputProductID, &sourceOutputMaterialID, &sourceVersionID, &sourceOutputQty, &sourceOutputUnit, &sourceMaterialLossRate, &sourceSpecialAttrsSchemaJSON, &sourceSpecialAttrsJSON, &sourceProcessRouteID, &sourceSpecTemplateVersionID, &sourceMainInputMaterialID, &sourceMainInputComponentType, &sourceMainInputProductID, &sourceMainInputBomSpecID); err != nil {
 		return bomapp.ProductionBomSummary{}, fmt.Errorf("source production BOM not found")
+	}
+	if cmd.OwnerCustomerID != nil || (cmd.OutputType != "" && (cmd.OutputType != sourceOutputType || cmd.OutputProductID != sourceOutputProductID || cmd.OutputMaterialID != sourceOutputMaterialID)) {
+		owner, err := postgresinfra.ProductionBomOwner(ctx, tx, r.schema, cmd.ID)
+		if err != nil {
+			return bomapp.ProductionBomSummary{}, err
+		}
+		if cmd.OwnerCustomerID != nil && owner != *cmd.OwnerCustomerID {
+			return bomapp.ProductionBomSummary{}, fmt.Errorf("来源 BOM 不属于所选客户")
+		}
+		cmd.OwnerCustomerID = &owner
 	}
 	name := strings.TrimSpace(cmd.Name)
 	if name == "" {
@@ -2168,7 +2181,7 @@ func (r Repository) CopyProductionBom(ctx context.Context, cmd bomapp.CopyProduc
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom", &newBomID, "copy_production_bom", postgresinfra.StrPtr("source_bom_id"), postgresinfra.StrPtr(fmt.Sprintf("%d", cmd.ID)), postgresinfra.StrPtr(fmt.Sprintf("%d", newBomID)), postgresinfra.AuditMeta{"source_bom_id": cmd.ID, "source_bom_version_id": sourceVersionID, "target_bom_id": newBomID, "target_bom_version_id": newVersionID, "output_type": outputType, "specification_mode": specificationMode, "output_product_id": outputProductID, "output_material_id": outputMaterialID, "group_id": groupID, "group_category_id": groupCategoryID, "spec_template_version_id": templateVersionID, "main_input_material_id": mainInputMaterialID}); err != nil {
 		return bomapp.ProductionBomSummary{}, err
 	}
-	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), newBomID, groupID, groupCategoryID); err != nil {
+	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), newBomID, groupID, groupCategoryID, cmd.OwnerCustomerID, cmd.CustomerCatalogNodeID); err != nil {
 		return bomapp.ProductionBomSummary{}, err
 	}
 	if inheritedTx {
@@ -2180,11 +2193,25 @@ func (r Repository) CopyProductionBom(ctx context.Context, cmd bomapp.CopyProduc
 	return r.productionBomSummaryByID(ctx, newBomID)
 }
 
-func saveBusinessGroupAssignmentForProductionBomTx(ctx context.Context, tx pgx.Tx, schema string, actor string, bomID int64, groupID int64, groupItemID int64) error {
+func saveBusinessGroupAssignmentForProductionBomTx(ctx context.Context, tx pgx.Tx, schema string, actor string, bomID int64, groupID int64, groupItemID int64, expectedOwner *int64, nodeID int64) error {
 	if bomID <= 0 {
 		return nil
 	}
-	if groupID <= 0 || groupItemID <= 0 {
+	var owner int64
+	if expectedOwner != nil || groupID != 0 || groupItemID != 0 || nodeID != 0 {
+		var err error
+		owner, err = postgresinfra.ProductionBomOwner(ctx, tx, schema, bomID)
+		if err != nil {
+			return err
+		}
+		if expectedOwner != nil && owner != *expectedOwner {
+			return fmt.Errorf("产出档案不属于当前 BOM 归属范围")
+		}
+		if groupID < 0 || groupItemID < 0 || nodeID < 0 || (groupID == 0 && (groupItemID != 0 || nodeID != 0)) || (owner == 0 && nodeID != 0) {
+			return fmt.Errorf("BOM 分类与产出归属不匹配")
+		}
+	}
+	if groupID == 0 {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			DELETE FROM %s.business_group_assignments
 			WHERE lower(usage_key)='production_bom' AND lower(object_key)='production_bom' AND object_id=$1 AND object_ref=''
@@ -2193,25 +2220,30 @@ func saveBusinessGroupAssignmentForProductionBomTx(ctx context.Context, tx pgx.T
 		}
 		return nil
 	}
-	var ok bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+	if owner > 0 {
+		if _, _, err := postgresinfra.CustomerClassification(ctx, tx, schema, owner, groupID, groupItemID, nodeID); err != nil {
+			return err
+		}
+	} else {
+		var ok bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT EXISTS(
 			SELECT 1
 			FROM %s.business_groups bg
 			JOIN %s.business_group_usages bgu ON bgu.group_id=bg.id
-			JOIN %s.business_group_items item ON item.group_id=bg.id
+			LEFT JOIN %s.business_group_items item ON item.group_id=bg.id AND item.id=$2 AND item.active
 			WHERE bg.id=$1
-			  AND item.id=$2
+			  AND ($2=0 OR item.id IS NOT NULL)
 			  AND bg.active=true
-			  AND item.active=true
 			  AND bgu.active=true
 			  AND lower(bgu.usage_key)='production_bom'
 		)
 	`, schema, schema, schema), groupID, groupItemID).Scan(&ok); err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("business group item mismatch")
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("business group item mismatch")
+		}
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		DELETE FROM %s.business_group_assignments
@@ -2642,7 +2674,7 @@ func (r Repository) CreateProductionBomReplacementDraft(ctx context.Context, cmd
 			ORDER BY id DESC LIMIT 1
 		`, r.schema), cmd.SourceBomID).Scan(&groupID, &groupItemID)
 	}
-	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, newBomID, groupID, groupItemID); err != nil {
+	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, newBomID, groupID, groupItemID, workspace.Bom.OwnerCustomerID, workspace.Bom.CustomerCatalogNodeID); err != nil {
 		return bomapp.ProductionBomDetail{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "production_bom", &newBomID, "create_replacement_draft", postgresinfra.StrPtr("source_bom_id"), postgresinfra.StrPtr(fmt.Sprintf("%d", cmd.SourceBomID)), postgresinfra.StrPtr(fmt.Sprintf("%d", newBomID)), postgresinfra.AuditMeta{
@@ -3895,9 +3927,11 @@ func productionBomSummarySQL(schema, where string) string {
 		       COALESCE(om.name,''),
 		       COALESCE(om.code,''),
 		       COALESCE(bga.group_id,0),
-		       COALESCE(bg.name,''),
+		       CASE WHEN ownership.customer_id=0 THEN COALESCE(bg.name,'') ELSE COALESCE(cat.root_name,'') END,
 		       COALESCE(bga.group_item_id,0),
-		       COALESCE(item.name,''),
+		       CASE WHEN ownership.customer_id=0 THEN COALESCE(item.name,'') WHEN bga.group_item_id>0 THEN COALESCE(cat.leaf_name,'') ELSE '' END,
+		       ownership.customer_id, CASE WHEN ownership.customer_id=0 THEN '本公司' WHEN ownership.customer_id IS NULL THEN '归属待确认' ELSE COALESCE(c.name,'客户 #'||ownership.customer_id::text) END,
+		       CASE WHEN ownership.customer_id=0 THEN concat_ws(' / ',bg.name,factory.path) ELSE COALESCE(cat.path,'') END, COALESCE(cat.node_id,0),
 		       COALESCE(NULLIF(pb.status,''),'active'),
 		       COALESCE(latest.id,0),
 		       COALESCE(latest.version_no,''),
@@ -3915,10 +3949,31 @@ func productionBomSummarySQL(schema, where string) string {
 		FROM %[1]s.production_boms pb
 		LEFT JOIN %[1]s.products op ON op.id=pb.output_product_id
 		LEFT JOIN %[1]s.materials om ON om.id=pb.output_material_id
+		LEFT JOIN LATERAL (SELECT %[3]s AS customer_id) ownership ON true
+		LEFT JOIN %[1]s.customers c ON c.id=ownership.customer_id
 		LEFT JOIN %[1]s.business_group_assignments bga ON bga.object_id=pb.id AND lower(bga.usage_key)='production_bom' AND lower(bga.object_key)='production_bom'
 		LEFT JOIN %[1]s.business_groups bg ON bg.id=bga.group_id
 		LEFT JOIN %[1]s.business_group_items item ON item.id=bga.group_item_id
 			LEFT JOIN LATERAL (
+			WITH RECURSIVE nodes AS (
+				SELECT n.*,ARRAY[n.id] seen FROM %[1]s.customer_product_catalog_nodes n
+				WHERE n.customer_id=ownership.customer_id AND n.source_group_id=bga.group_id AND n.source_item_id=bga.group_item_id
+				UNION ALL
+				SELECT p.*,n.seen||p.id FROM nodes n JOIN %[1]s.customer_product_catalog_nodes p
+				ON p.customer_id=n.customer_id AND p.source_group_id=n.source_group_id AND p.source_item_id=n.parent_source_item_id
+				WHERE n.source_item_id<>0 AND NOT p.id=ANY(n.seen)
+			) SELECT string_agg(name,' / ' ORDER BY cardinality(seen) DESC) path,
+				max(name) FILTER(WHERE source_item_id=0) root_name, max(name) FILTER(WHERE cardinality(seen)=1) leaf_name,
+				max(id) FILTER(WHERE cardinality(seen)=1) node_id FROM nodes
+		) cat ON ownership.customer_id>0
+		LEFT JOIN LATERAL (
+			WITH RECURSIVE parents AS (
+				SELECT item.id,item.parent_id,item.name,ARRAY[item.id] seen WHERE item.id IS NOT NULL AND ownership.customer_id=0
+				UNION ALL SELECT p.id,p.parent_id,p.name,parents.seen||p.id FROM parents JOIN %[1]s.business_group_items p
+				ON p.id=parents.parent_id AND p.group_id=bga.group_id WHERE NOT p.id=ANY(parents.seen)
+			) SELECT string_agg(name,' / ' ORDER BY cardinality(seen) DESC) path FROM parents
+		) factory ON ownership.customer_id=0
+		LEFT JOIN LATERAL (
 				SELECT id, version_no, status, yield_rate, output_unit
 			FROM %[1]s.production_bom_versions v
 			WHERE v.bom_id=pb.id AND v.status IN ('draft','published')
@@ -3934,8 +3989,8 @@ func productionBomSummarySQL(schema, where string) string {
 				LIMIT 1
 			) usable ON true
 			LEFT JOIN %[1]s.process_routes route ON route.id=usable.process_route_id
-			WHERE %s
-	`, schema, where)
+			WHERE %[2]s
+	`, schema, where, postgresinfra.ProductionBomOwnerSQL)
 }
 
 func scanProductionBomSummaries(rows pgx.Rows) ([]bomapp.ProductionBomSummary, error) {
@@ -3963,6 +4018,7 @@ func scanProductionBomSummaries(rows pgx.Rows) ([]bomapp.ProductionBomSummary, e
 			&row.BusinessGroupName,
 			&row.GroupItemID,
 			&row.GroupItemName,
+			&row.OwnerCustomerID, &row.OwnerName, &row.ClassificationPath, &row.CustomerCatalogNodeID,
 			&row.Status,
 			&row.LatestVersionID,
 			&row.LatestVersionNo,

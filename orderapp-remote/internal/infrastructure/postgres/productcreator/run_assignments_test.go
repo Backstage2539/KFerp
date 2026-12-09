@@ -34,7 +34,7 @@ func TestCreatorClassificationUsesExactCustomerNodesAcrossStages(t *testing.T) {
 			id bigint PRIMARY KEY,customer_id bigint,source_group_id bigint,source_item_id bigint,parent_source_item_id bigint,name text);
 		INSERT INTO %[1]s.business_groups VALUES(15,'工厂目录',true);
 		INSERT INTO %[1]s.business_group_items VALUES(16,15,'工厂浅烘',true);
-		INSERT INTO %[1]s.business_group_usages VALUES(15,'material_catalog',true),(15,'production_bom',true);
+		-- Customer catalog is independent of factory feature usage.
 		INSERT INTO %[1]s.customer_product_catalog_nodes VALUES
 			(104,41,15,0,0,'孟也目录'),(106,41,15,16,0,'孟也浅烘'),(201,42,15,16,0,'其他客户');
 	`, schema)); err != nil {
@@ -57,8 +57,8 @@ func TestCreatorClassificationUsesExactCustomerNodesAcrossStages(t *testing.T) {
 	if _, _, err := e.runClassification(ctx, 41, "production_bom", choose(201)); err == nil {
 		t.Fatal("accepted a classification node from a different customer")
 	}
-	if _, _, err := e.runClassification(ctx, 41, "product_catalog", choose(106)); err == nil {
-		t.Fatal("accepted a classification not enabled for the output usage")
+	if _, _, err := e.runClassification(ctx, 0, "product_catalog", choose(0)); err == nil {
+		t.Fatal("accepted a factory classification without a factory usage")
 	}
 	if _, _, err := e.runClassification(ctx, 0, "production_bom", choose(106)); err == nil {
 		t.Fatal("accepted a customer classification for factory output")

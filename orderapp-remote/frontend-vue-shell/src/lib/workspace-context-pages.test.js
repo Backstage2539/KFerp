@@ -29,7 +29,7 @@ test('BOM settings keeps customer-scoped drafts without restoring the legacy SKU
 
   assert.match(view, /isWorkspaceCustomerLocked/)
   assert.match(view, /function bomFormDraftKey\(\)/)
-  assert.match(view, /const customerID = Number\(props\.customerContextId \|\| 0\)/)
+  assert.match(view, /const customerID = ownerScope\.value/)
   assert.match(view, /\/api\/production-boms\?status=all/)
   assert.doesNotMatch(view, /class="bom-sku-context-controls"/)
   assert.doesNotMatch(view, /SKU归属/)

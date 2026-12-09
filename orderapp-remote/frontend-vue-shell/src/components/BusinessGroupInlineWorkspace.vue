@@ -94,7 +94,7 @@
 
     <footer class="business-group-inline-footer">
       <button class="secondary compact-action" type="button" :disabled="loading || moveActive" @click="$emit('manage')">{{ manageLabel }}</button>
-      <button class="secondary compact-action" type="button" :disabled="loading || moveActive" @click="$emit('configure')">{{ configureLabel }}</button>
+      <button class="secondary compact-action" v-if="showConfigure" type="button" :disabled="loading || moveActive" @click="$emit('configure')">{{ configureLabel }}</button>
     </footer>
   </div>
 </template>
@@ -120,6 +120,7 @@ const props = defineProps({
   countUnit: { type: String, default: '个' },
   allLabel: { type: String, default: '全部分类' },
   manageLabel: { type: String, default: '前往分组模板' },
+  showConfigure: { type: Boolean, default: true },
   configureLabel: { type: String, default: '设置分组模板' },
 })
 

@@ -35,3 +35,16 @@ export function customerCatalogProductRows(rows, references, customerID) {
     return name ? { ...row, canonical_name: row.canonical_name || row.name, name, customer_reference: ref } : row
   })
 }
+
+export function customerClassificationNodeID(groups, groupID, itemID) {
+  const group = groups.find(row => Number(row.id) === groupID)
+  if (!group) return 0
+  if (!itemID) return Number(group.customer_catalog_node_id || 0)
+  const stack = [...(group.items || [])]
+  while (stack.length) {
+    const item = stack.pop()
+    if (Number(item.id) === itemID) return Number(item.customer_catalog_node_id || 0)
+    stack.push(...(item.children || []))
+  }
+  return 0
+}

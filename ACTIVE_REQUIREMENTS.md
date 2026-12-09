@@ -6898,3 +6898,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### DEV-PR777-MINI-STOCK-ACTIONS
 
 客户小程序库存直接发起烘焙、分装、挂耳或现货代发。分支 `codex/customer-inventory-actions`。工作流及验收数据见 [验收记录](orderapp-remote/docs/acceptance/2026-11-29-mini-stock-actions.md)。
+
+### PR-781-customer-bom-groups
+- Branch: codex/customer-bom-groups
+- 商品创建器、客户档案与生产 BOM 使用相同客户目录。验证覆盖无工厂用途的客户节点、归属筛选、预览与实际建档。
