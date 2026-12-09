@@ -6899,6 +6899,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 客户小程序库存直接发起烘焙、分装、挂耳或现货代发。分支 `codex/customer-inventory-actions`。工作流及验收数据见 [验收记录](orderapp-remote/docs/acceptance/2026-11-29-mini-stock-actions.md)。
 
-### PR-781-customer-bom-groups
-- Branch: codex/customer-bom-groups
-- 商品创建器、客户档案与生产 BOM 使用相同客户目录。验证覆盖无工厂用途的客户节点、归属筛选、预览与实际建档。
+### PR-781-CUSTOMER-BOM-GROUPS
+
+- 开发版本 `c42ad7bcbc3e`，分支 `codex/customer-bom-groups`。已合入 develop，完成开发环境验证，待 Van 业务验收。
+- DEV-PR781-CREATOR、DEV-PR781-BOMS 已完成。独立客户 316，创建记录 #90，烘焙 BOM-066824、包装 BOM-066825 和 BOM-066826。见[客户分组与生产 BOM 验收](orderapp-remote/docs/acceptance/2026-12-09-customer-bom-groups.md)。
