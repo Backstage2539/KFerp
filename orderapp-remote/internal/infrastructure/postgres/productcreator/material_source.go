@@ -60,14 +60,7 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 		for _, row := range rows {
 			rowID := stringValue(row["row_id"])
 			name := stringValue(row["name"])
-			mode := stringValue(row["supply_mode"])
-			if mode == "" {
-				if output {
-					mode = "manufacture"
-				} else {
-					mode = "purchase"
-				}
-			}
+			mode := materialCreationSupplyMode(row, output)
 			validProducer := producers[node.ID] != ""
 			field := "supply_mode"
 			if !output {
@@ -76,8 +69,8 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 			consumed := used[node.ID][rowID]
 			if stringValue(row["action"]) == "reuse" && (consumed || run.Workflow.Version >= 7) {
 				id := int64(positiveNumber(row["material_id"]))
-				var semi, hasBOM bool
-				q := fmt.Sprintf(`SELECT m.name,COALESCE(m.is_semi_finished,false),EXISTS(
+				var hasBOM bool
+				q := fmt.Sprintf(`SELECT m.name,CASE WHEN m.is_semi_finished THEN 'manufacture' WHEN m.is_customer_supplied THEN 'customer_supplied' ELSE 'purchase' END,EXISTS(
      SELECT 1 FROM %s.production_bom_output_bindings b
      JOIN %s.production_boms pb ON pb.id=b.bom_id AND pb.output_type='material' AND pb.output_material_id=m.id AND pb.status='active'
      JOIN %s.production_bom_versions v ON v.id=b.bom_version_id AND v.bom_id=pb.id AND v.status='published'
@@ -85,9 +78,9 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
      FROM %s.materials m WHERE m.id=$1 AND m.deprecated_at IS NULL`, e.schema, e.schema, e.schema, e.schema)
 				var err error
 				if tx := queryWithTransaction(ctx); tx != nil {
-					err = tx.QueryRow(ctx, q+" FOR SHARE OF m", id).Scan(&name, &semi, &hasBOM)
+					err = tx.QueryRow(ctx, q+" FOR SHARE OF m", id).Scan(&name, &mode, &hasBOM)
 				} else if e.pool != nil {
-					err = e.pool.QueryRow(ctx, q, id).Scan(&name, &semi, &hasBOM)
+					err = e.pool.QueryRow(ctx, q, id).Scan(&name, &mode, &hasBOM)
 				} else {
 					err = fmt.Errorf("material lookup unavailable")
 				}
@@ -95,24 +88,18 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 					issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: strings.TrimSuffix(field, "supply_mode") + "material_id", Code: "material_unavailable", Message: "投入配方物料不存在、已停用或暂时无法读取"})
 					continue
 				}
-				mode = "purchase"
-				if semi {
-					mode = "manufacture"
-				}
 				if app.IsReusedOutput(run.Workflow, node, run.Inputs) {
 					validProducer = hasBOM
 				} else {
 					validProducer = validProducer || hasBOM
 				}
 			}
-			if mode == "external" {
-				mode = "purchase"
+			nodeMode := mode
+			if mode == "customer_supplied" {
+				nodeMode = "purchase"
 			}
-			if mode == "manufactured" {
-				mode = "manufacture"
-			}
-			if run.Workflow.Version >= 7 && mode != app.MaterialSupplyMode(node) {
-				issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: field, Code: "material_supply_mode_mismatch", Message: fmt.Sprintf("%s：所选物料“%s”的真实取得方式与节点不符。外购节点只能选择外购物料，自制物料需使用连接了 BOM 的自制节点", node.Name, name)})
+			if run.Workflow.Version >= 7 && nodeMode != app.MaterialSupplyMode(node) {
+				issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: field, Code: "material_supply_mode_mismatch", Message: fmt.Sprintf("%s：所选物料“%s”的真实取得方式与节点不符。投入节点可选外购或客户物料，自制物料需使用连接了 BOM 的自制节点", node.Name, name)})
 			}
 			role := "投入配方物料"
 			if output {
@@ -126,4 +113,24 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 		details[node.ID] = map[string]any{"material_objects": summaries}
 	}
 	return details, issues
+}
+
+func materialCreationSupplyMode(row map[string]any, output bool) string {
+	mode := stringValue(row["supply_mode"])
+	switch mode {
+	case "external":
+		return "purchase"
+	case "manufactured":
+		return "manufacture"
+	case "":
+		if output {
+			return "manufacture"
+		}
+		if positiveNumber(row["owner_customer_id"]) > 0 {
+			return "customer_supplied"
+		}
+		return "purchase"
+	default:
+		return mode
+	}
 }

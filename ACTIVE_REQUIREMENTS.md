@@ -6903,3 +6903,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 - 开发版本 `c42ad7bcbc3e`，分支 `codex/customer-bom-groups`。已合入 develop，完成开发环境验证，待 Van 业务验收。
 - DEV-PR781-CREATOR、DEV-PR781-BOMS 已完成。独立客户 316，创建记录 #90，烘焙 BOM-066824、包装 BOM-066825 和 BOM-066826。见[客户分组与生产 BOM 验收](orderapp-remote/docs/acceptance/2026-12-09-customer-bom-groups.md)。
+
+### PR-782-CUSTOMER-MATERIAL-ENTRY
+- 分支 `codex/customer-material-entry`。客户物料批量建档、分组移动和库存单据来料入库。
+- DEV-PR782-ARCHIVE、DEV-PR782-GROUP、DEV-PR782-RECEIPT。开发中，完成后在开发环境验证。

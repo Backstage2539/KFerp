@@ -11,8 +11,9 @@ test('BOM and material archives use customer classification names for their scop
   const boms = readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
   assert.match(materials, /groupRowsByBusinessGroupTemplates\(filteredMaterialRows\.value[\s\S]*?templates: materialDisplayClassifications\.value/)
   assert.match(boms, /groupRowsByBusinessGroupTemplates\(productionBomRows\.value[\s\S]*?templates: productionBomDisplayClassifications\.value/)
+  assert.match(materials, /fetchMaterialCustomerClassifications/)
+  assert.match(boms, /fetchCustomerCatalogProjection/)
   for (const source of [materials, boms]) {
-    assert.match(source, /fetchCustomerCatalogProjection/)
     assert.match(source, /customerClassificationCatalog\.customerID === /)
   }
 })

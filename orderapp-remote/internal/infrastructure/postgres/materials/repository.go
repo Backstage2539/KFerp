@@ -174,11 +174,11 @@ type materialReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func listMaterials(ctx context.Context, pool materialReader, schema, q, active string, limit int, includeDeprecated bool) ([]materialRow, error) {
-	return listMaterialsForCustomer(ctx, pool, schema, q, active, limit, 0, includeDeprecated, "", 0)
+func listMaterialsForCustomer(ctx context.Context, pool materialReader, schema, q, active string, limit, offset int, includeDeprecated bool, ownerType string, customerID int64) ([]materialRow, error) {
+	return listMatchingMaterials(ctx, pool, schema, q, active, limit, offset, includeDeprecated, ownerType, customerID, 0)
 }
 
-func listMaterialsForCustomer(ctx context.Context, pool materialReader, schema, q, active string, limit, offset int, includeDeprecated bool, ownerType string, customerID int64) ([]materialRow, error) {
+func listMatchingMaterials(ctx context.Context, pool materialReader, schema, q, active string, limit, offset int, includeDeprecated bool, ownerType string, customerID, materialID int64) ([]materialRow, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
@@ -188,6 +188,11 @@ func listMaterialsForCustomer(ctx context.Context, pool materialReader, schema, 
 	whereParts := []string{}
 	args := []any{}
 	argn := 1
+	if materialID > 0 {
+		whereParts = append(whereParts, "m.id=$1")
+		args = append(args, materialID)
+		argn++
+	}
 	switch strings.TrimSpace(active) {
 	case "inactive":
 		whereParts = append(whereParts, "m.deprecated_at IS NOT NULL")
@@ -230,7 +235,7 @@ func listMaterialsForCustomer(ctx context.Context, pool materialReader, schema, 
 		return nil, err
 	}
 	sql := fmt.Sprintf(`
-		SELECT m.id, m.code, m.name, m.kind, COALESCE(m.is_semi_finished,false), %s, m.unit, m.cost_unit,
+		SELECT m.id, m.code, m.name, m.kind, COALESCE(m.is_semi_finished,false), CASE WHEN m.is_semi_finished THEN 'manufacture' WHEN m.is_customer_supplied THEN 'customer_supplied' ELSE 'purchase' END, %s, m.unit, m.cost_unit,
 		       COALESCE(m.batch_no, ''),
 		       COALESCE(m.purchase_price,0), COALESCE(m.sale_price,0),
 		       m.onhand_g, m.onhand_units, m.min_level_g, m.min_level_units,
@@ -266,11 +271,10 @@ func listMaterialsForCustomer(ctx context.Context, pool materialReader, schema, 
 		var r materialRow
 		var profile beanProfileInput
 		var packProfile packProfileInput
-		if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.Kind, &r.IsSemiFinished, &r.CanManufacture, &r.Unit, &r.CostUnit, &r.BatchNo, &r.PurchasePrice, &r.SalePrice, &r.OnhandG, &r.OnhandUnits, &r.MinLevelG, &r.MinLevelUnits, &r.IndustryFieldTemplateID, &r.ClassificationGroupID, &r.ClassificationGroupName, &r.ClassificationCategoryID, &r.ClassificationCategoryName, &profile.Origin, &profile.ProcessingStation, &profile.Variety, &profile.ProcessMethod, &profile.Grade, &profile.Altitude, &profile.Flavor, &profile.BeanListNote, &packProfile.SizeSpec, &packProfile.Dimensions, &packProfile.Material, &packProfile.Capacity, &packProfile.Color, &packProfile.Note, &r.UpdatedAt, &r.DeprecatedAt, &r.OwnerCustomerID, &r.OwnerName); err != nil {
+		if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.Kind, &r.IsSemiFinished, &r.SupplyMode, &r.CanManufacture, &r.Unit, &r.CostUnit, &r.BatchNo, &r.PurchasePrice, &r.SalePrice, &r.OnhandG, &r.OnhandUnits, &r.MinLevelG, &r.MinLevelUnits, &r.IndustryFieldTemplateID, &r.ClassificationGroupID, &r.ClassificationGroupName, &r.ClassificationCategoryID, &r.ClassificationCategoryName, &profile.Origin, &profile.ProcessingStation, &profile.Variety, &profile.ProcessMethod, &profile.Grade, &profile.Altitude, &profile.Flavor, &profile.BeanListNote, &packProfile.SizeSpec, &packProfile.Dimensions, &packProfile.Material, &packProfile.Capacity, &packProfile.Color, &packProfile.Note, &r.UpdatedAt, &r.DeprecatedAt, &r.OwnerCustomerID, &r.OwnerName); err != nil {
 			return nil, err
 		}
 		r.Kind = normalizeMaterialKind(r.Kind)
-		r.SupplyMode = materialSupplyMode(r.IsSemiFinished)
 		r.StockQty = materialQtyForUnit(r.Unit, r.OnhandG, r.OnhandUnits)
 		r.MinLevelQty = materialQtyForUnit(r.Unit, r.MinLevelG, r.MinLevelUnits)
 		if r.Kind == "bean" || !profile.empty() {
@@ -409,7 +413,7 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 	}
 
 	var old materialRow
-	qOld := fmt.Sprintf(`SELECT m.id, m.code, m.name, m.kind, COALESCE(m.is_semi_finished,false), m.unit, m.cost_unit,
+	qOld := fmt.Sprintf(`SELECT m.id, m.code, m.name, m.kind, COALESCE(m.is_semi_finished,false), CASE WHEN m.is_semi_finished THEN 'manufacture' WHEN m.is_customer_supplied THEN 'customer_supplied' ELSE 'purchase' END, m.owner_customer_id, m.unit, m.cost_unit,
 		       COALESCE(m.batch_no, ''),
 		       COALESCE(m.purchase_price,0), COALESCE(m.sale_price,0),
 		       m.onhand_g, m.onhand_units, m.min_level_g, m.min_level_units,
@@ -428,14 +432,17 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 		FOR UPDATE OF m`, schema, schema, schema)
 	var oldProfile beanProfileInput
 	var oldPackProfile packProfileInput
-	if err := tx.QueryRow(ctx, qOld, id).Scan(&old.ID, &old.Code, &old.Name, &old.Kind, &old.IsSemiFinished, &old.Unit, &old.CostUnit, &old.BatchNo, &old.PurchasePrice, &old.SalePrice, &old.OnhandG, &old.OnhandUnits, &old.MinLevelG, &old.MinLevelUnits, &old.IndustryFieldTemplateID, &oldProfile.Origin, &oldProfile.ProcessingStation, &oldProfile.Variety, &oldProfile.ProcessMethod, &oldProfile.Grade, &oldProfile.Altitude, &oldProfile.Flavor, &oldProfile.BeanListNote, &oldPackProfile.SizeSpec, &oldPackProfile.Dimensions, &oldPackProfile.Material, &oldPackProfile.Capacity, &oldPackProfile.Color, &oldPackProfile.Note, &old.UpdatedAt, &old.DeprecatedAt); err != nil {
+	if err := tx.QueryRow(ctx, qOld, id).Scan(&old.ID, &old.Code, &old.Name, &old.Kind, &old.IsSemiFinished, &old.SupplyMode, &old.OwnerCustomerID, &old.Unit, &old.CostUnit, &old.BatchNo, &old.PurchasePrice, &old.SalePrice, &old.OnhandG, &old.OnhandUnits, &old.MinLevelG, &old.MinLevelUnits, &old.IndustryFieldTemplateID, &oldProfile.Origin, &oldProfile.ProcessingStation, &oldProfile.Variety, &oldProfile.ProcessMethod, &oldProfile.Grade, &oldProfile.Altitude, &oldProfile.Flavor, &oldProfile.BeanListNote, &oldPackProfile.SizeSpec, &oldPackProfile.Dimensions, &oldPackProfile.Material, &oldPackProfile.Capacity, &oldPackProfile.Color, &oldPackProfile.Note, &old.UpdatedAt, &old.DeprecatedAt); err != nil {
 		if err == pgx.ErrNoRows {
 			return materialRow{}, fmt.Errorf("not found")
 		}
 		return materialRow{}, err
 	}
 	old.Kind = normalizeMaterialKind(old.Kind)
-	old.SupplyMode = materialSupplyMode(old.IsSemiFinished)
+	if next.Code != "" && next.Code != old.Code {
+		return materialRow{}, fmt.Errorf("物料编码不可修改")
+	}
+	next.Code = old.Code
 	if old.Kind == "bean" || !oldProfile.empty() {
 		old.Profile = &oldProfile
 	}
@@ -452,20 +459,15 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 	} else {
 		next.PurchasePriceSet = true
 	}
-	if !next.IsSemiFinishedSet {
-		next.IsSemiFinished = old.IsSemiFinished
-	}
-	if mode := strings.ToLower(strings.TrimSpace(next.SupplyMode)); mode != "" {
-		switch mode {
-		case "purchase":
-			next.IsSemiFinished = false
-			next.IsSemiFinishedSet = true
-		case "manufacture":
-			next.IsSemiFinished = true
-			next.IsSemiFinishedSet = true
-		default:
-			return materialRow{}, fmt.Errorf("取得方式必须为 purchase 或 manufacture")
+	if next.SupplyMode == "" {
+		next.SupplyMode = old.SupplyMode
+		if next.IsSemiFinishedSet && old.IsSemiFinished != next.IsSemiFinished {
+			next.SupplyMode = materialSupplyMode(next.IsSemiFinished)
 		}
+	}
+	next.IsSemiFinished = next.SupplyMode == "manufacture"
+	if next.SupplyMode == "customer_supplied" && old.OwnerCustomerID <= 0 {
+		return materialRow{}, fmt.Errorf("客户物料须选择归属客户")
 	}
 	if old.IsSemiFinished && !next.IsSemiFinished {
 		var linked int
@@ -524,9 +526,10 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 			min_level_g=$13,
 			min_level_units=$14,
 			industry_field_template_id=$15,
+            is_customer_supplied=$16,
 			updated_at=now()
 		WHERE id=$1`, schema)
-	if _, err := tx.Exec(ctx, q, id, next.Code, next.Name, next.Kind, next.IsSemiFinished, next.Unit, next.CostUnit, next.BatchNo, next.PurchasePrice, next.SalePrice, next.OnhandG, next.OnhandUnits, next.MinLevelG, next.MinLevelUnits, next.IndustryFieldTemplateID); err != nil {
+	if _, err := tx.Exec(ctx, q, id, next.Code, next.Name, next.Kind, next.IsSemiFinished, next.Unit, next.CostUnit, next.BatchNo, next.PurchasePrice, next.SalePrice, next.OnhandG, next.OnhandUnits, next.MinLevelG, next.MinLevelUnits, next.IndustryFieldTemplateID, next.SupplyMode == "customer_supplied"); err != nil {
 		return materialRow{}, err
 	}
 	if err := writeBeanProfileTx(ctx, tx, schema, id, next); err != nil {
@@ -548,14 +551,7 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 		}
 		reader = pool
 	}
-	rows, err := listMaterials(ctx, reader, schema, next.Code, "active", 1, false)
-	if err != nil {
-		return materialRow{}, err
-	}
-	if len(rows) == 0 {
-		return materialRow{}, fmt.Errorf("not found")
-	}
-	return rows[0], nil
+	return getMaterialByID(ctx, reader, schema, id)
 }
 
 func createMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor string, in materialInput) (materialRow, error) {
@@ -581,6 +577,15 @@ func createMaterialInlineWithOwner(ctx context.Context, pool *pgxpool.Pool, sche
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
+	if next.SupplyMode == "" {
+		next.SupplyMode = materialSupplyMode(next.IsSemiFinished)
+		if ownerCustomerID > 0 && !next.IsSemiFinished {
+			next.SupplyMode = "customer_supplied"
+		}
+	}
+	if next.SupplyMode == "customer_supplied" && ownerCustomerID <= 0 {
+		return materialRow{}, fmt.Errorf("客户物料须选择归属客户")
+	}
 	if err := validateMaterialInventoryUnitDefinitionTx(ctx, tx, schema, next.Unit); err != nil {
 		return materialRow{}, err
 	}
@@ -597,14 +602,21 @@ func createMaterialInlineWithOwner(ctx context.Context, pool *pgxpool.Pool, sche
 		}
 	}
 
+	id, code, err := postgresinfra.NextMaterialIdentity(ctx, tx, schema, ownerCustomerID)
+	if err != nil {
+		return materialRow{}, err
+	}
+	if ownerCustomerID > 0 || next.Code == "" {
+		next.Code = code
+	}
+
 	q := fmt.Sprintf(`INSERT INTO %s.materials(
 			code, name, kind, is_semi_finished, unit, cost_unit, batch_no, purchase_price, sale_price,
-			onhand_g, onhand_units, min_level_g, min_level_units, industry_field_template_id, owner_customer_id, updated_at
+			onhand_g, onhand_units, min_level_g, min_level_units, industry_field_template_id, owner_customer_id, id, is_customer_supplied, updated_at
 		)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
 		RETURNING id`, schema)
-	var id int64
-	if err := tx.QueryRow(ctx, q, next.Code, next.Name, next.Kind, next.IsSemiFinished, next.Unit, next.CostUnit, next.BatchNo, next.PurchasePrice, next.SalePrice, next.OnhandG, next.OnhandUnits, next.MinLevelG, next.MinLevelUnits, next.IndustryFieldTemplateID, ownerCustomerID).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, q, next.Code, next.Name, next.Kind, next.IsSemiFinished, next.Unit, next.CostUnit, next.BatchNo, next.PurchasePrice, next.SalePrice, next.OnhandG, next.OnhandUnits, next.MinLevelG, next.MinLevelUnits, next.IndustryFieldTemplateID, ownerCustomerID, id, next.SupplyMode == "customer_supplied").Scan(&id); err != nil {
 		return materialRow{}, err
 	}
 	if err := writeBeanProfileTx(ctx, tx, schema, id, next); err != nil {
@@ -663,7 +675,8 @@ func changeMaterialOwner(ctx context.Context, pool *pgxpool.Pool, schema, actor 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var old materialRow
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,code,name,onhand_g,onhand_units,COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR UPDATE`, schema), id).Scan(&old.ID, &old.Code, &old.Name, &old.OnhandG, &old.OnhandUnits, &old.OwnerCustomerID); err != nil {
+	var customerSupplied bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,code,name,onhand_g,onhand_units,COALESCE(owner_customer_id,0),is_customer_supplied FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR UPDATE`, schema), id).Scan(&old.ID, &old.Code, &old.Name, &old.OnhandG, &old.OnhandUnits, &old.OwnerCustomerID, &customerSupplied); err != nil {
 		if err == pgx.ErrNoRows {
 			return materialRow{}, fmt.Errorf("not found")
 		}
@@ -685,12 +698,17 @@ func changeMaterialOwner(ctx context.Context, pool *pgxpool.Pool, schema, actor 
 	if inUse {
 		return materialRow{}, fmt.Errorf("该物料已有库存、BOM 或业务单据引用，不能直接调整归属；请新建目标归属物料")
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.materials SET owner_customer_id=$2,updated_at=now() WHERE id=$1`, schema), id, ownerCustomerID); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.materials SET owner_customer_id=$2,is_customer_supplied=is_customer_supplied AND $2::bigint>0,updated_at=now() WHERE id=$1`, schema), id, ownerCustomerID); err != nil {
 		return materialRow{}, err
 	}
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		actor = "unknown"
+	}
+	if customerSupplied && ownerCustomerID == 0 {
+		if err := postgresinfra.AuditInsertTx(ctx, tx, schema, actor, "material", &id, "update", postgresinfra.StrPtr("supply_mode"), postgresinfra.StrPtr("customer_supplied"), postgresinfra.StrPtr("purchase"), postgresinfra.AuditMeta{"material_id": id}); err != nil {
+			return materialRow{}, err
+		}
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, schema, actor, "material", &id, "update", postgresinfra.StrPtr("owner_customer_id"), postgresinfra.StrPtr(fmt.Sprintf("%d", old.OwnerCustomerID)), postgresinfra.StrPtr(fmt.Sprintf("%d", ownerCustomerID)), postgresinfra.AuditMeta{"material_id": id, "code": old.Code}); err != nil {
 		return materialRow{}, err
@@ -707,17 +725,24 @@ func (r Repository) ResolveBoundCustomerID(ctx context.Context, employeeID int64
 	}
 	var customerID int64
 	err := r.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT b.customer_id
-		FROM %s.company_employees e
-		JOIN %s.customer_erp_user_bindings b ON b.employee_id=e.id AND b.status='active'
-		JOIN %s.customers c ON c.id=b.customer_id AND c.active=true
-		WHERE e.id=$1 AND e.active=true AND e.account_type='channel_customer'
-		ORDER BY b.id DESC LIMIT 1
-	`, r.schema, r.schema, r.schema), employeeID).Scan(&customerID)
+		SELECT COALESCE((
+			SELECT b.customer_id FROM %[1]s.customer_erp_user_bindings b
+			JOIN %[1]s.customers c ON c.id=b.customer_id AND c.active=true
+			WHERE b.employee_id=e.id AND b.status='active' AND e.active=true
+			ORDER BY b.id DESC LIMIT 1
+		), 0) FROM %[1]s.company_employees e
+		WHERE e.id=$1 AND e.account_type='channel_customer'
+	`, r.schema), employeeID).Scan(&customerID)
 	if err == pgx.ErrNoRows {
 		return 0, nil
 	}
-	return customerID, err
+	if err != nil {
+		return 0, err
+	}
+	if customerID == 0 {
+		return 0, fmt.Errorf("客户账号没有有效的客户绑定")
+	}
+	return customerID, nil
 }
 
 func deprecateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor string, id int64) (materialRow, error) {
@@ -803,30 +828,28 @@ func materialHasInventoryTx(ctx context.Context, tx pgx.Tx, schema string, mater
 	return false, nil
 }
 
-func getMaterialByID(ctx context.Context, pool *pgxpool.Pool, schema string, id int64) (materialRow, error) {
-	rows, err := listMaterials(ctx, pool, schema, "", "all", 500, true)
+func getMaterialByID(ctx context.Context, pool materialReader, schema string, id int64) (materialRow, error) {
+	rows, err := listMatchingMaterials(ctx, pool, schema, "", "all", 1, 0, true, "", 0, id)
 	if err != nil {
 		return materialRow{}, err
 	}
-	for _, row := range rows {
-		if row.ID == id {
-			return row, nil
-		}
+	if len(rows) == 0 || rows[0].ID != id {
+		return materialRow{}, fmt.Errorf("not found")
 	}
-	return materialRow{}, fmt.Errorf("not found")
+	return rows[0], nil
 }
 
 func normalizeMaterialInput(in materialInput) (materialInput, error) {
 	if mode := strings.ToLower(strings.TrimSpace(in.SupplyMode)); mode != "" {
 		switch mode {
-		case "purchase":
+		case "purchase", "customer_supplied":
 			in.IsSemiFinished = false
 			in.IsSemiFinishedSet = true
 		case "manufacture":
 			in.IsSemiFinished = true
 			in.IsSemiFinishedSet = true
 		default:
-			return materialInput{}, fmt.Errorf("取得方式必须为 purchase 或 manufacture")
+			return materialInput{}, fmt.Errorf("取得方式须为外购、自制或客户物料")
 		}
 		in.SupplyMode = mode
 	}
@@ -841,9 +864,6 @@ func normalizeMaterialInput(in materialInput) (materialInput, error) {
 	}
 	if in.PackProfile != nil {
 		in.PackProfile.normalize()
-	}
-	if in.Code == "" {
-		return materialInput{}, fmt.Errorf("code required")
 	}
 	if in.Name == "" {
 		return materialInput{}, fmt.Errorf("name required")
@@ -1200,7 +1220,7 @@ func logMaterialDiffsTx(ctx context.Context, tx pgx.Tx, schema, actor string, ol
 		{"name", old.Name, next.Name},
 		{"kind", old.Kind, next.Kind},
 		{"is_semi_finished", fmt.Sprintf("%t", old.IsSemiFinished), fmt.Sprintf("%t", next.IsSemiFinished)},
-		{"supply_mode", materialSupplyMode(old.IsSemiFinished), materialSupplyMode(next.IsSemiFinished)},
+		{"supply_mode", old.SupplyMode, next.SupplyMode},
 		{"unit", old.Unit, next.Unit},
 		{"cost_unit", old.CostUnit, next.CostUnit},
 		{"batch_no", old.BatchNo, next.BatchNo},
@@ -1242,6 +1262,9 @@ func logMaterialCreateTx(ctx context.Context, tx pgx.Tx, schema, actor string, i
 	q := fmt.Sprintf(`INSERT INTO %s.audit_logs(actor, entity_type, entity_id, action, field, old_value, new_value, meta)
 		VALUES($1,'material',$2,'create','material','',$3,jsonb_build_object('material_id',$2::bigint,'code',$4::text))`, schema)
 	if _, err := tx.Exec(ctx, q, actor, id, next.Name, next.Code); err != nil {
+		return err
+	}
+	if err := postgresinfra.AuditInsertTx(ctx, tx, schema, actor, "material", &id, "create", postgresinfra.StrPtr("supply_mode"), nil, postgresinfra.StrPtr(next.SupplyMode), postgresinfra.AuditMeta{"material_id": id}); err != nil {
 		return err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, schema, actor, "material", &id, "create", postgresinfra.StrPtr("is_semi_finished"), postgresinfra.StrPtr(""), postgresinfra.StrPtr(fmt.Sprintf("%t", next.IsSemiFinished)), postgresinfra.AuditMeta{"material_id": id, "code": next.Code}); err != nil {
@@ -1793,7 +1816,7 @@ func materialToApp(row materialRow) materialsapp.Material {
 		Name:                       row.Name,
 		Kind:                       row.Kind,
 		IsSemiFinished:             row.IsSemiFinished,
-		SupplyMode:                 materialSupplyMode(row.IsSemiFinished),
+		SupplyMode:                 row.SupplyMode,
 		CanManufacture:             row.CanManufacture,
 		Unit:                       row.Unit,
 		CostUnit:                   row.CostUnit,

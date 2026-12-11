@@ -88,8 +88,11 @@ func (r Repository) resolveWorkOrderRecipeTx(ctx context.Context, tx pgx.Tx, cmd
 		main = bom.ProductionBomDraftItem{ComponentType: "product", ComponentProductID: source.ProductID, ComponentBomSpecID: source.BomSpecID}
 	}
 	if p.needsGrinding() {
-		var powder int64
-		err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.materials(code,name,kind,unit,cost_unit,owner_customer_id,is_semi_finished) VALUES($1,$2,'powder','kg','kg',$3,true) RETURNING id`, r.schema), code+"-P", p.sourceName+" · 研磨粉", cmd.CustomerID).Scan(&powder)
+		powder, powderCode, err := pg.NextMaterialIdentity(ctx, tx, r.schema, cmd.CustomerID)
+		if err != nil {
+			return line, false, err
+		}
+		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.materials(id,code,name,kind,unit,cost_unit,owner_customer_id,is_semi_finished) VALUES($1,$2,$3,'powder','kg','kg',$4,true)`, r.schema), powder, powderCode, p.sourceName+" · 研磨粉", cmd.CustomerID)
 		if err != nil {
 			return line, false, err
 		}

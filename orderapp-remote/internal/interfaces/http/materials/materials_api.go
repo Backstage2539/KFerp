@@ -49,6 +49,8 @@ func (r *materialCreateAPIRequest) UnmarshalJSON(data []byte) error {
 }
 
 func registerMaterialsAPI(e *echo.Echo, materialsSvc *materialsapp.Service) {
+	registerMaterialBatchAPI(e, materialsSvc)
+	registerMaterialCustomerClassifications(e, materialsSvc)
 	canAccessMaterial := func(c echo.Context, materialID int64) (bool, error) {
 		boundCustomerID, err := materialsSvc.ResolveBoundCustomerID(c.Request().Context(), support.CurrentEmployeeID(c))
 		if err != nil {

@@ -266,3 +266,27 @@ test('the actual workstation action preserves current scope and source task', as
     assert.deepEqual(events.at(-1).returnNavigation, { ...source, params: { ...source.params, scope } })
   }
 })
+
+test('stock documents receive customer materials in the selected employee workspace and open the submitted SE', async () => {
+  const { props, state, html, writes, reads } = await harness()
+  props.actor = { permissions: ['stock.read'] }
+  const entryButton = />客户来料入库<\/button>/
+  assert.doesNotMatch(await html(), entryButton)
+  props.actor = { permissions: ['stock.write'] }
+  assert.match(await html(), entryButton)
+  props.customerAccountActor = true
+  assert.doesNotMatch(await html(), entryButton)
+  props.customerAccountActor = false
+  props.customerContextId = 27
+  props.customerContextLabel = '客户甲'
+  state.openCustomerReceipt()
+  assert.match(await html(), /客户甲/)
+  const doc = document({ purpose: 'customer_receipt', status: 'submitted', source_type: 'customer_material_delivery', work_order_id: 0, note: '客户来料批号 QA-27' })
+  await state.customerMaterialReceived(doc)
+  assert.equal(state.form.id, doc.id)
+  assert.equal(state.drawerOpen.value, true)
+  const markup = await html()
+  for (const value of ['客户来料入库', '客户来料批号 QA-27', 'QA-85', '15.57']) assert.ok(markup.includes(value), value)
+  assert.ok(reads.some(url => new URL(url, window.location.origin).searchParams.get('q') === doc.entry_no))
+  assert.equal(writes.length, 0)
+})

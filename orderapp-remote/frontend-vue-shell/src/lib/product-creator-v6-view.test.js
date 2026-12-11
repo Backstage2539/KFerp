@@ -34,3 +34,10 @@ test('V6 classification drawer scopes active choices to the object type and rout
   assert.match(runtime, /使用规格模板工艺/)
   assert.match(runtime, /来源配方对象 \*/)
 })
+
+test('creator shows customer material source and defaults customer owned new inputs', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const source = await readFile(new URL('../views/ProductCreatorRunView.vue', import.meta.url), 'utf8')
+  assert.match(source, /value="customer_supplied">客户物料/)
+  assert.match(source, /customerID > 0 && \(!values\.supply_mode \|\| values\.supply_mode === 'purchase'\).*customer_supplied/)
+})

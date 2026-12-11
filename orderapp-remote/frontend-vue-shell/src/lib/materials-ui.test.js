@@ -6,6 +6,7 @@ import { test } from 'node:test'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const materialsSource = readFileSync(resolve(here, '../views/MaterialsView.vue'), 'utf8')
+const materialBatchSource = readFileSync(resolve(here, '../components/MaterialBatchDrawer.vue'), 'utf8')
 const materialReceiptsSource = readFileSync(resolve(here, '../views/MaterialReceiptsView.vue'), 'utf8')
 const warehouseSource = readFileSync(resolve(here, '../views/WarehouseInventoryView.vue'), 'utf8')
 const stockAdjustmentsSource = readFileSync(resolve(here, '../views/StockAdjustmentsView.vue'), 'utf8')
@@ -307,7 +308,7 @@ test('materials archive uses inventory unit as the only purchase and cost price 
   assert.match(materialsSource, /function isCanonicalMaterialInventoryUnit\(unitCode,\s*unitType\)/)
   assert.match(materialsSource, /filter\(\(row\) => isCanonicalMaterialInventoryUnit\(row\.code,\s*row\.unit_type\)\)/)
   assert.match(materialsSource, /find\(\(row\) => normalizeMaterialUnitCode\(row\.code\) === 'kg'\)/)
-  assert.match(materialsSource, /const unit = unitOptions\.value\.find\(\(row\) => normalizeMaterialUnitCode\(row\.code\) === 'kg'\)\?\.code \|\| 'kg'/)
+  assert.match(materialBatchSource, /unit: 'kg'/)
 })
 
 test('material receipt, stock adjustment and purchase prices use the inventory unit directly', () => {
@@ -368,7 +369,7 @@ test('materials keep derived manufacturing status beside output BOM links withou
 test('semi-finished material is manufacture-only in material, purchase, receipt, and stock-entry forms', () => {
   const materialsTemplate = materialsSource.split('<script setup>')[0] || materialsSource
 
-  assert.match(materialsTemplate, /v-if="!draftMode && draft\.supply_mode !== 'manufacture'"/)
+  assert.match(materialsTemplate, /v-if="!draftMode && draft\.supply_mode === 'purchase'"/)
   assert.match(materialsSource, /if \(supplyMode === 'manufacture'\) draft\.value\.purchase_price = 0/)
   assert.match(materialsSource, /purchase_price is server-owned and is intentionally omitted/)
 
@@ -390,7 +391,7 @@ test('materials locally filter the loaded page by semi-finished marker without c
   assert.match(template, /<option value="non_semi_finished">非半成品<\/option>/)
   assert.match(template, /v-model="filters\.semiFinished" @change="applySemiFinishedFilter"/)
   assert.match(materialsSource, /const filters\s*=\s*reactive\(\{\s*active:\s*'active',\s*semiFinished:\s*'all'\s*\}\)/)
-  assert.match(materialsSource, /const filteredMaterialRows = computed\(\(\) => \{[\s\S]*filters\.semiFinished === 'semi_finished'[\s\S]*row\.is_semi_finished[\s\S]*filters\.semiFinished === 'non_semi_finished'[\s\S]*!row\.is_semi_finished/)
+  assert.match(materialsSource, /const filteredMaterialRows = computed\(\(\) => \{[\s\S]*filters\.semiFinished === 'semi_finished'[\s\S]*row\.is_semi_finished[\s\S]*filters\.semiFinished === 'non_semi_finished'[\s\S]*row\.supply_mode === 'purchase'[\s\S]*row\.supply_mode === 'customer_supplied'/)
   assert.match(materialsSource, /groupRowsByBusinessGroupTemplates\(filteredMaterialRows\.value,/)
   assert.match(materialsSource, /function applySemiFinishedFilter\(\)\s*\{[\s\S]*resetMaterialGroupPages\(\)/)
 

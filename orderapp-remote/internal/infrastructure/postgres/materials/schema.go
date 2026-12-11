@@ -35,6 +35,9 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 		return err
 	}
 	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS %[1]s.material_batch_requests (
+			actor_key TEXT NOT NULL, request_key TEXT NOT NULL, payload_hash TEXT NOT NULL, response JSONB NOT NULL,
+			PRIMARY KEY(actor_key,request_key))`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS purchase_price NUMERIC(12,2) NOT NULL DEFAULT 0`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS estimated_unit_price NUMERIC(12,2) NULL`,
 		`ALTER TABLE %[1]s.materials DROP CONSTRAINT IF EXISTS materials_estimated_unit_price_nonnegative; ALTER TABLE %[1]s.materials ADD CONSTRAINT materials_estimated_unit_price_nonnegative CHECK(estimated_unit_price IS NULL OR estimated_unit_price>=0)`,
@@ -43,6 +46,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS deprecated_at TIMESTAMPTZ NULL`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS industry_field_template_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS is_semi_finished BOOLEAN NOT NULL DEFAULT false`,
+		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS is_customer_supplied BOOLEAN NOT NULL DEFAULT false`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS cost_unit TEXT`,
 		`ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS owner_customer_id BIGINT NOT NULL DEFAULT 0`,
 		`UPDATE %[1]s.materials SET batch_no=to_char(now(),'YYYYMMDD') WHERE batch_no=''`,

@@ -1148,20 +1148,19 @@ func (e BusinessExecutor) executeMaterials(ctx context.Context, node creatorapp.
 			}
 			material = materialsapp.Material{ID: id, Name: name, OwnerCustomerID: ownerID, Unit: unit}
 		} else {
-			code, err := generatedMaterialCode()
-			if err != nil {
-				return nil, err
-			}
 			ownerType := stringValue(row["owner_type"])
 			if ownerType == "" {
 				ownerType = "factory"
 			}
-			supplyMode := stringValue(row["supply_mode"])
-			if supplyMode == "" || supplyMode == "external" {
-				supplyMode = "purchase"
-			} else if supplyMode == "manufactured" {
-				supplyMode = "manufacture"
+			code := ""
+			var err error
+			if ownerType == "factory" {
+				code, err = generatedMaterialCode()
+				if err != nil {
+					return nil, err
+				}
 			}
+			supplyMode := materialCreationSupplyMode(row, stringValue(node.Config["data_role"]) == "output")
 			material, err = e.materials.Create(ctx, materialsapp.CreateCommand{Actor: actor, OwnerType: ownerType, OwnerCustomerID: positiveNumber(row["owner_customer_id"]), Input: materialsapp.MaterialInput{
 				Code: code, Name: stringValue(row["name"]), Kind: defaultString(stringValue(row["kind"]), "other"),
 				IsSemiFinished: supplyMode == "manufacture", IsSemiFinishedSet: true, SupplyMode: supplyMode,

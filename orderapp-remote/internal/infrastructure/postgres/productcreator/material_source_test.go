@@ -73,7 +73,7 @@ func TestMaterialSourceReadsRealModeAndPublishedBindingPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-	_, err = pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %[1]s.materials(id bigint,name text,is_semi_finished bool,deprecated_at timestamptz);
+	_, err = pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %[1]s.materials(id bigint,name text,is_semi_finished bool,deprecated_at timestamptz,is_customer_supplied bool NOT NULL DEFAULT false);
  CREATE TABLE %[1]s.production_boms(id bigint,output_type text,output_material_id bigint,status text);
  CREATE TABLE %[1]s.production_bom_versions(id bigint,bom_id bigint,status text);
  CREATE TABLE %[1]s.production_bom_output_bindings(output_type text,output_id bigint,bom_id bigint,bom_version_id bigint,is_default bool);
@@ -112,6 +112,15 @@ func TestMaterialSourceReadsRealModeAndPublishedBindingPostgres(t *testing.T) {
 	if !previewHasCode(issues, "material_supply_mode_mismatch") {
 		t.Fatalf("V7 must use real archive mode: %+v", issues)
 	}
+	if _, err := pool.Exec(ctx, "INSERT INTO "+schema+".materials(id,name,is_semi_finished,is_customer_supplied) VALUES(167,'客户生豆',false,true)"); err != nil {
+		t.Fatal(err)
+	}
+	row["material_id"] = 167
+	details, issues = e.inspectMaterialSources(ctx, run)
+	if len(issues) != 0 || details["raw"]["material_objects"].([]map[string]any)[0]["supply_mode"] != "customer_supplied" {
+		t.Fatalf("已发布的外来投入节点应可引用客户原料，并显示真实取得方式: %+v %+v", details, issues)
+	}
+	row["material_id"] = 166
 	run.Workflow.Version = 5
 	// A shared producer in this run is enough; the existing archive is read in the same transaction.
 	tx, err := pool.Begin(ctx)

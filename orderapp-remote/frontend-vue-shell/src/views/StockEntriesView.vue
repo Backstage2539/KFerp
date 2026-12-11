@@ -9,6 +9,7 @@
         </div>
         <div class="head-actions">
           <button class="secondary" type="button" @click="openWipInventory">查看 WIP 库存</button>
+          <button v-if="canReceiveCustomerMaterial" class="secondary" type="button" @click="openCustomerReceipt">客户来料入库</button>
           <button class="primary" type="button" @click="openNewDrawer()">新建库存单据</button>
         </div>
       </div>
@@ -19,6 +20,7 @@
           <span>单据目的</span>
           <select v-model="filters.purpose">
             <option value="">全部</option>
+            <option value="customer_receipt">客户来料入库</option>
             <option v-for="option in entryTypeOptions" :key="option.value" :value="normalizedPurpose(option.value)">{{ option.label }}</option>
           </select>
         </label>
@@ -59,6 +61,21 @@
         </tbody>
       </table>
     </section>
+
+    <div v-if="customerReceiptOpen && canReceiveCustomerMaterial" class="drawer-mask" @click.self="closeCustomerReceipt">
+      <aside class="drawer" role="dialog" aria-modal="true" aria-label="客户来料入库">
+        <div class="drawer-head">
+          <h3>客户来料入库</h3>
+          <button type="button" class="secondary" :disabled="customerReceiptSaving" @click="closeCustomerReceipt">关闭</button>
+        </div>
+        <div class="document-form">
+          <div v-if="Number(customerContextId)"><span>归属客户</span> <strong>{{ customerContextLabel || ('客户 #' + customerContextId) }}</strong></div>
+          <label v-else><span>归属客户</span><SearchableSelect v-model="receiptCustomerId" :options="receiptCustomers" :disabled="customerReceiptSaving" placeholder="搜索客户名称" empty-text="没有匹配的客户收货仓" /></label>
+        </div>
+        <p v-if="receiptWarehouseError" role="alert" class="error">{{ receiptWarehouseError }}</p>
+        <CustomerMaterialReceipt v-if="receiptCustomerId" :key="receiptCustomerId" :customer-id="receiptCustomerId" @saving="customerReceiptSaving = $event" @received="customerMaterialReceived" />
+      </aside>
+    </div>
 
     <div v-if="drawerOpen" class="drawer-mask" @click.self="closeDrawer">
       <aside class="drawer" aria-label="库存单据抽屉">
@@ -119,7 +136,18 @@
           </template>
         </section>
         <template v-if="stockPreviewState.availability === 'actionable' || !stockPreviewState.message">
-        <fieldset v-if="isPlanMaterialTransfer" disabled class="plan-transfer-readonly">
+        <section v-if="form.purpose_key === 'customer_receipt'" class="item-card">
+          <h4>客户来料入库</h4>
+          <p>{{ form.note }}</p>
+          <div v-for="item in form.items" :key="item.id" class="item-grid">
+            <div><small>货主</small><strong>{{ customerReceiptOwnerLabel(item) }}</strong></div>
+            <div><small>物料</small><strong>{{ item.item_name }}</strong></div>
+            <div><small>收货仓</small><strong>{{ warehouseName(item.to_warehouse) }}</strong></div>
+            <div><small>实收数量</small><strong>{{ numberLabel(item.quantity) }} {{ item.inventory_unit }}</strong></div>
+            <div><small>系统批次</small><strong>{{ item.batch_code || '未记录' }}</strong></div>
+          </div>
+        </section>
+        <fieldset v-else-if="isPlanMaterialTransfer" disabled class="plan-transfer-readonly">
           <p class="production-issue-hint">此调拨单由生产计划生成。若需修改，请取消草稿后返回生产计划重新生成。</p>
           <label><span>备注</span><input :value="form.note" /></label>
           <h4>单据明细</h4>
@@ -322,6 +350,8 @@
 </template>
 
 <script setup>
+import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
+import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -339,9 +369,60 @@ import {
 } from '../lib/product-spec-cutover'
 
 const props = defineProps({
+  actor: { type: Object, default: null },
+  customerAccountActor: Boolean,
+  workspaceMode: { type: String, default: '' },
+  customerContextId: { type: [Number, String], default: 0 },
+  customerContextLabel: { type: String, default: '' },
   embedded: { type: Boolean, default: false },
   viewParams: { type: Object, default: () => ({}) },
 })
+
+const canReceiveCustomerMaterial = computed(() => !props.customerAccountActor &&
+  (actorHasFullViewAccess(props.actor) || props.actor?.permissions?.includes('stock.write')) &&
+  (props.workspaceMode !== 'customer' || Number(props.customerContextId) > 0))
+const customerReceiptOpen = ref(false)
+const customerReceiptSaving = ref(false)
+const receiptCustomerId = ref(0)
+const receiptWarehouseError = ref('')
+const receiptCustomers = computed(() => {
+  const customers = new Map()
+  for (const warehouse of warehouses.value) {
+    const id = Number(warehouse.customer_id)
+    if (id > 0 && warehouse.active) customers.set(id, { id, name: warehouse.customer_name || `客户 #${id}` })
+  }
+  return [...customers.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+async function openCustomerReceipt() {
+  if (!canReceiveCustomerMaterial.value) return
+  receiptCustomerId.value = Number(props.customerContextId) || 0
+  receiptWarehouseError.value = ''
+  customerReceiptOpen.value = true
+  try {
+    const data = await apiGet('/api/stock/warehouses')
+    warehouses.value = data.rows || []
+  } catch (err) {
+    receiptWarehouseError.value = err.message || '读取客户仓库失败'
+  }
+}
+
+function closeCustomerReceipt() {
+  if (!customerReceiptSaving.value) customerReceiptOpen.value = false
+}
+
+function customerReceiptOwnerLabel(item) {
+  const ownerID = Number(item.owner_customer_id)
+  if (ownerID === Number(props.customerContextId) && props.customerContextLabel) return props.customerContextLabel
+  return receiptCustomers.value.find(row => row.id === ownerID)?.name || (ownerID ? `客户 #${ownerID}` : '未记录')
+}
+
+async function customerMaterialReceived(receipt) {
+  customerReceiptOpen.value = false
+  Object.assign(filters, { q: receipt.entry_no, purpose: 'customer_receipt', status: 'submitted', work_order_id: 0 })
+  applyDocument(receipt)
+  await load()
+}
 
 const entryTypeOptions = stockEntryTypeOptions()
 const rows = ref([])
@@ -511,6 +592,7 @@ async function saveDraftAndReturn() {
 }
 
 function documentPurposeLabel(row) {
+  if ((row.purpose || row.entry_type) === 'customer_receipt') return '客户来料入库'
   if (row.is_return) return '退回未用原料'
   return stockEntryTypeLabel(row.purpose || row.entry_type)
 }

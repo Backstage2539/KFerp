@@ -27,7 +27,7 @@ import { apiGet, apiSend } from '../api/client'
 import { customerReceiptPayload } from '../lib/customer-processing-workflow'
 
 const props = defineProps({ customerId: { type: Number, required: true } })
-const emit = defineEmits(['received'])
+const emit = defineEmits(['received', 'saving'])
 const search = ref('')
 const materials = ref([])
 const warehouses = ref([])
@@ -69,6 +69,7 @@ onMounted(async () => {
 async function receive() {
   if (saving.value) return
   saving.value = true
+  emit('saving', true)
   error.value = ''
   success.value = ''
   try {
@@ -89,6 +90,7 @@ async function receive() {
     error.value = e.message
   } finally {
     saving.value = false
+    emit('saving', false)
   }
 }
 </script>
