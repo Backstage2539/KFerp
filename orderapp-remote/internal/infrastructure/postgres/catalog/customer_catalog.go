@@ -186,26 +186,30 @@ func (r Repository) ensureCustomerNodeTx(ctx context.Context, tx pgx.Tx, cid, gi
 	e = tx.QueryRow(ctx, "INSERT INTO "+r.schema+".customer_product_catalog_nodes(customer_id,source_group_id,source_item_id,parent_source_item_id,name,code,sort_order,created_by,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING id", cid, gid, iid, parent, name, code, position, actor).Scan(&id)
 	return id, e
 }
-func (r Repository) CustomerCatalog(ctx context.Context, cid int64) (app.CustomerCatalog, error) {
-	out := app.CustomerCatalog{CustomerID: cid, Nodes: []app.CustomerCatalogNode{}, Assignments: []app.BusinessGroupAssignment{}}
-	rows, e := r.pool.Query(ctx, "SELECT id,customer_id,source_group_id,source_item_id,parent_source_item_id,name,code,sort_order FROM "+r.schema+".customer_product_catalog_nodes WHERE customer_id=$1 ORDER BY sort_order,id", cid)
-	if e != nil {
-		return out, e
+func (r Repository) CustomerCatalogNodes(ctx context.Context, cid int64) ([]app.CustomerCatalogNode, error) {
+	rows, err := r.pool.Query(ctx, "SELECT id,customer_id,source_group_id,source_item_id,parent_source_item_id,name,code,sort_order FROM "+r.schema+".customer_product_catalog_nodes WHERE customer_id=$1 ORDER BY sort_order,id", cid)
+	if err != nil {
+		return nil, err
 	}
+	defer rows.Close()
+	nodes := []app.CustomerCatalogNode{}
 	for rows.Next() {
 		var n app.CustomerCatalogNode
-		if e = rows.Scan(&n.ID, &n.CustomerID, &n.SourceGroupID, &n.SourceItemID, &n.ParentSourceItemID, &n.Name, &n.Code, &n.SortOrder); e != nil {
-			rows.Close()
-			return out, e
+		if err := rows.Scan(&n.ID, &n.CustomerID, &n.SourceGroupID, &n.SourceItemID, &n.ParentSourceItemID, &n.Name, &n.Code, &n.SortOrder); err != nil {
+			return nil, err
 		}
-		out.Nodes = append(out.Nodes, n)
+		nodes = append(nodes, n)
 	}
-	e = rows.Err()
-	rows.Close()
+	return nodes, rows.Err()
+}
+func (r Repository) CustomerCatalog(ctx context.Context, cid int64) (app.CustomerCatalog, error) {
+	out := app.CustomerCatalog{CustomerID: cid, Assignments: []app.BusinessGroupAssignment{}}
+	nodes, e := r.CustomerCatalogNodes(ctx, cid)
 	if e != nil {
 		return out, e
 	}
-	rows, e = r.pool.Query(ctx, fmt.Sprintf(`SELECT r.id,n.source_group_id,n.source_item_id,r.product_id,r.catalog_sort_order FROM %[1]s.product_customer_references r JOIN %[1]s.customer_product_catalog_nodes n ON n.id=r.customer_catalog_node_id AND n.customer_id=r.customer_id WHERE r.customer_id=$1 AND r.active=true`, r.schema), cid)
+	out.Nodes = nodes
+	rows, e := r.pool.Query(ctx, fmt.Sprintf(`SELECT r.id,n.source_group_id,n.source_item_id,r.product_id,r.catalog_sort_order FROM %[1]s.product_customer_references r JOIN %[1]s.customer_product_catalog_nodes n ON n.id=r.customer_catalog_node_id AND n.customer_id=r.customer_id WHERE r.customer_id=$1 AND r.active=true`, r.schema), cid)
 	if e != nil {
 		return out, e
 	}

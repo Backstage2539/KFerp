@@ -3048,16 +3048,20 @@ func (r Repository) ListBusinessGroupAssignments(ctx context.Context, query cata
 }
 
 func (r Repository) SaveBusinessGroupAssignment(ctx context.Context, cmd catalogapp.BusinessGroupAssignment) (catalogapp.BusinessGroupAssignment, error) {
-	conn, err := r.pool.Acquire(ctx)
-	if err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
+	tx, inheritedTx := postgresinfra.TransactionFromContext(ctx)
+	var err error
+	if !inheritedTx {
+		conn, acquireErr := r.pool.Acquire(ctx)
+		if acquireErr != nil {
+			return catalogapp.BusinessGroupAssignment{}, acquireErr
+		}
+		defer conn.Release()
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	defer conn.Release()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	usageKey := strings.ToLower(strings.TrimSpace(cmd.UsageKey))
 	objectKey := strings.ToLower(strings.TrimSpace(cmd.ObjectKey))
 	objectRef := strings.TrimSpace(cmd.ObjectRef)
@@ -3075,6 +3079,18 @@ func (r Repository) SaveBusinessGroupAssignment(ctx context.Context, cmd catalog
 		}
 		if cmd.OwnerCustomerID != nil && ownerID != *cmd.OwnerCustomerID {
 			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "BOM 不属于所选归属"}
+		}
+	}
+	if usageKey == "material_catalog" {
+		if objectKey != "material" || cmd.ObjectID <= 0 {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "无效的物料分类目标"}
+		}
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 FOR UPDATE`, r.schema), cmd.ObjectID).Scan(&ownerID)
+		if err != nil {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "物料不存在"}
+		}
+		if cmd.OwnerCustomerID != nil && ownerID != *cmd.OwnerCustomerID {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "物料不属于所选归属"}
 		}
 	}
 	if ownerID > 0 {
@@ -3136,16 +3152,25 @@ func (r Repository) SaveBusinessGroupAssignment(ctx context.Context, cmd catalog
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "business_group_assignment", &id, "save_business_group_assignment", postgresinfra.StrPtr("group_item_id"), nil, postgresinfra.StrPtr(fmt.Sprintf("%d", cmd.GroupItemID)), postgresinfra.AuditMeta{"group_id": cmd.GroupID, "group_item_id": cmd.GroupItemID, "usage_key": usageKey, "object_key": objectKey, "object_id": cmd.ObjectID, "object_ref": objectRef}); err != nil {
 		return catalogapp.BusinessGroupAssignment{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
+	if inheritedTx {
+		cmd.ID = id
+		cmd.UsageKey = usageKey
+		cmd.ObjectKey = objectKey
+		cmd.ObjectRef = objectRef
+		return cmd, nil
 	}
-	rows, err := r.ListBusinessGroupAssignments(ctx, catalogapp.BusinessGroupAssignmentQuery{UsageKey: usageKey, ObjectKey: objectKey, ObjectID: cmd.ObjectID, ObjectRef: objectRef})
-	if err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
-	}
-	for _, row := range rows {
-		if row.ID == id {
-			return row, nil
+	if !inheritedTx {
+		if err := tx.Commit(ctx); err != nil {
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		rows, err := r.ListBusinessGroupAssignments(ctx, catalogapp.BusinessGroupAssignmentQuery{UsageKey: usageKey, ObjectKey: objectKey, ObjectID: cmd.ObjectID, ObjectRef: objectRef})
+		if err != nil {
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				return row, nil
+			}
 		}
 	}
 	return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("business group assignment not found")

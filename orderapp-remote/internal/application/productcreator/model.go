@@ -877,8 +877,12 @@ func validateBOMRunInputs(workflow Workflow, inputs map[string]map[string]any) [
 				}
 				for _, row := range rows {
 					prefix := "rows." + stringValue(row["row_id"]) + "."
-					if workflowVersion(workflow) >= 7 && stringValue(row["action"]) != "reuse" && stringValue(row["supply_mode"]) != "" && stringValue(row["supply_mode"]) != "purchase" && stringValue(row["supply_mode"]) != "external" {
-						issues = append(issues, ValidationIssue{NodeID: node.ID, Field: prefix + "supply_mode", Code: "input_material_requires_purchase", Message: "表内新建物料只能为外购；自制物料请使用连接 BOM 的产出节点"})
+					if stringValue(row["action"]) != "reuse" && stringValue(row["supply_mode"]) == "customer_supplied" && (positiveNumber(row["owner_customer_id"]) <= 0 || stringValue(row["owner_type"]) != "customer") {
+						issues = append(issues, ValidationIssue{NodeID: node.ID, Field: prefix + "owner_customer_id", Code: "customer_supplied_requires_customer", Message: "客户物料须选择归属客户"})
+					}
+
+					if workflowVersion(workflow) >= 7 && stringValue(row["action"]) != "reuse" && stringValue(row["supply_mode"]) != "" && stringValue(row["supply_mode"]) != "purchase" && stringValue(row["supply_mode"]) != "external" && stringValue(row["supply_mode"]) != "customer_supplied" {
+						issues = append(issues, ValidationIssue{NodeID: node.ID, Field: prefix + "supply_mode", Code: "input_material_requires_purchase", Message: "表内可新建外购或客户物料；自制物料请使用连接 BOM 的产出节点"})
 					}
 
 					if stringValue(row["action"]) == "reuse" {

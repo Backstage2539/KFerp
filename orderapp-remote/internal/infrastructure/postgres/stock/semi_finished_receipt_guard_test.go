@@ -15,7 +15,7 @@ func TestOrdinaryMaterialReceiptRejectsSemiFinishedAtDraftAndSubmitPostgres(t *t
 	repo := NewRepository(pool, schema)
 	svc := stockapp.NewService(repo)
 	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
-		ALTER TABLE %[1]s.materials ADD COLUMN is_semi_finished BOOLEAN NOT NULL DEFAULT false;
+		ALTER TABLE %[1]s.materials ADD COLUMN is_semi_finished BOOLEAN NOT NULL DEFAULT false, ADD COLUMN is_customer_supplied BOOLEAN NOT NULL DEFAULT false;
 		UPDATE %[1]s.materials SET is_semi_finished=true WHERE id=1;
 	`, schema))
 
@@ -45,6 +45,13 @@ func TestOrdinaryMaterialReceiptRejectsSemiFinishedAtDraftAndSubmitPostgres(t *t
 		t.Fatalf("legacy ReceiveMaterial error=%v, want manufacture-only guard", err)
 	}
 
+	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=false,is_customer_supplied=true WHERE id=1`, schema))
+	if _, err := svc.CreateStockDocumentDraft(ctx, command); err == nil || !strings.Contains(err.Error(), "客户来料入库") {
+		t.Fatalf("ordinary receipt draft for customer-supplied material: %v", err)
+	}
+	if _, err := svc.SubmitStockDocument(ctx, draft.ID, "warehouse"); err == nil || !strings.Contains(err.Error(), "客户来料入库") {
+		t.Fatalf("ordinary receipt submitted after material switched to customer-supplied: %v", err)
+	}
 	var onhandG, batchCount, legacyReceiptCount int64
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT m.onhand_g,

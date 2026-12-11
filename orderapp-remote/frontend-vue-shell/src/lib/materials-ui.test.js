@@ -3,14 +3,40 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const materialsSource = readFileSync(resolve(here, '../views/MaterialsView.vue'), 'utf8')
+const materialBatchSource = readFileSync(resolve(here, '../components/MaterialBatchDrawer.vue'), 'utf8')
 const materialReceiptsSource = readFileSync(resolve(here, '../views/MaterialReceiptsView.vue'), 'utf8')
 const warehouseSource = readFileSync(resolve(here, '../views/WarehouseInventoryView.vue'), 'utf8')
 const stockAdjustmentsSource = readFileSync(resolve(here, '../views/StockAdjustmentsView.vue'), 'utf8')
 const purchaseSource = readFileSync(resolve(here, '../views/PurchaseView.vue'), 'utf8')
 const stockEntriesSource = readFileSync(resolve(here, '../views/StockEntriesView.vue'), 'utf8')
+
+test('material options survive an inaccessible company profile or a missing industry template service', async () => {
+  const script = materialsSource.slice(materialsSource.indexOf('async function loadAll('), materialsSource.indexOf('async function loadMaterialBusinessGroupConfiguration('))
+  for (const industryFails of [false, true]) {
+    const state = {
+      companyName: { value: '本公司' }, customerOptions: { value: [] }, productUnitDefinitions: { value: [] }, industryFieldTemplates: { value: [] }, error: { value: '' },
+      normalizeUnit: row => row, normalizeTemplate: row => row,
+      loadMaterials: async () => {}, loadMaterialBusinessGroupAssignments: async () => {}, loadMaterialBusinessGroupConfiguration: async () => {},
+      fetchAllCustomerOptions: async () => [{ id: 19, name: '验收客户', active: true }],
+      apiGet: async url => {
+        if (url === '/api/company/profile') throw Object.assign(new Error('没有公司设置权限'), { status: 403 })
+        if (url === '/api/product-settings') return { product_unit_definitions: [{ code: '袋' }] }
+        if (url === '/api/industry-field-templates' && !industryFails) return { rows: [{ id: 5, name: '咖啡豆' }] }
+        throw new Error('行业模板暂时不可用')
+      },
+    }
+    await runInNewContext(script + '\nloadAll()', state)
+    assert.equal(state.customerOptions.value[0]?.id, 19)
+    assert.equal(state.productUnitDefinitions.value[0]?.code, '袋')
+    assert.equal(state.companyName.value, '本公司')
+    assert.equal(state.industryFieldTemplates.value[0]?.id, industryFails ? undefined : 5)
+    assert.equal(Boolean(state.error.value), industryFails)
+  }
+})
 
 test('warehouse settings opens from selected warehouse while grouping is handled by shared controls', () => {
   const componentSource = readFileSync(resolve(here, '../components/BusinessGroupControls.vue'), 'utf8')
@@ -307,7 +333,7 @@ test('materials archive uses inventory unit as the only purchase and cost price 
   assert.match(materialsSource, /function isCanonicalMaterialInventoryUnit\(unitCode,\s*unitType\)/)
   assert.match(materialsSource, /filter\(\(row\) => isCanonicalMaterialInventoryUnit\(row\.code,\s*row\.unit_type\)\)/)
   assert.match(materialsSource, /find\(\(row\) => normalizeMaterialUnitCode\(row\.code\) === 'kg'\)/)
-  assert.match(materialsSource, /const unit = unitOptions\.value\.find\(\(row\) => normalizeMaterialUnitCode\(row\.code\) === 'kg'\)\?\.code \|\| 'kg'/)
+  assert.match(materialBatchSource, /unit: 'kg'/)
 })
 
 test('material receipt, stock adjustment and purchase prices use the inventory unit directly', () => {
@@ -368,7 +394,7 @@ test('materials keep derived manufacturing status beside output BOM links withou
 test('semi-finished material is manufacture-only in material, purchase, receipt, and stock-entry forms', () => {
   const materialsTemplate = materialsSource.split('<script setup>')[0] || materialsSource
 
-  assert.match(materialsTemplate, /v-if="!draftMode && draft\.supply_mode !== 'manufacture'"/)
+  assert.match(materialsTemplate, /v-if="!draftMode && draft\.supply_mode === 'purchase'"/)
   assert.match(materialsSource, /if \(supplyMode === 'manufacture'\) draft\.value\.purchase_price = 0/)
   assert.match(materialsSource, /purchase_price is server-owned and is intentionally omitted/)
 
@@ -390,7 +416,7 @@ test('materials locally filter the loaded page by semi-finished marker without c
   assert.match(template, /<option value="non_semi_finished">非半成品<\/option>/)
   assert.match(template, /v-model="filters\.semiFinished" @change="applySemiFinishedFilter"/)
   assert.match(materialsSource, /const filters\s*=\s*reactive\(\{\s*active:\s*'active',\s*semiFinished:\s*'all'\s*\}\)/)
-  assert.match(materialsSource, /const filteredMaterialRows = computed\(\(\) => \{[\s\S]*filters\.semiFinished === 'semi_finished'[\s\S]*row\.is_semi_finished[\s\S]*filters\.semiFinished === 'non_semi_finished'[\s\S]*!row\.is_semi_finished/)
+  assert.match(materialsSource, /const filteredMaterialRows = computed\(\(\) => \{[\s\S]*filters\.semiFinished === 'semi_finished'[\s\S]*row\.is_semi_finished[\s\S]*filters\.semiFinished === 'non_semi_finished'[\s\S]*row\.supply_mode === 'purchase'[\s\S]*row\.supply_mode === 'customer_supplied'/)
   assert.match(materialsSource, /groupRowsByBusinessGroupTemplates\(filteredMaterialRows\.value,/)
   assert.match(materialsSource, /function applySemiFinishedFilter\(\)\s*\{[\s\S]*resetMaterialGroupPages\(\)/)
 

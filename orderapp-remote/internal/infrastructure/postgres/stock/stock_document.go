@@ -355,7 +355,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 		where = append(where, fmt.Sprintf(expr, len(args)))
 	}
 	if query.Q != "" {
-		add("(d.entry_no ILIKE $%d OR d.note ILIKE $%d)", "%"+query.Q+"%")
+		add("(d.entry_no ILIKE $%[1]d OR d.note ILIKE $%[1]d)", "%"+query.Q+"%")
 	}
 	if query.Purpose != "" {
 		add("d.purpose=$%d", query.Purpose)
@@ -1061,15 +1061,18 @@ func (r Repository) assertMaterialCanUseOrdinaryReceiptTx(ctx context.Context, t
 	if err != nil || !hasColumn {
 		return err
 	}
-	var isSemiFinished bool
+	var isSemiFinished, customerSupplied bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		SELECT COALESCE(is_semi_finished,false)
-		FROM %s.materials WHERE id=$1 FOR UPDATE
-	`, r.schema), materialID).Scan(&isSemiFinished); err != nil {
+		SELECT COALESCE(m.is_semi_finished,false), COALESCE((to_jsonb(m)->>'is_customer_supplied')::boolean,false)
+		FROM %s.materials m WHERE id=$1 FOR UPDATE
+	`, r.schema), materialID).Scan(&isSemiFinished, &customerSupplied); err != nil {
 		if err == pgx.ErrNoRows {
 			return fmt.Errorf("material not found")
 		}
 		return err
+	}
+	if customerSupplied {
+		return fmt.Errorf("客户提供的物料请选择客户来料入库")
 	}
 	if isSemiFinished {
 		return fmt.Errorf("半成品只能通过生产入库，不能采购或普通物料入库")

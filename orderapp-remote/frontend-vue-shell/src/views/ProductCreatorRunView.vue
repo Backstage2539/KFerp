@@ -95,7 +95,7 @@
                 <small v-else-if="valuesFor(node.id).classification_reselect" class="pc-run-field-error">归属已变更，请核对本阶段分类。</small>
               </div>
               <template v-if="node.data.module.kind === 'material' && node.data.config.data_role !== 'output'">
-                <div class="pc-repeater-caption">投入配方物料 <small>这里填写生产所消耗的原料；新建默认外购，自制物料需要上游制造 BOM。</small></div>
+                <div class="pc-repeater-caption">投入配方物料 <small>这里填写生产所消耗的原料；新建客户来料默认客户物料，自制物料需要上游制造 BOM。</small></div>
                 <div v-for="row in ensureMaterialRows(node.id)" :key="row.row_id" class="pc-material-row">
                   <label class="pc-row-field"><span>处理方式</span><select v-model="row.action" @change="handleMaterialAction(node.id, row)"><option value="reuse">引用已有</option><option value="create">新建物料</option></select></label>
                   <template v-if="row.action === 'reuse'">
@@ -110,7 +110,7 @@
                     <label class="pc-row-field"><span>物料名称 * <button v-if="workflowVersion === 6 && row.name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreMaterialRowName(node, row)">恢复模板命名</button></span><input v-model.trim="row.name" :placeholder="generatedMaterialRowName(node, row) || '例如：云南水洗豆'" @input="markMaterialRowNameManual(row)" /></label>
                     <details v-if="workflowVersion === 6" class="pc-runtime-name-editor"><summary>调整本次命名组合</summary><div class="pc-name-parts-editor"><template v-for="(part, partIndex) in runtimeNameParts(node, row)" :key="`${row.row_id}-${partIndex}`"><span v-if="part.type === 'variable'" class="pc-name-variable-chip">{{ variableName(part.variable_id) }}</span><input v-else class="pc-control pc-name-literal" :value="part.value" placeholder="固定文字" @input="updateRuntimeNameText(node, row, partIndex, $event.target.value)" /><span class="pc-name-part-actions"><button type="button" :disabled="partIndex === 0" @click="moveRuntimeNamePart(node, row, partIndex, -1)">↑</button><button type="button" :disabled="partIndex === runtimeNameParts(node, row).length - 1" @click="moveRuntimeNamePart(node, row, partIndex, 1)">↓</button><button type="button" @click="removeRuntimeNamePart(node, row, partIndex)">×</button></span></template><button class="pc-run-add" type="button" @click="appendRuntimeNameText(node, row)">＋ 固定文字</button><select class="pc-control" value="" @change="appendRuntimeNameVariable(node, row, $event.target.value); $event.target.value = ''"><option value="">＋ 插入变量</option><option v-for="variable in props.run.workflow?.variables || []" :key="variable.id" :value="variable.id">{{ variable.name }}</option></select></div><small>仅修改本次运行；恢复模板命名可还原默认组合。</small></details>
                     <label v-if="workflowVersion < 3" class="pc-row-field"><span>物料类别</span><select v-model="row.kind"><option value="bean">原料</option><option value="pack">包材</option><option value="other">其他</option></select></label>
-                    <label v-if="workflowVersion < 7" class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
+                    <label class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option v-if="row.owner_type === 'customer'" value="customer_supplied">客户物料</option><option v-if="workflowVersion < 7" value="manufacture">自制</option></select></label>
                     <label class="pc-row-field"><span>库存单位 *</span><select v-model="row.unit"><option value="">选择单位</option><option v-for="unit in unitOptions" :key="unit.code" :value="unit.code">{{ unit.name || unit.code }}</option></select></label>
                     <label class="pc-row-field"><span>归属</span><select :value="row.owner_type || 'factory'" @change="changeArchiveOwner(row, false, $event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
                     <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><span>{{ ownershipLabel(Number(row.owner_customer_id), true) }}</span></label>
@@ -264,7 +264,7 @@
                     <template v-else>
                       <label class="pc-row-field"><span>物料名称 *</span><input v-model.trim="row.name" placeholder="例如：云南水洗豆" /></label>
                       <label v-if="workflowVersion < 3" class="pc-row-field"><span>物料类别</span><select v-model="row.kind"><option value="bean">原料</option><option value="pack">包材</option><option value="other">其他</option></select></label>
-                      <label class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option value="manufacture">自制</option></select></label>
+                      <label class="pc-row-field"><span>取得方式</span><select v-model="row.supply_mode"><option value="purchase">外购</option><option v-if="row.owner_type === 'customer'" value="customer_supplied">客户物料</option><option value="manufacture">自制</option></select></label>
                       <label class="pc-row-field"><span>库存单位 *</span><input v-model.trim="row.unit" placeholder="kg / 个 / 袋" /></label>
                       <label class="pc-row-field"><span>归属</span><select :value="row.owner_type || 'factory'" @change="changeArchiveOwner(row, false, $event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
                       <label v-if="row.owner_type === 'customer'" class="pc-row-field pc-row-wide"><span>归属客户 *</span><span>{{ ownershipLabel(Number(row.owner_customer_id), true) }}</span></label>
@@ -377,7 +377,7 @@
               <span>{{ step.name }}</span><strong>{{ step.action }}</strong>
               <small v-if="step.status === 'skipped'">{{ inactiveReason(step.node_id) }}</small>
               <template v-else><small v-for="row in archivePreviewRows(step)" :key="row.key">{{ row.name }} · {{ row.owner }} · {{ row.category }}</small></template>
-              <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
+              <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : material.supply_mode === 'customer_supplied' ? '客户物料' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
               <small v-if="step.details?.specification_template">规格模板：{{ step.details.specification_template.name }} · {{ step.details.specification_template.version_no }}（{{ step.details.specification_template.variant_count }} 个规格）<template v-if="step.details.main_input?.source_node_name"> · 主体来源：{{ step.details.main_input.source_node_name }}</template></small>
             </div>
           </div>
@@ -1697,6 +1697,10 @@ function assignArchiveOwner(values, product, customerID, nodeID = '') {
   const idKey = product ? 'customer_id' : 'owner_customer_id'
   const typeKey = product ? 'owner' : 'owner_type'
   if (Number(values[idKey] || 0) !== customerID) {
+    if (!product && !nodeID && values.action === 'create') {
+      if (customerID > 0 && (!values.supply_mode || values.supply_mode === 'purchase')) values.supply_mode = 'customer_supplied'
+      else if (!customerID && values.supply_mode === 'customer_supplied') values.supply_mode = 'purchase'
+    }
     clearArchiveCategory(values)
     const bomID = nodeID && stageBOM(nodeID)
     if (bomID) clearArchiveCategory(valuesFor(bomID))

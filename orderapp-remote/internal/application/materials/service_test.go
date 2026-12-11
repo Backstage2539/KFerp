@@ -7,6 +7,7 @@ import (
 )
 
 type fakeRepo struct {
+	Repository
 	list      ListCommand
 	create    CreateCommand
 	update    UpdateCommand

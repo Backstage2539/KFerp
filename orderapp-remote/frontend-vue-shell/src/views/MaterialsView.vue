@@ -30,7 +30,8 @@
           :loading="loading"
           count-unit="个"
           all-label="全部物料"
-          manage-label="前往分组模板"
+          :manage-label="materialClassificationCustomerID ? '维护客户分组' : '前往分组模板'"
+          :show-configure="!materialClassificationCustomerID"
           configure-label="设置分组模板"
           @move="startMaterialCategoryMove"
           @cancel="cancelMaterialCategoryMove"
@@ -57,6 +58,7 @@
                   <option value="all">全部</option>
                   <option value="semi_finished">自制</option>
                   <option value="non_semi_finished">外购</option>
+                  <option value="customer_supplied">客户物料</option>
                 </select>
               </label>
               <label v-if="!materialContextCustomerID">
@@ -136,8 +138,8 @@
                     <td>{{ stockQty(row) }} {{ unitDisplay(row.unit) }}</td>
                     <td class="industry-fields-cell" :title="industryFieldSummary(row)">{{ industryFieldSummary(row) }}</td>
                     <td>
-                      <span class="pill">{{ row.supply_mode === 'manufacture' ? '自制' : '外购' }}</span>
-                      <small>{{ row.supply_mode === 'manufacture' ? (row.can_manufacture ? '可制造' : '无默认发布 BOM') : '采购入库取得成本' }}</small>
+                      <span class="pill">{{ supplyModeLabel(row.supply_mode) }}</span>
+                      <small>{{ row.supply_mode === 'manufacture' ? (row.can_manufacture ? '可制造' : '无默认发布 BOM') : (row.supply_mode === 'customer_supplied' ? '客户来料入库' : '采购入库取得成本') }}</small>
                     </td>
                     <td>
                       <strong>{{ materialOwnerLabel(row, companyName) }}</strong>
@@ -161,6 +163,14 @@
         </BusinessGroupInlineWorkspace>
       </section>
     </div>
+
+    <MaterialBatchDrawer v-if="batchDrawerOpen"
+      :key="materialClassificationCustomerID"
+      :locked-customer-id="materialContextCustomerID" :initial-customer-id="materialClassificationCustomerID"
+      :initial-owner-type="materialClassificationCustomerID ? 'customer' : (materialAssociationFilter === 'factory' ? 'factory' : '')"
+      :customer-name="materialContextLabel" :customers="customerOptions" :units="unitOptions"
+      :templates="activeIndustryTemplates" :factory-groups="materialCatalogBusinessGroups" :field-options="fieldOptions"
+      @close="batchDrawerOpen = false" @saved="finishMaterialBatch" />
 
     <div v-if="materialDetailDrawerOpen && draft" class="drawer-mask material-detail-drawer-mask" @click.self="closeMaterialDetailDrawer">
       <aside class="drawer material-detail-drawer" data-material-detail-drawer aria-label="物料详情">
@@ -227,7 +237,7 @@
           <section class="form-section">
             <div class="section-title">基础信息</div>
             <div class="form-grid">
-              <label><span>编码</span><input v-model.trim="draft.code" /></label>
+              <label><span>编码</span><output class="readonly-cost-value">{{ draft.code || '保存后自动生成' }}</output></label>
               <label><span>名称</span><input v-model.trim="draft.name" /></label>
               <label>
                 <span>库存单位（全局单位字典）</span>
@@ -238,7 +248,7 @@
                 <small v-if="materialInventoryUnitLocked">库存单位保存后不可修改；如需调整，请新建物料档案。</small>
               </label>
               <label><span>批次号</span><input v-model.trim="draft.batch_no" /></label>
-              <label v-if="!draftMode && draft.supply_mode !== 'manufacture'">
+              <label v-if="!draftMode && draft.supply_mode === 'purchase'">
                 <span>最近采购入库价（元/{{ draft.unit }}）</span>
                 <output class="readonly-cost-value">{{ Number(draft.purchase_price || 0).toFixed(4) }}</output>
                 <small>该价格只读；请前往采购入库或盘点调整维护成本。</small>
@@ -246,10 +256,12 @@
               <label>
                 <span>取得方式</span>
                 <select v-model="draft.supply_mode">
+                  <option v-if="(draftMode ? materialOwnerType : draft.owner_type) === 'customer'" value="customer_supplied">客户物料</option>
                   <option value="purchase">外购</option>
                   <option value="manufacture">自制</option>
                 </select>
-                <small>外购物料的最近采购价由采购收货更新；自制物料采购价由系统强制为 0，只能通过默认已发布制造 BOM 取得成本。</small>
+                <small v-if="draft.supply_mode === 'customer_supplied'">来料按归属客户入库。</small>
+                <small v-else>外购物料的最近采购价由采购收货更新；自制物料采购价由系统强制为 0，只能通过默认已发布制造 BOM 取得成本。</small>
               </label>
               <!-- compatibility alias: v-model="draft.is_semi_finished" / 是否半成品 -->
               <!-- legacy purchase field: <label v-if="!draft.is_semi_finished"><span>采购价 -->
@@ -375,9 +387,10 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
-import { customerCatalogCustomerID, fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
+import { customerCatalogCustomerID, customerClassificationNodeID, fetchMaterialCustomerClassifications } from '../lib/customer-catalog.js'
 import { fetchAllCustomerOptions } from '../api/view-context'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
+import MaterialBatchDrawer from '../components/MaterialBatchDrawer.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import {
@@ -433,6 +446,7 @@ const materialGroupFeatureSelectionDraft = ref([])
 const materialGroupFeatureSelectionSaving = ref(false)
 const materialGroupFeatureDrawerOpen = ref(false)
 const materialDetailDrawerOpen = ref(false)
+const batchDrawerOpen = ref(false)
 const materialOwnerType = ref('')
 const materialOwnerCustomerID = ref(0)
 const materialOwnerEditMode = ref(false)
@@ -484,7 +498,8 @@ const filteredMaterialRows = computed(() => {
     visible = filterMaterialsByOwnership(visible, materialAssociationFilter.value)
   }
   if (filters.semiFinished === 'semi_finished') return visible.filter((row) => row.is_semi_finished)
-  if (filters.semiFinished === 'non_semi_finished') return visible.filter((row) => !row.is_semi_finished)
+  if (filters.semiFinished === 'non_semi_finished') return visible.filter((row) => row.supply_mode === 'purchase')
+  if (filters.semiFinished === 'customer_supplied') return visible.filter((row) => row.supply_mode === 'customer_supplied')
   return visible
 })
 const materialDisplayGroups = computed(() => groupRowsByBusinessGroupTemplates(filteredMaterialRows.value, {
@@ -506,7 +521,8 @@ const selectedMaterialRowsForMove = computed(() => {
   return rows.value.filter((row) => selectedIds.has(Number(row.id || 0)))
 })
 const canMoveSelectedMaterialsToBusinessGroup = computed(() => Boolean(
-  materialCatalogBusinessGroups.value.length && selectedMaterialRowsForMove.value.length,
+  materialDisplayClassifications.value.length && selectedMaterialRowsForMove.value.length &&
+  selectedMaterialRowsForMove.value.every(row => row.owner_customer_id === materialClassificationCustomerID.value),
 ))
 const MATERIAL_WEIGHT_UNIT_CODES = new Set([
   'g', 'gram', 'grams', '克',
@@ -618,57 +634,32 @@ function cloneDraft(row) {
   return JSON.parse(JSON.stringify(row))
 }
 
-function blankDraft() {
-  const unit = unitOptions.value.find((row) => normalizeMaterialUnitCode(row.code) === 'kg')?.code || 'kg'
-  return {
-    id: 0,
-    code: nextMaterialCode(),
-    name: '',
-    kind: 'other',
-    is_semi_finished: false,
-    supply_mode: 'purchase',
-    can_manufacture: false,
-    unit,
-    cost_unit: unit,
-    batch_no: '',
-    purchase_price: 0,
-    onhand_g: 0,
-    onhand_units: 0,
-    stock_qty: 0,
-    min_level_g: 0,
-    min_level_units: 0,
-    min_level_qty: 0,
-    industry_field_template_id: 0,
-    industry_fields: [],
-    updated_at: '',
-    deprecated_at: '',
-    owner_type: '',
-    owner_customer_id: 0,
-    owner_name: '',
-  }
-}
-
-function nextMaterialCode() {
-  const timePart = String(Date.now()).slice(-10)
-  const randomPart = String(Math.floor(Math.random() * 100)).padStart(2, '0')
-  return `MAT-${timePart}${randomPart}`
+function supplyModeLabel(mode) {
+  return { purchase: '外购', manufacture: '自制', customer_supplied: '客户物料' }[mode] || '未记录'
 }
 
 async function loadAll() {
-  await Promise.all([loadOptions(), loadMaterialBusinessGroupConfiguration(), loadMaterialBusinessGroupAssignments(), loadMaterials()])
-}
-
-async function loadOptions() {
-  const [settings, industry, customers, company] = await Promise.all([
-    apiGet('/api/product-settings'),
-    apiGet('/api/industry-field-templates'),
-    fetchAllCustomerOptions(),
-    apiGet('/api/company/profile'),
+  const results = await Promise.allSettled([
+    loadMaterials(),
+    loadMaterialBusinessGroupConfiguration(),
+    loadMaterialBusinessGroupAssignments(),
+    apiGet('/api/product-settings').then(settings => {
+      productUnitDefinitions.value = (settings.product_unit_definitions || []).map(normalizeUnit).filter(row => row.code)
+    }),
+    apiGet('/api/industry-field-templates').then(industry => {
+      industryFieldTemplates.value = (industry.rows || []).map(normalizeTemplate)
+    }),
+    fetchAllCustomerOptions().then(customers => {
+      customerOptions.value = customers.filter(row => row.active !== false && Number(row.id || 0) > 0 && String(row.name || '').trim() !== '工厂自营')
+    }),
+    apiGet('/api/company/profile').then(company => {
+      companyName.value = String(company.company_name || '').trim() || '本公司'
+    }).catch(() => { companyName.value = '本公司' }),
   ])
-  productUnitDefinitions.value = (settings.product_unit_definitions || []).map(normalizeUnit).filter((row) => row.code)
-  industryFieldTemplates.value = (industry.rows || []).map(normalizeTemplate)
-  customerOptions.value = customers.filter((row) => row.active !== false && Number(row.id || 0) > 0 && String(row.name || '').trim() !== '工厂自营')
-  companyName.value = String(company.company_name || '').trim() || '本公司'
+  const failures = results.filter(result => result.status === 'rejected')
+  if (failures.length) {
+    error.value = [error.value, ...failures.map(result => result.reason?.message || '读取物料资料失败')].filter(Boolean).join('。')
+  }
 }
 
 async function loadMaterialBusinessGroupConfiguration() {
@@ -689,16 +680,20 @@ async function loadMaterialBusinessGroupAssignments() {
   materialBusinessGroupAssignments.value = Array.isArray(data?.rows) ? data.rows : (Array.isArray(data?.assignments) ? data.assignments : [])
 }
 
+let materialReadRevision = 0
 async function loadMaterials({ resetPagination = false } = {}) {
+  const revision = ++materialReadRevision
   loading.value = true
   error.value = ''
   try {
     const url = new URL('/api/materials', window.location.origin)
     url.searchParams.set('limit', '500')
     url.searchParams.set('active', filters.active)
-    if (materialContextCustomerID.value > 0) url.searchParams.set('owner_customer_id', String(materialContextCustomerID.value))
+    if (materialClassificationCustomerID.value > 0) url.searchParams.set('owner_customer_id', String(materialClassificationCustomerID.value))
+    else if (materialAssociationFilter.value === 'factory') url.searchParams.set('owner_type', 'factory')
     if (q.value) url.searchParams.set('q', q.value)
     const data = await apiGet(`${url.pathname}${url.search}`)
+    if (revision !== materialReadRevision) return
     rows.value = (data.rows || []).map(normalizeRow)
     appliedMaterialSearchQuery.value = q.value
     selectedMaterialIDs.value = selectedMaterialIDs.value.filter((id) => rows.value.some((row) => row.id === id))
@@ -716,9 +711,9 @@ async function loadMaterials({ resetPagination = false } = {}) {
     }
     if (resetPagination) resetMaterialGroupPages()
   } catch (err) {
-    error.value = err.message || '加载失败'
+    if (revision === materialReadRevision) error.value = err.message || '加载失败'
   } finally {
-    loading.value = false
+    if (revision === materialReadRevision) loading.value = false
   }
 }
 
@@ -733,17 +728,23 @@ function applySemiFinishedFilter() {
 }
 
 function createMaterial() {
-  selected.value = null
-  draft.value = blankDraft()
-  draftMode.value = true
-  materialOwnerType.value = ''
-  materialOwnerCustomerID.value = 0
-  materialOwnerEditMode.value = false
-  pendingCopyClassification.value = null
-  pendingCopySourceMaterialID.value = 0
-  materialDetailDrawerOpen.value = true
   error.value = ''
   ok.value = ''
+  batchDrawerOpen.value = true
+}
+
+async function finishMaterialBatch(created) {
+  batchDrawerOpen.value = false
+  ok.value = '已创建 '+created.length+' 种物料'
+  try {
+    await Promise.all([loadMaterialBusinessGroupAssignments(), loadMaterials({ resetPagination: true })])
+    if (created.length === 1) {
+      const row = normalizeRow(created[0])
+      selectMaterial(rows.value.find(item => item.id === row.id) || row, { quiet: true })
+    }
+  } catch (err) {
+    error.value = err.message || '刷新物料列表失败'
+  }
 }
 
 function copyMaterial(row) {
@@ -752,7 +753,7 @@ function copyMaterial(row) {
   draft.value = {
     ...cloneDraft(source),
     id: 0,
-    code: nextMaterialCode(),
+    code: '',
     onhand_g: 0,
     onhand_units: 0,
     stock_qty: 0,
@@ -765,12 +766,13 @@ function copyMaterial(row) {
     owner_name: '',
   }
   pendingCopyClassification.value = materialBusinessGroupID(source) > 0
-    ? { group_id: materialBusinessGroupID(source), group_item_id: materialBusinessGroupItemID(source) }
+    ? { group_id: materialBusinessGroupID(source), group_item_id: materialBusinessGroupItemID(source), owner_customer_id: source.owner_customer_id }
     : null
   pendingCopySourceMaterialID.value = source.id
   draftMode.value = true
-  materialOwnerType.value = ''
-  materialOwnerCustomerID.value = 0
+  materialOwnerCustomerID.value = materialClassificationCustomerID.value
+  materialOwnerType.value = materialOwnerCustomerID.value ? 'customer' : ''
+  if (materialOwnerType.value === 'customer' && source.owner_type !== 'customer') draft.value.supply_mode = 'customer_supplied'
   materialOwnerEditMode.value = false
   materialDetailDrawerOpen.value = true
   error.value = ''
@@ -783,6 +785,7 @@ function customerOptionMeta(customer = {}) {
 
 function handleMaterialOwnerTypeChange() {
   if (materialOwnerType.value !== 'customer') materialOwnerCustomerID.value = 0
+  if (draftMode.value) draft.value.supply_mode = materialOwnerType.value === 'customer' ? 'customer_supplied' : 'purchase'
 }
 
 function startMaterialOwnerEdit() {
@@ -810,13 +813,24 @@ async function saveMaterialOwner() {
   })
 }
 
-watch(materialAssociationFilter, resetMaterialGroupPages)
+watch([materialAssociationFilter, materialContextCustomerID], () => {
+  rows.value = []
+  selectedMaterialIDs.value = []
+  materialDetailDrawerOpen.value = false
+  selected.value = null
+  resetMaterialGroupPages()
+  void loadMaterials()
+})
 watch(materialClassificationCustomerID, async (customerID, _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
+  selectedMaterialIDs.value = []
+  materialCategoryMoveActive.value = false
+  collapsedMaterialCategoryKeys.value = []
+  Object.assign(customerClassificationCatalog, { customerID: 0, groups: [] })
   if (!customerID) return
   try {
-    const catalog = await fetchCustomerCatalogProjection(customerID)
+    const catalog = await fetchMaterialCustomerClassifications(customerID)
     if (current) Object.assign(customerClassificationCatalog, { customerID, groups: catalog.groups })
   } catch (err) {
     if (current) error.value = err.message || '读取客户分类失败'
@@ -1066,13 +1080,17 @@ async function handleMaterialCategoryMoveTarget(target = {}) {
         continue
       }
       await apiSend('/api/business-group-assignments', {
-        body: businessGroupMoveAssignmentPayload({
-          usageKey: MATERIAL_CATALOG_USAGE,
-          objectKey: MATERIAL_OBJECT_KEY,
-          objectID: Number(row.id || 0),
-          option: targetOption,
-          sortOrder: 100,
-        }),
+        body: {
+          owner_customer_id: row.owner_customer_id,
+          customer_catalog_node_id: customerClassificationNodeID(materialDisplayClassifications.value, targetGroupID, targetGroupItemID),
+          ...businessGroupMoveAssignmentPayload({
+            usageKey: MATERIAL_CATALOG_USAGE,
+            objectKey: MATERIAL_OBJECT_KEY,
+            objectID: Number(row.id || 0),
+            option: targetOption,
+            sortOrder: 100,
+          }),
+        },
       })
     }
     await loadMaterialBusinessGroupAssignments()
@@ -1091,7 +1109,9 @@ async function handleMaterialCategoryMoveTarget(target = {}) {
 function openMaterialBusinessGroupManagement() {
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
     detail: {
-      key: 'groupTemplates',
+      ...(materialClassificationCustomerID.value ? { key: 'productSettings' } : { key: 'groupTemplates' }),
+      params: materialClassificationCustomerID.value ? { customer_id: materialClassificationCustomerID.value, open_customer_categories: true } : {},
+      customerContext: materialClassificationCustomerID.value ? { customerID: materialClassificationCustomerID.value } : undefined,
       returnNavigation: {
         key: 'materials',
         label: '返回物料档案',
@@ -1108,7 +1128,7 @@ function payloadFromDraft() {
     name: draft.value.name,
     kind: draft.value.kind || 'other',
     is_semi_finished: draft.value.supply_mode === 'manufacture',
-    supply_mode: draft.value.supply_mode === 'manufacture' ? 'manufacture' : 'purchase',
+    supply_mode: draft.value.supply_mode,
     unit: draftMode.value ? draft.value.unit : (selected.value?.unit || draft.value.unit),
     cost_unit: draftMode.value ? draft.value.unit : (selected.value?.unit || draft.value.unit),
     batch_no: draft.value.batch_no,
@@ -1144,14 +1164,22 @@ async function saveMaterial() {
     if (creating && pendingCopySourceMaterialID.value > 0) payload.copied_from_material_id = pendingCopySourceMaterialID.value
     const data = await apiSend(url, { body: payload })
     const row = normalizeRow(data)
-    if (creating && pendingCopyClassification.value?.group_id > 0) {
-      await apiSend('/api/business-group-assignments', { body: businessGroupMoveAssignmentPayload({
-        usageKey: MATERIAL_CATALOG_USAGE,
-        objectKey: MATERIAL_OBJECT_KEY,
-        objectID: row.id,
-        option: pendingCopyClassification.value,
-        sortOrder: 100,
-      }) })
+    let copyGroupError = ''
+    if (creating && pendingCopyClassification.value?.group_id > 0 && pendingCopyClassification.value.owner_customer_id === row.owner_customer_id) {
+      try {
+        const source = pendingCopyClassification.value
+        const groups = row.owner_customer_id ? (await fetchMaterialCustomerClassifications(row.owner_customer_id)).groups : []
+        await apiSend('/api/business-group-assignments', { body: {
+          ...businessGroupMoveAssignmentPayload({
+            usageKey: MATERIAL_CATALOG_USAGE, objectKey: MATERIAL_OBJECT_KEY,
+            objectID: row.id, option: source, sortOrder: 100,
+          }),
+          owner_customer_id: row.owner_customer_id,
+          customer_catalog_node_id: customerClassificationNodeID(groups, source.group_id, source.group_item_id),
+        } })
+      } catch (err) {
+        copyGroupError = '物料已创建，复制分组失败，请从列表移动到分组。' + (err.message || '')
+      }
     }
     draftMode.value = false
     pendingCopyClassification.value = null
@@ -1162,6 +1190,7 @@ async function saveMaterial() {
     ok.value = creating
       ? (next.owner_type === 'customer' ? `已创建客户「${materialOwnerLabel(next, companyName.value)}」的物料` : '已创建本公司物料')
       : '已保存物料'
+    if (copyGroupError) error.value = copyGroupError
   })
 }
 

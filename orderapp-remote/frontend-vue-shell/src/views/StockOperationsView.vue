@@ -24,7 +24,9 @@
         <span v-for="badge in contextBadges" :key="badge">{{ badge }}</span>
       </div>
     </section>
-    <component :is="activeComponent" embedded :view-params="props.viewParams" />
+    <component :is="activeComponent" embedded :view-params="props.viewParams"
+      :actor="actor" :customer-account-actor="customerAccountActor" :workspace-mode="workspaceMode"
+      :customer-context-id="customerContextId" :customer-context-label="customerContextLabel" />
   </div>
 </template>
 
@@ -35,6 +37,11 @@ import StockEntriesView from './StockEntriesView.vue'
 
 const props = defineProps({
   embedded: { type: Boolean, default: false },
+  actor: { type: Object, default: null },
+  customerAccountActor: Boolean,
+  workspaceMode: { type: String, default: '' },
+  customerContextId: { type: [Number, String], default: 0 },
+  customerContextLabel: { type: String, default: '' },
   initialTab: { type: String, default: 'stockEntries' },
   viewParams: { type: Object, default: () => ({}) },
 })

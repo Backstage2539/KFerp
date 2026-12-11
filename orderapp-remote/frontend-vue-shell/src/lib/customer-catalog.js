@@ -7,6 +7,12 @@ export async function fetchCustomerCatalogProjection(customerID) {
   return customerCatalogProjection(data)
 }
 
+export async function fetchMaterialCustomerClassifications(customerID) {
+  const id = Number(customerID || 0)
+  if (!id) return customerCatalogProjection()
+  return customerCatalogProjection(await apiGet(`/api/materials/customer-classifications?customer_id=${id}`))
+}
+
 export function customerCatalogCustomerID(ownership, contextID = 0) {
   return Number(contextID || (String(ownership).startsWith('customer:') ? String(ownership).slice(9) : 0)) || 0
 }

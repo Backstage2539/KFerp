@@ -712,3 +712,30 @@ func TestV7InputDoesNotCreateTemplatePresetMaterials(t *testing.T) {
 		t.Fatalf("V7 must not instantiate removed presets: %+v", got)
 	}
 }
+
+func TestV7PurchaseInputAllowsCustomerMaterialUnderSelectedOwner(t *testing.T) {
+	w, inputs := reuseFixture()
+	w.Version = 7
+	w.Nodes, w.Edges = w.Nodes[:4], w.Edges[:3]
+	inputs["__run_settings"] = map[string]any{"default_customer_id": 19}
+	inputs["raw"] = map[string]any{"rows": []any{map[string]any{
+		"row_id": "beans", "action": "create", "name": "客户生豆", "unit": "kg", "supply_mode": "customer_supplied",
+	}}}
+	inputs["route"] = map[string]any{"route_id": 1}
+	inputs["semi"] = map[string]any{"action": "create", "name": "熟豆", "unit": "kg"}
+	inputs["roast"] = map[string]any{"output_qty": 1, "output_unit": "kg", "components": []any{map[string]any{
+		"row_id": "use", "quantity": 1, "unit": "kg", "source_node_id": "raw", "source_row_id": "beans",
+	}}}
+	resolved := ResolveWorkflowInputDefaults(w, inputs)
+	row := rowValues(resolved["raw"]["rows"])[0]
+	if row["supply_mode"] != "customer_supplied" || row["owner_type"] != "customer" || positiveNumber(row["owner_customer_id"]) != 19 {
+		t.Fatalf("published node overrode customer row: %+v", row)
+	}
+	if preview := BuildRunPreview(w, resolved); !preview.Valid {
+		t.Fatalf("customer raw material should pass on published purchase node: %+v", preview.Issues)
+	}
+	inputs["__run_settings"] = map[string]any{"default_customer_id": 0}
+	if !hasValidationCode(BuildRunPreview(w, ResolveWorkflowInputDefaults(w, inputs)).Issues, "customer_supplied_requires_customer") {
+		t.Fatal("a factory archive must not be marked customer supplied")
+	}
+}

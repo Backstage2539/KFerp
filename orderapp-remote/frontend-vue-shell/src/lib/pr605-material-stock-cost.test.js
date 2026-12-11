@@ -20,7 +20,7 @@ test('PR-605 material archive uses standard checkboxes, industry column, and rea
   assert.match(materials, /industryFieldSummary\(row\)/)
   assert.match(materials, /最近采购入库价/)
   assert.match(materials, /<output class="readonly-cost-value">/)
-  assert.match(materials, /v-if="!draftMode && draft\.supply_mode !== 'manufacture'"/)
+  assert.match(materials, /v-if="!draftMode && draft\.supply_mode === 'purchase'"/)
   assert.match(materials, /前往采购入库或盘点调整/)
   assert.doesNotMatch(materials, /v-model\.number="draft\.purchase_price"/)
   assert.doesNotMatch(materials, /purchase_price:\s*draft\.value\.supply_mode/)

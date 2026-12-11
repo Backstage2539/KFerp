@@ -435,15 +435,18 @@ func (r Repository) assertMaterialPurchasableTx(ctx context.Context, tx pgx.Tx, 
 	if !hasSemiFinishedColumn {
 		return nil
 	}
-	var isSemiFinished bool
+	var isSemiFinished, customerSupplied bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		SELECT COALESCE(is_semi_finished,false)
-		FROM %s.materials WHERE id=$1 FOR UPDATE
-	`, r.schema), materialID).Scan(&isSemiFinished); err != nil {
+		SELECT COALESCE(m.is_semi_finished,false), COALESCE((to_jsonb(m)->>'is_customer_supplied')::boolean,false)
+		FROM %s.materials m WHERE id=$1 FOR UPDATE
+	`, r.schema), materialID).Scan(&isSemiFinished, &customerSupplied); err != nil {
 		if err == pgx.ErrNoRows {
 			return fmt.Errorf("material not found")
 		}
 		return err
+	}
+	if customerSupplied {
+		return fmt.Errorf("客户提供的物料请选择客户来料入库")
 	}
 	if isSemiFinished {
 		return fmt.Errorf("半成品只能通过生产入库，不能采购或采购收货")

@@ -37,9 +37,11 @@ func TestPurchaseWritesRejectSemiFinishedMaterialPostgres(t *testing.T) {
 		CREATE TABLE %[1]s.materials(
 			id BIGINT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL,
 			is_semi_finished BOOLEAN NOT NULL DEFAULT false,
+			is_customer_supplied BOOLEAN NOT NULL DEFAULT false,
 			purchase_price NUMERIC(12,2) NOT NULL DEFAULT 0
 		);
 		INSERT INTO %[1]s.materials(id,code,name,is_semi_finished) VALUES(1,'WIP-1','半成品',true);
+		INSERT INTO %[1]s.materials(id,code,name,is_customer_supplied) VALUES(2,'CSTM-2','客户生豆',true);
 	`, schema)); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +65,13 @@ func TestPurchaseWritesRejectSemiFinishedMaterialPostgres(t *testing.T) {
 	}
 	if err := repo.UpdateMaterialPurchasePrice(ctx, 1, 288); err == nil || !strings.Contains(err.Error(), "半成品只能通过生产入库") {
 		t.Fatalf("UpdateMaterialPurchasePrice error=%v, want manufacture-only guard", err)
+	}
+	customerReceipt := purchaseapp.CreatePurchaseReceiptCommand{SupplierID: 1, MaterialID: 2, QtyG: 1000, UnitCost: 100, Operator: "buyer"}
+	if _, err := repo.CreatePurchaseOrder(ctx, purchaseapp.CreatePurchaseOrderCommand{SupplierID: 1, MaterialID: 2, QtyG: 1000, UnitCost: 100, Operator: "buyer"}); err == nil || !strings.Contains(err.Error(), "客户来料入库") {
+		t.Fatalf("customer material purchase order: %v", err)
+	}
+	if _, err := repo.CreatePurchaseReceiptAtomic(ctx, customerReceipt); err == nil || !strings.Contains(err.Error(), "客户来料入库") {
+		t.Fatalf("customer material purchase receipt: %v", err)
 	}
 	var orders, receipts int
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT (SELECT count(*) FROM %s.purchase_orders),(SELECT count(*) FROM %s.purchase_receipts)`, schema, schema)).Scan(&orders, &receipts); err != nil {

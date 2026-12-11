@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	catalogapp "orderapp/internal/application/catalog"
 )
 
 type BeanProfile struct {
@@ -204,6 +206,8 @@ type AssignClassificationCommand struct {
 }
 
 type Repository interface {
+	CustomerCatalogNodes(context.Context, int64) ([]catalogapp.CustomerCatalogNode, error)
+	CreateBatch(ctx context.Context, cmd CreateBatchCommand) ([]Material, error)
 	List(ctx context.Context, cmd ListCommand) ([]Material, error)
 	Create(ctx context.Context, cmd CreateCommand) (Material, error)
 	Update(ctx context.Context, cmd UpdateCommand) (Material, error)
@@ -258,6 +262,10 @@ func (s *Service) ChangeOwner(ctx context.Context, cmd ChangeOwnerCommand) (Mate
 	cmd.OwnerType = ownerType
 	cmd.OwnerCustomerID = ownerCustomerID
 	return s.repo.ChangeOwner(ctx, cmd)
+}
+
+func (s *Service) CustomerCatalogNodes(ctx context.Context, customerID int64) ([]catalogapp.CustomerCatalogNode, error) {
+	return s.repo.CustomerCatalogNodes(ctx, customerID)
 }
 
 func (s *Service) ResolveBoundCustomerID(ctx context.Context, employeeID int64) (int64, error) {
