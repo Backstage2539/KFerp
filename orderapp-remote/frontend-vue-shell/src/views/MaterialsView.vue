@@ -639,20 +639,27 @@ function supplyModeLabel(mode) {
 }
 
 async function loadAll() {
-  await Promise.all([loadOptions(), loadMaterialBusinessGroupConfiguration(), loadMaterialBusinessGroupAssignments(), loadMaterials()])
-}
-
-async function loadOptions() {
-  const [settings, industry, customers, company] = await Promise.all([
-    apiGet('/api/product-settings'),
-    apiGet('/api/industry-field-templates'),
-    fetchAllCustomerOptions(),
-    apiGet('/api/company/profile'),
+  const results = await Promise.allSettled([
+    loadMaterials(),
+    loadMaterialBusinessGroupConfiguration(),
+    loadMaterialBusinessGroupAssignments(),
+    apiGet('/api/product-settings').then(settings => {
+      productUnitDefinitions.value = (settings.product_unit_definitions || []).map(normalizeUnit).filter(row => row.code)
+    }),
+    apiGet('/api/industry-field-templates').then(industry => {
+      industryFieldTemplates.value = (industry.rows || []).map(normalizeTemplate)
+    }),
+    fetchAllCustomerOptions().then(customers => {
+      customerOptions.value = customers.filter(row => row.active !== false && Number(row.id || 0) > 0 && String(row.name || '').trim() !== '工厂自营')
+    }),
+    apiGet('/api/company/profile').then(company => {
+      companyName.value = String(company.company_name || '').trim() || '本公司'
+    }).catch(() => { companyName.value = '本公司' }),
   ])
-  productUnitDefinitions.value = (settings.product_unit_definitions || []).map(normalizeUnit).filter((row) => row.code)
-  industryFieldTemplates.value = (industry.rows || []).map(normalizeTemplate)
-  customerOptions.value = customers.filter((row) => row.active !== false && Number(row.id || 0) > 0 && String(row.name || '').trim() !== '工厂自营')
-  companyName.value = String(company.company_name || '').trim() || '本公司'
+  const failures = results.filter(result => result.status === 'rejected')
+  if (failures.length) {
+    error.value = [error.value, ...failures.map(result => result.reason?.message || '读取物料资料失败')].filter(Boolean).join('。')
+  }
 }
 
 async function loadMaterialBusinessGroupConfiguration() {

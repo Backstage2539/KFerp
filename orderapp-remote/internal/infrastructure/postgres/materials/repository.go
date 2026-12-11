@@ -288,6 +288,9 @@ func listMatchingMaterials(ctx context.Context, pool materialReader, schema, q, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := attachCustomerPhysicalBalances(ctx, pool, schema, out); err != nil {
+		return nil, err
+	}
 	if err := attachMaterialIndustryFields(ctx, pool, schema, out); err != nil {
 		return nil, err
 	}
@@ -295,6 +298,60 @@ func listMatchingMaterials(ctx context.Context, pool materialReader, schema, q, 
 		return nil, err
 	}
 	return out, nil
+}
+
+// Customer receipts post to owned batches and their locations. Aggregate the selected page
+// in one statement so both sides of a warehouse transfer come from the same snapshot.
+func attachCustomerPhysicalBalances(ctx context.Context, db materialReader, schema string, materials []materialRow) error {
+	byID := make(map[int64]*materialRow)
+	var ids, owners []int64
+	for i := range materials {
+		m := &materials[i]
+		if m.OwnerCustomerID > 0 {
+			byID[m.ID] = m
+			ids, owners = append(ids, m.ID), append(owners, m.OwnerCustomerID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var batches, locations bool
+	if err := db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL, to_regclass($2) IS NOT NULL`,
+		schema+".material_batches", schema+".material_batch_locations").Scan(&batches, &locations); err != nil || !batches {
+		return err
+	}
+	grams, units := "b.remaining_g", "b.remaining_units"
+	locationJoin := ""
+	if locations {
+		locationJoin = fmt.Sprintf(`LEFT JOIN LATERAL (
+			SELECT sum(l.qty_g) AS g, sum(l.qty_units) AS n FROM %s.material_batch_locations l
+			WHERE l.material_batch_id=b.id AND l.material_id=b.material_id
+		) loc ON true`, schema)
+		grams, units = "coalesce(loc.g,b.remaining_g)", "coalesce(loc.n,b.remaining_units)"
+	}
+	// A zero location balance is definitive. Only batches without locations fall
+	// back to their own remaining quantities. Archives without batches retain
+	// their historical on-hand balance.
+	rows, err := db.Query(ctx, fmt.Sprintf(`SELECT b.material_id,
+		coalesce(sum(%s) FILTER (WHERE coalesce(b.owner_customer_id,0)=0 OR b.owner_customer_id=scope.owner),0)::bigint,
+		coalesce(sum(%s) FILTER (WHERE coalesce(b.owner_customer_id,0)=0 OR b.owner_customer_id=scope.owner),0)::bigint
+		FROM unnest($1::bigint[], $2::bigint[]) AS scope(id,owner)
+		JOIN %s.material_batches b ON b.material_id=scope.id
+		%s
+		GROUP BY b.material_id`, grams, units, schema, locationJoin), ids, owners)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, g, n int64
+		if err := rows.Scan(&id, &g, &n); err != nil {
+			return err
+		}
+		m := byID[id]
+		m.OnhandG, m.OnhandUnits, m.StockQty = g, n, materialQtyForUnit(m.Unit, g, n)
+	}
+	return rows.Err()
 }
 
 func attachMaterialOwnerNames(ctx context.Context, pool materialReader, schema string, rows []materialRow) error {
@@ -507,6 +564,19 @@ func updateMaterialInline(ctx context.Context, pool *pgxpool.Pool, schema, actor
 		return materialRow{}, err
 	}
 	next.CostUnit = next.Unit
+	if old.OwnerCustomerID > 0 && (old.OnhandG != next.OnhandG || old.OnhandUnits != next.OnhandUnits) {
+		if next.OnhandG != 0 || next.OnhandUnits != 0 {
+			visible := []materialRow{old}
+			if err := attachCustomerPhysicalBalances(ctx, tx, schema, visible); err != nil {
+				return materialRow{}, err
+			}
+			if err := assertMaterialStockFieldsReadOnly(visible[0], next); err != nil {
+				return materialRow{}, err
+			}
+		}
+		// Older editors echo the displayed balance. Never post it back to the archive.
+		next.OnhandG, next.OnhandUnits = old.OnhandG, old.OnhandUnits
+	}
 	if err := assertMaterialStockFieldsReadOnly(old, next); err != nil {
 		return materialRow{}, err
 	}

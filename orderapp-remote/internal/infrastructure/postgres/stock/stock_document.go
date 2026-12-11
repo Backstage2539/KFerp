@@ -355,7 +355,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 		where = append(where, fmt.Sprintf(expr, len(args)))
 	}
 	if query.Q != "" {
-		add("(d.entry_no ILIKE $%d OR d.note ILIKE $%d)", "%"+query.Q+"%")
+		add("(d.entry_no ILIKE $%[1]d OR d.note ILIKE $%[1]d)", "%"+query.Q+"%")
 	}
 	if query.Purpose != "" {
 		add("d.purpose=$%d", query.Purpose)

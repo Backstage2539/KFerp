@@ -23,6 +23,14 @@ func TestCustomerCustodyReceiptKeepsOwnerAndRejectsChangedReplay(t *testing.T) {
 	if err != nil || second.ID != first.ID || len(first.Items) != 1 || first.Items[0].BatchCode == "" {
 		t.Fatalf("receipt replay: %v %+v", err, second)
 	}
+	for _, search := range []string{first.EntryNo, cmd.LotNo} {
+		result, err := svc.ListStockDocuments(ctx, stockapp.StockDocumentQuery{
+			Q: search, Purpose: stockapp.PurposeCustomerReceipt, Status: "submitted", Limit: 20,
+		})
+		if err != nil || result.Total != 1 || len(result.Rows) != 1 || result.Rows[0].ID != first.ID {
+			t.Fatalf("find posted customer receipt by %q: %+v, %v", search, result, err)
+		}
+	}
 	cmd.QtyG++
 	if _, err = svc.ReceiveCustomerMaterial(ctx, cmd, "库管"); err == nil {
 		t.Fatal("changed duplicate accepted")
