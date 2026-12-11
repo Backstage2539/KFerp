@@ -54,8 +54,8 @@ func TestV4SpecTemplateFieldIsRequiredOnlyForProductOutputBOM(t *testing.T) {
 	}
 
 	productTemplate, found := fieldFor("product", "spec_template_version_id")
-	if !found || !productTemplate.Required {
-		t.Fatalf("product output BOM must expose a required template selector, got found=%t field=%+v", found, productTemplate)
+	if !found || productTemplate.Required {
+		t.Fatalf("product output BOM must expose an optional template selector, got found=%t field=%+v", found, productTemplate)
 	}
 	if materialTemplate, found := fieldFor("material", "spec_template_version_id"); found {
 		t.Fatalf("material output BOM must not expose a product specification template selector, got %+v", materialTemplate)
@@ -517,8 +517,8 @@ func TestV4ProductBOMUsesSpecificationTemplateAndConnectedMainInputCandidates(t 
 	}
 
 	workflow.Nodes[2].Config["spec_template_version_id"] = 0
-	if issues := ValidateWorkflow(workflow); !hasValidationCode(issues, "spec_template_required") {
-		t.Fatalf("product-output BOM must require a specification template: %+v", issues)
+	if issues := ValidateWorkflow(workflow); hasValidationCode(issues, "spec_template_required") {
+		t.Fatalf("product-output BOM may select its template at run time: %+v", issues)
 	}
 
 	workflow.Nodes[2].Config["spec_template_version_id"] = 53

@@ -1,3 +1,10 @@
+### PR-783-CUSTOMER-SPEC-TEMPLATE
+
+- 分支 `codex/customer-spec-template`，负责人 Codex，验收人 Van。
+- DEV-PR783-COPY 客户规格模板复制、包材归属和发布校验。
+- DEV-PR783-CREATOR 创建器设计时留空，建品时选择规格模板并核对包材。
+- 状态：开发及验证中，目标开发环境。
+
 ### PR-780-CUSTOMER-PRODUCT-PROCESSING-CONTROLS
 
 - 分支 `codex/customer-product-processing-controls`。负责人 Codex，验收人 Van。

@@ -241,16 +241,17 @@
               <label class="pc-field-label">产出类型</label>
               <select class="pc-control" :value="selectedNode.data.config.output_type || 'material'" @change="changeBOMOutputType($event.target.value)"><option value="material">物料／半成品</option><option value="product">成品商品</option></select>
               <template v-if="templateWorkflowVersion >= 4 && selectedNode.data.config.output_type === 'product'">
-                <label class="pc-field-label">规格模板 <b class="pc-required">*</b></label>
+                <label class="pc-field-label">规格模板</label>
                 <SearchableSelect
                   :model-value="Number(selectedNode.data.config.spec_template_version_id || 0)"
                   :options="publishedSpecificationTemplateVersions"
                   :option-label="specificationTemplateOptionLabel"
                   :option-meta="specificationTemplateOptionMeta"
                   option-value="version_id"
-                  placeholder="搜索已发布的规格模板"
+                  placeholder="使用时选择，或搜索已发布的规格模板"
                   empty-text="没有匹配的已发布规格模板"
                   @select="selectSpecificationTemplate" />
+                <button v-if="selectedNode.data.config.spec_template_version_id" class="pc-secondary" type="button" @click="selectSpecificationTemplate(null)">改为使用时选择</button>
                 <div v-if="selectedNode.data.config.legacy_spec_configuration_pending" class="pc-legacy-template-conflict">
                   <strong>需要核对旧商品 BOM 配置</strong>
                   <span>旧手工规格 {{ selectedNode.data.config.legacy_spec_configuration?.variants?.length || 0 }} 项、配方 {{ selectedNode.data.config.legacy_spec_configuration?.components?.length || 0 }} 行；工艺、数量、单位或损耗可能需要转入规格模板。</span>
@@ -270,7 +271,7 @@
                     </div>
                   </article>
                 </div>
-                <p v-else class="pc-muted">选择已发布的规格模板版本，规格、包装、工艺和损耗将整组沿用。</p>
+                <p v-else class="pc-muted">可留空并在建品时选择规格模板，也可以预先固定已发布版本。</p>
                 <p class="pc-muted">商品规格及包装只由此 BOM 引用的规格模板生成；填写时只需从已连接来源中选择一个规格主体。</p>
               </template>
               <template v-else>
@@ -1492,7 +1493,6 @@ function checkGraph() {
   const ids = new Set(nodes.value.map((node) => node.id))
   for (const node of nodes.value) {
     if (templateWorkflowVersion.value >= 4 && node.data.module.kind === 'bom' && node.data.config.output_type === 'product') {
-      if (!Number(node.data.config.spec_template_version_id || 0)) graphIssues.value.push({ node_id: node.id, field: 'spec_template_version_id', message: '商品产出 BOM 必须选择一个已发布的规格模板版本。' })
       if (node.data.config.legacy_spec_configuration_pending) graphIssues.value.push({ node_id: node.id, field: 'spec_template_version_id', message: '请核对并处理该 BOM 的旧手工规格、配方或工艺配置。' })
       if (templateWorkflowVersion.value === 4 && edges.value.some((edge) => edge.target === node.id && edge.targetHandle === 'route')) graphIssues.value.push({ node_id: node.id, field: 'route', message: 'V4 商品 BOM 的工艺路线由规格模板提供；升级到 V5 后可连接独立工艺路线。' })
     }

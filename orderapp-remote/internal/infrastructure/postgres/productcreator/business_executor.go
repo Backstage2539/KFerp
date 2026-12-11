@@ -86,7 +86,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 		if node.Kind != creatorapp.ModuleBOM || stringValue(node.Config["output_type"]) != "product" {
 			continue
 		}
-		versionID := positiveNumber(node.Config["spec_template_version_id"])
+		versionID := creatorapp.ResolveProductBOMSpecTemplateVersion(node, run.Inputs[node.ID])
 		if versionID <= 0 {
 			continue // The graph validator reports the required selection.
 		}
@@ -121,11 +121,29 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格模板版本已停用或不再发布，请重新选择"})
 			continue
 		}
+		// Serialize template deactivation or version changes with the committing run.
+		if tx := queryWithTransaction(ctx); tx != nil {
+			var active bool
+			var status string
+			var owner int64
+			err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.active, v.status, t.owner_customer_id FROM %s.production_bom_spec_templates t JOIN %s.production_bom_spec_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND v.id=$2 FOR SHARE OF t,v`, e.schema, e.schema), selectedTemplate.ID, versionID).Scan(&active, &status, &owner)
+			if err != nil || !active || status != "published" {
+				issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格模板版本已停用或不再发布，请重新选择"})
+				continue
+			}
+			selectedTemplate.OwnerCustomerID = owner
+		}
 		templateDetail, err := e.bom.GetProductionBomSpecTemplate(ctx, selectedTemplate.ID, versionID)
 		if err != nil {
 			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_unavailable", Message: "所选规格模板详情无法读取"})
 			continue
 		}
+		ownerID := creatorBOMOutputOwner(run, node.ID)
+		if selectedTemplate.OwnerCustomerID > 0 && selectedTemplate.OwnerCustomerID != ownerID {
+			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_owner_mismatch", Message: "规格模板属于其他客户，请选择当前客户或本公司的模板"})
+			continue
+		}
+		issues = append(issues, e.inspectSpecTemplateOwners(ctx, node.ID, ownerID, templateDetail.Variants)...)
 		// Keep run-specific route overrides on this preview copy only.
 		templateDetail.Variants = append([]bomapp.ProductionBomSpecTemplateVariant(nil), templateDetail.Variants...)
 		if len(templateDetail.Variants) == 0 {
@@ -210,7 +228,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 				}
 				validSpecKey := false
 				if upstreamBOM != nil {
-					upstreamVersionID := positiveNumber(upstreamBOM.Config["spec_template_version_id"])
+					upstreamVersionID := creatorapp.ResolveProductBOMSpecTemplateVersion(*upstreamBOM, run.Inputs[upstreamBOM.ID])
 					for _, sourceTemplate := range templateCatalog {
 						if !sourceTemplate.Active {
 							continue
@@ -275,6 +293,47 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 	issues = append(issues, e.inspectRunAssignments(ctx, run, details)...)
 	issues = append(issues, inspectProcessingOutputPreview(run, details)...)
 	return details, issues
+}
+
+// creatorBOMOutputOwner follows the direct product output, including older drafts
+// which do not carry the scoped BOM owner field.
+func creatorBOMOutputOwner(run creatorapp.Run, bomID string) int64 {
+	for _, edge := range run.Workflow.Edges {
+		if edge.Kind == creatorapp.EdgeData && edge.Source == bomID && edge.SourceHandle == "assembly" && edge.TargetHandle == "from_bom" {
+			values := run.Inputs[edge.Target]
+			if stringValue(values["owner"]) != "customer" && stringValue(values["action"]) != "reuse" {
+				return 0
+			}
+			return positiveNumber(values["customer_id"])
+		}
+	}
+	return positiveNumber(run.Inputs[bomID]["owner_customer_id"])
+}
+
+// inspectSpecTemplateOwners checks the current owner of each actual packaging material.
+func (e BusinessExecutor) inspectSpecTemplateOwners(ctx context.Context, nodeID string, outputOwnerID int64, variants []bomapp.ProductionBomSpecTemplateVariant) []creatorapp.ValidationIssue {
+	if e.pool == nil || strings.TrimSpace(e.schema) == "" {
+		return nil
+	}
+	var issues []creatorapp.ValidationIssue
+	for _, variant := range variants {
+		for _, item := range variant.Items {
+			if item.IsMainInput {
+				continue
+			}
+			var owner int64
+			var err error
+			if item.ComponentType == "product" || item.ComponentType == "finished_product" {
+				err = e.assignmentReader(ctx).QueryRow(ctx, fmt.Sprintf("SELECT COALESCE(customer_id,0) FROM %s.products WHERE id=$1 AND active FOR SHARE", e.schema), item.ComponentProductID).Scan(&owner)
+			} else {
+				err = e.assignmentReader(ctx).QueryRow(ctx, fmt.Sprintf("SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR SHARE", e.schema), item.MaterialID).Scan(&owner)
+			}
+			if err != nil || (owner > 0 && owner != outputOwnerID) {
+				issues = append(issues, creatorapp.ValidationIssue{NodeID: nodeID, Field: "spec_template_version_id", Code: "spec_template_component_owner_mismatch", Message: fmt.Sprintf("规格「%s」的包材「%s」不可用或属于其他客户，请更换规格模板", variant.Name, item.ComponentName)})
+			}
+		}
+	}
+	return issues
 }
 
 type createdReference struct {
@@ -374,6 +433,10 @@ func (e BusinessExecutor) executeBOMCentricConfiguration(ctx context.Context, ru
 	plan := creatorapp.BuildExecutionPlan(run.Workflow, run.Inputs)
 	if err := e.validateReusedSnapshots(ctx, run); err != nil {
 		return nil, err
+	}
+	// Repeat live template and ownership checks at commit, before creating any records.
+	if _, issues := e.InspectConfigurationPreview(ctx, run); len(issues) > 0 {
+		return nil, creatorapp.ExecutionError{Issues: issues}
 	}
 	inspectedRun := run
 	inspectedRun.Workflow = creatorapp.ActiveWorkflow(run.Workflow, run.Inputs)
@@ -1338,7 +1401,7 @@ func (e BusinessExecutor) executeBOM(ctx context.Context, run creatorapp.Run, no
 		processRouteNodeID = routeSelection.ProcessNodeID
 	}
 	if run.Workflow.Version >= 4 && outputType == "product" {
-		templateVersionID := positiveNumber(node.Config["spec_template_version_id"])
+		templateVersionID := creatorapp.ResolveProductBOMSpecTemplateVersion(node, values)
 		mainInput, inputErr := resolveProductBOMMainInput(run, node, values, refs)
 		if inputErr != nil {
 			return nil, inputErr

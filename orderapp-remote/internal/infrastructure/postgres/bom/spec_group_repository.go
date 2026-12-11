@@ -15,7 +15,7 @@ import (
 
 func (r Repository) ListProductionBomSpecTemplates(ctx context.Context) ([]bomapp.ProductionBomSpecTemplate, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT id, code, name, active,
+		SELECT id, code, name, active, owner_customer_id,
 		       to_char(created_at,'YYYY-MM-DD HH24:MI'),
 		       to_char(updated_at,'YYYY-MM-DD HH24:MI')
 		FROM %s.production_bom_spec_templates
@@ -28,7 +28,7 @@ func (r Repository) ListProductionBomSpecTemplates(ctx context.Context) ([]bomap
 	out := make([]bomapp.ProductionBomSpecTemplate, 0)
 	for rows.Next() {
 		var row bomapp.ProductionBomSpecTemplate
-		if err := rows.Scan(&row.ID, &row.Code, &row.Name, &row.Active, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		if err := rows.Scan(&row.ID, &row.Code, &row.Name, &row.Active, &row.OwnerCustomerID, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -81,9 +81,9 @@ func (r Repository) ProductionBomSpecInventoryUnits(ctx context.Context, specIDs
 func (r Repository) GetProductionBomSpecTemplate(ctx context.Context, id int64, versionID int64) (bomapp.ProductionBomSpecTemplate, error) {
 	var out bomapp.ProductionBomSpecTemplate
 	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT id,code,name,active,to_char(created_at,'YYYY-MM-DD HH24:MI'),to_char(updated_at,'YYYY-MM-DD HH24:MI')
+		SELECT id,code,name,active,owner_customer_id,to_char(created_at,'YYYY-MM-DD HH24:MI'),to_char(updated_at,'YYYY-MM-DD HH24:MI')
 		FROM %s.production_bom_spec_templates WHERE id=$1
-	`, r.schema), id).Scan(&out.ID, &out.Code, &out.Name, &out.Active, &out.CreatedAt, &out.UpdatedAt); err != nil {
+	`, r.schema), id).Scan(&out.ID, &out.Code, &out.Name, &out.Active, &out.OwnerCustomerID, &out.CreatedAt, &out.UpdatedAt); err != nil {
 		return out, err
 	}
 	versions, err := r.listProductionBomSpecTemplateVersions(ctx, id)
@@ -104,6 +104,16 @@ func (r Repository) GetProductionBomSpecTemplate(ctx context.Context, id int64, 
 		}
 	}
 	if selected > 0 {
+		found := false
+		for _, version := range versions {
+			if version.ID == selected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return out, fmt.Errorf("规格模板版本不属于当前模板")
+		}
 		out.Variants, err = r.listProductionBomSpecTemplateVariants(ctx, selected)
 		if err != nil {
 			return out, err
@@ -165,22 +175,27 @@ func (r Repository) listProductionBomSpecTemplateVariants(ctx context.Context, v
 		itemRows, err := r.pool.Query(ctx, fmt.Sprintf(`
 			SELECT i.is_main_input,i.material_id,i.component_type,i.component_product_id,i.component_bom_spec_id,i.component_spec_g,i.consume_unit,
 			       i.qty_per_unit::float8,i.ratio_pct::float8,i.material_loss_rate::float8,i.sort_order,
-			       COALESCE(NULLIF(m.name,''),NULLIF(p.name,''),''),COALESCE(NULLIF(s.name,''),''),COALESCE(NULLIF(s.inventory_unit,''),'')
+			       COALESCE(NULLIF(m.name,''),NULLIF(p.name,''),''),COALESCE(NULLIF(s.name,''),''),COALESCE(NULLIF(s.inventory_unit,''),''), COALESCE(m.code,''), COALESCE(m.owner_customer_id,p.customer_id,0), COALESCE(t.owner_customer_id,0)
 			FROM %s.production_bom_spec_template_variant_items i
 			LEFT JOIN %s.materials m ON m.id=i.material_id AND i.component_type NOT IN ('product','finished_product')
 			LEFT JOIN %s.products p ON p.id=i.component_product_id AND i.component_type IN ('product','finished_product')
 			LEFT JOIN %s.production_bom_specs s ON s.id=i.component_bom_spec_id
+            JOIN %s.production_bom_spec_template_variants v ON v.id=i.variant_id
+            JOIN %s.production_bom_spec_template_versions tv ON tv.id=v.version_id
+            JOIN %s.production_bom_spec_templates t ON t.id=tv.template_id
 			WHERE i.variant_id=$1 ORDER BY i.sort_order,i.id
-		`, r.schema, r.schema, r.schema, r.schema), variant.ID)
+		`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), variant.ID)
 		if err != nil {
 			return nil, err
 		}
 		for itemRows.Next() {
 			var item bomapp.ProductionBomSpecTemplateVariantDraftItem
-			if err := itemRows.Scan(&item.IsMainInput, &item.MaterialID, &item.ComponentType, &item.ComponentProductID, &item.ComponentBomSpecID, &item.ComponentSpecG, &item.ConsumeUnit, &item.QtyPerUnit, &item.RatioPct, &item.MaterialLossRate, &item.SortOrder, &item.ComponentName, &item.ComponentSpecName, &item.ComponentSpecUnit); err != nil {
+			var templateOwner int64
+			if err := itemRows.Scan(&item.IsMainInput, &item.MaterialID, &item.ComponentType, &item.ComponentProductID, &item.ComponentBomSpecID, &item.ComponentSpecG, &item.ConsumeUnit, &item.QtyPerUnit, &item.RatioPct, &item.MaterialLossRate, &item.SortOrder, &item.ComponentName, &item.ComponentSpecName, &item.ComponentSpecUnit, &item.ComponentCode, &item.OwnerCustomerID, &templateOwner); err != nil {
 				itemRows.Close()
 				return nil, err
 			}
+			item.RequiresReplacement = !item.IsMainInput && item.OwnerCustomerID != 0 && item.OwnerCustomerID != templateOwner
 			variant.Items = append(variant.Items, item)
 		}
 		if err := itemRows.Err(); err != nil {
@@ -198,11 +213,20 @@ func (r Repository) CreateProductionBomSpecTemplate(ctx context.Context, cmd bom
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if cmd.OwnerCustomerID > 0 {
+		var exists bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.customers WHERE id=$1)`, r.schema), cmd.OwnerCustomerID).Scan(&exists); err != nil {
+			return bomapp.ProductionBomSpecTemplate{}, err
+		}
+		if !exists {
+			return bomapp.ProductionBomSpecTemplate{}, fmt.Errorf("归属客户不存在")
+		}
+	}
 	var templateID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		INSERT INTO %s.production_bom_spec_templates(code,name,created_by,updated_by)
-		VALUES($1,$2,$3,$3) RETURNING id
-	`, r.schema), fmt.Sprintf("PENDING-%s", strings.TrimSpace(cmd.Actor)), strings.TrimSpace(cmd.Name), strings.TrimSpace(cmd.Actor)).Scan(&templateID); err != nil {
+		INSERT INTO %s.production_bom_spec_templates(code,name,created_by,updated_by,owner_customer_id)
+		VALUES($1,$2,$3,$3,$4) RETURNING id
+	`, r.schema), fmt.Sprintf("PENDING-%s", strings.TrimSpace(cmd.Actor)), strings.TrimSpace(cmd.Name), strings.TrimSpace(cmd.Actor), cmd.OwnerCustomerID).Scan(&templateID); err != nil {
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
 	code := fmt.Sprintf("BOM-SPEC-TPL-%06d", templateID)
@@ -217,6 +241,48 @@ func (r Repository) CreateProductionBomSpecTemplate(ctx context.Context, cmd bom
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom_spec_template", &templateID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"template_id": templateID, "version_id": versionID, "name": strings.TrimSpace(cmd.Name)}); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	return r.GetProductionBomSpecTemplate(ctx, templateID, versionID)
+}
+
+func (r Repository) CopyProductionBomSpecTemplate(ctx context.Context, cmd bomapp.CopyProductionBomSpecTemplateCommand) (bomapp.ProductionBomSpecTemplate, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var source int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.production_bom_spec_template_versions WHERE id=$1 AND template_id=$2`, r.schema), cmd.SourceVersionID, cmd.TemplateID).Scan(&source); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, fmt.Errorf("来源版本不存在")
+	}
+	if cmd.OwnerCustomerID > 0 {
+		var exists bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.customers WHERE id=$1)`, r.schema), cmd.OwnerCustomerID).Scan(&exists); err != nil {
+			return bomapp.ProductionBomSpecTemplate{}, err
+		}
+		if !exists {
+			return bomapp.ProductionBomSpecTemplate{}, fmt.Errorf("归属客户不存在")
+		}
+	}
+	var templateID, versionID int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_spec_templates(code,name,owner_customer_id,created_by,updated_by) VALUES('COPY-'||nextval(pg_get_serial_sequence('%s.production_bom_spec_templates','id')),$1,$2,$3,$3) RETURNING id`, r.schema, r.schema), cmd.Name, cmd.OwnerCustomerID, cmd.Actor).Scan(&templateID); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	code := fmt.Sprintf("BOM-SPEC-TPL-%06d", templateID)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_spec_templates SET code=$2 WHERE id=$1`, r.schema), templateID, code); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_spec_template_versions(template_id,version_no,status,note,created_by) VALUES($1,'V001','draft','复制模板',$2) RETURNING id`, r.schema), templateID, cmd.Actor).Scan(&versionID); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	if err := copyProductionBomSpecTemplateVariantsTx(ctx, tx, r.schema, source, versionID); err != nil {
+		return bomapp.ProductionBomSpecTemplate{}, err
+	}
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom_spec_template", &templateID, "copy", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"source_template_id": cmd.TemplateID, "source_version_id": source, "owner_customer_id": cmd.OwnerCustomerID}); err != nil {
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -470,6 +536,23 @@ func (r Repository) PublishProductionBomSpecTemplateVersion(ctx context.Context,
 	var lockedVersionID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.production_bom_spec_template_versions WHERE id=$1 AND template_id=$2 AND status='draft' FOR UPDATE`, r.schema), cmd.VersionID, templateID).Scan(&lockedVersionID); err != nil {
 		return fmt.Errorf("specification template version not found")
+	}
+	var incompatibleSpec, incompatibleName string
+	err = tx.QueryRow(ctx, fmt.Sprintf(`
+  SELECT v.name, COALESCE(m.name,p.name,'未选择包材')
+  FROM %[1]s.production_bom_spec_template_variants v
+  JOIN %[1]s.production_bom_spec_template_versions ver ON ver.id=v.version_id
+  JOIN %[1]s.production_bom_spec_templates t ON t.id=ver.template_id
+  JOIN %[1]s.production_bom_spec_template_variant_items i ON i.variant_id=v.id AND NOT i.is_main_input
+  LEFT JOIN %[1]s.materials m ON m.id=i.material_id AND i.component_type NOT IN ('product','finished_product')
+  LEFT JOIN %[1]s.products p ON p.id=i.component_product_id AND i.component_type IN ('product','finished_product')
+  WHERE ver.id=$1 AND COALESCE(m.owner_customer_id,p.customer_id,0) <> 0
+    AND COALESCE(m.owner_customer_id,p.customer_id,0) <> t.owner_customer_id LIMIT 1`, r.schema), cmd.VersionID).Scan(&incompatibleSpec, &incompatibleName)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		return fmt.Errorf("规格 %s 的包材 %s 属于其他客户，请替换后发布", incompatibleSpec, incompatibleName)
 	}
 	variants, err := r.listProductionBomSpecTemplateVariantsTx(ctx, tx, cmd.VersionID)
 	if err != nil {
@@ -976,6 +1059,9 @@ func (r Repository) ReapplyProductionBomSpecTemplateVersion(ctx context.Context,
 		FOR SHARE
 	`, r.schema), cmd.SpecTemplateVersionID).Scan(&templateStatus, &templateID); err != nil || templateStatus != "published" {
 		return bomapp.ProductionBomVersion{}, fmt.Errorf("published specification template version not found")
+	}
+	if err := validateSpecTemplateProductOwnerTx(ctx, tx, r.schema, cmd.SpecTemplateVersionID, outputProductID); err != nil {
+		return bomapp.ProductionBomVersion{}, err
 	}
 	var mainInputUnit string
 	if mainInput.ComponentType == "product" {
@@ -1529,6 +1615,21 @@ func validateProductBOMDraftSpecTemplateProvenanceTx(ctx context.Context, tx pgx
 
 func requireProductBOMSpecTemplateTx(ctx context.Context, tx pgx.Tx, schema string, specTemplateVersionID, mainInputMaterialID int64) error {
 	return requireProductBOMSpecTemplateWithComponentTx(ctx, tx, schema, specTemplateVersionID, bomapp.ProductionBomMainInputComponent{ComponentType: "material", MaterialID: mainInputMaterialID})
+}
+
+func validateSpecTemplateProductOwnerTx(ctx context.Context, tx pgx.Tx, schema string, templateVersionID, productID int64) error {
+	var templateOwner, productOwner int64
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.owner_customer_id, COALESCE(p.customer_id,0)
+ FROM %[1]s.production_bom_spec_template_versions v
+ JOIN %[1]s.production_bom_spec_templates t ON t.id=v.template_id
+ JOIN %[1]s.products p ON p.id=$2 WHERE v.id=$1`, schema), templateVersionID, productID).Scan(&templateOwner, &productOwner)
+	if err != nil {
+		return fmt.Errorf("规格模板或产出商品不存在")
+	}
+	if templateOwner != 0 && templateOwner != productOwner {
+		return fmt.Errorf("规格模板不属于该商品的客户")
+	}
+	return nil
 }
 
 func requireProductBOMSpecTemplateWithComponentTx(ctx context.Context, tx pgx.Tx, schema string, specTemplateVersionID int64, mainInput bomapp.ProductionBomMainInputComponent) error {

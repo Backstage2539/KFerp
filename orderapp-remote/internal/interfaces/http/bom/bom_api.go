@@ -172,7 +172,8 @@ type reapplyProductionBomSpecTemplateVersionRequest struct {
 }
 
 type createProductionBomSpecTemplateRequest struct {
-	Name string `json:"name"`
+	OwnerCustomerID int64  `json:"owner_customer_id"`
+	Name            string `json:"name"`
 }
 
 type createProductionBomSpecTemplateVersionRequest struct {
@@ -275,7 +276,24 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
-		row, err := bomSvc.CreateProductionBomSpecTemplate(c.Request().Context(), bomapp.CreateProductionBomSpecTemplateCommand{Name: req.Name, Actor: support.ActorOf(c)})
+		row, err := bomSvc.CreateProductionBomSpecTemplate(c.Request().Context(), bomapp.CreateProductionBomSpecTemplateCommand{Name: req.Name, OwnerCustomerID: req.OwnerCustomerID, Actor: support.ActorOf(c)})
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, row)
+	})
+
+	e.POST("/api/production-bom-spec-templates/:id/copy", func(c echo.Context) error {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id <= 0 {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid spec_template_id"})
+		}
+		var req bomapp.CopyProductionBomSpecTemplateCommand
+		if err := c.Bind(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
+		}
+		req.TemplateID, req.Actor = id, support.ActorOf(c)
+		row, err := bomSvc.CopyProductionBomSpecTemplate(c.Request().Context(), req)
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}

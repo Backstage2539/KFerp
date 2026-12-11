@@ -218,6 +218,7 @@ func newPR600SpecTemplatePublishTestDB(t *testing.T) (context.Context, *pgxpool.
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
 		CREATE TABLE %s.products(
 			id BIGINT PRIMARY KEY,
+            customer_id BIGINT NOT NULL DEFAULT 0,
 			name TEXT NOT NULL DEFAULT '',
 			active BOOLEAN NOT NULL DEFAULT true,
 			base_product_id BIGINT NOT NULL DEFAULT 0
