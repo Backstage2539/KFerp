@@ -262,7 +262,6 @@
                       empty-text="没有匹配物料"
                       :disabled="selectedSpecTemplateVersion.status !== 'draft'"
                       @update:model-value="syncTemplateVariantItemMaterial(variantIndex, itemIndex)" />
-                    <small v-if="item.requires_replacement || (item.component_type === 'material' && !Number(item.material_id))">待替换：{{ item.component_name || '包材' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
                     <select
                       v-if="item.component_type === 'product'"
                       v-model.number="item.component_bom_spec_id"
@@ -280,6 +279,8 @@
                     <input v-if="item.consume_unit === 'ratio_pct'" v-model.number="item.ratio_pct" type="number" min="0.01" max="100" step="0.01" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <input v-else v-model.number="item.qty_per_unit" type="number" min="0.001" step="0.001" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="text-button danger-text" type="button" @click="removeTemplateVariantItem(variantIndex, itemIndex)">删除</button>
+                    <small v-if="item.requires_replacement || (item.component_type === 'material' && !Number(item.material_id))" class="spec-component-identity">待替换：{{ item.component_name || '包材' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
+                    <small v-else-if="item.component_type === 'material' && Number(item.material_id)" class="spec-component-identity">{{ materialOptionLabel(materialByID(item.material_id) || { id: item.material_id, name: item.component_name, code: item.component_code, owner_customer_id: item.owner_customer_id }) }}</small>
                   </div>
                   <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="secondary compact-action" type="button" @click="addTemplateVariantItem(variantIndex)">添加组件</button>
                 </div>
@@ -3686,6 +3687,7 @@ tbody tr.active { background: #f3f7fb; }
 .spec-variant-components { display: grid; gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #eee8df; }
 .spec-component-row { display: grid; grid-template-columns: minmax(120px, .55fr) minmax(200px, 1.25fr) minmax(160px, 1fr) minmax(130px, .75fr) minmax(110px, .55fr) auto; gap: 8px; align-items: center; }
 .spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
+.spec-component-identity { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .bom-settings-detail-target { min-width: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
 .bom-settings-detail { min-width: 0; }
 .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
