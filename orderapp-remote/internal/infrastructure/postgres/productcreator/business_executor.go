@@ -1109,7 +1109,7 @@ func (e BusinessExecutor) executeProduct(ctx context.Context, node creatorapp.No
 	if err != nil {
 		return nil, err
 	}
-	if err := e.assignBusinessGroup(ctx, actor, "product_catalog", "product", product.ID, positiveNumber(values["classification_group_id"]), positiveNumber(values["classification_item_id"])); err != nil {
+	if err := e.assignBusinessGroup(ctx, actor, "product_catalog", "product", product.ID, customerID, values); err != nil {
 		return nil, err
 	}
 	if nodeID := positiveNumber(values["classification_customer_node_id"]); customerID > 0 && nodeID > 0 {
@@ -1180,7 +1180,7 @@ func (e BusinessExecutor) executeMaterials(ctx context.Context, node creatorapp.
 					return nil, err
 				}
 			}
-			if err := e.assignBusinessGroup(ctx, actor, "material_catalog", "material", material.ID, positiveNumber(row["classification_group_id"]), positiveNumber(row["classification_item_id"])); err != nil {
+			if err := e.assignBusinessGroup(ctx, actor, "material_catalog", "material", material.ID, material.OwnerCustomerID, row); err != nil {
 				return nil, err
 			}
 		}
@@ -1191,36 +1191,19 @@ func (e BusinessExecutor) executeMaterials(ctx context.Context, node creatorapp.
 	return map[string]any{"objects": created}, nil
 }
 
-func (e BusinessExecutor) assignBusinessGroup(ctx context.Context, actor, usageKey, objectKey string, objectID, groupID, groupItemID int64) error {
-	if groupID == 0 && groupItemID == 0 {
+func (e BusinessExecutor) assignBusinessGroup(ctx context.Context, actor, usageKey, objectKey string, objectID, ownerID int64, values map[string]any) error {
+	_, nodeID, err := e.runClassification(ctx, ownerID, usageKey, values)
+	if err != nil {
+		return err
+	}
+	groupID, groupItemID := positiveNumber(values["classification_group_id"]), positiveNumber(values["classification_item_id"])
+	if groupID == 0 {
 		return nil
 	}
-	if groupID <= 0 || groupItemID < 0 || objectID <= 0 {
-		return fmt.Errorf("分类选择无效，请重新选择分类")
+	if ownerID > 0 {
+		values["classification_customer_node_id"] = nodeID
 	}
 	tx := queryWithTransaction(ctx)
-	var groupOK, usageOK bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_groups WHERE id=$1 AND active=true)`, e.schema), groupID).Scan(&groupOK); err != nil {
-		return err
-	}
-	if !groupOK {
-		return fmt.Errorf("所选分类已停用，请重新选择")
-	}
-	if groupItemID > 0 {
-		var itemOK bool
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_group_items WHERE id=$1 AND group_id=$2 AND active=true)`, e.schema), groupItemID, groupID).Scan(&itemOK); err != nil {
-			return err
-		}
-		if !itemOK {
-			return fmt.Errorf("所选分类项目已停用或不属于当前分类")
-		}
-	}
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_group_usages WHERE group_id=$1 AND lower(usage_key)=lower($2) AND active=true)`, e.schema), groupID, usageKey).Scan(&usageOK); err != nil {
-		return err
-	}
-	if !usageOK {
-		return fmt.Errorf("所选分类未启用于当前业务")
-	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.business_group_assignments WHERE lower(usage_key)=lower($1) AND lower(object_key)=lower($2) AND object_id=$3 AND COALESCE(object_ref,'')=''`, e.schema), usageKey, objectKey, objectID); err != nil {
 		return err
 	}
@@ -1396,7 +1379,7 @@ func (e BusinessExecutor) executeBOM(ctx context.Context, run creatorapp.Run, no
 	if err != nil {
 		return nil, err
 	}
-	if err := e.assignBusinessGroup(ctx, actor, "production_bom", "production_bom", summary.ID, positiveNumber(values["classification_group_id"]), positiveNumber(values["classification_item_id"])); err != nil {
+	if err := e.assignBusinessGroup(ctx, actor, "production_bom", "production_bom", summary.ID, output.OwnerID, values); err != nil {
 		return nil, err
 	}
 	processRouteName := ""

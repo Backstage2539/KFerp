@@ -42,7 +42,7 @@ func TestDev171BomViewFiltersBySkuContext(t *testing.T) {
 		`#group="{ group }"`,
 		"产出商品",
 		"usedByBoms",
-		"apiGet('/api/production-boms?status=all')",
+		"apiGet(scopedBomURL('/api/production-boms?status=all'))",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("BomView.vue missing BOM SKU context marker %q", want)

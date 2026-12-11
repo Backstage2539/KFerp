@@ -458,7 +458,7 @@ import { buildExecutionPlan, isReusedOutput } from '../lib/product-creator-execu
 import { renderNameParts } from '../lib/product-creator-variables.js'
 import { businessGroupClassificationOptions, businessGroupFeatureSelectionIDs, businessGroupRowsForUsage } from '../lib/business-grouping.js'
 import ProductCreatorNode from './ProductCreatorNode.vue'
-import { customerCatalogProjection } from '../lib/customer-catalog.js'
+import { customerCatalogProjection, customerClassificationNodeID } from '../lib/customer-catalog.js'
 
 const props = defineProps({
   run: { type: Object, required: true },
@@ -1808,13 +1808,12 @@ function openClassificationDrawer(usage, nodeID, rowID = '') {
 }
 
 function availableClassificationGroups(usage, otherUsage, customerID) {
+  if (customerID) return customerClassifications.value[customerID] || []
   let groups = businessGroupRowsForUsage(businessGroups.value, usage)
   if (otherUsage) {
     const eligible = new Set(businessGroupRowsForUsage(businessGroups.value, otherUsage).map(group => Number(group.id)))
     groups = groups.filter(group => eligible.has(Number(group.id)))
   }
-  const eligibleIDs = new Set(groups.map(group => Number(group.id)))
-  if (customerID) return (customerClassifications.value[customerID] || []).filter(group => eligibleIDs.has(Number(group.id)))
   const selected = new Set(businessGroupSelections.value[usage] || [])
   if (!selected.size) return []
   return groups.filter(group => selected.has(Number(group.id)))
@@ -1835,19 +1834,6 @@ function archiveClassificationLabel(values, usage, owner) {
   const item = Number(values.classification_item_id || 0)
   if (!group) return ''
   return classificationLabel(group, item, usage, owner) || `分类 #${group}${item > 0 ? ` / #${item}` : ''}`
-}
-
-function customerClassificationNodeID(groups, groupID, itemID) {
-  const group = groups.find(row => Number(row.id) === groupID)
-  if (!group) return 0
-  if (!itemID) return Number(group.customer_catalog_node_id || 0)
-  const stack = [...(group.items || [])]
-  while (stack.length) {
-    const item = stack.pop()
-    if (Number(item.id) === itemID) return Number(item.customer_catalog_node_id || 0)
-    stack.push(...(item.children || []))
-  }
-  return 0
 }
 
 function selectClassification(option) {

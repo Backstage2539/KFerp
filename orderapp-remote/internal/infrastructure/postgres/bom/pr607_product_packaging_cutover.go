@@ -466,7 +466,7 @@ func (r Repository) applyPR607ProductPackagingEntry(ctx context.Context, tx pgx.
 	if err := copySpecTemplateToProductionBomTx(ctx, tx, r.schema, bomID, versionID, manifest.SpecTemplateVersionID, entry.SemiMaterialID, actor); err != nil {
 		return PR607ProductPackagingEntryResult{}, err
 	}
-	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, bomID, manifest.ProductGroupID, entry.TargetGroupItemID); err != nil {
+	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, actor, bomID, manifest.ProductGroupID, entry.TargetGroupItemID, nil, 0); err != nil {
 		return PR607ProductPackagingEntryResult{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "production_bom", &bomID, "create_product_packaging_bom", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"manifest_id": manifest.ManifestID, "bom_version_id": versionID, "output_product_id": entry.TargetProductID, "main_input_material_id": entry.SemiMaterialID, "source_bom_id": entry.SemiBomID, "source_bom_version_id": entry.SemiVersionID, "spec_template_version_id": manifest.SpecTemplateVersionID, "group_id": manifest.ProductGroupID, "group_item_id": entry.TargetGroupItemID}); err != nil {

@@ -288,8 +288,19 @@
       <section class="panel list-panel">
         <div class="panel-head bom-list-head" data-pr442-bom-business-groups>
           <div class="panel-title compact-title">生产 BOM列表</div>
+          <div class="bom-owner-filters">
+            <label><span>BOM 归属</span>
+              <strong v-if="isWorkspaceCustomerLocked">{{ customerContextLabel || '当前客户' }}</strong>
+              <select v-else v-model="ownerMode" aria-label="BOM 归属">
+                <option value="all">全部</option><option value="factory">本公司</option><option value="customer">指定客户</option>
+              </select>
+            </label>
+            <ProductCreatorCustomerPicker v-if="!isWorkspaceCustomerLocked && ownerMode === 'customer'" v-model="localCustomerID" />
+          </div>
         </div>
-        <BusinessGroupInlineWorkspace
+        <p v-if="ownerScope === -2" class="muted">选择客户后可查看其分类和 BOM。</p>
+        <p v-else-if="productionBomClassificationCustomerID && !loading && !error && !productionBoms.length" class="muted">该客户暂无 BOM</p>
+        <BusinessGroupInlineWorkspace v-if="ownerScope !== -2"
           v-model:collapsed-keys="collapsedProductionBomGroups"
           class="bom-business-group-inline-workspace"
           :groups="productionBomDisplayGroups"
@@ -302,6 +313,8 @@
           @move="beginProductionBomCategoryMove"
           @cancel="cancelProductionBomCategoryMove"
           @target="handleProductionBomCategoryMoveTarget"
+          :manage-label="productionBomClassificationCustomerID ? '维护客户分类' : '前往分组模板'"
+          :show-configure="!productionBomClassificationCustomerID"
           @manage="openBusinessGroupManagement"
           @configure="openProductionBomGroupFeatureSelectionDrawer">
           <template #toolbar-extra>
@@ -340,6 +353,7 @@
                           @change="toggleAllVisibleBoms($event, group.rows)" />
                       </th>
                       <th>BOM名称</th>
+                      <th>归属 / 分类</th>
                       <th>状态</th>
                       <th>组件数</th>
                       <th>产出对象</th>
@@ -368,6 +382,7 @@
                         </button>
                         <small v-if="productionBomVersionWarning(row)" class="bom-version-warning" data-warning-prefix="当前引用">{{ productionBomVersionWarning(row) }}</small>
                       </td>
+                      <td>{{ row.owner_name }}<small class="bom-classification-path">{{ row.classification_path || '未分类' }}</small></td>
                       <td><span :class="['status-pill', row.status === 'inactive' ? 'inactive' : '']">{{ bomStatusLabel(row.status) }}</span></td>
                       <td>{{ row.item_count || row.material_count || 0 }}</td>
                       <td>{{ productionBomOutputLabel(row) }}</td>
@@ -378,7 +393,7 @@
                       </td>
                     </tr>
                     <tr v-if="!group.rows.length">
-                      <td colspan="7" class="muted">{{ productionBomRows.length ? '当前分类暂无 BOM' : '暂无配方档案' }}</td>
+                      <td colspan="8" class="muted">{{ productionBomRows.length ? '当前分类暂无 BOM' : '暂无配方档案' }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -400,6 +415,7 @@
         <div class="panel-title">BOM 明细</div>
         <div v-if="detail" class="summary">
           <div><span>生产 BOM</span><strong>{{ currentProductionBomLabel }}</strong></div>
+          <div><span>归属 / 分类</span><strong>{{ productionBomDetail?.owner_name }} · {{ productionBomDetail?.classification_path || '未分类' }}</strong></div>
           <div><span>产出对象</span><strong>{{ productionBomOutputLabel(detail) }}</strong></div>
           <div><span>产出数量</span><strong>{{ currentOutputBasisLabel }}</strong></div>
           <div v-if="outputUnitMismatchWarning"><span>单位提示</span><strong class="warn">{{ outputUnitMismatchWarning }}</strong></div>
@@ -787,7 +803,8 @@
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
-import { fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
+import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
+import { customerClassificationNodeID, fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -929,7 +946,22 @@ const recipeConsumeModeLabel = computed(() => ({
   mixed_legacy: '历史混合配方，需拆分后才能保存或发布',
 })[recipeConsumeMode.value] || '尚未选择')
 const isWorkspaceCustomerLocked = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE && Number(props.customerContextId || 0) > 0)
-const productionBomClassificationCustomerID = computed(() => isWorkspaceCustomerLocked.value ? Number(props.customerContextId) : 0)
+const localCustomerID = ref(Number(props.viewParams.owner_customer_id) || 0)
+const ownerMode = ref(localCustomerID.value ? 'customer' : 'all')
+const ownerScope = computed(() => {
+  if (isWorkspaceCustomerLocked.value) return Number(props.customerContextId)
+  if (ownerMode.value === 'customer') return localCustomerID.value || -2
+  return ownerMode.value === 'factory' ? 0 : null
+})
+const productionBomClassificationCustomerID = computed(() => ownerScope.value > 0 ? ownerScope.value : 0)
+let scopeRevision = 0
+function scopedBomURL(url) {
+  if (ownerScope.value === null) return url
+  return url + (url.includes('?') ? '&' : '?') + 'owner_customer_id=' + ownerScope.value
+}
+function ownerMatches(row) {
+  return ownerScope.value === null || Number(row.customer_id ?? row.owner_customer_id ?? 0) === ownerScope.value
+}
 const customerClassificationCatalog = reactive({ customerID: 0, groups: [] })
 const selectableProductionBomGroupTemplates = computed(() => businessGroupControlOptions(productionBomBusinessGroups.value).templateOptions)
 const productionBomGroupFeatureSelectionHasChanges = computed(() => (
@@ -1057,8 +1089,8 @@ const canEditCurrentBomItems = computed(() => canEditCurrentBomProduct.value && 
 const canCopyCurrentVersionAsDraft = computed(() => canEditCurrentBomProduct.value && currentProductionBomID.value > 0 && selectedProductionBomVersion.value?.status === 'published')
 const canSetCurrentBomAsDefault = computed(() => currentProductionBomID.value > 0 && currentOutputIdentity.value.id > 0 && Number(currentProductionBomDefaultVersion.value?.id || 0) > 0)
 const canEditBomFormOutputBasis = computed(() => bomForm.mode !== 'edit' || canEditCurrentBomItems.value)
-const outputProductOptions = computed(() => products.value.filter(isProductionBomOutputProductCandidate))
-const outputMaterialOptions = computed(() => materials.value.filter((row) => !isInactiveMarker(row.active) && !isInactiveMarker(row.status) && !row.deprecated_at))
+const outputProductOptions = computed(() => products.value.filter(isProductionBomOutputProductCandidate).filter(ownerMatches))
+const outputMaterialOptions = computed(() => materials.value.filter((row) => ownerMatches(row) && !isInactiveMarker(row.active) && !isInactiveMarker(row.status) && !row.deprecated_at))
 const outputTargetOptions = computed(() => bomForm.output_type === 'material' ? outputMaterialOptions.value : outputProductOptions.value)
 const productComponentOptions = computed(() => products.value.filter((product) => isBomProductCandidate(product) && product.bom_spec_authoritative === true && productSpecIdentityMode(product) === 'bom_spec'))
 const currentOutputOwnerCustomerID = computed(() => {
@@ -1139,7 +1171,8 @@ const selectedBomRecordsForMove = computed(() => {
   return [...byBomID.values()]
 })
 const canBeginProductionBomCategoryMove = computed(() => Boolean(
-  productionBomSelectedBusinessGroups.value.length && selectedBomRecordsForMove.value.length,
+  productionBomDisplayClassifications.value.length && selectedBomRecordsForMove.value.length
+    && selectedBomRows.value.every(row => row.owner_customer_id === (ownerScope.value ?? 0)),
 ))
 const selectedActiveBomRecordsForDeactivate = computed(() => {
   const byBomID = new Map()
@@ -1228,7 +1261,7 @@ function isSomeVisibleBomsSelected(group = {}) {
 
 function productionBomBusinessGroupAssignment(row = {}) {
   const groupID = productionBomGroupID(row)
-  const group = productionBomBusinessGroups.value.find((item) => Number(item.id || 0) === groupID) || null
+  const group = productionBomDisplayClassifications.value.find((item) => Number(item.id || 0) === groupID) || null
   if (!group || isSystemDefaultBusinessGroup(group)) {
     return { usage_key: 'production_bom', object_key: 'production_bom', object_id: Number(row.production_bom_id || row.id || 0), group_id: 0, group_item_id: 0 }
   }
@@ -1298,8 +1331,8 @@ function optionNumericValue(option) {
 
 function bomFormDraftKey() {
   const workspace = props.workspaceMode || 'factory'
-  const customerID = Number(props.customerContextId || 0)
-  return `${BOM_FORM_DRAFT_SCOPE}:${workspace}:${customerID || 'all'}`
+  const customerID = ownerScope.value
+  return `${BOM_FORM_DRAFT_SCOPE}:${workspace}:${customerID ?? 'all'}`
 }
 
 function saveBomFormDraft() {
@@ -1333,8 +1366,8 @@ async function restoreBomFormDraft() {
     const pendingID = pendingProductionBomID.value
     pendingProductionBomID.value = 0
     const record = productionBoms.value.find((row) => Number(row.id || row.production_bom_id || 0) === pendingID)
-      || { id: pendingID, production_bom_id: pendingID }
-    await openEditProductionBomRecord(record)
+      || (ownerScope.value === null ? { id: pendingID, production_bom_id: pendingID } : null)
+    if (record) await openEditProductionBomRecord(record)
   }
 }
 
@@ -2333,7 +2366,10 @@ async function loadProductUnitDefinitions() {
 
 async function refreshAfterTemplateRollout() {
   productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
-  productionBoms.value = await apiGet('/api/production-boms')
+  const revision = scopeRevision
+  const rows = await apiGet(scopedBomURL('/api/production-boms'))
+  if (revision !== scopeRevision) return
+  productionBoms.value = rows.map(normalizeProductionBomRecord)
   if (currentProductionBomID.value && !bomWorkspaceDirty.value && selectedProductionBomVersion.value?.status !== 'draft') {
     await loadProductionBomDetailForVersion(currentProductionBomID.value)
   }
@@ -2859,6 +2895,8 @@ async function loadSpecTemplatePageData() {
 }
 
 async function loadAll({ strict = false } = {}) {
+  const revision = scopeRevision
+  if (ownerScope.value === -2) return
   loading.value = true
   error.value = ''
   ok.value = ''
@@ -2870,10 +2908,11 @@ async function loadAll({ strict = false } = {}) {
       apiGet('/api/process-routes?status=active'),
       apiGet('/api/business-groups'),
       apiGet('/api/business-group-feature-selections/production_bom'),
-      apiGet('/api/production-boms?status=all'),
+      apiGet(scopedBomURL('/api/production-boms?status=all')),
       loadProductionBomSpecTemplates(),
     ])
 
+    if (revision !== scopeRevision) return
     products.value = (productData || []).map(normalizeBomProduct)
     materials.value = (materialData || []).map(normalizeBomMaterial)
     productUnitDefinitions.value = unitData || []
@@ -2887,8 +2926,8 @@ async function loadAll({ strict = false } = {}) {
       const pendingID = pendingProductionBomID.value
       pendingProductionBomID.value = 0
       const pendingRecord = productionBoms.value.find((row) => Number(row.id || row.production_bom_id || 0) === pendingID)
-        || { id: pendingID, production_bom_id: pendingID }
-      await openEditProductionBomRecord(pendingRecord)
+        || (ownerScope.value === null ? { id: pendingID, production_bom_id: pendingID } : null)
+      if (pendingRecord) await openEditProductionBomRecord(pendingRecord)
       return
     }
     const selectedBomID = currentProductionBomID.value
@@ -2898,10 +2937,11 @@ async function loadAll({ strict = false } = {}) {
       else clearSelectedProductionBom()
     }
   } catch (err) {
+    if (revision !== scopeRevision) return
     error.value = err.message || '加载失败'
     if (strict) throw err
   } finally {
-    loading.value = false
+    if (revision === scopeRevision) loading.value = false
   }
 }
 
@@ -2913,7 +2953,10 @@ async function loadProductionBomVersions(bomID) {
     selectedProductionBomVersionID.value = 0
         return
   }
-  productionBomDetail.value = await apiGet(`/api/production-boms/${id}`)
+  const revision = scopeRevision
+  const response = await apiGet(scopedBomURL(`/api/production-boms/${id}`))
+  if (revision !== scopeRevision) return
+  productionBomDetail.value = response
   versions.value = productionBomDetail.value?.versions || []
   syncSelectedProductionBomVersion()
 }
@@ -2922,7 +2965,10 @@ async function loadProductionBomDetailForVersion(bomID, versionID = 0, fallbackR
   const id = Number(bomID || 0)
   if (!id) return
   const query = Number(versionID || 0) > 0 ? `?version_id=${Number(versionID || 0)}` : ''
-  productionBomDetail.value = await apiGet(`/api/production-boms/${id}${query}`)
+  const revision = scopeRevision
+  const response = await apiGet(scopedBomURL(`/api/production-boms/${id}${query}`))
+  if (revision !== scopeRevision) return
+  productionBomDetail.value = response
   versions.value = productionBomDetail.value?.versions || []
   syncSelectedBomVariant()
   if (Number(versionID || 0) > 0) {
@@ -3046,11 +3092,13 @@ function openProductionBomGroupFeatureSelectionDrawer() {
 function openBusinessGroupManagement() {
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
     detail: {
-      key: 'groupTemplates',
+      ...(productionBomClassificationCustomerID.value ? { key: 'productSettings' } : { key: 'groupTemplates' }),
+      params: productionBomClassificationCustomerID.value ? { customer_id: productionBomClassificationCustomerID.value, open_customer_categories: true } : {},
+      customerContext: productionBomClassificationCustomerID.value ? { customerID: productionBomClassificationCustomerID.value } : undefined,
       returnNavigation: {
         key: 'productionConfig',
         label: '返回生产 BOM',
-        params: { tab: 'bom' },
+        params: { tab: 'bom', owner_customer_id: productionBomClassificationCustomerID.value },
       },
     },
   }))
@@ -3139,13 +3187,13 @@ async function moveSelectedProductBomsToGroup(target = {}) {
         continue
       }
       await apiSend('/api/business-group-assignments', {
-        body: businessGroupMoveAssignmentPayload({
+        body: { owner_customer_id: ownerScope.value ?? 0, customer_catalog_node_id: customerClassificationNodeID(productionBomDisplayClassifications.value, targetGroupID, targetGroupItemID), ...businessGroupMoveAssignmentPayload({
           usageKey: 'production_bom',
           objectKey: 'production_bom',
           objectID: Number(bom.id || 0),
           option: targetOption,
           sortOrder: 100,
-        }),
+        }) },
       })
     }
     await loadAll({ strict: true })
@@ -3247,6 +3295,7 @@ async function saveProductionBomRecord() {
       const copied = await apiSend(`/api/production-boms/${bomForm.source_id}/copy`, {
         body: {
           name: payload.name,
+          owner_customer_id: ownerScope.value,
           ...binding,
           specification_mode: payload.specification_mode,
           spec_template_version_id: payload.spec_template_version_id,
@@ -3260,7 +3309,7 @@ async function saveProductionBomRecord() {
       const createVariants = binding.output_type === 'product' && Number(payload.spec_template_version_id || 0) === 0
         ? validatedProductionBomDraftVariantPayloads()
         : undefined
-      const created = await apiSend('/api/production-boms', { body: { name: payload.name, ...binding, specification_mode: payload.specification_mode, output_qty: payload.output_qty, output_unit: payload.output_unit, spec_template_version_id: payload.spec_template_version_id, main_input_material_id: payload.main_input_material_id, main_input_component: payload.main_input_component, variants: createVariants } })
+      const created = await apiSend('/api/production-boms', { body: { name: payload.name, owner_customer_id: ownerScope.value, ...binding, specification_mode: payload.specification_mode, output_qty: payload.output_qty, output_unit: payload.output_unit, spec_template_version_id: payload.spec_template_version_id, main_input_material_id: payload.main_input_material_id, main_input_component: payload.main_input_component, variants: createVariants } })
       ok.value = '已新建生产 BOM'
       pendingProductionBomID.value = Number(created?.id || 0)
     }
@@ -3382,9 +3431,27 @@ watch([() => filters.status, productionBomSearchQuery], () => {
   selectedBomRowKeys.value = []
   resetProductionBomGroupPages()
 })
+watch(ownerScope, () => {
+  ++scopeRevision
+  productionBoms.value = []
+  selectedBomRowKeys.value = []
+  productionBomCategoryMoveActive.value = false
+  productionBomGroupFeatureDrawerOpen.value = false
+  collapsedProductionBomGroups.value = []
+  productionBomPaginationByGroup.value = {}
+  pendingProductionBomID.value = 0
+  bomDrawerOpen.value = false
+  bomWorkspaceDirty.value = false
+  loading.value = false
+  error.value = ''
+  clearSelectedProductionBom()
+  resetBomForm()
+  if (!props.specTemplatePage) void loadAll()
+}, { flush: 'sync' })
 watch(productionBomClassificationCustomerID, async (customerID, _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
+  Object.assign(customerClassificationCatalog, { customerID: 0, groups: [] })
   if (!customerID || props.specTemplatePage) return
   try {
     const catalog = await fetchCustomerCatalogProjection(customerID)
@@ -3423,6 +3490,9 @@ function outputProductLabel(row = {}) {
 </script>
 
 <style scoped>
+.bom-owner-filters { display:flex; flex-wrap:wrap; align-items:end; gap:12px }
+.bom-owner-filters label {display:grid; gap:4px}
+.bom-classification-path {display:block; color:#55677b}
 * { box-sizing: border-box; }
 .page { padding: 18px; color: #171717; }
 .bom-return-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border: 1px solid #c7d2fe; border-radius: 8px; background: #eef2ff; color: #1e3a8a; }

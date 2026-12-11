@@ -72,6 +72,8 @@ type moveProductionBomGroupRequest struct {
 }
 
 type createProductionBomRequest struct {
+	OwnerCustomerID       *int64                                 `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64                                  `json:"customer_catalog_node_id,omitempty"`
 	Name                  string                                 `json:"name"`
 	OutputType            string                                 `json:"output_type"`
 	SpecificationMode     string                                 `json:"specification_mode"`
@@ -90,19 +92,23 @@ type createProductionBomRequest struct {
 }
 
 type updateProductionBomRequest struct {
-	Name              string `json:"name"`
-	OutputType        string `json:"output_type"`
-	SpecificationMode string `json:"specification_mode"`
-	OutputID          int64  `json:"output_id"`
-	OutputProductID   int64  `json:"output_product_id"`
-	OutputMaterialID  int64  `json:"output_material_id"`
-	OutputUnit        string `json:"output_unit"`
-	GroupID           *int64 `json:"group_id"`
-	GroupCategoryID   *int64 `json:"group_category_id"`
-	Status            string `json:"status"`
+	OwnerCustomerID       *int64 `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64  `json:"customer_catalog_node_id,omitempty"`
+	Name                  string `json:"name"`
+	OutputType            string `json:"output_type"`
+	SpecificationMode     string `json:"specification_mode"`
+	OutputID              int64  `json:"output_id"`
+	OutputProductID       int64  `json:"output_product_id"`
+	OutputMaterialID      int64  `json:"output_material_id"`
+	OutputUnit            string `json:"output_unit"`
+	GroupID               *int64 `json:"group_id"`
+	GroupCategoryID       *int64 `json:"group_category_id"`
+	Status                string `json:"status"`
 }
 
 type copyProductionBomRequest struct {
+	OwnerCustomerID       *int64                                 `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64                                  `json:"customer_catalog_node_id,omitempty"`
 	Name                  string                                 `json:"name"`
 	OutputType            string                                 `json:"output_type"`
 	SpecificationMode     string                                 `json:"specification_mode"`
@@ -478,7 +484,15 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 	e.GET("/api/production-boms", func(c echo.Context) error {
 		outputID, _ := strconv.ParseInt(c.QueryParam("output_id"), 10, 64)
 		componentID, _ := strconv.ParseInt(c.QueryParam("component_id"), 10, 64)
-		rows, err := bomSvc.ListProductionBoms(c.Request().Context(), bomapp.ProductionBomFilter{
+		var ownerID *int64
+		if raw := c.QueryParam("owner_customer_id"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id < 0 {
+				return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "BOM 归属无效"})
+			}
+			ownerID = &id
+		}
+		rows, err := bomSvc.ListProductionBoms(c.Request().Context(), bomapp.ProductionBomFilter{OwnerCustomerID: ownerID,
 			OutputType:    c.QueryParam("output_type"),
 			OutputID:      outputID,
 			ComponentType: c.QueryParam("component_type"),
@@ -519,7 +533,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
-		row, err := bomSvc.CreateProductionBom(c.Request().Context(), bomapp.CreateProductionBomCommand{Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OutputQty: req.OutputQty, OutputUnit: req.OutputUnit, GroupID: req.GroupID, GroupCategoryID: req.GroupCategoryID, ExpectedLossRate: req.ExpectedLossRate, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, Variants: req.Variants, Actor: support.ActorOf(c)})
+		row, err := bomSvc.CreateProductionBom(c.Request().Context(), bomapp.CreateProductionBomCommand{Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OutputQty: req.OutputQty, OutputUnit: req.OutputUnit, OwnerCustomerID: req.OwnerCustomerID, CustomerCatalogNodeID: req.CustomerCatalogNodeID, GroupID: req.GroupID, GroupCategoryID: req.GroupCategoryID, ExpectedLossRate: req.ExpectedLossRate, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, Variants: req.Variants, Actor: support.ActorOf(c)})
 		if err != nil {
 			return productionBomWriteError(c, err)
 		}
@@ -539,6 +553,15 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 			}
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
+		if raw := c.QueryParam("owner_customer_id"); raw != "" {
+			owner, parseErr := strconv.ParseInt(raw, 10, 64)
+			if parseErr != nil || owner < 0 {
+				return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "BOM 归属无效"})
+			}
+			if row.OwnerCustomerID == nil || *row.OwnerCustomerID != owner {
+				return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该 BOM"})
+			}
+		}
 		return c.JSON(http.StatusOK, row)
 	})
 
@@ -553,6 +576,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		}
 		cmd := bomapp.UpdateProductionBomCommand{ID: id, Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OutputUnit: req.OutputUnit, Status: req.Status, Actor: support.ActorOf(c)}
 		cmd.UpdateOutputBinding = req.OutputType != "" || req.OutputID > 0 || req.OutputProductID > 0 || req.OutputMaterialID > 0
+		cmd.OwnerCustomerID, cmd.CustomerCatalogNodeID = req.OwnerCustomerID, req.CustomerCatalogNodeID
 		if req.GroupID != nil {
 			cmd.GroupID = *req.GroupID
 			cmd.UpdateGroupAssignment = true
@@ -631,7 +655,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
-		row, err := bomSvc.CopyProductionBom(c.Request().Context(), bomapp.CopyProductionBomCommand{ID: id, Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, GroupID: req.GroupID, GroupCategoryID: req.GroupCategoryID, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, Actor: support.ActorOf(c)})
+		row, err := bomSvc.CopyProductionBom(c.Request().Context(), bomapp.CopyProductionBomCommand{ID: id, Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OwnerCustomerID: req.OwnerCustomerID, CustomerCatalogNodeID: req.CustomerCatalogNodeID, GroupID: req.GroupID, GroupCategoryID: req.GroupCategoryID, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, Actor: support.ActorOf(c)})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}

@@ -41,8 +41,8 @@ func TestOutputMaterialClassificationSavedAndRolledBack(t *testing.T) {
 	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
 	_, err = pool.Exec(ctx, fmt.Sprintf(`
  CREATE TABLE %[1]s.materials(id bigserial primary key,name text);
- CREATE TABLE %[1]s.business_groups(id bigint primary key,active bool);
- CREATE TABLE %[1]s.business_group_items(id bigint primary key,group_id bigint,active bool);
+ CREATE TABLE %[1]s.business_groups(id bigint primary key,active bool,name text default '分类');
+ CREATE TABLE %[1]s.business_group_items(id bigint primary key,group_id bigint,active bool,name text default '分类项');
  CREATE TABLE %[1]s.business_group_usages(group_id bigint,usage_key text,active bool);
  CREATE TABLE %[1]s.business_group_assignments(id bigserial primary key,group_id bigint,group_item_id bigint,usage_key text,object_key text,object_id bigint,object_ref text,sort_order int,created_by text,updated_by text);
  CREATE TABLE %[1]s.audit_logs(id bigserial primary key,actor text,entity_type text,entity_id bigint,action text,field text,old_value text,new_value text,meta jsonb);

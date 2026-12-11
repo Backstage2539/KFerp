@@ -163,6 +163,10 @@ type ProductionBomGroupCategory struct {
 }
 
 type ProductionBomSummary struct {
+	OwnerCustomerID       *int64  `json:"owner_customer_id"`
+	OwnerName             string  `json:"owner_name"`
+	ClassificationPath    string  `json:"classification_path"`
+	CustomerCatalogNodeID int64   `json:"customer_catalog_node_id,omitempty"`
 	ID                    int64   `json:"id"`
 	Code                  string  `json:"code"`
 	Name                  string  `json:"name"`
@@ -489,6 +493,8 @@ type DeleteProductionBomGroupCategoryCommand struct {
 }
 
 type CreateProductionBomCommand struct {
+	OwnerCustomerID        *int64                          `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID  int64                           `json:"customer_catalog_node_id,omitempty"`
 	Name                   string                          `json:"name"`
 	OutputType             string                          `json:"output_type"`
 	SpecificationMode      string                          `json:"specification_mode"`
@@ -511,6 +517,8 @@ type CreateProductionBomCommand struct {
 }
 
 type UpdateProductionBomCommand struct {
+	OwnerCustomerID       *int64                          `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64                           `json:"customer_catalog_node_id,omitempty"`
 	ID                    int64                           `json:"id"`
 	Name                  string                          `json:"name"`
 	OutputType            string                          `json:"output_type"`
@@ -531,6 +539,8 @@ type UpdateProductionBomCommand struct {
 }
 
 type CopyProductionBomCommand struct {
+	OwnerCustomerID       *int64                          `json:"owner_customer_id,omitempty"`
+	CustomerCatalogNodeID int64                           `json:"customer_catalog_node_id,omitempty"`
 	ID                    int64                           `json:"id"`
 	Name                  string                          `json:"name"`
 	OutputType            string                          `json:"output_type"`
@@ -547,10 +557,11 @@ type CopyProductionBomCommand struct {
 }
 
 type ProductionBomFilter struct {
-	OutputType    string `json:"output_type"`
-	OutputID      int64  `json:"output_id"`
-	ComponentType string `json:"component_type"`
-	ComponentID   int64  `json:"component_id"`
+	OwnerCustomerID *int64 `json:"owner_customer_id,omitempty"`
+	OutputType      string `json:"output_type"`
+	OutputID        int64  `json:"output_id"`
+	ComponentType   string `json:"component_type"`
+	ComponentID     int64  `json:"component_id"`
 }
 
 type ProductionBomOutputBinding struct {
@@ -1335,7 +1346,7 @@ func (s *Service) ListProductionBoms(ctx context.Context, filters ...ProductionB
 	var err error
 	if filtered, ok := s.repo.(interface {
 		ListProductionBomsFiltered(context.Context, ProductionBomFilter) ([]ProductionBomSummary, error)
-	}); ok && (filter.OutputType != "" || filter.OutputID > 0 || filter.ComponentType != "" || filter.ComponentID > 0) {
+	}); ok && (filter.OwnerCustomerID != nil || filter.OutputType != "" || filter.OutputID > 0 || filter.ComponentType != "" || filter.ComponentID > 0) {
 		rows, err = filtered.ListProductionBomsFiltered(ctx, filter)
 	} else {
 		rows, err = s.repo.ListProductionBoms(ctx)

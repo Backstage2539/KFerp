@@ -1235,12 +1235,18 @@ func newPR600BomMaintenanceTestDB(t *testing.T) (context.Context, *pgxpool.Pool,
 			updated_by TEXT NOT NULL DEFAULT ''
 		);
 		CREATE TABLE %s.business_groups(id BIGINT PRIMARY KEY,name TEXT NOT NULL DEFAULT '');
-		CREATE TABLE %s.business_group_items(id BIGINT PRIMARY KEY,name TEXT NOT NULL DEFAULT '');
+		CREATE TABLE %s.business_group_items(id BIGINT PRIMARY KEY,name TEXT NOT NULL DEFAULT '',group_id bigint,parent_id bigint);
 		CREATE TABLE %s.process_routes(id BIGINT PRIMARY KEY,name TEXT NOT NULL DEFAULT '');
 		CREATE TABLE %s.product_unit_definitions(
 			code TEXT PRIMARY KEY,name TEXT NOT NULL DEFAULT '',active BOOLEAN NOT NULL DEFAULT true,deleted_at TIMESTAMPTZ
 		);
 	`, schema, schema, schema, schema, schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		ALTER TABLE %[1]s.products ADD COLUMN IF NOT EXISTS customer_id bigint DEFAULT 0;
+		CREATE TABLE %[1]s.customers(id bigint PRIMARY KEY,name text);
+		CREATE TABLE %[1]s.customer_product_catalog_nodes(id bigint PRIMARY KEY,customer_id bigint,source_group_id bigint,source_item_id bigint,parent_source_item_id bigint,name text, UNIQUE(customer_id,source_group_id,source_item_id));`, schema)); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, pool, schema

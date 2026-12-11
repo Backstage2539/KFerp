@@ -817,7 +817,7 @@ test('production BOM move mode starts from selected rows and exits only after a 
   assert.match(workspace, /@move="beginProductionBomCategoryMove"/)
   assert.match(workspace, /@cancel="cancelProductionBomCategoryMove"/)
   assert.match(workspace, /@target="handleProductionBomCategoryMoveTarget"/)
-  assert.match(source, /const canBeginProductionBomCategoryMove = computed\(\(\) => Boolean\([\s\S]*productionBomSelectedBusinessGroups\.value\.length && selectedBomRecordsForMove\.value\.length/)
+  assert.match(source, /const canBeginProductionBomCategoryMove = computed\(\(\) => Boolean\([\s\S]*productionBomDisplayClassifications\.value\.length && selectedBomRecordsForMove\.value\.length/)
   assert.match(source, /function beginProductionBomCategoryMove\(\)[\s\S]*productionBomCategoryMoveActive\.value = true/)
   assert.match(source, /async function handleProductionBomCategoryMoveTarget\(target\)[\s\S]*const completed = await moveSelectedProductBomsToGroup\(target\)[\s\S]*if \(completed\) productionBomCategoryMoveActive\.value = false/)
   assert.match(workspaceSource, /请选择要移动到的分类/)

@@ -13,11 +13,11 @@ function fn(name) {
   return source.slice(begin, start + 1 + next)
 }
 function setup() {
-  const row = { id: 700, production_bom_id: 700, name: '红岩', business_group_id: 1, group_item_id: 12 }
+  const row = { id: 700, production_bom_id: 700, name: '红岩', owner_customer_id: 0, business_group_id: 1, group_item_id: 12 }
   const state = {
     ref, computed, watch, businessGroupMoveAssignmentPayload,
     productionBomRows: ref([row]), productionBomVisibleRows: ref([row]), selectedBomRowKeys: ref(['bom:700']),
-    productionBomCategoryMoveActive: ref(false), productionBomSelectedBusinessGroups: ref([{ id: 1 }]),
+    productionBomCategoryMoveActive: ref(false), productionBomDisplayClassifications: ref([{ id: 1 }]), ownerScope: ref(null), customerClassificationNodeID: () => 0,
     loading: ref(false), error: ref(''), ok: ref(''),
     bomRecordFromRow: row => row, calls: [],
     apiSend: async (url, options) => state.calls.push({ url, ...options }),

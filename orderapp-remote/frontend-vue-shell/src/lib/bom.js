@@ -247,6 +247,8 @@ export function filterProductionBomCatalog(rows = [], { status = 'active', query
       row.output_code,
       row.production_bom_code,
       row.production_bom_name,
+      row.classification_path,
+      row.owner_name,
       row.group_name,
       row.production_bom_group_name,
       row.group_category_name,

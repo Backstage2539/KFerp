@@ -3064,36 +3064,58 @@ func (r Repository) SaveBusinessGroupAssignment(ctx context.Context, cmd catalog
 	if cmd.ObjectID > 0 {
 		objectRef = ""
 	}
-	var groupOK bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_groups WHERE id=$1 AND active=true)`, r.schema), cmd.GroupID).Scan(&groupOK); err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
-	}
-	if !groupOK {
-		return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("business group usage mismatch")
-	}
-	if cmd.GroupItemID > 0 {
-		var itemOK bool
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_group_items WHERE id=$1 AND group_id=$2 AND active=true)`, r.schema), cmd.GroupItemID, cmd.GroupID).Scan(&itemOK); err != nil {
+	var ownerID int64
+	if usageKey == "production_bom" || objectKey == "production_bom" {
+		if usageKey != "production_bom" || objectKey != "production_bom" || cmd.ObjectID <= 0 {
+			return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("无效的 BOM 分类目标")
+		}
+		ownerID, err = postgresinfra.ProductionBomOwner(ctx, tx, r.schema, cmd.ObjectID)
+		if err != nil {
 			return catalogapp.BusinessGroupAssignment{}, err
 		}
-		if !itemOK {
-			return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("business group item mismatch")
+		if cmd.OwnerCustomerID != nil && ownerID != *cmd.OwnerCustomerID {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "BOM 不属于所选归属"}
 		}
 	}
-	var usageOK bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+	if ownerID > 0 {
+		if _, _, err := postgresinfra.CustomerClassification(ctx, tx, r.schema, ownerID, cmd.GroupID, cmd.GroupItemID, cmd.CustomerCatalogNodeID); err != nil {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: err.Error()}
+		}
+	} else {
+		if cmd.CustomerCatalogNodeID != 0 {
+			return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("客户目录与产出归属不匹配")
+		}
+		var groupOK bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_groups WHERE id=$1 AND active=true)`, r.schema), cmd.GroupID).Scan(&groupOK); err != nil {
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		if !groupOK {
+			return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("business group usage mismatch")
+		}
+		if cmd.GroupItemID > 0 {
+			var itemOK bool
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.business_group_items WHERE id=$1 AND group_id=$2 AND active=true)`, r.schema), cmd.GroupItemID, cmd.GroupID).Scan(&itemOK); err != nil {
+				return catalogapp.BusinessGroupAssignment{}, err
+			}
+			if !itemOK {
+				return catalogapp.BusinessGroupAssignment{}, fmt.Errorf("business group item mismatch")
+			}
+		}
+		var usageOK bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT EXISTS(
 			SELECT 1 FROM %s.business_group_usages
 			WHERE group_id=$1 AND lower(usage_key)=lower($2) AND active=true
 		)
 	`, r.schema), cmd.GroupID, usageKey).Scan(&usageOK); err != nil {
-		return catalogapp.BusinessGroupAssignment{}, err
-	}
-	if !usageOK {
-		return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: fmt.Sprintf("business group is not referenced by active usage %s", usageKey)}
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		if !usageOK {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: fmt.Sprintf("business group is not referenced by active usage %s", usageKey)}
+		}
 	}
 	if cmd.ID > 0 {
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.business_group_assignments WHERE id=$1`, r.schema), cmd.ID); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.business_group_assignments WHERE id=$1 AND usage_key=$2 AND object_key=$3 AND object_id=$4 AND object_ref=$5`, r.schema), cmd.ID, usageKey, objectKey, cmd.ObjectID, objectRef); err != nil {
 			return catalogapp.BusinessGroupAssignment{}, err
 		}
 	}
