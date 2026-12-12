@@ -178,7 +178,7 @@
               type="button"
               @click="selectSpecTemplate(row.id)">
               <strong>{{ row.name }}</strong>
-              <small>{{ specTemplateSummary(row) }}</small>
+              <small>{{ Number(row.owner_customer_id || 0) ? `客户 #${row.owner_customer_id}` : '本公司' }} · {{ specTemplateSummary(row) }}</small>
             </button>
             <p v-if="!productionBomSpecTemplates.length" class="empty">暂无 BOM 规格模板</p>
           </section>
@@ -186,7 +186,7 @@
             <div class="section-title-row">
               <div>
                 <h3>{{ selectedSpecTemplateDetail.name }}</h3>
-                <p class="muted left">每个版本整组发布；任何一个规格无效都会回滚整组。</p>
+                <p class="muted left">归属：{{ Number(selectedSpecTemplateDetail.owner_customer_id || 0) ? `客户 #${selectedSpecTemplateDetail.owner_customer_id}` : '本公司' }}。每个版本整组发布；任何一个规格无效都会回滚整组。</p>
               </div>
               <button class="secondary" type="button" :disabled="loading" @click="createSpecTemplateDraft">新增草稿版本</button>
             </div>
@@ -201,6 +201,14 @@
               </button>
             </div>
             <div v-if="selectedSpecTemplateVersion" class="spec-template-version-editor">
+              <button class="secondary" type="button" @click="openTemplateCopy">复制模板</button>
+              <form v-if="templateCopyOpen" class="inline-form" @submit.prevent="copySpecTemplate">
+                <label><span>新模板名称 *</span><input v-model.trim="templateCopyName" required /></label>
+                <label><span>归属</span><select v-model="templateCopyOwnerMode"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
+                <label v-if="templateCopyOwnerMode === 'customer'"><span>选择客户 *</span><ProductCreatorCustomerPicker v-model="templateCopyCustomerID" /></label>
+                <button class="primary" type="submit" :disabled="loading || !templateCopyName || (templateCopyOwnerMode === 'customer' && !templateCopyCustomerID)">确认复制</button>
+                <button class="secondary" type="button" @click="templateCopyOpen = false">取消</button>
+              </form>
               <div class="section-title-row">
                 <div>
                   <h3>规格配方（{{ templateDraftVariants.length }} 个）</h3>
@@ -236,7 +244,7 @@
                     <SearchableSelect
                       v-if="item.component_type === 'product'"
                       v-model="item.component_product_id"
-                      :options="productComponentOptions"
+                      :options="templateProductOptions"
                       :option-label="optionLabel"
                       :option-meta="optionMeta"
                       :option-value="optionNumericValue"
@@ -247,7 +255,7 @@
                     <SearchableSelect
                       v-else
                       v-model="item.material_id"
-                      :options="materialComponentOptions"
+                      :options="templateMaterialOptions"
                       :option-label="materialOptionLabel"
                       :option-value="optionNumericValue"
                       placeholder="选择物料"
@@ -271,6 +279,8 @@
                     <input v-if="item.consume_unit === 'ratio_pct'" v-model.number="item.ratio_pct" type="number" min="0.01" max="100" step="0.01" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <input v-else v-model.number="item.qty_per_unit" type="number" min="0.001" step="0.001" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="text-button danger-text" type="button" @click="removeTemplateVariantItem(variantIndex, itemIndex)">删除</button>
+                    <small v-if="item.requires_replacement || (item.component_type === 'material' && !Number(item.material_id))" class="spec-component-identity">待替换：{{ item.component_name || '包材' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
+                    <small v-else-if="item.component_type === 'material' && Number(item.material_id)" class="spec-component-identity">{{ materialOptionLabel(materialByID(item.material_id) || { id: item.material_id, name: item.component_name, code: item.component_code, owner_customer_id: item.owner_customer_id }) }}</small>
                   </div>
                   <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="secondary compact-action" type="button" @click="addTemplateVariantItem(variantIndex)">添加组件</button>
                 </div>
@@ -861,6 +871,10 @@ const reapplyMainInputProductBomSpecOptions = ref([])
 const rolloutVersionID = ref(0)
 const specTemplateDrawerOpen = ref(false)
 const specTemplateNewName = ref('')
+const templateCopyOpen = ref(false)
+const templateCopyName = ref('')
+const templateCopyOwnerMode = ref('factory')
+const templateCopyCustomerID = ref(0)
 const selectedSpecTemplateID = ref(0)
 const selectedSpecTemplateDetail = ref(null)
 const selectedSpecTemplateVersionID = ref(0)
@@ -1108,6 +1122,20 @@ const materialComponentOptions = computed(() => materials.value.filter((material
     ? materialOwnerCustomerID === 0 || materialOwnerCustomerID === outputOwnerCustomerID
     : materialOwnerCustomerID === 0
 }))
+const templateProductOptions = computed(() => {
+  const ownerID = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0)
+  return productComponentOptions.value.filter(product => {
+    const productOwnerID = Number(product.owner_customer_id ?? product.customer_id ?? 0)
+    return productOwnerID === 0 || (ownerID > 0 && productOwnerID === ownerID)
+  })
+})
+const templateMaterialOptions = computed(() => {
+  const ownerID = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0)
+  return materials.value.filter(material => {
+    const materialOwnerID = Number(material.owner_customer_id ?? material.customer_id ?? 0)
+    return materialOwnerID === 0 || (ownerID > 0 && materialOwnerID === ownerID)
+  })
+})
 const reapplyMainInputReady = computed(() => reapplyMainInputComponentType.value === 'product'
   ? Number(reapplyMainInputProductID.value || 0) > 0 && Number(reapplyMainInputBomSpecID.value || 0) > 0
   : Number(reapplyMainInputMaterialID.value || 0) > 0)
@@ -2533,6 +2561,7 @@ function syncTemplateVariantItemMaterial(variantIndex, itemIndex) {
   const variant = templateDraftVariants.value[variantIndex]
   const item = variant?.items?.[itemIndex]
   if (!variant || !item) return
+  item.requires_replacement = false
   item.component_type = 'material'
   item.component_product_id = 0
   item.component_bom_spec_id = 0
@@ -2562,6 +2591,7 @@ async function loadTemplateComponentProductSpecs(variantIndex, itemIndex, produc
   const item = variant?.items?.[itemIndex]
   if (!variant || !item) return
   const id = Number(productID || item.component_product_id || 0)
+  if (!preserve) item.requires_replacement = false
   item.component_product_id = id
   item.material_id = 0
   item.component_spec_g = 0
@@ -2770,6 +2800,28 @@ async function selectSpecTemplateVersion(versionID) {
   if (!selectedSpecTemplateID.value || !id) return
   const response = await apiGet(`/api/production-bom-spec-templates/${selectedSpecTemplateID.value}?version_id=${id}`)
   setTemplateDetail(response, id)
+}
+
+function openTemplateCopy() {
+  templateCopyName.value = `${selectedSpecTemplateDetail.value?.name || '规格模板'} - 副本`
+  templateCopyOwnerMode.value = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0) ? 'customer' : 'factory'
+  templateCopyCustomerID.value = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0)
+  templateCopyOpen.value = true
+}
+
+async function copySpecTemplate() {
+  const name = templateCopyName.value.trim()
+  const ownerCustomerID = templateCopyOwnerMode.value === 'customer' ? Number(templateCopyCustomerID.value || 0) : 0
+  if (!name || (templateCopyOwnerMode.value === 'customer' && !ownerCustomerID)) return
+  await mutate(async () => {
+    const created = await apiSend(`/api/production-bom-spec-templates/${selectedSpecTemplateID.value}/copy`, {
+      body: { source_version_id: Number(selectedSpecTemplateVersionID.value), name, owner_customer_id: ownerCustomerID },
+    })
+    templateCopyOpen.value = false
+    productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
+    await selectSpecTemplate(created?.id || created?.template_id || created?.template?.id)
+    ok.value = '已复制规格模板，请核对包材后发布'
+  })
 }
 
 async function createSpecTemplateDraft() {
@@ -3635,6 +3687,7 @@ tbody tr.active { background: #f3f7fb; }
 .spec-variant-components { display: grid; gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #eee8df; }
 .spec-component-row { display: grid; grid-template-columns: minmax(120px, .55fr) minmax(200px, 1.25fr) minmax(160px, 1fr) minmax(130px, .75fr) minmax(110px, .55fr) auto; gap: 8px; align-items: center; }
 .spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
+.spec-component-identity { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .bom-settings-detail-target { min-width: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
 .bom-settings-detail { min-width: 0; }
 .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }

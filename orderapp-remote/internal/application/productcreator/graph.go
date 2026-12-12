@@ -316,7 +316,7 @@ func moduleForNode(node Node, version int) Module {
 					case "output_qty", "output_unit", "route_id", "material_loss_rate":
 						continue
 					case "spec_template_version_id":
-						field.Required = true
+						field.Required = false
 					}
 					fields = append(fields, field)
 				}
@@ -621,9 +621,6 @@ func validateBOMWorkflow(workflow Workflow) []ValidationIssue {
 				}
 				if boolValue(node.Config["legacy_spec_configuration_pending"]) {
 					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "legacy_product_bom_conflict", Message: "旧商品 BOM 的手工规格、配方或工艺配置尚未核对，请先处理迁移提示"})
-				}
-				if stringValue(node.Config["output_type"]) == "product" && templateVersionID <= 0 {
-					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "spec_template_required", Message: "商品产出 BOM 必须选择一个已发布的规格模板版本"})
 				}
 				if stringValue(node.Config["output_type"]) != "product" && templateVersionID > 0 {
 					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "spec_template_not_allowed", Message: "只有产出商品的 BOM 可以选择规格模板"})

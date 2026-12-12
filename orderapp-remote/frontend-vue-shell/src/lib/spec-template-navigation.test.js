@@ -21,3 +21,10 @@ test('BOM 跳转规格模板并携带返回上下文，支持指定模板版本'
   assert.match(bom, /spec_template_version_id/)
   assert.match(bom, /specTemplatePage/)
 })
+test('规格模板支持复制并按模板归属选择包材', () => {
+  const bom = read('frontend-vue-shell/src/views/BomView.vue')
+  assert.match(bom, /复制模板/)
+  assert.match(bom, /templateMaterialOptions/)
+  assert.match(bom, /待替换/)
+  assert.match(bom, /source_version_id/)
+})

@@ -264,3 +264,14 @@ func previewHasCode(issues []creatorapp.ValidationIssue, code string) bool {
 	}
 	return false
 }
+
+func TestCreatorBOMOutputOwnerUsesActualProductOwnership(t *testing.T) {
+	run := creatorapp.Run{Workflow: creatorapp.Workflow{Edges: []creatorapp.Edge{{Source: "bom", SourceHandle: "assembly", Target: "product", TargetHandle: "from_bom", Kind: creatorapp.EdgeData}}}, Inputs: map[string]map[string]any{"product": {"owner": "factory", "customer_id": int64(318)}}}
+	if got := creatorBOMOutputOwner(run, "bom"); got != 0 {
+		t.Fatalf("factory product must not inherit stale customer id, got %d", got)
+	}
+	run.Inputs["product"]["owner"] = "customer"
+	if got := creatorBOMOutputOwner(run, "bom"); got != 318 {
+		t.Fatalf("customer product must use its customer, got %d", got)
+	}
+}

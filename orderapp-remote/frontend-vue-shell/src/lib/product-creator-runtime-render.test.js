@@ -239,3 +239,15 @@ test('客户商品档案按钮使用商品维护角色可访问的路由和同�
  const creator=fs.readFileSync(new URL('../views/ProductCreatorView.vue', import.meta.url),'utf8')
  assert.match(creator,/function openCustomerProduct\(product\) \{[\s\S]*?key: 'productSettings',[\s\S]*?params: \{customer_id: product.customerID, open_product_config_id: product.id\},[\s\S]*?params:\{run_id:run.value.id\}/)
 })
+
+test('product BOM without fixed specification template asks for a selection', async () => {
+  const workflow = { version: 8, nodes: [
+    { id: 'bom', kind: 'bom', name: '包装 BOM', config: { output_type: 'product' } },
+    { id: 'output', kind: 'product', name: '成品', config: { data_role: 'output' } },
+  ], edges: [{ id: 'out', source: 'bom', source_handle: 'assembly', target: 'output', target_handle: 'from_bom', kind: 'data' }] }
+  const html = await renderToString(createSSRApp({ render: () => h(Run, {
+    run: { id: 100, status: 'draft', workflow, inputs: {} },
+    modules: workflow.nodes.map(({ kind }) => ({ kind, name: kind, workflow_version: 8, inputs: [], outputs: [], fields: [] })),
+  }) }))
+  assert.match(html, /请选择规格模板/)
+})

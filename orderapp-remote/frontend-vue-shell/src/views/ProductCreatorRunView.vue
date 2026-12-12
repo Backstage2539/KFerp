@@ -180,6 +180,13 @@
               </template>
 
               <template v-else-if="isV4ProductBOM(node)">
+                <label v-if="!Number(node.data.config.spec_template_version_id || 0)" class="pc-run-field-inline"><span>规格模板 *</span>
+                  <select :value="Number(valuesFor(node.id).spec_template_version_id || 0)" @change="selectRuntimeSpecificationTemplate(node, $event.target.value)">
+                    <option :value="0">请选择规格模板</option>
+                    <option v-for="version in specificationTemplateOptions(node.id)" :key="version.id" :value="version.id">{{ version.label }}</option>
+                  </select>
+                </label>
+                <small v-if="issueForField(node.id, 'spec_template_version_id')" class="pc-run-field-error">{{ issueForField(node.id, 'spec_template_version_id') }}</small>
                 <label class="pc-run-field-inline"><span>规格主体候选 *</span>
                   <select :value="mainInputSelection(node.id)" @change="selectMainInputCandidate(node, $event.target.value)">
                     <option value="">选择一个已连接的物料或商品规格</option>
@@ -199,12 +206,12 @@
                     <div class="pc-logistics-weight">物流重量：1 {{ variant.inventory_unit }} = {{ formatWeightG(variant.logistics_weight_g) }}</div>
                     <div class="pc-template-run-meta">主体用量 {{ mainTemplateInput(variant)?.qty_per_unit || 0 }} {{ templateMainInputUnit(node, variant) }} · 工艺 {{ routeLabel(effectiveTemplateVariantRouteID(node, variant)) }} · {{ processRouteSourceLabel(node) }} · 损耗 {{ (Number(variant.material_loss_rate || 0) * 100).toFixed(2) }}%</div>
                     <div v-for="item in (variant.items || []).filter((row) => !row.is_main_input)" :key="`${variant.spec_key}-${item.sort_order}-${item.component_bom_spec_id || item.material_id}`" class="pc-template-run-item">
-                      <span>{{ item.component_name || item.component_spec_name || '规格模板包材' }}<small v-if="item.component_spec_name && item.component_name"> · {{ item.component_spec_name }}</small></span>
+                      <span>{{ item.component_name || item.component_spec_name || '规格模板包材' }}<small v-if="item.component_spec_name && item.component_name"> · {{ item.component_spec_name }}</small><small v-if="item.component_code"> · {{ item.component_code }}</small><small> · {{ ownershipLabel(Number(item.owner_customer_id || 0)) }}</small></span>
                       <strong>{{ item.qty_per_unit || item.ratio_pct }} {{ item.consume_unit }}<small v-if="item.component_spec_unit"> / {{ item.component_spec_unit }}</small></strong>
                     </div>
                   </article>
                 </section>
-                <div v-else class="pc-template-run-empty">{{ specificationTemplateLoadError || '正在读取规格模板详情…' }}</div>
+                <div v-else class="pc-template-run-empty">{{ specificationTemplateLoadError || (Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0) ? '正在读取规格模板详情…' : '请选择规格模板') }}</div>
                 <small class="pc-run-help">整组规格、包材、工艺和损耗均来自所选的已发布规格模板；未选作主体的候选来源不会进入本 BOM。</small>
               </template>
 
@@ -521,7 +528,7 @@ const productSpecOptions = ref({})
 const specificationTemplateDetails = ref({})
 const specificationTemplateVersionCache = ref({})
 const specificationTemplateLoadError = ref('')
-let specificationTemplateCatalog = null
+const specificationTemplateCatalog = ref(null)
 let specificationTemplateLoadRevision = 0
 const materialSearchTimers = new Map()
 const materialSearchRevisions = new Map()
@@ -861,19 +868,19 @@ async function loadSpecificationTemplatesForRun(run) {
   const revision = ++specificationTemplateLoadRevision
   specificationTemplateLoadError.value = ''
   try {
-    if (!specificationTemplateCatalog) {
+    if (!specificationTemplateCatalog.value) {
       const response = await listProductionBomSpecTemplates()
-      specificationTemplateCatalog = Array.isArray(response) ? response : response.rows || []
+      specificationTemplateCatalog.value = Array.isArray(response) ? response : response.rows || []
     }
     const publishedVersions = new Map()
-    for (const template of specificationTemplateCatalog) {
+    for (const template of specificationTemplateCatalog.value) {
       if (template.active === false) continue
       for (const version of template.versions || []) if (version.status === 'published') publishedVersions.set(String(version.id), { template_id: template.id, ...version })
     }
     const details = {}
     for (const node of run.workflow?.nodes || []) {
       if (isInactive(node.id) || node.kind !== 'bom' || node.config?.output_type !== 'product') continue
-      const versionID = Number(node.config?.spec_template_version_id || 0)
+      const versionID = Number(node.config?.spec_template_version_id || inputValues.value[node.id]?.spec_template_version_id || 0)
       if (versionID <= 0) continue
       let detail = specificationTemplateVersionCache.value[String(versionID)]
       if (!detail) {
@@ -890,6 +897,34 @@ async function loadSpecificationTemplatesForRun(run) {
     if (revision === specificationTemplateLoadRevision) specificationTemplateLoadError.value = error.message || '规格模板详情读取失败'
   }
 }
+
+function specificationTemplateOptions(nodeID) {
+  const owner = archiveOwner(nodeID)
+  return (specificationTemplateCatalog.value || [])
+    .filter(template => template.active !== false && (Number(template.owner_customer_id || 0) === 0 || (owner > 0 && Number(template.owner_customer_id) === owner)))
+    .sort((a, b) => Number(b.owner_customer_id || 0) - Number(a.owner_customer_id || 0))
+    .flatMap(template => (template.versions || []).filter(version => version.status === 'published').map(version => ({
+      id: version.id,
+      label: `${Number(template.owner_customer_id || 0) ? '客户专属' : '本公司通用'} · ${template.name} · ${version.version_no}`,
+    })))
+}
+
+function selectRuntimeSpecificationTemplate(node, versionID) {
+  valuesFor(node.id).spec_template_version_id = Number(versionID || 0)
+  specificationTemplateDetails.value = { ...specificationTemplateDetails.value, [node.id]: null }
+  void loadSpecificationTemplatesForRun(props.run)
+}
+
+watch(() => [specificationTemplateCatalog.value, orderedNodes.value.filter(isV4ProductBOM).map(node => `${node.id}:${archiveOwner(node.id)}`).join('|')], () => {
+  if (!specificationTemplateCatalog.value) return
+  for (const node of orderedNodes.value.filter(isV4ProductBOM)) {
+    const values = valuesFor(node.id)
+    if (!node.data.config.spec_template_version_id && values.spec_template_version_id && !specificationTemplateOptions(node.id).some(option => Number(option.id) === Number(values.spec_template_version_id))) {
+      values.spec_template_version_id = 0
+      specificationTemplateDetails.value = { ...specificationTemplateDetails.value, [node.id]: null }
+    }
+  }
+})
 
 function isV4ProductBOM(node) {
   return workflowVersion.value >= 4 && node.data.module.kind === 'bom' && node.data.config.output_type === 'product'

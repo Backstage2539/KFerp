@@ -835,6 +835,14 @@ func applyFixedBOMComponentDefaults(currentValue, defaultValue any) []map[string
 	return current
 }
 
+// ResolveProductBOMSpecTemplateVersion retains fixed template versions and otherwise uses the run selection.
+func ResolveProductBOMSpecTemplateVersion(node Node, values map[string]any) int64 {
+	if fixed := positiveNumber(node.Config["spec_template_version_id"]); fixed > 0 {
+		return int64(fixed)
+	}
+	return int64(positiveNumber(values["spec_template_version_id"]))
+}
+
 func validateBOMRunInputs(workflow Workflow, inputs map[string]map[string]any) []ValidationIssue {
 	issues := ValidateWorkflow(workflow)
 	plan := BuildExecutionPlan(workflow, inputs)
@@ -918,6 +926,9 @@ func validateBOMRunInputs(workflow Workflow, inputs map[string]map[string]any) [
 		case ModuleBOM:
 			productTemplateBOM := workflowVersion(workflow) >= 4 && stringValue(node.Config["output_type"]) == "product"
 			if productTemplateBOM {
+				if ResolveProductBOMSpecTemplateVersion(node, values) <= 0 {
+					issues = append(issues, ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_required", Message: "请选择规格模板"})
+				}
 				issues = append(issues, validateProductBOMMainInput(node, values, workflow, inputs)...)
 				continue
 			}

@@ -1815,6 +1815,9 @@ func (r Repository) CreateProductionBom(ctx context.Context, cmd bomapp.CreatePr
 		}
 		cmd.MainInputComponent = mainInput
 		cmd.MainInputMaterialID = mainInput.MaterialID
+		if err := validateSpecTemplateProductOwnerTx(ctx, tx, r.schema, cmd.SpecTemplateVersionID, cmd.OutputProductID); err != nil {
+			return bomapp.ProductionBomSummary{}, err
+		}
 		if err := requireProductBOMSpecTemplateWithComponentTx(ctx, tx, r.schema, cmd.SpecTemplateVersionID, mainInput); err != nil {
 			return bomapp.ProductionBomSummary{}, err
 		}
@@ -2138,6 +2141,9 @@ func (r Repository) CopyProductionBom(ctx context.Context, cmd bomapp.CopyProduc
 			mainInputComponent = bomapp.ProductionBomMainInputComponent{ComponentType: sourceMainInputComponentType, MaterialID: sourceMainInputMaterialID, ComponentProductID: sourceMainInputProductID, ComponentBomSpecID: sourceMainInputBomSpecID}
 		} else {
 			return bomapp.ProductionBomSummary{}, fmt.Errorf("product BOM requires a published specification template version and main_input_material_id")
+		}
+		if err := validateSpecTemplateProductOwnerTx(ctx, tx, r.schema, templateVersionID, outputProductID); err != nil {
+			return bomapp.ProductionBomSummary{}, err
 		}
 	} else if cmd.SpecTemplateVersionID > 0 || cmd.MainInputMaterialID > 0 || cmd.MainInputComponent.ComponentProductID > 0 || cmd.MainInputComponent.ComponentBomSpecID > 0 {
 		return bomapp.ProductionBomSummary{}, fmt.Errorf("specification template requires product output")

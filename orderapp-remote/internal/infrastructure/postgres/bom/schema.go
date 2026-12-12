@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.production_bom_spec_templates (
 	created_by TEXT NOT NULL DEFAULT '',
 	updated_by TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE %[1]s.production_bom_spec_templates ADD COLUMN IF NOT EXISTS owner_customer_id BIGINT NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS production_bom_spec_templates_code_uq
 	ON %[1]s.production_bom_spec_templates(code);
 

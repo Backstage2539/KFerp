@@ -335,14 +335,15 @@ func normalizeProductionBomMainInput(component *ProductionBomMainInputComponent,
 }
 
 type ProductionBomSpecTemplate struct {
-	ID        int64                              `json:"id"`
-	Code      string                             `json:"code"`
-	Name      string                             `json:"name"`
-	Active    bool                               `json:"active"`
-	CreatedAt string                             `json:"created_at"`
-	UpdatedAt string                             `json:"updated_at"`
-	Versions  []ProductionBomSpecTemplateVersion `json:"versions,omitempty"`
-	Variants  []ProductionBomSpecTemplateVariant `json:"variants,omitempty"`
+	OwnerCustomerID int64                              `json:"owner_customer_id"`
+	ID              int64                              `json:"id"`
+	Code            string                             `json:"code"`
+	Name            string                             `json:"name"`
+	Active          bool                               `json:"active"`
+	CreatedAt       string                             `json:"created_at"`
+	UpdatedAt       string                             `json:"updated_at"`
+	Versions        []ProductionBomSpecTemplateVersion `json:"versions,omitempty"`
+	Variants        []ProductionBomSpecTemplateVariant `json:"variants,omitempty"`
 }
 
 type ProductionBomSpecTemplateVersion struct {
@@ -373,6 +374,9 @@ type ProductionBomSpecTemplateVariant struct {
 }
 
 type ProductionBomSpecTemplateVariantDraftItem struct {
+	ComponentCode       string `json:"component_code,omitempty"`
+	OwnerCustomerID     int64  `json:"owner_customer_id"`
+	RequiresReplacement bool   `json:"requires_replacement"`
 	ProductionBomDraftItem
 	ComponentName     string `json:"component_name,omitempty"`
 	ComponentSpecName string `json:"component_spec_name,omitempty"`
@@ -669,8 +673,17 @@ func NormalizeProductionBomDraftWorkspaceRecipePayload(outputType, specification
 }
 
 type CreateProductionBomSpecTemplateCommand struct {
-	Name  string `json:"name"`
-	Actor string `json:"actor"`
+	OwnerCustomerID int64  `json:"owner_customer_id"`
+	Name            string `json:"name"`
+	Actor           string `json:"actor"`
+}
+
+type CopyProductionBomSpecTemplateCommand struct {
+	TemplateID      int64  `json:"template_id"`
+	SourceVersionID int64  `json:"source_version_id"`
+	OwnerCustomerID int64  `json:"owner_customer_id"`
+	Name            string `json:"name"`
+	Actor           string `json:"actor"`
 }
 
 type CreateProductionBomSpecTemplateVersionCommand struct {
@@ -902,14 +915,28 @@ func (s *Service) GetProductionBomSpecTemplate(ctx context.Context, id int64, ve
 func (s *Service) CreateProductionBomSpecTemplate(ctx context.Context, cmd CreateProductionBomSpecTemplateCommand) (ProductionBomSpecTemplate, error) {
 	cmd.Name = strings.TrimSpace(cmd.Name)
 	cmd.Actor = strings.TrimSpace(cmd.Actor)
-	if cmd.Name == "" {
-		return ProductionBomSpecTemplate{}, fmt.Errorf("name required")
+	if cmd.Name == "" || cmd.OwnerCustomerID < 0 {
+		return ProductionBomSpecTemplate{}, fmt.Errorf("name and valid owner required")
 	}
 	repo, err := s.productionBomSpecRepo()
 	if err != nil {
 		return ProductionBomSpecTemplate{}, err
 	}
 	return repo.CreateProductionBomSpecTemplate(ctx, cmd)
+}
+
+func (s *Service) CopyProductionBomSpecTemplate(ctx context.Context, cmd CopyProductionBomSpecTemplateCommand) (ProductionBomSpecTemplate, error) {
+	cmd.Name = strings.TrimSpace(cmd.Name)
+	if cmd.TemplateID <= 0 || cmd.SourceVersionID <= 0 || cmd.Name == "" || cmd.OwnerCustomerID < 0 {
+		return ProductionBomSpecTemplate{}, fmt.Errorf("请选择来源版本、归属并填写模板名称")
+	}
+	repo, ok := s.repo.(interface {
+		CopyProductionBomSpecTemplate(context.Context, CopyProductionBomSpecTemplateCommand) (ProductionBomSpecTemplate, error)
+	})
+	if !ok {
+		return ProductionBomSpecTemplate{}, fmt.Errorf("规格模板复制不可用")
+	}
+	return repo.CopyProductionBomSpecTemplate(ctx, cmd)
 }
 
 func (s *Service) CreateProductionBomSpecTemplateVersion(ctx context.Context, cmd CreateProductionBomSpecTemplateVersionCommand) (ProductionBomSpecTemplateVersion, error) {
