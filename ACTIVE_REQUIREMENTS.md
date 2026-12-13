@@ -2,7 +2,7 @@
 
 - 分支 `codex/fulfillment-billing-speed-1213`。负责人 Codex，业务验收人 Van。
 - DEV-PR788-BILLING-SPEED 现做现发逐单核对未收货款。运营台及客户小程序按当前客户和指定发布版本读取报价。
-- 定向验证及发布记录见 `orderapp-remote/docs/acceptance/2026-12-13-dropship-billing-speed.md`。
+- 实现 `6ca718e82` 已合入 develop，生产 `7175a6172`。线上三行试算中位数 125 ms，截图日期范围核对 9 笔、5,449 元。客户设备真实提交耗时待业务使用验证。详见 `orderapp-remote/docs/acceptance/2026-12-13-dropship-billing-speed.md`。
 
 ### PR-786-DROPSHIP-QUANTITY-PRICING
 
