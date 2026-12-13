@@ -5372,6 +5372,7 @@ type settlementQueryRunner interface {
 func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRunner, schema string, customerID int64, from, to string, includeZero bool, limit int) ([]app.SettlementLineSummary, error) {
 	query := fmt.Sprintf(`
 		SELECT o.id,COALESCE(o.order_no,''),COALESCE(to_char(COALESCE(o.order_date,o.document_date,o.created_at::date),'YYYY-MM-DD'),''),
+			CASE WHEN to_jsonb(o)->>'portal_service_code'='direct_ship' AND to_jsonb(o)->>'fulfillment_mode'='on_demand' THEN '现做现发货款' ELSE '订单款项' END,
 			COALESCE(ps.name,''),round(CASE WHEN COALESCE(o.grand_total,0)<>0
 				OR COALESCE(NULLIF(to_jsonb(o)->>'discount_amount','')::numeric,0)<>0
 				OR COALESCE(o.shipping_amount,0)<>0
@@ -5388,7 +5389,8 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 		  AND COALESCE(o.order_date,o.document_date,o.created_at::date) BETWEEN $2::date AND $3::date
 		  AND (NOT COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false)
 		       OR COALESCE((to_jsonb(o)->>'confirmation_accepted_revision')::bigint,0)>0)
-		  AND COALESCE(to_jsonb(o)->>'portal_service_code','') NOT IN ('direct_ship','processing_ship')
+		  AND (COALESCE(to_jsonb(o)->>'portal_service_code','') NOT IN ('direct_ship','processing_ship')
+		       OR (to_jsonb(o)->>'portal_service_code'='direct_ship' AND to_jsonb(o)->>'fulfillment_mode'='on_demand'))
 		ORDER BY COALESCE(o.order_date,o.document_date,o.created_at::date) DESC,o.id DESC
 	`, schema, schema)
 	args := []any{customerID, from, to}
@@ -5405,9 +5407,9 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 	for rows.Next() {
 		var id, totalCents, shippingCents, offsetCents, settledOutCents, creditCents, legacyCash int64
 		var tracked bool
-		var orderNo, occurredAt, payStatus string
+		var orderNo, occurredAt, goodsDescription, payStatus string
 		var prepayment, paymentGoods, paymentShipping float64
-		if err := rows.Scan(&id, &orderNo, &occurredAt, &payStatus, &totalCents, &shippingCents, &prepayment, &paymentGoods, &paymentShipping, &offsetCents, &settledOutCents, &creditCents, &tracked, &legacyCash); err != nil {
+		if err := rows.Scan(&id, &orderNo, &occurredAt, &goodsDescription, &payStatus, &totalCents, &shippingCents, &prepayment, &paymentGoods, &paymentShipping, &offsetCents, &settledOutCents, &creditCents, &tracked, &legacyCash); err != nil {
 			return nil, err
 		}
 		goodsReceivable := max(int64(0), totalCents-shippingCents)
@@ -5437,7 +5439,7 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 		goodsDue := max(int64(0), goodsReceivable-goodsReceived)
 		shippingDue := max(int64(0), shippingReceivable-shippingReceived)
 		for _, line := range []app.SettlementLineSummary{
-			{ChargeType: "order_goods", SourceType: "order", SourceID: id, SourceNo: orderNo, Description: "订单款项", OccurredAt: occurredAt, ReceivableCents: goodsReceivable, AmountCents: goodsDue, ReceivedCents: goodsReceived, DueCents: goodsDue, ConfirmationStatus: "confirmed", SettlementStatus: "unsettled"},
+			{ChargeType: "order_goods", SourceType: "order", SourceID: id, SourceNo: orderNo, Description: goodsDescription, OccurredAt: occurredAt, ReceivableCents: goodsReceivable, AmountCents: goodsDue, ReceivedCents: goodsReceived, DueCents: goodsDue, ConfirmationStatus: "confirmed", SettlementStatus: "unsettled"},
 			{ChargeType: "shipping", SourceType: "order", SourceID: id, SourceNo: orderNo, Description: "预估运费", OccurredAt: occurredAt, ReceivableCents: shippingReceivable, AmountCents: shippingDue, ReceivedCents: shippingReceived, DueCents: shippingDue, ConfirmationStatus: "pending_billing", SettlementStatus: "unsettled"},
 		} {
 			if includeZero || line.DueCents != 0 {

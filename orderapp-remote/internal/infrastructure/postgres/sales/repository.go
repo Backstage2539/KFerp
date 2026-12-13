@@ -30,8 +30,9 @@ import (
 )
 
 type Repository struct {
-	// Set only on the request-local copy used to read an employee catalog.
+	// Set only on the request-local copy used to read a scoped order catalog.
 	entryCustomerID          int64
+	entryPublicationIDs      []int64
 	orderTx                  pgx.Tx
 	allowZeroSamplePrice     bool
 	pool                     *pgxpool.Pool

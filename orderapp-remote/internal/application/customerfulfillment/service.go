@@ -352,6 +352,7 @@ type SubmitCustomerDirectShipOrderCommand struct {
 }
 
 type SubmitCustomerDirectShipOrderItem struct {
+	BeanListPublicationID              int64   `json:"-"`
 	ProductID                          int64   `json:"product_id"`
 	BomSpecID                          int64   `json:"bom_spec_id,omitempty"`
 	BomVariantID                       int64   `json:"bom_variant_id,omitempty"`
@@ -751,7 +752,7 @@ type Repository interface {
 
 type CustomerSalesService interface {
 	SaveOrder(context.Context, salesapp.SaveOrderCommand) (salesapp.SaveOrderResult, error)
-	OrderForm(context.Context, int64) (salesapp.OrderFormData, error)
+	CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error)
 }
 
 type Service struct {
@@ -1525,7 +1526,7 @@ func (s *Service) submitSharedSalesOrder(ctx context.Context, cmd SubmitCustomer
 		if spec <= 0 && item.BomSpecID == 0 {
 			spec = parseCustomerFulfillmentSpecG(item.Spec)
 		}
-		save.Items = append(save.Items, salesapp.OrderItemCommand{ProductID: &id, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, CustomerProductAliasID: item.CustomerProductAliasID, CustomerProductReferenceID: item.CustomerProductReferenceID, CustomerProductDisplayNameSnapshot: item.CustomerProductDisplayNameSnapshot, CustomerItemCodeSnapshot: item.CustomerItemCodeSnapshot, ProductCodeSnapshot: item.ProductCodeSnapshot, ProductNameSnapshot: item.ProductNameSnapshot, Name: item.ProductName, SpecG: spec, SalesUnit: item.SalesUnit, Unit: item.InventoryUnit, Units: item.QuantityUnits, Note: item.Note, DiscountType: item.DiscountType, DiscountValue: item.DiscountValue})
+		save.Items = append(save.Items, salesapp.OrderItemCommand{ProductID: &id, BeanListPublicationID: item.BeanListPublicationID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, CustomerProductAliasID: item.CustomerProductAliasID, CustomerProductReferenceID: item.CustomerProductReferenceID, CustomerProductDisplayNameSnapshot: item.CustomerProductDisplayNameSnapshot, CustomerItemCodeSnapshot: item.CustomerItemCodeSnapshot, ProductCodeSnapshot: item.ProductCodeSnapshot, ProductNameSnapshot: item.ProductNameSnapshot, Name: item.ProductName, SpecG: spec, SalesUnit: item.SalesUnit, Unit: item.InventoryUnit, Units: item.QuantityUnits, Note: item.Note, DiscountType: item.DiscountType, DiscountValue: item.DiscountValue})
 	}
 	result, err := s.sales.SaveOrder(ctx, save)
 	if err != nil {

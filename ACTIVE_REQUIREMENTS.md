@@ -1,3 +1,9 @@
+### PR-788-DROPSHIP-BILLING-SPEED
+
+- 分支 `codex/fulfillment-billing-speed-1213`。负责人 Codex，业务验收人 Van。
+- DEV-PR788-BILLING-SPEED 现做现发逐单核对未收货款。运营台及客户小程序按当前客户和指定发布版本读取报价。
+- 定向验证及发布记录见 `orderapp-remote/docs/acceptance/2026-12-13-dropship-billing-speed.md`。
+
 ### PR-786-DROPSHIP-QUANTITY-PRICING
 
 - 分支 `codex/dropship-tier-1213`，负责人 Codex，验收人 Van。

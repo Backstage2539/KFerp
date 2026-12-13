@@ -28,6 +28,7 @@ var (
 )
 
 type MiniDirectShipItemCommand struct {
+	pricedPublicationID    int64
 	ProductID              int64   `json:"product_id"`
 	BomSpecID              int64   `json:"bom_spec_id,omitempty"`
 	BomVariantID           int64   `json:"bom_variant_id,omitempty"`
@@ -569,20 +570,17 @@ func (s *Service) MiniDirectShipCatalog(ctx context.Context, query MiniDirectShi
 		return catalog, e
 	}
 	if bridge, ok := repo.(MiniDirectShipOrderRepository); ok && s.sales != nil {
-		tables, tableErr := bridge.DirectShipPriceTables(ctx, query.CustomerID)
-		if exactRepo, exactOK := repo.(MiniCustomerOrderPriceTableRepository); exactOK {
-			tables, tableErr = exactRepo.CustomerOrderPriceTables(ctx, query.CustomerID, query.UsageCode)
-		}
+		tables, tableErr := miniOrderCatalogTables(ctx, bridge, query.CustomerID, query.UsageCode)
 		if tableErr != nil {
 			return MiniDirectShipCatalog{}, tableErr
-		}
-		form, formErr := s.sales.OrderForm(ctx, 0)
-		if formErr != nil {
-			return MiniDirectShipCatalog{}, formErr
 		}
 		ids := make([]int64, 0, len(tables))
 		for _, table := range tables {
 			ids = append(ids, table.ID)
+		}
+		form, formErr := s.sales.CustomerOrderCatalog(ctx, query.CustomerID, ids)
+		if formErr != nil {
+			return MiniDirectShipCatalog{}, formErr
 		}
 		products, filterErr := salesapp.FilterOrderProductsForExactCustomerPublications(form.Products, query.CustomerID, form.BeanListVersionOptions, form.CustomerPublicUsages, ids, false)
 		if filterErr != nil {
@@ -602,6 +600,13 @@ func (s *Service) MiniDirectShipCatalog(ctx context.Context, query MiniDirectShi
 	return repo.MiniDirectShipCatalog(ctx, query)
 }
 
+func miniOrderCatalogTables(ctx context.Context, repo MiniDirectShipOrderRepository, customerID int64, usage string) ([]MiniDirectShipPriceTable, error) {
+	if exact, ok := repo.(MiniCustomerOrderPriceTableRepository); ok {
+		return exact.CustomerOrderPriceTables(ctx, customerID, usage)
+	}
+	return repo.DirectShipPriceTables(ctx, customerID)
+}
+
 func (s *Service) MiniOrderPriceTablePreview(ctx context.Context, query MiniOrderPriceTablePreviewQuery) (MiniOrderPriceTablePreview, error) {
 	if query.CustomerID <= 0 {
 		return MiniOrderPriceTablePreview{}, fmt.Errorf("customer required")
@@ -618,20 +623,17 @@ func (s *Service) MiniOrderPriceTablePreview(ctx context.Context, query MiniOrde
 	if !ok || s.sales == nil {
 		return MiniOrderPriceTablePreview{}, ErrMiniDirectShipUnavailable
 	}
-	tables, err := bridge.DirectShipPriceTables(ctx, query.CustomerID)
-	if exactRepo, exactOK := repo.(MiniCustomerOrderPriceTableRepository); exactOK {
-		tables, err = exactRepo.CustomerOrderPriceTables(ctx, query.CustomerID, query.UsageCode)
-	}
-	if err != nil {
-		return MiniOrderPriceTablePreview{}, err
-	}
-	form, err := s.sales.OrderForm(ctx, 0)
+	tables, err := miniOrderCatalogTables(ctx, bridge, query.CustomerID, query.UsageCode)
 	if err != nil {
 		return MiniOrderPriceTablePreview{}, err
 	}
 	ids := make([]int64, 0, len(tables))
 	for _, table := range tables {
 		ids = append(ids, table.ID)
+	}
+	form, err := s.sales.CustomerOrderCatalog(ctx, query.CustomerID, ids)
+	if err != nil {
+		return MiniOrderPriceTablePreview{}, err
 	}
 	products, err := salesapp.FilterOrderProductsForExactCustomerPublications(form.Products, query.CustomerID, form.BeanListVersionOptions, form.CustomerPublicUsages, ids, false)
 	if err != nil {
@@ -739,9 +741,10 @@ func (s *Service) SubmitMiniDirectShip(ctx context.Context, cmd MiniDirectShipCo
 			return MiniDirectShipRequest{}, quoteErr
 		}
 		items := make([]SubmitCustomerDirectShipOrderItem, 0, len(prepared.Command.Items))
-		for _, item := range prepared.Command.Items {
+		for index, item := range prepared.Command.Items {
 			items = append(items, SubmitCustomerDirectShipOrderItem{
-				ProductID: item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID,
+				BeanListPublicationID: pricedItems[index].pricedPublicationID,
+				ProductID:             item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID,
 				BomSpecKey: item.BomSpecKey, InventoryUnit: item.InventoryUnit, ProductName: item.ProductName,
 				Spec: item.SpecLabel, SpecG: item.SpecG, SalesUnit: item.SalesUnit, QuantityUnits: item.Qty,
 			})
@@ -798,7 +801,7 @@ func (s *Service) pricePreparedMiniDirectShipOrder(ctx context.Context, prepared
 		}
 		return items, 0, nil
 	}
-	form, err := s.sales.OrderForm(ctx, 0)
+	form, err := s.sales.CustomerOrderCatalog(ctx, prepared.Command.CustomerID, prepared.SelectedPriceTableIDs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1154,6 +1157,7 @@ func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []sale
 					continue
 				}
 				bestMin = tier.MinQty
+				item.pricedPublicationID = tier.PublicationID
 				item.UnitPrice = tier.UnitPrice
 				item.SalesUnit = tier.SalesUnit
 				item.LineAmount = float64(item.Qty) * tier.UnitPrice

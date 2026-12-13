@@ -16,7 +16,7 @@ func (r *sharedOrderTestRepository) CustomerWorkspace(context.Context, int64, st
 
 type sharedOrderTestSales struct{ command salesapp.SaveOrderCommand }
 
-func (s *sharedOrderTestSales) OrderForm(context.Context, int64) (salesapp.OrderFormData, error) {
+func (s *sharedOrderTestSales) CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error) {
 	return salesapp.OrderFormData{}, nil
 }
 
