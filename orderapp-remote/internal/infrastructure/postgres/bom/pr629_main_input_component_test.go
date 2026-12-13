@@ -38,7 +38,7 @@ func TestProductionBomMainInputComponentUsesTypedProvenanceAndPublishedProductSp
 	repository := string(repositoryBytes)
 	start := strings.Index(repository, "func (r Repository) UpdateProductionBomDraftWorkspace")
 	end := strings.Index(repository, "func (r Repository) CreateProductionBomReplacementDraft")
-	if start < 0 || end <= start || !strings.Contains(repository[start:end], "copySpecTemplateToProductionBomWithComponentTx") {
+	if start < 0 || end <= start || !strings.Contains(repository[start:end], "copySelectedSpecTemplateToProductionBomTx") || !strings.Contains(repository[start:end], "cmd.MainInputComponent") {
 		t.Fatal("draft workspace saves must preserve typed main-input components")
 	}
 }

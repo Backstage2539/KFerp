@@ -718,6 +718,7 @@ ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS special_attrs
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS process_route_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS material_loss_rate NUMERIC(10,4) NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS source_spec_template_version_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS template_spec_selection_explicit BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS main_input_material_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS main_input_component_type TEXT NOT NULL DEFAULT 'material';
 ALTER TABLE %[1]s.production_bom_versions ADD COLUMN IF NOT EXISTS main_input_product_id BIGINT NOT NULL DEFAULT 0;

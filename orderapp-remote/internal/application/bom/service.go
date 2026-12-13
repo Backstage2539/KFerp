@@ -396,19 +396,20 @@ type ProductionBomSpec struct {
 }
 
 type ProductionBomVersionVariant struct {
-	LogisticsWeightG *float64 `json:"logistics_weight_g"`
-	ID               int64    `json:"bom_variant_id"`
-	BomSpecID        int64    `json:"bom_spec_id"`
-	Code             string   `json:"code"`
-	Barcode          string   `json:"barcode"`
-	SpecKey          string   `json:"spec_key"`
-	Name             string   `json:"name"`
-	InventoryUnit    string   `json:"inventory_unit"`
-	IsDefault        bool     `json:"is_default"`
-	SortOrder        int      `json:"sort_order"`
-	MaterialLossRate float64  `json:"material_loss_rate"`
-	ProcessRouteID   int64    `json:"process_route_id"`
-	Items            []Item   `json:"items"`
+	SourceSpecTemplateKey string   `json:"source_spec_template_key"`
+	LogisticsWeightG      *float64 `json:"logistics_weight_g"`
+	ID                    int64    `json:"bom_variant_id"`
+	BomSpecID             int64    `json:"bom_spec_id"`
+	Code                  string   `json:"code"`
+	Barcode               string   `json:"barcode"`
+	SpecKey               string   `json:"spec_key"`
+	Name                  string   `json:"name"`
+	InventoryUnit         string   `json:"inventory_unit"`
+	IsDefault             bool     `json:"is_default"`
+	SortOrder             int      `json:"sort_order"`
+	MaterialLossRate      float64  `json:"material_loss_rate"`
+	ProcessRouteID        int64    `json:"process_route_id"`
+	Items                 []Item   `json:"items"`
 }
 
 type ProductionBomPublishedSpec struct {
@@ -511,6 +512,8 @@ type CreateProductionBomCommand struct {
 	GroupCategoryID        int64                           `json:"group_category_id"`
 	ExpectedLossRate       *float64                        `json:"expected_loss_rate,omitempty"`
 	SpecTemplateVersionID  int64                           `json:"spec_template_version_id"`
+	SelectedSpecKeys       []string                        `json:"selected_spec_keys,omitempty"`
+	DefaultSpecKey         string                          `json:"default_spec_key,omitempty"`
 	MainInputMaterialID    int64                           `json:"main_input_material_id"`
 	MainInputComponent     ProductionBomMainInputComponent `json:"main_input_component,omitempty"`
 	ProcessRouteOverrideID int64                           `json:"-"`
@@ -621,6 +624,8 @@ type ProductionBomDraftWorkspaceCommand struct {
 	SpecTemplateID      int64                           `json:"spec_template_version_id,omitempty"`
 	MainInputMaterialID int64                           `json:"main_input_material_id,omitempty"`
 	MainInputComponent  ProductionBomMainInputComponent `json:"main_input_component,omitempty"`
+	SelectedSpecKeys    []string                        `json:"selected_spec_keys,omitempty"`
+	DefaultSpecKey      string                          `json:"default_spec_key,omitempty"`
 }
 
 // CreateProductionBomReplacementDraftCommand creates a new BOM master and V001
@@ -709,6 +714,8 @@ type ReapplyProductionBomSpecTemplateVersionCommand struct {
 	SpecTemplateVersionID int64                           `json:"spec_template_version_id"`
 	MainInputMaterialID   int64                           `json:"main_input_material_id"`
 	MainInputComponent    ProductionBomMainInputComponent `json:"main_input_component,omitempty"`
+	SelectedSpecKeys      []string                        `json:"selected_spec_keys"`
+	DefaultSpecKey        string                          `json:"default_spec_key"`
 	Actor                 string                          `json:"actor"`
 }
 

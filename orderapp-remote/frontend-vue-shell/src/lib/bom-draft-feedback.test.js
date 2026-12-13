@@ -37,6 +37,8 @@ function reapplySetup({ changedOutput = true, fail = false } = {}) {
   const state = {
     loading: ref(false), canEditCurrentBomItems: ref(true), selectedProductionBomDraftVersion: ref({ id: 11 }),
     reapplySpecTemplateVersionID: ref(22), reapplyMainInputComponentType: ref('material'),
+    reapplySelectedSpecKeys: ref(['500']), reapplyDefaultSpecKey: ref('500'),
+    window: { confirm: () => true },
     reapplyMainInputMaterialID: ref(7), reapplyMainInputProductID: ref(0), reapplyMainInputBomSpecID: ref(0),
     reapplyMainInputReady: ref(true), error: ref(''), ok: ref(''),
     productionBomDetail: ref({ output_type: 'product', output_product_id: 1, specification_mode: 'spec_group' }),
@@ -66,6 +68,8 @@ test('reapply submits the changed output, selected draft, template and material 
   assert.equal(ui.calls[0].body.output_product_id, 2)
   assert.equal(ui.calls[0].body.spec_template_version_id, 22)
   assert.equal(ui.calls[0].body.main_input_material_id, 7)
+  assert.deepEqual(ui.calls[0].body.selected_spec_keys, ['500'])
+  assert.equal(ui.calls[0].body.default_spec_key, '500')
   assert.equal(ui.calls.at(-1).opened, 88)
 })
 

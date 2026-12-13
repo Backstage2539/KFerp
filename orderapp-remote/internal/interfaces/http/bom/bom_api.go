@@ -163,12 +163,16 @@ type draftWorkspaceRequest struct {
 	SpecTemplateVersionID  int64                                  `json:"spec_template_version_id"`
 	MainInputMaterialID    int64                                  `json:"main_input_material_id"`
 	MainInputComponent     bomapp.ProductionBomMainInputComponent `json:"main_input_component"`
+	SelectedSpecKeys       []string                               `json:"selected_spec_keys"`
+	DefaultSpecKey         string                                 `json:"default_spec_key"`
 }
 
 type reapplyProductionBomSpecTemplateVersionRequest struct {
 	SpecTemplateVersionID int64                                  `json:"spec_template_version_id"`
 	MainInputMaterialID   int64                                  `json:"main_input_material_id"`
 	MainInputComponent    bomapp.ProductionBomMainInputComponent `json:"main_input_component"`
+	SelectedSpecKeys      []string                               `json:"selected_spec_keys"`
+	DefaultSpecKey        string                                 `json:"default_spec_key"`
 }
 
 type createProductionBomSpecTemplateRequest struct {
@@ -622,7 +626,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		cmd := bomapp.ProductionBomDraftWorkspaceCommand{
 			Bom:            bomapp.UpdateProductionBomCommand{ID: id, Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OutputUnit: req.OutputUnit, Status: req.Status, Actor: support.ActorOf(c), UpdateOutputBinding: req.OutputType != "" || req.OutputID > 0 || req.OutputProductID > 0 || req.OutputMaterialID > 0, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent},
 			Version:        bomapp.UpdateProductionBomVersionDraftCommand{VersionID: req.VersionID, ExpectedLossRate: req.ExpectedLossRate, MaterialLossRate: req.MaterialLossRate, OutputQty: req.OutputQty, OutputUnit: req.OutputUnit, ProcessRouteID: req.ProcessRouteID, Items: req.Items, Variants: req.Variants, SpecialAttrsSchemaJSON: req.SpecialAttrsSchemaJSON, SpecialAttrsJSON: req.SpecialAttrsJSON, Actor: support.ActorOf(c)},
-			SpecTemplateID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent,
+			SpecTemplateID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, SelectedSpecKeys: req.SelectedSpecKeys, DefaultSpecKey: req.DefaultSpecKey,
 		}
 		if req.GroupID != nil {
 			cmd.Bom.GroupID, cmd.Bom.UpdateGroupAssignment = *req.GroupID, true
@@ -649,7 +653,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		workspace := bomapp.ProductionBomDraftWorkspaceCommand{
 			Bom:            bomapp.UpdateProductionBomCommand{Name: req.Name, OutputType: req.OutputType, SpecificationMode: req.SpecificationMode, OutputID: req.OutputID, OutputProductID: req.OutputProductID, OutputMaterialID: req.OutputMaterialID, OutputUnit: req.OutputUnit, Status: req.Status, Actor: support.ActorOf(c), UpdateOutputBinding: true, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent},
 			Version:        bomapp.UpdateProductionBomVersionDraftCommand{ExpectedLossRate: req.ExpectedLossRate, MaterialLossRate: req.MaterialLossRate, OutputQty: req.OutputQty, OutputUnit: req.OutputUnit, ProcessRouteID: req.ProcessRouteID, Items: req.Items, Variants: req.Variants, SpecialAttrsSchemaJSON: req.SpecialAttrsSchemaJSON, SpecialAttrsJSON: req.SpecialAttrsJSON, Actor: support.ActorOf(c)},
-			SpecTemplateID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent,
+			SpecTemplateID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, SelectedSpecKeys: req.SelectedSpecKeys, DefaultSpecKey: req.DefaultSpecKey,
 		}
 		if req.GroupID != nil {
 			workspace.Bom.GroupID, workspace.Bom.UpdateGroupAssignment = *req.GroupID, true
@@ -722,7 +726,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
 		row, err := bomSvc.ReapplyProductionBomSpecTemplateVersion(c.Request().Context(), bomapp.ReapplyProductionBomSpecTemplateVersionCommand{
-			VersionID: id, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, Actor: support.ActorOf(c),
+			VersionID: id, SpecTemplateVersionID: req.SpecTemplateVersionID, MainInputMaterialID: req.MainInputMaterialID, MainInputComponent: req.MainInputComponent, SelectedSpecKeys: req.SelectedSpecKeys, DefaultSpecKey: req.DefaultSpecKey, Actor: support.ActorOf(c),
 		})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})

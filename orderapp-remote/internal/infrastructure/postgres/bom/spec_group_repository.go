@@ -864,6 +864,10 @@ func copySpecTemplateToProductionBomWithComponentTx(ctx context.Context, tx pgx.
 }
 
 func copySpecTemplateToProductionBomWithComponentAndRouteTx(ctx context.Context, tx pgx.Tx, schema string, bomID, versionID, templateVersionID int64, mainInput bomapp.ProductionBomMainInputComponent, processRouteOverrideID int64, actor string) error {
+	return copySelectedSpecTemplateToProductionBomTx(ctx, tx, schema, bomID, versionID, templateVersionID, mainInput, processRouteOverrideID, actor, nil, "")
+}
+
+func copySelectedSpecTemplateToProductionBomTx(ctx context.Context, tx pgx.Tx, schema string, bomID, versionID, templateVersionID int64, mainInput bomapp.ProductionBomMainInputComponent, processRouteOverrideID int64, actor string, selectedKeys []string, defaultKey string) error {
 	var status string
 	var templateID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT status,template_id FROM %s.production_bom_spec_template_versions WHERE id=$1 FOR SHARE`, schema), templateVersionID).Scan(&status, &templateID); err != nil || status != "published" {
@@ -923,6 +927,45 @@ func copySpecTemplateToProductionBomWithComponentAndRouteTx(ctx context.Context,
 		return err
 	}
 	rows.Close()
+	if selectedKeys != nil {
+		selected := make(map[string]bool, len(selectedKeys))
+		for _, key := range selectedKeys {
+			key = strings.ToLower(strings.TrimSpace(key))
+			if key == "" || selected[key] {
+				return fmt.Errorf("规格选择无效或重复")
+			}
+			selected[key] = true
+		}
+		if len(selected) == 0 {
+			return fmt.Errorf("请至少选择一个规格")
+		}
+		defaultKey = strings.ToLower(strings.TrimSpace(defaultKey))
+		if defaultKey != "" && !selected[defaultKey] {
+			return fmt.Errorf("默认规格必须属于已选规格")
+		}
+		if defaultKey == "" {
+			for _, variant := range variants {
+				if selected[strings.ToLower(variant.specKey)] && (defaultKey == "" || variant.isDefault) {
+					defaultKey = strings.ToLower(variant.specKey)
+					if variant.isDefault {
+						break
+					}
+				}
+			}
+		}
+		filtered := make([]sourceVariant, 0, len(selected))
+		for _, variant := range variants {
+			key := strings.ToLower(variant.specKey)
+			if selected[key] {
+				variant.isDefault = key == defaultKey
+				filtered = append(filtered, variant)
+			}
+		}
+		if len(filtered) != len(selected) {
+			return fmt.Errorf("所选规格不属于当前模板，请重新选择")
+		}
+		variants = filtered
+	}
 	defaultUnit := ""
 	defaultLoss := 0.0
 	defaultRouteID := int64(0)
@@ -1097,6 +1140,45 @@ func (r Repository) ReapplyProductionBomSpecTemplateVersion(ctx context.Context,
 	if len(templateVariants) == 0 {
 		return bomapp.ProductionBomVersion{}, fmt.Errorf("specification template has no variants")
 	}
+	if cmd.SelectedSpecKeys != nil {
+		selected := make(map[string]bool, len(cmd.SelectedSpecKeys))
+		for _, key := range cmd.SelectedSpecKeys {
+			key = strings.ToLower(strings.TrimSpace(key))
+			if key == "" || selected[key] {
+				return bomapp.ProductionBomVersion{}, fmt.Errorf("规格选择无效或重复")
+			}
+			selected[key] = true
+		}
+		if len(selected) == 0 {
+			return bomapp.ProductionBomVersion{}, fmt.Errorf("请至少选择一个规格")
+		}
+		defaultKey := strings.ToLower(strings.TrimSpace(cmd.DefaultSpecKey))
+		if defaultKey != "" && !selected[defaultKey] {
+			return bomapp.ProductionBomVersion{}, fmt.Errorf("默认规格必须属于已选规格")
+		}
+		if defaultKey == "" {
+			for _, variant := range templateVariants {
+				if selected[strings.ToLower(variant.SpecKey)] && (defaultKey == "" || variant.IsDefault) {
+					defaultKey = strings.ToLower(variant.SpecKey)
+					if variant.IsDefault {
+						break
+					}
+				}
+			}
+		}
+		filtered := templateVariants[:0]
+		for _, variant := range templateVariants {
+			key := strings.ToLower(variant.SpecKey)
+			if selected[key] {
+				variant.IsDefault = key == defaultKey
+				filtered = append(filtered, variant)
+			}
+		}
+		if len(filtered) != len(selected) {
+			return bomapp.ProductionBomVersion{}, fmt.Errorf("所选规格不属于当前模板，请重新选择")
+		}
+		templateVariants = filtered
+	}
 	variants := make([]bomapp.ProductionBomDraftVariant, 0, len(templateVariants))
 	for _, source := range templateVariants {
 		variant := bomapp.ProductionBomDraftVariant{
@@ -1145,6 +1227,9 @@ func (r Repository) ReapplyProductionBomSpecTemplateVersion(ctx context.Context,
 		return bomapp.ProductionBomVersion{}, err
 	}
 	if err := saveProductionBomDraftVariantsTx(ctx, tx, r.schema, bomID, cmd.VersionID, variants, cmd.Actor); err != nil {
+		return bomapp.ProductionBomVersion{}, err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET template_spec_selection_explicit=$2 WHERE id=$1`, r.schema), cmd.VersionID, cmd.SelectedSpecKeys != nil); err != nil {
 		return bomapp.ProductionBomVersion{}, err
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -1780,7 +1865,7 @@ func productBOMSpecTemplateProvenanceMode(templateVersionID int64, mainInput bom
 
 func (r Repository) listProductionBomVersionVariants(ctx context.Context, versionID int64) ([]bomapp.ProductionBomVersionVariant, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT v.id,v.bom_spec_id,s.code,s.barcode,s.spec_key,v.spec_name_snapshot,v.inventory_unit,v.is_default,v.sort_order,v.material_loss_rate::float8,v.process_route_id,v.logistics_weight_g::float8
+		SELECT v.id,v.bom_spec_id,s.code,s.barcode,s.spec_key,v.spec_name_snapshot,v.inventory_unit,v.is_default,v.sort_order,v.material_loss_rate::float8,v.process_route_id,v.logistics_weight_g::float8,COALESCE(NULLIF(s.source_spec_template_key,''),s.spec_key)
 		FROM %s.production_bom_version_variants v
 		JOIN %s.production_bom_specs s ON s.id=v.bom_spec_id
 		WHERE v.version_id=$1 ORDER BY v.sort_order,v.id
@@ -1791,7 +1876,7 @@ func (r Repository) listProductionBomVersionVariants(ctx context.Context, versio
 	out := make([]bomapp.ProductionBomVersionVariant, 0)
 	for rows.Next() {
 		var variant bomapp.ProductionBomVersionVariant
-		if err := rows.Scan(&variant.ID, &variant.BomSpecID, &variant.Code, &variant.Barcode, &variant.SpecKey, &variant.Name, &variant.InventoryUnit, &variant.IsDefault, &variant.SortOrder, &variant.MaterialLossRate, &variant.ProcessRouteID, &variant.LogisticsWeightG); err != nil {
+		if err := rows.Scan(&variant.ID, &variant.BomSpecID, &variant.Code, &variant.Barcode, &variant.SpecKey, &variant.Name, &variant.InventoryUnit, &variant.IsDefault, &variant.SortOrder, &variant.MaterialLossRate, &variant.ProcessRouteID, &variant.LogisticsWeightG, &variant.SourceSpecTemplateKey); err != nil {
 			rows.Close()
 			return nil, err
 		}

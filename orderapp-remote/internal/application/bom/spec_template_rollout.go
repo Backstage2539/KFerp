@@ -206,3 +206,38 @@ func MergeTemplateRollout(old, next, current []TemplateRolloutSpec) TemplateRoll
 	}
 	return result
 }
+
+// MergeSelectedTemplateRollout synchronizes only template specifications
+// explicitly retained by this BOM version. Defaults belong to the BOM.
+func MergeSelectedTemplateRollout(old, next, current []TemplateRolloutSpec) TemplateRolloutMerge {
+	selected := make(map[string]bool)
+	for _, spec := range current {
+		if !strings.HasPrefix(spec.Key, "local:") {
+			selected[strings.ToLower(spec.Key)] = true
+		}
+	}
+	filter := func(specs []TemplateRolloutSpec) []TemplateRolloutSpec {
+		var result []TemplateRolloutSpec
+		for _, spec := range specs {
+			if selected[strings.ToLower(spec.Key)] {
+				// A template's default need not be in the chosen subset.
+				spec.Variant.IsDefault = false
+				result = append(result, spec)
+			}
+		}
+		return result
+	}
+	before, after := filter(old), filter(next)
+	result := MergeTemplateRollout(before, after, current)
+	afterByKey := make(map[string]TemplateRolloutSpec)
+	for _, spec := range after {
+		afterByKey[strings.ToLower(spec.Key)] = spec
+	}
+	for _, spec := range before {
+		n, found := afterByKey[strings.ToLower(spec.Key)]
+		if !found || n.Variant.InventoryUnit != spec.Variant.InventoryUnit {
+			result.Conflicts = append(result.Conflicts, spec.Key+"：已选规格被删除或库存单位改变，请在商品 BOM 中确认")
+		}
+	}
+	return result
+}

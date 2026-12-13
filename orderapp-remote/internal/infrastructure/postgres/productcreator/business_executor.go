@@ -143,14 +143,18 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_owner_mismatch", Message: "规格模板属于其他客户，请选择当前客户或本公司的模板"})
 			continue
 		}
-		issues = append(issues, e.inspectSpecTemplateOwners(ctx, node.ID, ownerID, templateDetail.Variants)...)
-		// Keep run-specific route overrides on this preview copy only.
-		templateDetail.Variants = append([]bomapp.ProductionBomSpecTemplateVariant(nil), templateDetail.Variants...)
 		if len(templateDetail.Variants) == 0 {
 			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_empty", Message: "所选规格模板没有规格，请先发布有效版本"})
 			continue
 		}
 		inputValues := run.Inputs[node.ID]
+		selectedVariants, _, selectionIssues := selectCreatorTemplateVariants(node.ID, templateDetail.Variants, inputValues)
+		if len(selectionIssues) > 0 {
+			issues = append(issues, selectionIssues...)
+			continue
+		}
+		templateDetail.Variants = append([]bomapp.ProductionBomSpecTemplateVariant(nil), selectedVariants...)
+		issues = append(issues, e.inspectSpecTemplateOwners(ctx, node.ID, ownerID, templateDetail.Variants)...)
 		processRoute := creatorapp.BOMProcessRoute{Source: "specification_template"}
 		processRouteName := "规格模板各规格默认工艺"
 		if run.Workflow.Version >= 5 {
@@ -247,7 +251,11 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 						if detailErr != nil {
 							continue
 						}
-						for _, variant := range sourceDetail.Variants {
+						upstreamVariants, _, upstreamIssues := selectCreatorTemplateVariants(upstreamBOM.ID, sourceDetail.Variants, run.Inputs[upstreamBOM.ID])
+						if len(upstreamIssues) > 0 {
+							break
+						}
+						for _, variant := range upstreamVariants {
 							if variant.SpecKey == selectedRowID {
 								validSpecKey = true
 								break
@@ -1410,6 +1418,7 @@ func (e BusinessExecutor) executeBOM(ctx context.Context, run creatorapp.Run, no
 			Name: name, OutputType: "product", OutputID: output.ID, OutputProductID: output.ID,
 			SpecificationMode: bomapp.ProductionBomSpecificationModeSpecGroup,
 			OutputQty:         1, SpecTemplateVersionID: templateVersionID, MainInputComponent: mainInput, Actor: actor,
+			SelectedSpecKeys: creatorSelectedSpecKeys(values), DefaultSpecKey: strings.TrimSpace(stringValue(values["default_spec_key"])),
 		}
 		if run.Workflow.Version >= 5 {
 			command.ProcessRouteSource = routeSelection.Source

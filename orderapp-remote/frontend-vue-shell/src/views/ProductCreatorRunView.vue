@@ -187,6 +187,7 @@
                   </select>
                 </label>
                 <small v-if="issueForField(node.id, 'spec_template_version_id')" class="pc-run-field-error">{{ issueForField(node.id, 'spec_template_version_id') }}</small>
+                <small v-else-if="!templateMatchesOwner(node)" class="pc-run-field-error">当前规格模板不适用于此商品的归属，请调整归属或更换模板。</small>
                 <label class="pc-run-field-inline"><span>规格主体候选 *</span>
                   <select :value="mainInputSelection(node.id)" @change="selectMainInputCandidate(node, $event.target.value)">
                     <option value="">选择一个已连接的物料或商品规格</option>
@@ -194,6 +195,7 @@
                   </select>
                 </label>
                 <small v-if="issueForField(node.id, 'main_input_source_row_id')" class="pc-run-field-error">{{ issueForField(node.id, 'main_input_source_row_id') }}</small>
+                <small v-else-if="mainInputSelection(node.id) && !mainInputCandidates(node).some(candidate => candidate.value === mainInputSelection(node.id))" class="pc-run-field-error">已选主体规格不再可用，请重新选择。</small>
                 <small v-if="issueForField(node.id, 'main_input_source_node_id')" class="pc-run-field-error">{{ issueForField(node.id, 'main_input_source_node_id') }}</small>
                 <div v-if="workflowVersion >= 5" class="pc-bom-run-defaults pc-bom-route-override">
                   <label><span>工艺路线 · 可单独改选</span><select v-model.number="valuesFor(node.id).route_override_id"><option :value="0">{{ defaultBOMRouteSource(node) }} · {{ defaultBOMRouteLabel(node) }}</option><option v-for="route in routeOptions" :key="route.id" :value="route.id">本次改选 · {{ route.label }}</option></select></label>
@@ -201,8 +203,10 @@
 
                 <section v-if="specificationTemplateForBOM(node.id)" class="pc-template-run-preview">
                   <header><strong>{{ specificationTemplateForBOM(node.id).name }}</strong><span>已发布 {{ specificationTemplateForBOM(node.id).selected_version?.version_no || '' }} · {{ specificationTemplateForBOM(node.id).variants?.length || 0 }} 个规格</span></header>
+                  <div class="pc-repeater-caption">本商品使用的规格 * <label><input type="checkbox" :checked="allTemplateSpecsSelected(node)" @change="selectAllTemplateSpecs(node, $event.target.checked)" /> 全选</label></div>
+                  <small v-if="issueForField(node.id, 'selected_spec_keys')" class="pc-run-field-error">{{ issueForField(node.id, 'selected_spec_keys') }}</small>
                   <article v-for="variant in specificationTemplateForBOM(node.id).variants || []" :key="variant.spec_key">
-                    <div class="pc-template-run-variant-heading"><strong>{{ variant.name }}</strong><span>{{ variant.inventory_unit }}<b v-if="variant.is_default">默认规格</b></span></div>
+                    <div class="pc-template-run-variant-heading"><label><input type="checkbox" :checked="selectedTemplateSpecKeys(node).includes(String(variant.spec_key))" @change="toggleTemplateSpec(node, variant.spec_key, $event.target.checked)" /> <strong>{{ variant.name }}</strong></label><span>{{ variant.inventory_unit }} <label v-if="selectedTemplateSpecKeys(node).includes(String(variant.spec_key))"><input v-model="valuesFor(node.id).default_spec_key" type="radio" :name="`template-default-${node.id}`" :value="String(variant.spec_key)" @change="valuesFor(node.id).default_spec_manually_selected = true" /> 默认规格</label></span></div>
                     <div class="pc-logistics-weight">物流重量：1 {{ variant.inventory_unit }} = {{ formatWeightG(variant.logistics_weight_g) }}</div>
                     <div class="pc-template-run-meta">主体用量 {{ mainTemplateInput(variant)?.qty_per_unit || 0 }} {{ templateMainInputUnit(node, variant) }} · 工艺 {{ routeLabel(effectiveTemplateVariantRouteID(node, variant)) }} · {{ processRouteSourceLabel(node) }} · 损耗 {{ (Number(variant.material_loss_rate || 0) * 100).toFixed(2) }}%</div>
                     <div v-for="item in (variant.items || []).filter((row) => !row.is_main_input)" :key="`${variant.spec_key}-${item.sort_order}-${item.component_bom_spec_id || item.material_id}`" class="pc-template-run-item">
@@ -212,7 +216,7 @@
                   </article>
                 </section>
                 <div v-else class="pc-template-run-empty">{{ specificationTemplateLoadError || (Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0) ? '正在读取规格模板详情…' : '请选择规格模板') }}</div>
-                <small class="pc-run-help">整组规格、包材、工艺和损耗均来自所选的已发布规格模板；未选作主体的候选来源不会进入本 BOM。</small>
+                <small class="pc-run-help">所选规格的包材、工艺和损耗来自已发布的规格模板。</small>
               </template>
 
               <template v-else-if="node.data.module.kind === 'bom'">
@@ -432,6 +436,7 @@
 
 <script setup>
 import { formatWeightG } from '../lib/logistics-weight.js'
+import { initialSpecSelection, updateSpecSelection } from '../lib/product-creator-spec-selection.js'
 import BusinessGroupClassificationPicker from '../components/BusinessGroupClassificationPicker.vue'
 import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
 import { productCreatorResultRows } from '../lib/product-creator-results.js'
@@ -605,7 +610,8 @@ const processingPreviewRows = computed(() => graph.value.nodes
     const step = props.run.preview?.steps?.find(item => item.node_id === node.id)
     const bomID = stageBOM(node.id)
     const bomStep = props.run.preview?.steps?.find(item => item.node_id === bomID)
-    const candidates = step?.details?.processing?.spec_names || bomStep?.details?.specification_template?.variants || specificationTemplateForBOM(bomID)?.variants || inputValues.value[bomID]?.variants || []
+    const template = specificationTemplateForBOM(bomID)
+    const candidates = step?.details?.processing?.spec_names || bomStep?.details?.specification_template?.variants || (template ? (template.variants || []).filter(spec => (inputValues.value[bomID]?.selected_spec_keys || []).map(String).includes(String(spec.spec_key))) : inputValues.value[bomID]?.variants || [])
     return {
       id: node.id,
       name: valuesFor(node.id).name || node.data.label,
@@ -892,7 +898,16 @@ async function loadSpecificationTemplatesForRun(run) {
       }
       details[node.id] = detail
     }
-    if (revision === specificationTemplateLoadRevision && Number(run.id) === activeRunID) specificationTemplateDetails.value = details
+    if (revision === specificationTemplateLoadRevision && Number(run.id) === activeRunID) {
+      specificationTemplateDetails.value = details
+      for (const [nodeID, detail] of Object.entries(details)) {
+        const values = valuesFor(nodeID)
+        if (!Array.isArray(values.selected_spec_keys)) {
+          Object.assign(values, initialSpecSelection(detail.variants || [], values))
+          delete values.spec_selection_pending
+        }
+      }
+    }
   } catch (error) {
     if (revision === specificationTemplateLoadRevision) specificationTemplateLoadError.value = error.message || '规格模板详情读取失败'
   }
@@ -911,6 +926,10 @@ function specificationTemplateOptions(nodeID) {
 
 function selectRuntimeSpecificationTemplate(node, versionID) {
   valuesFor(node.id).spec_template_version_id = Number(versionID || 0)
+  delete valuesFor(node.id).selected_spec_keys
+  valuesFor(node.id).spec_selection_pending = true
+  delete valuesFor(node.id).default_spec_key
+  delete valuesFor(node.id).default_spec_manually_selected
   specificationTemplateDetails.value = { ...specificationTemplateDetails.value, [node.id]: null }
   void loadSpecificationTemplatesForRun(props.run)
 }
@@ -921,6 +940,9 @@ watch(() => [specificationTemplateCatalog.value, orderedNodes.value.filter(isV4P
     const values = valuesFor(node.id)
     if (!node.data.config.spec_template_version_id && values.spec_template_version_id && !specificationTemplateOptions(node.id).some(option => Number(option.id) === Number(values.spec_template_version_id))) {
       values.spec_template_version_id = 0
+      delete values.selected_spec_keys
+      delete values.default_spec_key
+      delete values.default_spec_manually_selected
       specificationTemplateDetails.value = { ...specificationTemplateDetails.value, [node.id]: null }
     }
   }
@@ -932,6 +954,37 @@ function isV4ProductBOM(node) {
 
 function specificationTemplateForBOM(nodeID) {
   return specificationTemplateDetails.value[nodeID] || null
+}
+
+function templateMatchesOwner(node) {
+  const versionID = Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0)
+  if (!versionID || !specificationTemplateCatalog.value) return true
+  return specificationTemplateOptions(node.id).some(option => Number(option.id) === versionID)
+}
+
+function selectedTemplateSpecKeys(node) {
+  return (valuesFor(node.id).selected_spec_keys || []).map(String)
+}
+
+function setTemplateSpecs(node, keys) {
+  const variants = specificationTemplateForBOM(node.id)?.variants || []
+  const values = valuesFor(node.id)
+  Object.assign(values, updateSpecSelection(variants, keys, values.default_spec_manually_selected ? values.default_spec_key || '' : ''))
+}
+
+function toggleTemplateSpec(node, key, checked) {
+  const keys = selectedTemplateSpecKeys(node).filter(item => item !== String(key))
+  if (checked) keys.push(String(key))
+  setTemplateSpecs(node, keys)
+}
+
+function allTemplateSpecsSelected(node) {
+  const variants = specificationTemplateForBOM(node.id)?.variants || []
+  return variants.length > 0 && variants.every(variant => selectedTemplateSpecKeys(node).includes(String(variant.spec_key)))
+}
+
+function selectAllTemplateSpecs(node, checked) {
+  setTemplateSpecs(node, checked ? (specificationTemplateForBOM(node.id)?.variants || []).map(variant => String(variant.spec_key)) : [])
 }
 
 function mainInputCandidates(node) {
@@ -1200,7 +1253,7 @@ function sourceRows(sourceNodeID, targetNodeID, targetHandle = 'components') {
       if (edge.sourceHandle === 'specs') {
         const bomNodeID = graph.value.edges.find((item) => item.target === sourceNodeID && item.targetHandle === 'from_bom')?.source
         const template = specificationTemplateDetails.value[bomNodeID || '']
-        if (workflowVersion.value >= 4 && template) return (template.variants || []).map((variant) => ({ row_id: variant.spec_key, label: `${variant.name || '商品规格'}${variant.inventory_unit ? ` · ${variant.inventory_unit}` : ''}`, unit: variant.inventory_unit || '' }))
+        if (workflowVersion.value >= 4 && template) return (template.variants || []).filter(variant => (valuesFor(bomNodeID).selected_spec_keys || []).map(String).includes(String(variant.spec_key))).map((variant) => ({ row_id: variant.spec_key, label: `${variant.name || '商品规格'}${variant.inventory_unit ? ` · ${variant.inventory_unit}` : ''}`, unit: variant.inventory_unit || '' }))
         return (valuesFor(bomNodeID || '').variants || []).map((variant) => ({ row_id: variant.row_id, label: `${variant.name || '商品规格'}${variant.unit ? ` · ${variant.unit}` : ''}`, unit: variant.unit || '' }))
       }
       return [{ row_id: 'output', label: values.name || sourceNode.data.label || '商品', unit: '' }]
