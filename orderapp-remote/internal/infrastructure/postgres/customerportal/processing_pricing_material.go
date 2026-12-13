@@ -41,7 +41,7 @@ func (r Repository) validatePrivateProductMaterialPricesTx(ctx context.Context, 
 	}
 	var name string
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT name FROM %s.materials WHERE id=ANY($1)
- AND lower(trim(kind)) NOT IN ('packaging','package','packing') ORDER BY id LIMIT 1`, r.schema), unpriced).Scan(&name)
+ AND lower(trim(kind)) NOT IN ('pack','packaging','packaging_material','package','packing','包材','包装材料') ORDER BY id LIMIT 1`, r.schema), unpriced).Scan(&name)
 	if err == pgx.ErrNoRows {
 		return nil
 	}
