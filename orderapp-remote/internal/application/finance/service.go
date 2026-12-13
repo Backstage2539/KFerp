@@ -105,24 +105,34 @@ type ClosingCheckItem struct {
 	Count    int    `json:"count,omitempty"`
 }
 
+type OrderSaleItem struct {
+	Name      string   `json:"name"`
+	Spec      string   `json:"spec,omitempty"`
+	Quantity  float64  `json:"quantity"`
+	Unit      string   `json:"unit"`
+	UnitPrice *float64 `json:"unit_price"`
+	LineTotal *float64 `json:"line_total"`
+}
+
 type SourceDetail struct {
-	Quantity               float64      `json:"quantity,omitempty"`
-	Unit                   string       `json:"unit,omitempty"`
-	CostSource             string       `json:"cost_source,omitempty"`
-	PendingReason          string       `json:"pending_reason,omitempty"`
-	CostUnavailable        bool         `json:"cost_unavailable"`
-	Section                string       `json:"section"`
-	SourceType             string       `json:"source_type"`
-	SourceID               int64        `json:"source_id,omitempty"`
-	Date                   string       `json:"date,omitempty"`
-	Name                   string       `json:"name"`
-	Category               string       `json:"category,omitempty"`
-	Counterparty           string       `json:"counterparty,omitempty"`
-	PaymentMethod          string       `json:"payment_method,omitempty"`
-	PaymentVoucherFilename string       `json:"payment_voucher_filename,omitempty"`
-	PaymentVoucherURL      string       `json:"payment_voucher_url,omitempty"`
-	Amount                 domain.Money `json:"amount"`
-	Link                   string       `json:"link,omitempty"`
+	Items                  []OrderSaleItem `json:"items,omitempty"`
+	Quantity               float64         `json:"quantity,omitempty"`
+	Unit                   string          `json:"unit,omitempty"`
+	CostSource             string          `json:"cost_source,omitempty"`
+	PendingReason          string          `json:"pending_reason,omitempty"`
+	CostUnavailable        bool            `json:"cost_unavailable"`
+	Section                string          `json:"section"`
+	SourceType             string          `json:"source_type"`
+	SourceID               int64           `json:"source_id,omitempty"`
+	Date                   string          `json:"date,omitempty"`
+	Name                   string          `json:"name"`
+	Category               string          `json:"category,omitempty"`
+	Counterparty           string          `json:"counterparty,omitempty"`
+	PaymentMethod          string          `json:"payment_method,omitempty"`
+	PaymentVoucherFilename string          `json:"payment_voucher_filename,omitempty"`
+	PaymentVoucherURL      string          `json:"payment_voucher_url,omitempty"`
+	Amount                 domain.Money    `json:"amount"`
+	Link                   string          `json:"link,omitempty"`
 }
 
 type DrilldownSection struct {

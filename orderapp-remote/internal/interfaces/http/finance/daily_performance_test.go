@@ -56,4 +56,17 @@ func TestDailyFinanceHTTPAt200Orders(t *testing.T) {
 		}
 		t.Logf("orders=200 path=%s elapsed=%s", path, elapsed)
 	}
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/finance/daily-ledger?month=2026-11&group_by=order&page_size=1", nil))
+	var result appfinance.DailyLedgerResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 {
+		t.Fatalf("order projection status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+	}
+	if result.Total != 200 || result.TotalPages != 200 || result.Limit != 1 || len(result.Entries) != 1 {
+		t.Fatalf("unexpected grouped page: %+v", result)
+	}
+	entry := result.Entries[0]
+	if entry.OrderID <= 0 || len(entry.Rows) != 2 || len(entry.Rows[0].Items) != 1 || entry.Rows[0].Items[0].Name != "咖啡" {
+		t.Fatalf("missing sale or cost details: %+v", entry)
+	}
 }

@@ -6,15 +6,28 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 
 const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://erp.qacoohee.com/app/' })
 for (const key of ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'CustomEvent']) Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true })
+dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new dom.window.Event('close')) }
 const requests = []
 globalThis.fetch = async url => {
   requests.push(new URL(url))
-  return new Response(JSON.stringify({ rows: [{ date: '2020-01-02', section: 'main_cost', source_type: 'order', source_id: 7, name: '订单 7', link: '/app/vue-shell?view=orders&order_id=7', amount: null, cost_unavailable: true, pending_reason: '成本待核算' }], total: 21, page: 1, page_size: 20, available: true }), { status: 200 })
+  const order = { date: '2020-01-02', order_id: 7, name: 'SO-7', rows: [
+    { section: 'revenue', source_type: 'order_revenue', amount: 54.37, counterparty: '客户', link: '/app/vue-shell?view=orders&order_id=7', items: [{ name: '曼特宁', spec: '250g', quantity: 2, unit: '袋', unit_price: 28, line_total: 56 }] },
+    { section: 'main_cost', name: 'SO-7 · 曼特宁', quantity: 2, unit: '袋', cost_unavailable: true, pending_reason: '缺少出库批次' }
+  ] }
+  return new Response(JSON.stringify({ entries: [order], total: 21, page: 1, available: true }), { status: 200 })
 }
 const file = new URL('../views/FinanceDailyPanel.vue', import.meta.url)
 const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file.pathname })
 let code = compileScript(descriptor, { id: 'financeDaily', inlineTemplate: true }).content
 const imports = { vue: import.meta.resolve('vue'), '../api/finance.js': new URL('../api/finance.js', import.meta.url).href, '../lib/finance.js': new URL('./finance.js', import.meta.url).href, '../lib/finance-daily.js': new URL('./finance-daily.js', import.meta.url).href }
+const pagerFile = new URL('../components/PaginationControls.vue', import.meta.url)
+const pager = parse(fs.readFileSync(pagerFile, 'utf8'), { filename: pagerFile.pathname })
+const pagerCode = compileScript(pager.descriptor, { id: 'financePager', inlineTemplate: true }).content
+  .replace("from 'vue'", 'from ' + JSON.stringify(imports.vue))
+  .replace('from "vue"', 'from ' + JSON.stringify(imports.vue))
+  .replace("'../lib/pagination'", JSON.stringify(new URL('./pagination.js', import.meta.url).href))
+imports['../components/PaginationControls.vue'] = 'data:text/javascript;base64,' + Buffer.from(pagerCode).toString('base64')
 code = code.replace(/from (['"])([^'"]+)\1/g, (match, quote, path) => imports[path] ? `from ${JSON.stringify(imports[path])}` : match)
 const { default: Panel } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 const { createApp, h, nextTick } = await import('vue')
@@ -25,7 +38,9 @@ test('daily chart filters ledger by selected day and source navigation preserves
   app.mount('#app')
   try {
     await settle()
-    assert.match(document.body.textContent, /成本待核算/)
+    assert.equal(document.querySelectorAll('tbody tr').length, 1)
+    assert.match(document.querySelector('tbody').textContent, /54\.37/)
+    assert.doesNotMatch(document.querySelector('tbody').textContent, /曼特宁/)
     assert.equal(document.querySelector('svg.chart').getAttribute('role'), 'group')
     assert.equal(document.querySelectorAll('svg polyline').length, 3)
     const day = document.querySelector('[aria-label="2020-01-02 查看流水"]')
@@ -50,7 +65,16 @@ test('daily chart filters ledger by selected day and source navigation preserves
     assert.equal(requests.at(-1).searchParams.get('unavailable'), 'true')
     let nav
     window.addEventListener('kferp:navigate-view', event => { nav = event.detail }, { once: true })
-    ;[...document.querySelectorAll('button')].find(button => button.textContent === '订单 7').click()
+    ;[...document.querySelectorAll('button')].find(button => button.textContent === 'SO-7').click()
+    await settle()
+    const dialog = document.querySelector('dialog[open]')
+    assert.ok(dialog)
+    assert.match(dialog.textContent, /曼特宁/)
+    assert.match(dialog.textContent, /250g/)
+    assert.match(dialog.textContent, /56\.00/)
+    assert.match(dialog.textContent, /缺少出库批次/)
+    assert.ok(!nav)
+    ;[...dialog.querySelectorAll('button')].find(button => button.textContent === '查看原订单').click()
     assert.equal(nav.key, 'orders')
     assert.equal(nav.params.order_id, '7')
     assert.equal(nav.returnNavigation.key, 'financeDashboard')

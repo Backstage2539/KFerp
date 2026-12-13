@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type customerSnapshotLoader interface {
 	LoadCustomerSnapshot(context.Context, string, int64) (CustomerClosingSnapshot, bool, error)
 }
 type DailyFilter struct {
+	GroupBy        string
 	Month          string
 	CustomerID     int64
 	Date           string
@@ -57,12 +59,25 @@ type DailyFilter struct {
 	Unavailable    bool
 	Page, PageSize int
 }
+
+// DailyEntry retains the underlying postings so a filter never hides the
+// other side of a sale or the available part of a partially costed order.
+type DailyEntry struct {
+	OrderID int64          `json:"order_id,omitempty"`
+	Date    string         `json:"date"`
+	Name    string         `json:"name"`
+	Rows    []SourceDetail `json:"rows"`
+}
+
 type DailyLedgerResult struct {
-	Available bool           `json:"available"`
-	Rows      []SourceDetail `json:"rows"`
-	Total     int            `json:"total"`
-	Page      int            `json:"page"`
-	PageSize  int            `json:"page_size"`
+	TotalPages int            `json:"total_pages"`
+	Limit      int            `json:"limit"`
+	Entries    []DailyEntry   `json:"entries,omitempty"`
+	Available  bool           `json:"available"`
+	Rows       []SourceDetail `json:"rows"`
+	Total      int            `json:"total"`
+	Page       int            `json:"page"`
+	PageSize   int            `json:"page_size"`
 }
 
 func cents(v domain.Money) int64      { return int64(math.Round(float64(v) * 100)) }
@@ -252,6 +267,9 @@ func (s *Service) DailyLedger(ctx context.Context, f DailyFilter) (DailyLedgerRe
 			return DailyLedgerResult{}, fmt.Errorf("invalid date")
 		}
 	}
+	if f.GroupBy != "" && f.GroupBy != "order" {
+		return DailyLedgerResult{}, fmt.Errorf("invalid group_by")
+	}
 	if f.Section != "" && f.Section != "revenue" && f.Section != "main_cost" && f.Section != "period_expense" {
 		return DailyLedgerResult{}, fmt.Errorf("invalid section")
 	}
@@ -272,6 +290,13 @@ func (s *Service) DailyLedger(ctx context.Context, f DailyFilter) (DailyLedgerRe
 	if err != nil {
 		return DailyLedgerResult{}, err
 	}
+	result := DailyLedgerResult{Available: data.Summary.Available, Page: f.Page, PageSize: f.PageSize, Limit: f.PageSize}
+	if f.GroupBy == "order" {
+		entries := dailyOrderEntries(data.Rows, f)
+		result.Entries = ledgerPage(entries, f)
+		result.setTotal(len(entries))
+		return result, nil
+	}
 	filtered := make([]SourceDetail, 0)
 	for _, row := range data.Rows {
 		if f.Date != "" && row.Date != f.Date || f.Section != "" && row.Section != f.Section || f.Unavailable && !row.CostUnavailable {
@@ -279,7 +304,18 @@ func (s *Service) DailyLedger(ctx context.Context, f DailyFilter) (DailyLedgerRe
 		}
 		filtered = append(filtered, row)
 	}
-	total := len(filtered)
+	result.setTotal(len(filtered))
+	result.Rows = ledgerPage(filtered, f)
+	return result, nil
+}
+
+func (r *DailyLedgerResult) setTotal(total int) {
+	r.Total = total
+	r.TotalPages = max(1, (total+r.PageSize-1)/r.PageSize)
+}
+
+func ledgerPage[T any](rows []T, f DailyFilter) []T {
+	total := len(rows)
 	start := total
 	if f.Page-1 <= total/f.PageSize {
 		start = (f.Page - 1) * f.PageSize
@@ -291,5 +327,64 @@ func (s *Service) DailyLedger(ctx context.Context, f DailyFilter) (DailyLedgerRe
 	if end > total {
 		end = total
 	}
-	return DailyLedgerResult{Available: data.Summary.Available, Rows: filtered[start:end], Total: total, Page: f.Page, PageSize: f.PageSize}, nil
+	return rows[start:end]
+}
+
+// Cost returns and receivable credits belong to their posting date. A credit's
+// source_id identifies its resolution request, not the order.
+func ledgerOrderIdentity(row SourceDetail) (int64, string) {
+	switch row.SourceType {
+	case "order_revenue":
+		return row.SourceID, row.Name
+	case "order_sales_cost", "order_sales_cost_pending", "order_sales_cost_return":
+		name, _, _ := strings.Cut(row.Name, " · ")
+		return row.SourceID, name
+	case "order_resolution":
+		link, err := url.Parse(row.Link)
+		if err == nil {
+			id, _ := strconv.ParseInt(link.Query().Get("order_id"), 10, 64)
+			return id, strings.TrimPrefix(row.Name, "订单处理 · ")
+		}
+	}
+	return 0, ""
+}
+
+func dailyOrderEntries(rows []SourceDetail, f DailyFilter) []DailyEntry {
+	type orderDay struct {
+		id   int64
+		date string
+	}
+	positions := map[orderDay]int{}
+	entries := make([]DailyEntry, 0)
+	for _, row := range rows {
+		if f.Date != "" && row.Date != f.Date {
+			continue
+		}
+		id, name := ledgerOrderIdentity(row)
+		if id <= 0 {
+			entries = append(entries, DailyEntry{Date: row.Date, Name: row.Name, Rows: []SourceDetail{row}})
+			continue
+		}
+		key := orderDay{id, row.Date}
+		pos, found := positions[key]
+		if !found {
+			pos = len(entries)
+			positions[key] = pos
+			entries = append(entries, DailyEntry{OrderID: id, Date: row.Date, Name: name})
+		}
+		entries[pos].Rows = append(entries[pos].Rows, row)
+	}
+	filtered := entries[:0]
+	for _, entry := range entries {
+		hasSection := f.Section == ""
+		hasPending := false
+		for _, row := range entry.Rows {
+			hasSection = hasSection || row.Section == f.Section
+			hasPending = hasPending || row.CostUnavailable
+		}
+		if hasSection && (!f.Unavailable || hasPending) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
 }

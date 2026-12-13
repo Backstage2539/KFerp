@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDailyChart, ledgerRoute } from './finance-daily.js'
+import { buildDailyChart, ledgerEntry, ledgerRoute } from './finance-daily.js'
 
 test('daily chart leaves missing cost and profit as gaps while revenue remains continuous', () => {
   const chart = buildDailyChart([
@@ -31,4 +31,20 @@ test('fee and expense sources open the correct workspace and restore finance con
   assert.equal(ledgerRoute('/app/vue-shell?view=customerAccount&customer_id=no', back), null)
   const expense = ledgerRoute('/app/vue-shell?view=financeExpenses', back, { source_type: 'expense', source_id: 17 })
   assert.deepEqual(expense.params, { month: '2026-10', expense_id: '17' })
+})
+
+test('an order shows confirmed cost alongside pending cost and keeps unrelated amounts empty', () => {
+  const rows = [
+    { section: 'revenue', amount: 60.12, source_type: 'order_revenue' },
+    { section: 'main_cost', amount: 5.36 },
+    { section: 'main_cost', amount: 2.11 },
+    { section: 'main_cost', amount: null, cost_unavailable: true },
+  ]
+  const sale = ledgerEntry({ rows })
+  assert.equal(sale.revenue, 60.12)
+  assert.equal(sale.cost, 7.47)
+  assert.equal(sale.pending, true)
+  assert.equal(sale.expense, null)
+  assert.equal(ledgerEntry({ rows: [{ section: 'main_cost', amount: 0 }] }).cost, 0)
+  assert.equal(ledgerEntry({ rows: [rows[3]] }).cost, null)
 })
