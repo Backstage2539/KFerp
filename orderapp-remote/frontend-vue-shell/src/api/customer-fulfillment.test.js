@@ -45,11 +45,13 @@ test('archive readiness probes the exact published customer SKU and preserves le
     assert.equal(preview.items[0].target_warehouse,'customer_314_finished')
     assert.equal(preview.can_submit,false)
     await previewCustomerProcessingProduct(314,{productID:16,legacyProductID:12,specID:81,variantID:101})
+    await assert.rejects(previewCustomerProcessingProduct(314,{productID:1169,legacyProductID:1169,specID:481,variantID:999}), /默认 BOM.*规格/)
     assert.deepEqual(calls,[
       {path:'/api/customer-processing/internal/314/work-order-types',body:null},
       {path:'/api/customer-processing/internal/314/processing-requests/preview',body:{work_order_type_id:7,type_version_id:15,product_id:1169,bom_spec_id:481,qty:1}},
       {path:'/api/customer-processing/internal/314/work-order-types',body:null},
       {path:'/api/customer-processing/internal/314/processing-requests/preview',body:{items:[{product_id:12,bom_spec_id:81,bom_variant_id:101,qty:1}]}},
+      {path:'/api/customer-processing/internal/314/work-order-types',body:null},
     ])
   }finally{globalThis.fetch=previousFetch;globalThis.window=previousWindow}
 })

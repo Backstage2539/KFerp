@@ -1685,12 +1685,16 @@
                 <small>规格统一来自默认制造 BOM 的规格组，到 BOM 维护；商品档案不再单独选择规格模板。</small>
               </label>
               <label class="checkline wide-field">
-                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" :disabled="!canEditSkuRow(productProductionConfigProduct || {}) || productProductionConfigSaving" @change="productProcessingSwitchTouched = true" />
+                <input v-model="productProductionConfigForm.is_processing_product" type="checkbox" :disabled="!canEditSkuRow(productProductionConfigProduct || {}) || productProductionConfigSaving" />
                 <span>用于代加工</span>
                 <small v-if="Number(productProductionConfigProduct?.customer_id || 0) > 0">保存后，开启时客户可按已发布的默认 BOM 下单。关闭时该商品退出新工单选品，已提交工单可继续。</small>
               </label>
-              <div class="wide-field product-config-readiness" :class="{ blocked: !productProductionConfigurationReady }">
-                <strong>{{ productProductionConfigurationReady ? '生产配置完整' : '生产配置尚未完成' }}</strong>
+              <div v-if="productProcessingSwitchChanged" class="wide-field product-config-readiness pending" role="status">
+                <strong>{{ productProductionConfigForm.is_processing_product ? '保存后将开启代加工' : '保存后将关闭代加工' }}</strong>
+                <span>点击底部“保存商品档案配置”使本次更改生效。</span>
+              </div>
+              <div v-else class="wide-field product-config-readiness" :class="{ blocked: !productProductionConfigurationReady }">
+                <strong>{{ productProductionProcessingPreview.loading ? '正在核对生产配置' : productProductionConfigurationReady ? '生产配置完整' : '生产配置待核对' }}</strong>
                 <span>{{ productProductionConfigurationReason }}</span>
               </div>
             </div>
@@ -2593,11 +2597,15 @@ const productProductionConfigUsedByBomRows = computed(() => productProductionCon
 const productProductionDefaultBomUsageRow = computed(() => productProductionConfigProduceBomRows.value.find((row) => row.is_default === true || row.isDefault === true)
   || productProductionConfigProduceBomRows.value.find((row) => bomUsageBomID(row) === Number(productProductionConfigForm.value.production_bom_id || 0))
   || null)
-const productProductionBomSpecs = computed(() => {
-  const bomID = bomUsageBomID(productProductionDefaultBomUsageRow.value || {})
-    || Number(productProductionConfigForm.value.production_bom_id || 0)
-  return normalizeProductBomSpecs(productionBomDetails.value[String(bomID)] || {})
+const productProductionPublishedVersionID = computed(() => {
+  const usage = productProductionDefaultBomUsageRow.value
+  const config = productProductionConfigByProductID(productProductionConfigProduct.value?.id)
+  if (config?.production_bom_version_id > 0 && Number(config.production_bom_id) === bomUsageBomID(usage || {})) {
+    return Number(config.production_bom_version_id)
+  }
+  return Number(usage?.current_published_version_id || 0)
 })
+const productProductionBomSpecs = computed(() => normalizeProductBomSpecs(productProductionDefaultBomDetail.value))
 const productProductionBomSpecsSummary = computed(() => {
   const specs = productProductionBomSpecs.value
   if (!specs.length) return productProductionDefaultBomUsageRow.value ? '默认 BOM 暂无可用规格' : '尚未绑定默认制造 BOM'
@@ -2605,8 +2613,9 @@ const productProductionBomSpecsSummary = computed(() => {
   return names.length > 3 ? `${names.slice(0, 3).join('、')} 等 ${names.length} 个规格` : names.join('、')
 })
 const productProductionDefaultBomDetail = computed(() => {
-  const bomID = bomUsageBomID(productProductionDefaultBomUsageRow.value || {}) || Number(productProductionConfigForm.value.production_bom_id || 0)
-  return productionBomDetails.value[String(bomID)] || {}
+  const bomID = bomUsageBomID(productProductionDefaultBomUsageRow.value || {})
+  const versionID = productProductionPublishedVersionID.value
+  return versionID ? productionBomDetails.value[`${bomID}:${versionID}`] || {} : {}
 })
 const productProductionCustomerLabel = computed(() => {
   const customerID = Number(productProductionConfigProduct.value?.customer_id || 0)
@@ -2632,14 +2641,13 @@ const productProductionComponents = computed(() => {
 })
 const productProductionProcessingPreviewItem = computed(() => productProductionProcessingPreview.value.data?.items?.[0] || {})
 const savedProductProcessingEnabled = computed(() => Boolean(productProductionConfigProduct.value?.is_processing_product))
-const productProcessingSwitchTouched = ref(false)
 const productProcessingSwitchChanged = computed(() => productProductionConfigForm.value.is_processing_product !== savedProductProcessingEnabled.value)
 const productProductionTargetWarehouseLabel = computed(() => {
-  if (productProductionProcessingPreview.value.loading) return '校验客户货权仓中…'
+  if (productProductionProcessingPreview.value.loading) return '正在核对成品仓…'
   const warehouse = String(productProductionProcessingPreviewItem.value.target_warehouse || '').trim()
   if (warehouse) return warehouse
   if (Number(productProductionConfigProduct.value?.customer_id || 0) <= 0) return '工厂成品仓（排产时确认）'
-  return productProductionProcessingPreview.value.error || '未找到有效客户成品仓'
+  return savedProductProcessingEnabled.value ? '试算成功后显示' : '开启代加工后核对'
 })
 const productProductionConfigurationReady = computed(() => Boolean(
   productProductionDefaultBomUsageRow.value
@@ -2649,11 +2657,12 @@ const productProductionConfigurationReady = computed(() => Boolean(
   && (!savedProductProcessingEnabled.value || Number(productProductionConfigProduct.value?.customer_id || 0) <= 0 || Boolean(productProductionProcessingPreviewItem.value.target_warehouse))
 ))
 const productProductionConfigurationReason = computed(() => {
-  if (!productProductionDefaultBomUsageRow.value) return '缺少默认已发布 BOM，请先到 BOM 配置并设为默认。'
+  if (productProductionProcessingPreview.value.loading) return '正在按已发布的 BOM 试算。'
+  if (productProductionProcessingPreview.value.error) return productProductionProcessingPreview.value.error
+  if (!productProductionPublishedVersionID.value) return '缺少默认已发布 BOM，请先到 BOM 配置并设为默认。'
   if (!productProductionBomSpecs.value.length) return '默认 BOM 缺少有效规格与库存单位。'
   if (productProductionProcessRouteLabel.value === '未配置工艺路线') return '默认 BOM 缺少有效工艺路线。'
-  if (productProcessingSwitchChanged.value) return '代加工设置尚未保存。'
-  if (savedProductProcessingEnabled.value && Number(productProductionConfigProduct.value?.customer_id || 0) > 0 && !productProductionProcessingPreviewItem.value.target_warehouse) return productProductionProcessingPreview.value.error || '客户货权目标仓尚未配置。'
+  if (savedProductProcessingEnabled.value && Number(productProductionConfigProduct.value?.customer_id || 0) > 0 && !productProductionProcessingPreviewItem.value.target_warehouse) return '未取得目标成品仓，请检查客户成品仓配置。'
   if (productProductionProcessingPreview.value.data?.configuration_valid === false) return '请核对该规格的已发布 BOM 和生产配置。'
   if (productProductionProcessingPreviewItem.value.target_warehouse && productProductionProcessingPreview.value.data?.materials_ready === false) return '当前库存有缺料，备齐原料后即可生产。'
   return savedProductProcessingEnabled.value ? '代加工已启用，客户可选此商品申请生产。' : '代加工已关闭，可在此开启。'
@@ -2686,11 +2695,7 @@ const customerSkuRowsRaw = computed(() => {
   return sortRowsForCustomerSkuPriority(
     skuTableRowsFromFlatProducts(products.value, categories.value, (product) => customerID > 0 && skuContextProductFilter(product)),
     customerID,
-  ).map((row) => {
-    const reference = activeProductCustomerReference(row.id, customerID)
-    const displayName = String(reference?.customer_display_name || '').trim()
-    return displayName ? { ...row, canonical_name: row.name, name: displayName, customer_reference: reference } : row
-  })
+  )
 })
 const customerSkuRows = computed(() => productArchiveRowsWithSkus(customerSkuRowsRaw.value))
 const currentSkuSourceRows = computed(() => customerCatalogProductRows((
@@ -6503,11 +6508,12 @@ async function loadProcessRoutes() {
   processRoutes.value = data?.rows || []
 }
 
-async function ensureProductionBomDetail(bomID) {
+async function ensureProductionBomDetail(bomID, versionID = 0) {
   const id = Number(bomID || 0)
-  if (!id || productionBomDetails.value[String(id)]) return
-  const detail = await apiGet(`/api/production-boms/${id}`)
-  productionBomDetails.value = { ...productionBomDetails.value, [String(id)]: detail }
+  const key = versionID ? `${id}:${versionID}` : String(id)
+  if (!id || productionBomDetails.value[key]) return
+  const detail = await apiGet(`/api/production-boms/${id}${versionID ? `?version_id=${versionID}` : ''}`)
+  productionBomDetails.value = { ...productionBomDetails.value, [key]: detail }
 }
 
 async function ensureProductBomUsage(productID) {
@@ -6659,7 +6665,6 @@ async function openProductProductionConfig(row) {
   const industryFieldTemplateSignature = industryFieldTemplateIDs.join(',')
   const industryFieldTemplatesAvailableAtOpen = industryFieldTemplatesForConfig(config).length === industryFieldTemplateIDs.length
   productProductionConfigProduct.value = row || null
-  productProcessingSwitchTouched.value = false
   productProductionConfigForm.value = defaultProductProductionConfigForm(config, row)
   const parentID = Number(row?.parent_product_id || row?.parentProductID || row?.id || 0)
   const parentProduct = products.value.find((product) => Number(product.id || 0) === parentID) || row || {}
@@ -6692,7 +6697,7 @@ async function openProductProductionConfig(row) {
     {
       const defaultBomID = bomUsageBomID(productProductionDefaultBomUsageRow.value || {})
         || Number(productProductionConfigForm.value.production_bom_id || 0)
-      if (defaultBomID > 0) await ensureProductionBomDetail(defaultBomID)
+      if (defaultBomID > 0 && productProductionPublishedVersionID.value) await ensureProductionBomDetail(defaultBomID, productProductionPublishedVersionID.value)
     }
     if (productProductionConfigForm.value.production_bom_id) await ensureProductionBomDetail(productProductionConfigForm.value.production_bom_id)
     if (!isCurrentProductProductionConfigOpen(openGeneration, productID)) return
@@ -6739,7 +6744,9 @@ async function loadProductProductionProcessingPreview() {
     })
     if (isCurrentProductProductionConfigOpen(generation, productID)) productProductionProcessingPreview.value = { loading: false, data, error: '' }
   } catch (err) {
-    if (isCurrentProductProductionConfigOpen(generation, productID)) productProductionProcessingPreview.value = { loading: false, data: null, error: err.message || '客户货权仓校验失败' }
+    if (isCurrentProductProductionConfigOpen(generation, productID)) productProductionProcessingPreview.value = { loading: false, data: null, error: err.message === '当前客户不能使用此工单类型或版本，请重新选择'
+      ? '此规格的代加工工单未生效。请核对商品归属及默认 BOM 的发布版本。'
+      : (err.message || '代加工试算失败，请重新打开档案后重试。').replace(/(厂供原料「.+?」尚未设置材料单价)，请联系工厂/, '$1。请在该客户的代加工费用模板中填写约定单价。') }
   }
 }
 
@@ -7123,7 +7130,7 @@ async function saveProductProductionConfig() {
 	    const originalProduct = productProductionConfigProduct.value || {}
 	    const renameContext = productReferenceRenameContext.value
 	    const basicsPayload = buildProductProductionConfigBasicsPayload(originalProduct, productProductionConfigForm.value)
-	    if (!productProcessingSwitchTouched.value) delete basicsPayload.is_processing_product
+	    if (!productProcessingSwitchChanged.value) delete basicsPayload.is_processing_product
 	    if (renameContext) {
 	      delete basicsPayload.name
 	      const customerDisplayName = String(productProductionConfigForm.value.name || '').trim()
@@ -8965,7 +8972,8 @@ th { background: #fbfaf8; position: sticky; top: 0; }
 .production-config-grid label, .production-config-field-row label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
 .production-config-grid label span, .production-config-field-row label span { color: #5f5a52; font-weight: 600; }
 .production-config-grid .wide-field { grid-column: 1 / -1; }
-.product-config-readiness { border: 1px solid #b9dec8; border-radius: 8px; background: #f3fbf6; padding: 10px 12px; color: #28624a; }
+.product-config-readiness { display: grid; gap: 4px; border: 1px solid #b9dec8; border-radius: 8px; background: #f3fbf6; padding: 10px 12px; color: #28624a; }
+.product-config-readiness.pending { border-color: #ccd4dd; background: #f5f7fa; color: #475569; }
 .product-config-readiness.blocked { border-color: #f1c27d; background: #fff8ec; color: #8a5400; }
 .product-config-readiness span { color: inherit !important; font-weight: 700; }
 .field-group-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
