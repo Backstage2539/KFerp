@@ -445,15 +445,18 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 		)
 		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
 		FROM customer_versions
+		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
 		UNION ALL
 		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
 		FROM global_public_versions
+		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
 		UNION ALL
 		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
 		FROM public_fallback
+		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
 		ORDER BY customer_id, list_type, classification_template_id, is_customer_owned DESC, is_default DESC, published_at DESC, id DESC
 	`, r.schema)
-	rows, err := r.pool.Query(ctx, q, r.entryCustomerID)
+	rows, err := r.pool.Query(ctx, q, r.entryCustomerID, r.entryPublicationIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1172,9 +1175,10 @@ func (r Repository) fetchStandardOrderPublicationTiers(ctx context.Context, prod
 		)
 		SELECT owner_type, owner_key, id, version_no, content_json
 		FROM applicable_publications
+		WHERE ($3::bigint[] IS NULL OR id=ANY($3))
 		ORDER BY owner_type, owner_key, published_at DESC, id DESC
 	`, r.schema)
-	rows, err := r.pool.Query(ctx, q, ownerKeys, listType)
+	rows, err := r.pool.Query(ctx, q, ownerKeys, listType, r.entryPublicationIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1318,6 +1322,7 @@ func (r Repository) fetchGreenBeanOrderPublicationTiers(ctx context.Context, pro
 			FROM %[1]s.bean_list_publications
 			WHERE status='published'
 			  AND list_type='green'
+			  AND ($2::bigint[] IS NULL OR id=ANY($2))
 			  AND publication_purpose='factory_supply'
 			  AND owner_type='customer'
 			  AND owner_key = ANY($1)
@@ -1331,6 +1336,7 @@ func (r Repository) fetchGreenBeanOrderPublicationTiers(ctx context.Context, pro
 			FROM %[1]s.bean_list_publications
 			WHERE status='published'
 			  AND list_type='green'
+			  AND ($2::bigint[] IS NULL OR id=ANY($2))
 			  AND publication_purpose='factory_supply'
 			  AND owner_type='official'
 		)
@@ -1340,7 +1346,7 @@ func (r Repository) fetchGreenBeanOrderPublicationTiers(ctx context.Context, pro
 		SELECT 'official' AS owner_type, '' AS owner_key, id, version_no, config_json, content_json
 		FROM official_publications
 	`, r.schema)
-	rows, err := r.pool.Query(ctx, q, ownerKeys)
+	rows, err := r.pool.Query(ctx, q, ownerKeys, r.entryPublicationIDs)
 	if err != nil {
 		return nil, err
 	}

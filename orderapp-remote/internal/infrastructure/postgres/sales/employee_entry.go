@@ -104,3 +104,12 @@ func (r Repository) EmployeeEntryData(ctx context.Context, part string, customer
 	data.ProductBOMSpecOptions, err = r.fetchOrderBOMSpecOptions(ctx)
 	return data, err
 }
+
+// CustomerOrderCatalog loads the publications explicitly selected for one customer's order.
+func (r Repository) CustomerOrderCatalog(ctx context.Context, customerID int64, publicationIDs []int64) (salesapp.OrderFormData, error) {
+	if len(publicationIDs) == 0 {
+		return salesapp.OrderFormData{}, fmt.Errorf("customer order requires a bound price table")
+	}
+	r.entryPublicationIDs = publicationIDs
+	return r.EmployeeEntryData(ctx, "catalog", customerID)
+}
