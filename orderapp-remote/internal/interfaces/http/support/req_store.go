@@ -312,6 +312,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR782-RECEIPT", title: "库存单据客户来料入库入口", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-783-CUSTOMER-SPEC-TEMPLATE", title: "客户规格模板复制与建品选版", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
+		{table: "req_product", code: "PR-789-PRODUCT-ARCHIVE-FEEDBACK", title: "客户商品档案改名与代加工提示", status: "review", assignee: "Van"},
+		{table: "req_dev", code: "DEV-PR789-ARCHIVE", title: "客户档案名称回显、发布版规格试算与开关提示", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-12-13-product-archive-feedback.md"},
 		{table: "req_product", code: "PR-788-DROPSHIP-BILLING-SPEED", title: "现做现发货款核对与代发下单提速", status: "review", assignee: "Van"},
 		{table: "req_dev", code: "DEV-PR788-BILLING-SPEED", title: "按绑定表核价并计入现做现发未收货款", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-12-13-dropship-billing-speed.md"},
 		{table: "req_product", code: "PR-786-DROPSHIP-QUANTITY-PRICING", title: "运营台与客户小程序无库存代发按每行数量取价", status: "review", assignee: "Van"},

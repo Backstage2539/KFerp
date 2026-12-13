@@ -1,3 +1,9 @@
+### PR-789-PRODUCT-ARCHIVE-FEEDBACK
+
+- 分支 `codex/product-archive-feedback-1213`，负责人 Codex，业务验收人 Van。
+- DEV-PR789-ARCHIVE 客户专属档案改名后回显、已发布规格试算、代加工开关待保存提示。
+- 定向回归、生产版前端构建、Chrome 操作及生产档案回读已通过。见 `orderapp-remote/docs/acceptance/2026-12-13-product-archive-feedback.md`。
+
 ### PR-788-DROPSHIP-BILLING-SPEED
 
 - 分支 `codex/fulfillment-billing-speed-1213`。负责人 Codex，业务验收人 Van。

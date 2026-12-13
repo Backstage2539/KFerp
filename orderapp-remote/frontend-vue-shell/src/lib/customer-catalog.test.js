@@ -66,3 +66,10 @@ test('copied customer price types equal source types and keep true unclassified 
  assert.deepEqual(types.map(t=>[t.label,t.itemCount]),[['咖啡豆',1],['生豆',1],['未分类',1]])
  assert.equal(projected.groups[0].items[0].name,'客户意式')
 })
+
+test('reopening an owned product uses the renamed archive even with an older customer alias', () => {
+  const ref = {product_id:991, customer_id:92, customer_display_name:'原客户显示名', active:true}
+  const [row] = customerCatalogProductRows([{id:991, customer_id:92, name:'已保存的新档案名'}], [ref], 92)
+  assert.equal(row.name, '已保存的新档案名')
+  assert.equal(row.customer_reference.customer_display_name, '原客户显示名')
+})
