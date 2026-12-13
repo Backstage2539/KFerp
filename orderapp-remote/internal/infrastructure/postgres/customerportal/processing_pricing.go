@@ -187,6 +187,8 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				if _, ok := m.FactoryMaterialNet[rule.MaterialID]; !ok {
 					continue
 				}
+			} else if prepared.PrivateProduct && rule.Basis == sales.BillingBasisFactoryMaterialActualCost && len(m.FactoryMaterialNet) == 0 {
+				continue
 			} else if rule.FeeType != "material" {
 				processingMatched = true
 			}
