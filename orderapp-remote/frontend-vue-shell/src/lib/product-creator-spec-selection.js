@@ -23,3 +23,10 @@ export function restoreTemplateSpecSelection(variants, bomRows, sameTemplate) {
   const defaultRow = rows.find(row => row.is_default)
   return updateSpecSelection(variants, keys, defaultRow?.source_spec_template_key || defaultRow?.spec_key || '')
 }
+
+export function historicalSpecTemplateDetail(run, nodeID) {
+  if (!run || run.status === 'draft') return null
+  const snapshot = run.preview?.steps?.find(step => step.node_id === nodeID)?.details?.specification_template
+  if (!snapshot || !Array.isArray(snapshot.variants)) return null
+  return { ...snapshot, selected_version: { version_no: snapshot.version_no || '' } }
+}

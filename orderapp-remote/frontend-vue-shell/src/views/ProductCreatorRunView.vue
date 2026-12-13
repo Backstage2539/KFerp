@@ -215,7 +215,7 @@
                     </div>
                   </article>
                 </section>
-                <div v-else class="pc-template-run-empty">{{ specificationTemplateLoadError || (Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0) ? '正在读取规格模板详情…' : '请选择规格模板') }}</div>
+                <div v-else class="pc-template-run-empty">{{ run.status !== 'draft' ? '规格模板快照未记录' : (specificationTemplateLoadError || (Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0) ? '正在读取规格模板详情…' : '请选择规格模板')) }}</div>
                 <small class="pc-run-help">所选规格的包材、工艺和损耗来自已发布的规格模板。</small>
               </template>
 
@@ -436,7 +436,7 @@
 
 <script setup>
 import { formatWeightG } from '../lib/logistics-weight.js'
-import { initialSpecSelection, updateSpecSelection } from '../lib/product-creator-spec-selection.js'
+import { initialSpecSelection, updateSpecSelection, historicalSpecTemplateDetail } from '../lib/product-creator-spec-selection.js'
 import BusinessGroupClassificationPicker from '../components/BusinessGroupClassificationPicker.vue'
 import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
 import { productCreatorResultRows } from '../lib/product-creator-results.js'
@@ -873,6 +873,23 @@ async function loadSpecificationTemplatesForRun(run) {
   if (Number(run?.workflow?.version || 1) < 4) return
   const revision = ++specificationTemplateLoadRevision
   specificationTemplateLoadError.value = ''
+  if (run.status !== 'draft') {
+    const details = {}
+    for (const node of run.workflow?.nodes || []) {
+      if (node.kind !== 'bom' || node.config?.output_type !== 'product') continue
+      const detail = historicalSpecTemplateDetail(run, node.id)
+      if (!detail) continue
+      details[node.id] = detail
+      const values = valuesFor(node.id)
+      if (!Array.isArray(values.selected_spec_keys)) {
+        Object.assign(values, initialSpecSelection(detail.variants, {}))
+      } else if (!values.default_spec_key) {
+        values.default_spec_key = detail.variants.find(variant => variant.is_default)?.spec_key || ''
+      }
+    }
+    specificationTemplateDetails.value = details
+    return
+  }
   try {
     if (!specificationTemplateCatalog.value) {
       const response = await listProductionBomSpecTemplates()
@@ -935,7 +952,7 @@ function selectRuntimeSpecificationTemplate(node, versionID) {
 }
 
 watch(() => [specificationTemplateCatalog.value, orderedNodes.value.filter(isV4ProductBOM).map(node => `${node.id}:${archiveOwner(node.id)}`).join('|')], () => {
-  if (!specificationTemplateCatalog.value) return
+  if (props.run?.status !== 'draft' || !specificationTemplateCatalog.value) return
   for (const node of orderedNodes.value.filter(isV4ProductBOM)) {
     const values = valuesFor(node.id)
     if (!node.data.config.spec_template_version_id && values.spec_template_version_id && !specificationTemplateOptions(node.id).some(option => Number(option.id) === Number(values.spec_template_version_id))) {
@@ -957,6 +974,7 @@ function specificationTemplateForBOM(nodeID) {
 }
 
 function templateMatchesOwner(node) {
+  if (props.run?.status !== 'draft') return true
   const versionID = Number(node.data.config.spec_template_version_id || valuesFor(node.id).spec_template_version_id || 0)
   if (!versionID || !specificationTemplateCatalog.value) return true
   return specificationTemplateOptions(node.id).some(option => Number(option.id) === versionID)
@@ -2286,6 +2304,9 @@ function cloneInputs() {
 .pc-template-run-preview { display: grid; gap: 8px; border: 1px solid #e2eaf0; border-radius: 8px; padding: 10px; background: #fbfcfd; }
 .pc-template-run-preview > header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px; color: #34465d; font-size: 11px; }
 .pc-template-run-preview > header span { color: #728198; font-size: 10px; }
+.pc-template-run-preview .pc-repeater-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 2px 0; }
+.pc-template-run-preview .pc-repeater-caption label, .pc-template-run-variant-heading label { display: inline-flex; align-items: center; gap: 6px; }
+.pc-bom-run-fields .pc-template-run-preview input[type=checkbox], .pc-bom-run-fields .pc-template-run-preview input[type=radio] { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; accent-color: #278456; }
 .pc-template-run-preview article { border: 1px solid #e8edf2; border-radius: 6px; padding: 8px; background: white; }
 .pc-template-run-variant-heading, .pc-template-run-item { display: flex; justify-content: space-between; gap: 8px; color: #40536b; font-size: 10px; }
 .pc-template-run-variant-heading span { display: flex; gap: 8px; color: #718096; }
