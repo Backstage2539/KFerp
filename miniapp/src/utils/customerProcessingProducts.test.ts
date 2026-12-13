@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { canBuildWorkOrder, makeCatalogWorkOrderPayload, parseWorkOrderProductPrefill, isWorkOrderProduct, workOrderProductPath } from './workOrderTypes'
+import { canBuildWorkOrder, groupWorkOrderProducts, makeCatalogWorkOrderPayload, parseWorkOrderProductPrefill, isWorkOrderProduct, workOrderProductPath } from './workOrderTypes'
 import { visibleHomeEntries } from './capabilities'
 
 const product = { id: 4, version_id: 12, name: '拼配袋装豆', input_kind: '', output_kind: 'bagged' as const, output_unit: '件', output_grams: 500, yield_rate: 1, sources: [], product_id: 27, product_name: 'A 产品', bom_spec_id: 193, bom_variant_id: 643, spec_name: '500 g' }
 
 describe('customer processing products', () => {
+  it('groups specifications by product identity, even when names match', () => {
+    const otherSpec = { ...product, id: 5, bom_spec_id: 194, spec_name: '250 g' }
+    const otherProduct = { ...product, id: 6, product_id: 28 }
+    expect(groupWorkOrderProducts([product, otherSpec, otherProduct])).toEqual([[product, otherSpec], [otherProduct]])
+  })
   it('keeps production and resale entries separate and gated by processing', () => {
     const entries = visibleHomeEntries([{ code: 'processing', enabled: true }])
     expect(entries.find(entry => entry.key === 'processingProducts')).toMatchObject({

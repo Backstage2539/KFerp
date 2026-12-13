@@ -29,6 +29,16 @@ export type WorkOrderType = {
 export type WorkOrderProduct = WorkOrderType & { product_id: number; bom_spec_id: number }
 export type WorkOrderProductPrefill = { typeID: number; versionID: number; productID: number; specID: number }
 
+export function groupWorkOrderProducts(products: WorkOrderProduct[]): WorkOrderProduct[][] {
+  const groups = new Map<number, WorkOrderProduct[]>()
+  for (const product of products) {
+    const group = groups.get(product.product_id) || []
+    group.push(product)
+    groups.set(product.product_id, group)
+  }
+  return [...groups.values()]
+}
+
 export function isWorkOrderProduct(type: WorkOrderType): type is WorkOrderProduct {
   return positiveID(type.product_id) > 0 && positiveID(type.bom_spec_id) > 0 && positiveID(type.version_id) > 0
 }

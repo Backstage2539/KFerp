@@ -69,3 +69,48 @@ func TestCustomerCustodyReceiptKeepsOwnerAndRejectsChangedReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerMaterialReceiptClearsHistoricalDraftCost(t *testing.T) {
+	pool, schema := setupUnifiedStockDocumentTest(t)
+	ctx := context.Background()
+	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
+INSERT INTO %[1]s.materials(id,code,name,unit,owner_customer_id) VALUES
+ (91,'BEAN-A','生豆 A','kg',777), (92,'BAG-A','豆袋 A','个',777);
+INSERT INTO %[1]s.warehouses(code,name,kind,customer_id,active)
+ VALUES('client_raw','客户原料仓','raw',777,true)`, schema))
+	svc := stockapp.NewService(NewRepository(pool, schema))
+	for _, item := range []stockapp.StockDocumentItemCommand{
+		{MaterialID: 91, InventoryUnit: "kg", QtyG: 10000, UnitCost: 12, ToWarehouse: "client_raw"},
+		{MaterialID: 92, InventoryUnit: "个", QtyUnits: 50, UnitCost: 3, ToWarehouse: "client_raw"},
+	} {
+		draft, err := svc.CreateStockDocumentDraft(ctx, stockapp.StockDocumentCommand{
+			Purpose: stockapp.PurposeCustomerReceipt, CustomerID: 777, Items: []stockapp.StockDocumentItemCommand{item},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if draft.Items[0].UnitCost != 0 {
+			t.Fatalf("draft retained customer unit cost: %+v", draft.Items[0])
+		}
+		// Restore a legacy draft value to verify the final posting boundary.
+		mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.stock_entry_items SET unit_cost=12,total_cost=120 WHERE id=%d`, schema, draft.Items[0].ID))
+		posted, err := svc.SubmitStockDocument(ctx, draft.ID, "warehouse")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if posted.Items[0].UnitCost != 0 || posted.Items[0].TotalCost != 0 {
+			t.Fatalf("posted costs: %+v", posted.Items[0])
+		}
+		if len(posted.Items[0].Allocations) != 1 {
+			t.Fatalf("posted allocations: %+v", posted.Items[0].Allocations)
+		}
+		var materialCost, stockCost, allocationCost float64
+		err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT
+ (SELECT unit_cost FROM %[1]s.material_batches WHERE id=$1),
+ (SELECT unit_cost FROM %[1]s.stock_batches WHERE source_doc_id=$2 AND source_doc_type='stock_entry_item'),
+ (SELECT unit_cost FROM %[1]s.stock_entry_batch_allocations WHERE stock_entry_item_id=$2)`, schema), posted.Items[0].Allocations[0].MaterialBatchID, posted.Items[0].ID).Scan(&materialCost, &stockCost, &allocationCost)
+		if err != nil || materialCost != 0 || stockCost != 0 || allocationCost != 0 {
+			t.Fatalf("posted batch costs = %v %v %v, err=%v", materialCost, stockCost, allocationCost, err)
+		}
+	}
+}

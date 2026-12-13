@@ -78,3 +78,49 @@ func TestProcessingPriceBindingFreezesTierVersionForQuantityChange(t *testing.T)
 		t.Fatalf("unbound new=%+v", q)
 	}
 }
+
+func TestCustomerOwnedInputsDoNotShowFactoryCostPending(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newCustomerPortalTestDB(t)
+	f := seedPortalProcessingBOMSpecFixture(t, ctx, pool, schema)
+	repo := NewRepository(pool, schema)
+	_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %[1]s.outsource_templates(id BIGINT PRIMARY KEY,name TEXT,active BOOL);
+ CREATE TABLE %[1]s.outsource_template_versions(id BIGINT PRIMARY KEY,template_id BIGINT,status TEXT,version_no INTEGER);
+ CREATE TABLE %[1]s.outsource_template_rules(id BIGINT PRIMARY KEY,version_id BIGINT,name TEXT,fee_type TEXT,basis TEXT,unit_price NUMERIC,sort_order INT,pricing_json JSONB);
+ INSERT INTO %[1]s.outsource_templates VALUES(1,'费用模板',true);
+ INSERT INTO %[1]s.outsource_template_versions VALUES(20,1,'published',1);
+ INSERT INTO %[1]s.outsource_template_rules VALUES
+ (100,20,'加工费','processing','actual_units',1,1,'{}'),
+ (101,20,'工厂物料实际成本','material','factory_material_actual_cost',1,2,'{}');`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := repo.bindProcessingPriceTemplateTx(ctx, tx, f.CustomerID, 1, "测试"); err != nil {
+		t.Fatal(err)
+	}
+	item := app.ProcessingRequestItem{LineNo: 1, ProductID: f.ProductID, ProductName: "客户商品", InventoryUnit: "袋", Qty: 50,
+		Materials: []app.ProcessingMaterialPreview{{MaterialID: 1, OwnerType: "customer", ComponentType: "material", RequiredG: 25000}}}
+	prepared := preparedProcessingRequest{PrivateProduct: true, Preview: app.ProcessingRequestPreview{Items: []app.ProcessingRequestItem{item}, Materials: item.Materials}, Resolved: []prod.CustomerProcessingResolvedItem{{LineNo: 1, Qty: 50}}}
+	out, err := repo.pricePreparedProcessingRequestTx(ctx, tx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID}, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Preview.PricingQuote.Pending) != 0 {
+		t.Fatalf("customer inputs produced factory cost pending: %v", out.Preview.PricingQuote.Pending)
+	}
+	item.Materials = append(item.Materials, app.ProcessingMaterialPreview{MaterialID: 9999, OwnerType: "factory", ComponentType: "material", RequiredUnits: 50})
+	prepared.Preview.Items[0] = item
+	prepared.Preview.Materials = item.Materials
+	out, err = repo.pricePreparedProcessingRequestTx(ctx, tx, app.CreateProcessingRequestCommand{CustomerID: f.CustomerID}, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Preview.PricingQuote.Pending) != 1 {
+		t.Fatalf("factory input should retain pending actual cost: %v", out.Preview.PricingQuote.Pending)
+	}
+}

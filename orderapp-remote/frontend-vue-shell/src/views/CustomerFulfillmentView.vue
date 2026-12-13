@@ -24,15 +24,19 @@
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
-      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing && !customerAccountActor" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="openInventoryProcessing" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
+      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
         <p v-else-if="!processingProducts.length">暂无已发布的客户专属商品。</p>
-        <div v-for="row in processingProducts" :key="row.id" class="processing-product">
-          <div><h4>{{ row.product_name }}</h4><p>{{ row.spec_name }} · {{ row.name }}</p></div>
+        <div v-if="processingPrefill">
+          <ProcessingTypeOrderForm :base="processingBase" :prefill="processingPrefill" :can-read-charges="canSeeProcessingBills" @cancel="processingPrefill = null" @created="processingCreated" />
+        </div>
+        <div v-for="row in groupedProcessingProducts" v-else :key="row.product_id" class="processing-product">
+          <div><h4>{{ row.product_name }}</h4><p>{{ row.specs.length === 1 ? `${row.specs[0].spec_name} · ${row.specs[0].output_unit}` : `共 ${row.specs.length} 个规格` }}</p></div>
           <div class="head-actions">
             <button v-if="canCreateProcessing" class="primary" type="button" @click="openInventoryProcessing({ product: row })">生产</button>
-            <button v-if="canDispatchProduct" class="secondary" type="button" @click="openProductDispatch(row)">发货</button>
+            <select v-if="canDispatchProduct && row.specs.length > 1" v-model="dispatchSelections[row.product_id]" aria-label="发货规格"><option :value="0">请选择发货规格</option><option v-for="spec in row.specs" :key="spec.id" :value="spec.id">{{ spec.spec_name }}</option></select>
+            <button v-if="canDispatchProduct" class="secondary" type="button" :disabled="row.specs.length > 1 && !dispatchSelections[row.product_id]" @click="openProductDispatch(row.specs.length === 1 ? row.specs[0] : row.specs.find(spec => spec.id === dispatchSelections[row.product_id]))">发货</button>
           </div>
         </div>
       </section>
@@ -390,6 +394,7 @@
 import ProcessingParcelShipment from '../components/ProcessingParcelShipment.vue'
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingHistory from '../components/ProcessingHistory.vue'
+import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
 import FulfillmentOperationsOverview from '../components/FulfillmentOperationsOverview.vue'
 import FulfillmentInventory from '../components/FulfillmentInventory.vue'
@@ -477,6 +482,16 @@ const canSeeProcessingBills = computed(() => workbenchSections.value.settlement 
 const canCreateProcessing = computed(() => workbenchSections.value.processing && (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
 const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value, workbenchSections.value.processing))
 const processingProducts = ref([])
+const dispatchSelections = reactive({})
+const groupedProcessingProducts = computed(() => {
+  const groups = new Map()
+  for (const row of processingProducts.value) {
+    if (!groups.has(row.product_id)) groups.set(row.product_id, { product_id: row.product_id, product_name: row.product_name, specs: [] })
+    groups.get(row.product_id).specs.push(row)
+  }
+  return [...groups.values()]
+})
+const processingBase = computed(() => props.customerAccountActor ? '/api/customer-processing/portal' : `/api/customer-processing/internal/${normalizedCustomerId.value}`)
 const productsLoading = ref(false)
 let productsLoadVersion = 0
 const processingPrefill = ref(null)
@@ -515,8 +530,11 @@ let receiptRefreshSequence = 0
 let customerLoadSequence = 0, orderLoadSequence = 0, orderDetailSequence = 0
 function openInventoryProcessing(prefill) {
   if (!canCreateProcessing.value) return
-  changeTab('workOrders')
   processingPrefill.value = prefill
+}
+function processingCreated(request) {
+  changeTab('workOrders')
+  fromOrderRequest.value = Number(request.id)
 }
 function openOrderProcessing(id) {
   closeOrderDetailDrawer()
@@ -526,6 +544,7 @@ function openOrderProcessing(id) {
 async function loadProcessingProducts() {
   const version = ++productsLoadVersion, id = normalizedCustomerId.value
   processingProducts.value = []
+  for (const key of Object.keys(dispatchSelections)) delete dispatchSelections[key]
   if (activeTab.value !== 'processingProducts' || !id || !workbenchSections.value.processing || Number(overview.value.customer_id) !== id) { productsLoading.value = false; return }
   productsLoading.value = true
   try {
@@ -687,6 +706,7 @@ watch(() => [props.customerContextId,props.viewParams.customer_id], () => {
 function resetCustomerWorkspace() {
  receiptRefreshSequence++
  receiptFocus.value = null
+ for (const key of Object.keys(dispatchSelections)) delete dispatchSelections[key]
  selectedSalesOrders.value=[]; activeSalesOrderIDs.value=[]; customerLoadSequence++; orderLoadSequence++; overview.value={}; fulfillmentOptions.value={}; fulfillmentOrders.value=[]; fulfillmentOrdersSummary.value={}; effectiveSettings.value=null
 adjustmentItemValue.value='';Object.assign(adjustment,{item_type:'raw_bean',item_name:'',spec:'',quantity_g_delta:0,quantity_units_delta:0,note:''})
  processingPrefill.value=null;fromOrderRequest.value=0;activeTab.value='overview';activeAction.value='';orderQueue.value='';orderSearch.value='';settingsDrawerOpen.value=false;editingDefaults.value=false;dispatchMode.value=''

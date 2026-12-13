@@ -2042,6 +2042,11 @@ func (r Repository) postStockDocumentItemTx(ctx context.Context, tx pgx.Tx, deta
 
 func (r Repository) postMaterialReceiptItemTx(ctx context.Context, tx pgx.Tx, detail stockapp.StockDocumentDetail, item *stockapp.StockDocumentItemRow, actor string) error {
 	isCustomerReceipt := detail.Purpose == stockapp.PurposeCustomerReceipt
+	if isCustomerReceipt {
+		// Older drafts can contain a cost even though customer-owned material is
+		// received on custody and does not become a purchased factory asset.
+		item.UnitCost = 0
+	}
 	if isCustomerReceipt && item.OwnerCustomerID <= 0 {
 		return fmt.Errorf("customer receipt owner required")
 	}
@@ -2107,8 +2112,8 @@ func (r Repository) postMaterialReceiptItemTx(ctx context.Context, tx pgx.Tx, de
 		return err
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s.stock_entry_items SET item_name=$2,inventory_unit=$3,batch_code=$4,total_cost=$5 WHERE id=$1
-	`, r.schema), item.ID, materialName, unit, batchCode, stockItemTotalCost(item.QtyG, item.QtyUnits, item.UnitCost)); err != nil {
+		UPDATE %s.stock_entry_items SET item_name=$2,inventory_unit=$3,batch_code=$4,total_cost=$5,unit_cost=$6 WHERE id=$1
+	`, r.schema), item.ID, materialName, unit, batchCode, stockItemTotalCost(item.QtyG, item.QtyUnits, item.UnitCost), item.UnitCost); err != nil {
 		return err
 	}
 	return insertLedgerTx(ctx, tx, r.schema, ledgerEntry{
