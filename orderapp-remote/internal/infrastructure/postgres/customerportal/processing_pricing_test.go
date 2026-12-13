@@ -124,3 +124,44 @@ func TestCustomerOwnedInputsDoNotShowFactoryCostPending(t *testing.T) {
 		t.Fatalf("factory input should retain pending actual cost: %v", out.Preview.PricingQuote.Pending)
 	}
 }
+
+func TestPrivateProcessingMaterialPricesDistinguishPackagingFromFactoryIngredients(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newCustomerPortalTestDB(t)
+	repo := NewRepository(pool, schema)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	addMaterial := func(name, kind, unit string, purchasePrice float64) app.ProcessingMaterialPreview {
+		t.Helper()
+		var id int64
+		err := tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.materials(code,name,kind,unit,cost_unit,purchase_price) VALUES($1,$1,$2,$3,$3,$4) RETURNING id", schema), name, kind, unit, purchasePrice).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app.ProcessingMaterialPreview{MaterialID: id, ComponentType: "material", OwnerType: "factory"}
+	}
+
+	filter := addMaterial("挂耳滤袋", "pack", "个", 0.11)
+	inner := addMaterial("挂耳内膜", "pack", "个", 0.10)
+	materials := []app.ProcessingMaterialPreview{filter, inner}
+	if err := repo.validatePrivateProductMaterialPricesTx(ctx, tx, materials, nil); err != nil {
+		t.Fatalf("packaging without a separate customer charge: %v", err)
+	}
+	powder := addMaterial("咖啡粉", "other", "kg", 20)
+	materials = append(materials, powder)
+	err = repo.validatePrivateProductMaterialPricesTx(ctx, tx, materials, nil)
+	if err == nil || err.Error() != "厂供原料「咖啡粉」尚未设置材料单价，请联系工厂" {
+		t.Fatalf("expected missing customer price for the factory ingredient, got %v", err)
+	}
+	rules := []sales.OutsourceTemplateRule{{
+		Basis:                 sales.BillingBasisFactoryMaterialConsumed,
+		ProcessingRulePricing: sales.ProcessingRulePricing{MaterialID: powder.MaterialID},
+	}}
+	if err := repo.validatePrivateProductMaterialPricesTx(ctx, tx, materials, rules); err != nil {
+		t.Fatalf("factory ingredient with an agreed price: %v", err)
+	}
+}
