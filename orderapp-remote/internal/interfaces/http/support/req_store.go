@@ -312,6 +312,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR782-RECEIPT", title: "库存单据客户来料入库入口", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-783-CUSTOMER-SPEC-TEMPLATE", title: "客户规格模板复制与建品选版", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
+		{table: "req_product", code: "PR-786-DROPSHIP-QUANTITY-PRICING", title: "运营台与客户小程序无库存代发按每行数量取价", status: "review", assignee: "Van"},
+		{table: "req_dev", code: "DEV-PR786-TIERS", title: "绑定豆单分档核价、双端提交与订单价格快照", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-12-13-dropship-quantity-pricing.md"},
 		{table: "req_product", code: "PR-785-CUSTOMER-PRODUCT-PRODUCTION", title: "客户来料免单价及从商品发起生产", status: "doing", assignee: "Van"},
 		{table: "req_dev", code: "DEV-PR785-RECEIPT", title: "客户来料免单价入库及计费核对", status: "doing", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PR785-WEB", title: "客户商品合并规格及网页生产入口", status: "doing", assignee: "Codex"},

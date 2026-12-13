@@ -2,10 +2,8 @@ package orderbeans
 
 import "encoding/json"
 
-// PublishedFixedBOMSpecPricing applies the direct-ship requirement of one
-// unbounded immutable price per stable specification. Current manufacturing
-// variant authority is checked separately by the order writer.
-func PublishedFixedBOMSpecPricing(raw []byte, productID, bomSpecID int64, listType string) (PublishedPricing, bool) {
+// PublishedDirectShipPricing resolves one positive price for the ordered spec and quantity.
+func PublishedDirectShipPricing(raw []byte, productID, bomSpecID, quantity int64, listType string) (PublishedPricing, bool) {
 	var root map[string]json.RawMessage
 	if json.Unmarshal(raw, &root) != nil {
 		return PublishedPricing{}, false
@@ -42,11 +40,21 @@ func PublishedFixedBOMSpecPricing(raw []byte, productID, bomSpecID int64, listTy
 			}
 		}
 	}
-	if len(tiers) != 1 || tiers[0].MinQty > 1 || tiers[0].MaxQty != nil {
-		return PublishedPricing{}, false
+	var result PublishedPricing
+	for _, tier := range tiers {
+		qty := float64(quantity)
+		if qty < tier.MinQty || tier.MaxQty != nil && qty > *tier.MaxQty {
+			continue
+		}
+		if result.UnitPrice > 0 {
+			return PublishedPricing{}, false
+		}
+		result = publishedTierPricing(tier, 0)
+		if result.UnitPrice <= 0 {
+			return PublishedPricing{}, false
+		}
 	}
-	p := publishedTierPricing(tiers[0], 0)
-	return p, p.UnitPrice > 0
+	return result, quantity > 0 && result.UnitPrice > 0
 }
 
 // Published catalog generations froze specification identity on the tier,

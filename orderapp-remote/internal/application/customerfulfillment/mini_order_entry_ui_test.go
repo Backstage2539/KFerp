@@ -89,7 +89,7 @@ func TestPriceMiniDirectShipItemsUsesPublishedEffectiveBOMSpecIdentity(t *testin
 	}}
 	priced, total, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{
 		ProductID: 91, BomSpecID: 801, BomVariantID: 901, Qty: 2,
-	}}, products)
+	}}, products, false)
 	if err != nil {
 		t.Fatal(err)
 	}
