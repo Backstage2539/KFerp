@@ -10,6 +10,7 @@ test('daily ledger sends filters and pagination through authenticated client', a
   try {
     await fetchFinanceDailyLedger({ month: '2026-11', date: '2026-11-02', section: 'main_cost', unavailable: true, page: 2, pageSize: 20 })
     assert.equal(actual.pathname, '/api/finance/daily-ledger')
+    assert.equal(actual.searchParams.get('group_by'), 'order')
     assert.equal(actual.searchParams.get('month'), '2026-11')
     assert.equal(actual.searchParams.get('date'), '2026-11-02')
     assert.equal(actual.searchParams.get('section'), 'main_cost')

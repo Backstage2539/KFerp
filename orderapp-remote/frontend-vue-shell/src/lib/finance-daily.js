@@ -54,3 +54,20 @@ export function ledgerRoute(link, returnParams = null, row = null) {
 export function shanghaiToday() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }
+
+export function ledgerEntry(entry) {
+  const rows = entry.rows
+  function amount(section) {
+    const known = rows.filter(row => row.section === section && !row.cost_unavailable && row.amount != null)
+    if (!known.length) return null
+    return known.reduce((sum, row) => sum + Math.round(Number(row.amount) * 100), 0) / 100
+  }
+  const sale = rows.find(row => row.source_type === 'order_revenue')
+  const source = sale || rows[0]
+  return {
+    ...entry, source, items: sale?.items || [], pending: rows.some(row => row.cost_unavailable),
+    revenue: amount('revenue'), cost: amount('main_cost'), expense: amount('period_expense'),
+    costs: rows.filter(row => row.section === 'main_cost'),
+    credits: rows.filter(row => row.source_type === 'order_resolution'),
+  }
+}

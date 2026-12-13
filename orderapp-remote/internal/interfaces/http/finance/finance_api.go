@@ -62,7 +62,7 @@ func registerFinanceAPI(e *echo.Echo, svc Service, customerAccounts CustomerAcco
 	})
 
 	e.GET("/api/finance/daily-ledger", func(c echo.Context) error {
-		filter := appfinance.DailyFilter{Month: strings.TrimSpace(c.QueryParam("month")), Date: strings.TrimSpace(c.QueryParam("date")), Section: strings.TrimSpace(c.QueryParam("section"))}
+		filter := appfinance.DailyFilter{GroupBy: strings.TrimSpace(c.QueryParam("group_by")), Month: strings.TrimSpace(c.QueryParam("month")), Date: strings.TrimSpace(c.QueryParam("date")), Section: strings.TrimSpace(c.QueryParam("section"))}
 		if value := strings.TrimSpace(c.QueryParam("customer_id")); value != "" {
 			id, err := strconv.ParseInt(value, 10, 64)
 			if err != nil || id < 0 {

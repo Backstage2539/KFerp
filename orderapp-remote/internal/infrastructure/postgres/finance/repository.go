@@ -425,6 +425,9 @@ func (r Repository) FinanceSourceDetails(ctx context.Context, filter appfinance.
 	if err != nil {
 		return nil, err
 	}
+	if err := r.attachOrderSaleItems(ctx, out); err != nil {
+		return nil, err
+	}
 	out = append(out, costRows...)
 	adjustment, err := r.resolutionDetails(ctx, filter)
 	if err != nil {
@@ -437,6 +440,44 @@ func (r Repository) FinanceSourceDetails(ctx context.Context, filter appfinance.
 	}
 	out = append(out, fees...)
 	return out, nil
+}
+
+// Capture sale lines alongside the revenue posting so a closed ledger can
+// display the original sale even if the live order has since changed.
+func (r Repository) attachOrderSaleItems(ctx context.Context, details []appfinance.SourceDetail) error {
+	orders := map[int64]*appfinance.SourceDetail{}
+	var ids []int64
+	for i := range details {
+		if details[i].SourceType == "order_revenue" {
+			orders[details[i].SourceID] = &details[i]
+			ids = append(ids, details[i].SourceID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var exists bool
+	if err := r.query().QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", r.schema+".order_items").Scan(&exists); err != nil || !exists {
+		return err
+	}
+	q := fmt.Sprintf(`SELECT i.order_id, COALESCE(i.item_name,''), COALESCE(to_jsonb(i)->>'spec',''), COALESCE(i.qty,0)::float8, COALESCE(i.unit,''),
+ (to_jsonb(i)->>'unit_price')::float8, (to_jsonb(i)->>'line_total')::float8 FROM %s.order_items i
+ WHERE i.order_id=ANY($1) ORDER BY i.order_id,(to_jsonb(i)->>'line_no')::bigint,i.id`, r.schema)
+	rows, err := r.query().Query(ctx, q, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var item appfinance.OrderSaleItem
+		if err := rows.Scan(&id, &item.Name, &item.Spec, &item.Quantity, &item.Unit, &item.UnitPrice, &item.LineTotal); err != nil {
+			return err
+		}
+		order := orders[id]
+		order.Items = append(order.Items, item)
+	}
+	return rows.Err()
 }
 
 func nullableEmployeeID(id int64) any {

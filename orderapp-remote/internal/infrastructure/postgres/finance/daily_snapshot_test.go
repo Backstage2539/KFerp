@@ -124,3 +124,48 @@ func TestCustomerReportsUseScopedFrozenSnapshots(t *testing.T) {
 		t.Fatalf("rebuild must atomically update customer snapshot: %+v %v", report, err)
 	}
 }
+
+func TestGroupedLedgerReadsHistoricalOrderItemsFromFrozenRows(t *testing.T) {
+	pool, schema := newFinancePostgresTestDB(t)
+	ctx := context.Background()
+	mustExecFinanceSQL(t, ctx, pool, fmt.Sprintf(`
+ INSERT INTO %[1]s.finance_monthly_reports(month,status,snapshot_json) VALUES ('2026-05','closed','{"month":"2026-05","status":"closed"}');
+ INSERT INTO %[1]s.customers(id,name) VALUES(1,'客户');
+ INSERT INTO %[1]s.orders(id,order_no,order_date,customer_id,grand_total) VALUES(11,'SO-11','2026-05-01',1,103);
+ CREATE TABLE %[1]s.order_items(id bigint,order_id bigint,item_name text,qty numeric,unit text,spec text,unit_price numeric,line_total numeric,product_id bigint,bom_spec_id bigint,bom_variant_id bigint);
+ INSERT INTO %[1]s.order_items VALUES(21,11,'原商品',2,'袋','250g',51.5,103,1,2,3);`, schema))
+	repo := NewRepository(pool, schema)
+	svc := app.NewService(repo)
+	snapshot, err := svc.DailySnapshotDraft(ctx, app.ReportFilter{Month: "2026-05"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.saveDailySnapshot(ctx, "2026-05", snapshot); err != nil {
+		t.Fatal(err)
+	}
+	mustExecFinanceSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.order_items SET item_name='修改后的商品',unit_price=1", schema))
+	filter := app.DailyFilter{Month: "2026-05", GroupBy: "order"}
+	result, err := svc.DailyLedger(ctx, filter)
+	if err != nil || result.Total != 1 || len(result.Entries) != 1 {
+		t.Fatalf("ledger=%+v err=%v", result, err)
+	}
+	rows := result.Entries[0].Rows
+	if len(rows) != 2 || len(rows[0].Items) != 1 || rows[1].PendingReason != "未匹配到该商品规格的出库扣减或生产批次分配记录" {
+		t.Fatalf("rows=%+v", rows)
+	}
+	item := rows[0].Items[0]
+	if item.Name != "原商品" || item.Quantity != 2 || item.UnitPrice == nil || *item.UnitPrice != 51.5 || item.LineTotal == nil || *item.LineTotal != 103 {
+		t.Fatalf("frozen item=%+v", item)
+	}
+	// Older closing snapshots contain financial postings but no order item list.
+	for i := range snapshot.Rows {
+		snapshot.Rows[i].Items = nil
+	}
+	if err = repo.saveDailySnapshot(ctx, "2026-05", snapshot); err != nil {
+		t.Fatal(err)
+	}
+	result, err = svc.DailyLedger(ctx, filter)
+	if err != nil || len(result.Entries) != 1 || len(result.Entries[0].Rows) != 2 || len(result.Entries[0].Rows[0].Items) != 0 {
+		t.Fatalf("legacy ledger=%+v err=%v", result, err)
+	}
+}
