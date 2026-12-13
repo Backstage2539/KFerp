@@ -37,7 +37,9 @@ export function customerCatalogProductRows(rows, references, customerID) {
   if (!(Number(customerID) > 0)) return rows
   const refs = new Map(references.filter(r => Number(r.customer_id) === Number(customerID) && r.active !== false).map(r => [Number(r.product_id), r]))
   return rows.map(row => {
-    const ref = refs.get(Number(row.id)); const name = String(ref?.customer_display_name || '').trim()
+    const ref = refs.get(Number(row.id))
+    if (Number(row.customer_id) === Number(customerID)) return ref ? { ...row, customer_reference: ref } : row
+    const name = String(ref?.customer_display_name || '').trim()
     return name ? { ...row, canonical_name: row.canonical_name || row.name, name, customer_reference: ref } : row
   })
 }

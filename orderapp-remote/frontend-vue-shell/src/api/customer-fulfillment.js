@@ -16,6 +16,9 @@ export async function previewCustomerProcessingProduct(customerID, { productID, 
     Number(row.bom_variant_id) === variantID &&
     Number(row.id) > 0 && Number(row.version_id) > 0,
   )
+  if (!type && (catalog.rows || []).some(row => Number(row.product_id) === productID)) {
+    throw new Error('当前代加工工单与默认 BOM 的规格不一致。请到商品档案核对已发布的规格。')
+  }
   const body = type
     ? { work_order_type_id: type.id, type_version_id: type.version_id, product_id: productID, bom_spec_id: specID, qty: 1 }
     : { items: [{ product_id: legacyProductID, bom_spec_id: specID, bom_variant_id: variantID, qty: 1 }] }
