@@ -56,14 +56,14 @@ func TestPriceMiniDirectShipItemsUsesServerTierAndRejectsTableOutsideQuantity(t 
 			{BomSpecID: 801, SalesUnit: "bag", MinQty: 10, UnitPrice: 10},
 		},
 	}}
-	priced, total, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, SalesUnit: "bag", Qty: 12}}, products)
+	priced, total, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, SalesUnit: "bag", Qty: 12}}, products, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(priced) != 1 || priced[0].UnitPrice != 10 || priced[0].LineAmount != 120 || total != 120 {
 		t.Fatalf("priced=%+v total=%v", priced, total)
 	}
-	if _, _, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, SalesUnit: "box", Qty: 2}}, products); err == nil {
+	if _, _, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, SalesUnit: "box", Qty: 2}}, products, false); err == nil {
 		t.Fatal("sales unit outside assigned table was accepted")
 	}
 }
@@ -76,7 +76,7 @@ func TestPriceMiniDirectShipItemsKeepsBOMVariantPriceIdentity(t *testing.T) {
 			{BomSpecID: 801, BomVariantID: 902, SalesUnit: "bag", MinQty: 1, UnitPrice: 15},
 		},
 	}}
-	priced, total, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, BomVariantID: 902, SalesUnit: "bag", Qty: 2}}, products)
+	priced, total, err := priceMiniDirectShipItems([]MiniDirectShipItemCommand{{ProductID: 91, BomSpecID: 801, BomVariantID: 902, SalesUnit: "bag", Qty: 2}}, products, false)
 	if err != nil {
 		t.Fatal(err)
 	}

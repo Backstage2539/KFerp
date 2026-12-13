@@ -509,14 +509,11 @@ func (r *Repository) priceFulfillmentEditLine(ctx context.Context, tx pgx.Tx, cu
 			continue
 		}
 		seen[t.id] = true
-		p, ok := orderbeans.PublishedFixedBOMSpecPricing(t.raw, line.ProductID, line.BomSpecID, t.kind)
+		p, ok := orderbeans.PublishedDirectShipPricing(t.raw, line.ProductID, line.BomSpecID, line.Qty, t.kind)
 		if !ok {
 			continue
 		}
 
-		if p.MinQty > 1 || p.MaxQty != nil {
-			return fmt.Errorf("无库存代发商品须使用唯一固定价")
-		}
 		count++
 		line.PublicationID = t.id
 		line.UnitPrice = p.UnitPrice
@@ -525,7 +522,7 @@ func (r *Repository) priceFulfillmentEditLine(ctx context.Context, tx pgx.Tx, cu
 		line.PriceSourceJSON = mustPayloadJSON(map[string]any{"source": "published_price_table", "publication_id": t.id, "product_id": line.ProductID, "bom_spec_id": line.BomSpecID, "bom_variant_id": line.BomVariantID, "source_price_record_id": p.SourcePriceRecordID, "quantity_basis": "sales_spec_count"})
 	}
 	if count != 1 {
-		return fmt.Errorf("所选商品规格须包含在当前客户授权的唯一固定价格表中")
+		return fmt.Errorf("所选规格及数量须在客户授权的代发价格表中命中唯一档位")
 	}
 	return nil
 }

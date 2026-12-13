@@ -80,7 +80,7 @@ func TestSpecPricingGroupEndToEndPublicationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		price, ok := orderbeans.PublishedFixedBOMSpecPricing(storedContent, 7, int64(10+i), "commercial")
+		price, ok := orderbeans.PublishedDirectShipPricing(storedContent, 7, int64(10+i), 1, "commercial")
 		if !ok || price.UnitPrice != float64(30+i) {
 			t.Fatalf("spec %d fixed quote=%+v ok=%v", 10+i, price, ok)
 		}

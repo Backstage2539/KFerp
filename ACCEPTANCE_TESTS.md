@@ -1,3 +1,7 @@
+## PR-786 无库存代发按单行数量核价
+
+员工与客户自助下单均覆盖三档边界、区间冲突及已保存订单金额。[验收记录](orderapp-remote/docs/acceptance/2026-12-13-dropship-quantity-pricing.md)。
+
 ## PR-779 客户专属商品代加工
 
 - 用客户 A 原料 1 和 2、工厂料 3 配置同一张拼配 BOM。50 件 × 500 g 的三行需量为 12.5 kg、7.5 kg、5 kg。

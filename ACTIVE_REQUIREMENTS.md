@@ -1,3 +1,10 @@
+### PR-786-DROPSHIP-QUANTITY-PRICING
+
+- 分支 `codex/dropship-tier-1213`，负责人 Codex，验收人 Van。
+- DEV-PR786-TIERS 员工和客户无库存代发按每行数量匹配授权价格表。
+- 两端 HTTP 预览和提交、数量边界、旧表重叠和订单价格快照已通过。生产发布及宋佳代发绑定变更已获授权，业务验收待 Van 确认。
+- 定向命令 `ORDERAPP_TEST_DATABASE_URL=<本地测试库> go test ./internal/application/customerfulfillment ./internal/infrastructure/postgres/customerfulfillment -run TestDirectShipQuantity`。详见 `orderapp-remote/docs/acceptance/2026-12-13-dropship-quantity-pricing.md`。
+
 ### PR-785-CUSTOMER-PRODUCT-PRODUCTION
 
 - 分支 `codex/customer-product-production-entry`，负责人 Codex，验收人 Van。

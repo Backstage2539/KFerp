@@ -29,10 +29,17 @@ export function fulfillmentSpecForRow(families = [], row = {}) {
   return { family, spec }
 }
 
-export function fulfillmentSpecRowPatch(family = {}, spec = {}, mode = 'stock', originalItem = null) {
+function fulfillmentSpecUnitPrice(spec, qty) {
+  if (!spec.price_tiers?.length) return number(spec.unit_price)
+  const matches = spec.price_tiers.filter(tier => qty >= number(tier.min_qty) && (tier.max_qty == null || qty <= number(tier.max_qty)))
+  return matches.length === 1 ? number(matches[0].unit_price) : 0
+}
+
+export function fulfillmentSpecRowPatch(family = {}, spec = {}, mode = 'stock', originalItem = null, qty = 1) {
   const original = originalItem && id(originalItem.product_id) === id(spec.product_id || family.parent_product_id) &&
     id(originalItem.bom_spec_id) === id(spec.bom_spec_id) ? originalItem : null
   const name = family.name || family.parent_product_name || ''
+  const price = mode === 'stock' ? 0 : original?.unit_price ?? fulfillmentSpecUnitPrice(spec, qty)
   return {
     parent_product_id: id(family.parent_product_id), parent_product_name: family.parent_product_name || name,
     product_id: id(spec.product_id || family.parent_product_id), product_name: name, product_query: name,
@@ -42,9 +49,9 @@ export function fulfillmentSpecRowPatch(family = {}, spec = {}, mode = 'stock', 
     spec_source: 'price_list_sku', spec_mode: String(id(spec.bom_spec_id || spec.sku_id || spec.product_id)),
     spec_label: spec.spec_label || spec.spec_name || '', spec_g: number(spec.spec_g),
     unit: spec.inventory_unit || spec.sales_unit || '件', sales_unit: spec.inventory_unit || spec.sales_unit || '件',
-    unit_price: mode === 'stock' ? 0 : number(original?.unit_price ?? spec.unit_price),
+    unit_price: price,
     bean_list_publication_id: mode === 'stock' ? 0 : id(original?.publication_id ?? original?.bean_list_publication_id ?? spec.publication_id), price_selection_mode: 'auto', selected_price_row_key: '',
-    tier_id: 'auto', manual_price: false, price_missing: mode !== 'stock' && !(number(spec.unit_price) > 0),
+    tier_id: 'auto', manual_price: false, price_missing: mode !== 'stock' && !(price > 0),
     historical_spec_readonly: false, spec_invalid_message: '', spec_conversion: null,
     line_amount: mode === 'stock' ? 0 : original?.line_amount, base_line_amount: mode === 'stock' ? 0 : original?.base_line_amount,
     discount_type: mode === 'stock' ? '' : original?.discount_type || '', discount_value: mode === 'stock' ? 0 : number(original?.discount_value), discount_amount: mode === 'stock' ? 0 : number(original?.discount_amount),

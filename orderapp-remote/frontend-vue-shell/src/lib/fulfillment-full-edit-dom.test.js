@@ -234,7 +234,7 @@ test('real OrdersView and OrderEntry templates load a fulfillment edit without n
   }
 })
 
-test('on-demand full editor shows its authorized fixed price and submits quantity through the fulfillment save path', async () => {
+test('on-demand full editor shows its authorized pricing and submits quantity through the fulfillment save path', async () => {
   const { component: Orders } = await loadComponent('../views/OrdersView.vue')
   const originalFetch = globalThis.fetch
   const errors = [], writes = []
@@ -270,7 +270,7 @@ test('on-demand full editor shows its authorized fixed price and submits quantit
     await flush()
     assert.equal(price.value, '32', 'reselecting the original spec does not reprice an existing order')
     assert.equal(price.readOnly, true)
-    assert.match(document.body.textContent, /授权代发价格表固定价/)
+    assert.match(document.body.textContent, /授权代发价格表按数量核价/)
     assert.match(document.body.textContent, /服务费已结清/)
     assert.match(document.body.textContent, /已出账 ¥9.00/)
     const quantity = document.querySelector('.line-item input[type="number"][step="1"]')

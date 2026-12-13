@@ -813,12 +813,7 @@ func (s *Service) pricePreparedMiniDirectShipOrder(ctx context.Context, prepared
 	if err != nil {
 		return nil, 0, err
 	}
-	if prepared.Command.FulfillmentMode == "on_demand" {
-		if err := ValidateDirectShipFixedPrices(prepared.Command.Items, products); err != nil {
-			return nil, 0, err
-		}
-	}
-	return priceMiniDirectShipItems(prepared.Command.Items, products)
+	return priceMiniDirectShipItems(prepared.Command.Items, products, prepared.Command.FulfillmentMode == "on_demand")
 }
 
 func miniDirectShipPriceQuoteToken(prepared PreparedMiniDirectShipOrder, items []MiniDirectShipItemCommand) (string, error) {
@@ -1119,7 +1114,7 @@ func miniOrderPriceTablePreviewFromSales(query MiniOrderPriceTablePreviewQuery, 
 	return MiniOrderPriceTablePreview{CurrentCustomerID: query.CustomerID, UsageCode: query.UsageCode, PriceTables: tables, Rows: rows}
 }
 
-func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []salesapp.ProductOption) ([]MiniDirectShipItemCommand, float64, error) {
+func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []salesapp.ProductOption, requireUniqueTier bool) ([]MiniDirectShipItemCommand, float64, error) {
 	out := append([]MiniDirectShipItemCommand(nil), items...)
 	total := float64(0)
 	for idx := range out {
@@ -1146,7 +1141,16 @@ func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []sale
 					continue
 				}
 				qty := float64(item.Qty)
-				if qty < tier.MinQty || tier.MaxQty != nil && qty > *tier.MaxQty || tier.UnitPrice <= 0 || tier.MinQty < bestMin {
+				if qty < tier.MinQty || tier.MaxQty != nil && qty > *tier.MaxQty {
+					continue
+				}
+				if requireUniqueTier && found {
+					return nil, 0, fmt.Errorf("商品「%s」数量 %d 在代发价格表中命中多个档位，请核对数量区间和绑定版本", item.ProductName, item.Qty)
+				}
+				if requireUniqueTier && tier.UnitPrice <= 0 {
+					return nil, 0, fmt.Errorf("商品「%s」数量 %d 对应的代发价格表单价无效", item.ProductName, item.Qty)
+				}
+				if tier.UnitPrice <= 0 || tier.MinQty < bestMin {
 					continue
 				}
 				bestMin = tier.MinQty
