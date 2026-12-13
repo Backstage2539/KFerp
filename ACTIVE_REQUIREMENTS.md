@@ -1,3 +1,11 @@
+### PR-785-CUSTOMER-PRODUCT-PRODUCTION
+
+- 分支 `codex/customer-product-production-entry`，负责人 Codex，验收人 Van。
+- DEV-PR785-RECEIPT 客户来料免单价入库与计费核对。
+- DEV-PR785-WEB、DEV-PR785-MINI 按商品展示及选择规格生产。
+- DEV-PR785-ACCEPT 自动化验证、手册和开发环境验收。
+- 状态：开发及验证中，目标开发环境。
+
 ### PR-783-CUSTOMER-SPEC-TEMPLATE
 
 - 分支 `codex/customer-spec-template`，负责人 Codex，验收人 Van。

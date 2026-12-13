@@ -9,7 +9,7 @@ import { useProcessingProductStartStore } from '../../stores/processingProductSt
 import { useInventoryShipPrefillStore } from '../../stores/inventoryShipPrefill'
 import { useSessionStore } from '../../stores/session'
 import { customerDestinationURL } from '../../utils/customerNavigation'
-import { isWorkOrderProduct, workOrderProductPath, type WorkOrderProduct } from '../../utils/workOrderTypes'
+import { groupWorkOrderProducts, isWorkOrderProduct, workOrderProductPath, type WorkOrderProduct } from '../../utils/workOrderTypes'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 
 const session = useSessionStore()
@@ -17,6 +17,8 @@ const shipPrefill = useInventoryShipPrefillStore()
 const processingStart = useProcessingProductStartStore()
 const products = ref<WorkOrderProduct[]>([])
 const stock = ref<CustomerAssetInventory[]>([])
+const loadedCustomerID = ref(0)
+const productGroups = computed(() => loadedCustomerID.value === session.currentCustomerID ? groupWorkOrderProducts(products.value) : [])
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -38,6 +40,7 @@ async function load() {
   if (!token || !currentCustomerID || !canAccess.value) return
   loading.value = true
   error.value = ''
+  loadedCustomerID.value = 0
   products.value = []
   stock.value = []
   const current = () => version === loadRevision && token === session.token && currentCustomerID === session.currentCustomerID && canAccess.value
@@ -49,6 +52,7 @@ async function load() {
     if (!current()) return
     products.value = (catalog.rows || []).filter(isWorkOrderProduct)
     stock.value = inventory?.rows || []
+    loadedCustomerID.value = currentCustomerID
   } catch (failure) {
     if (current()) error.value = failure instanceof Error ? failure.message : '商品加载失败'
   } finally {
@@ -57,7 +61,7 @@ async function load() {
 }
 
 function readyToOpen(product: WorkOrderProduct): boolean {
-  return canAccess.value && !loading.value && !navigating.value && products.value.some(item => item === product)
+  return canAccess.value && loadedCustomerID.value === session.currentCustomerID && !loading.value && !navigating.value && products.value.some(item => item === product)
 }
 
 function navigate(url: string, clear?: () => void) {
@@ -96,6 +100,14 @@ function ship(product: WorkOrderProduct) {
   navigate(customerDestinationURL('directShip', { fulfillment_mode: 'stock', inventory_dispatch: true }), () => shipPrefill.clear())
 }
 
+function shipGroup(group: WorkOrderProduct[]) {
+  if (group.length === 1) return ship(group[0])
+  uni.showActionSheet({
+    itemList: group.map(item => item.spec_name || item.output_unit),
+    success: result => { const item = group[result.tapIndex]; if (item) ship(item) },
+  })
+}
+
 onShow(() => { void load(); void refreshMiniappShareMenu() })
 onShareAppMessage(defaultMiniappShare)
 onShareTimeline(defaultMiniappTimelineShare)
@@ -114,17 +126,17 @@ onBeforeUnmount(() => { loadRevision++ })
       <text>{{ error }}</text>
       <button size="mini" @tap="load">重新加载</button>
     </view>
-    <text v-else-if="!products.length" class="state">暂无可生产的商品</text>
+    <text v-else-if="!productGroups.length" class="state">暂无可生产的商品</text>
     <template v-else>
-      <view v-for="product in products" :key="product.id + ':' + product.product_id + ':' + product.bom_spec_id" class="product-card">
+      <view v-for="group in productGroups" :key="group[0].product_id" class="product-card">
         <view class="product-heading">
-          <text class="name">{{ product.product_name || product.name }}</text>
-          <text class="hint">{{ product.spec_name || product.output_unit }}<template v-if="product.product_name !== product.name"> · {{ product.name }}</template></text>
+          <text class="name">{{ group[0].product_name || group[0].name }}</text>
+          <text class="hint">{{ group.length === 1 ? (group[0].spec_name || group[0].output_unit) : `共 ${group.length} 个规格` }}</text>
         </view>
-        <text v-if="canShip && shippableStock(product)" class="balance">可发货 {{ shippableStock(product)?.dispatch_available_qty }} {{ product.output_unit }}</text>
+        <text v-if="group.length === 1 && canShip && shippableStock(group[0])" class="balance">可发货 {{ shippableStock(group[0])?.dispatch_available_qty }} {{ group[0].output_unit }}</text>
         <view class="actions">
-          <button class="produce" :disabled="navigating" @tap="produce(product)">生产</button>
-          <button v-if="canShip" class="ship" :disabled="navigating" @tap="ship(product)">发货</button>
+          <button class="produce" :disabled="navigating" @tap="produce(group[0])">生产</button>
+          <button v-if="canShip" class="ship" :disabled="navigating" @tap="shipGroup(group)">发货</button>
         </view>
       </view>
     </template>

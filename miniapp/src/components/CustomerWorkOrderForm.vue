@@ -7,6 +7,7 @@ import CustomerWorkOrderReceipt from './CustomerWorkOrderReceipt.vue'
 import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
 
 const props = defineProps<{token: string; product: WorkOrderProduct; showFees: boolean}>()
+const emit = defineEmits<{(event: 'busy', busy: boolean): void; (event: 'submitted'): void}>()
 const quantity = ref('')
 const qty = computed(() => Number(quantity.value))
 const valid = computed(() => canBuildWorkOrder(props.product, qty.value))
@@ -32,7 +33,7 @@ async function calculate(id = ++revision) {
     if (id === revision) previewing.value = false
   }
 }
-watch(quantity, () => {
+watch([quantity, () => props.product], () => {
   const id = ++revision
   clearTimeout(timer)
   preview.value = null
@@ -45,14 +46,17 @@ watch(quantity, () => {
 async function submit() {
   if (busy.value || receipt.value || !valid.value || !preview.value?.can_submit) return
   busy.value = true
+  emit('busy', true)
   try {
     receipt.value = await createProcessingRequest(props.token, makeCatalogWorkOrderPayload(props.product, qty.value, retryKey))
+    emit('submitted')
+    if (receipt.value.id) uni.redirectTo({ url: '/pages/processing-request-detail/processing-request-detail?id=' + receipt.value.id })
   } catch (failure) {
     const reason = failure instanceof Error ? failure.message : '工单提交失败'
     preview.value = null
     await calculate()
     error.value = reason
-  } finally { busy.value = false }
+  } finally { busy.value = false; emit('busy', false) }
 }
 onBeforeUnmount(() => { revision++; clearTimeout(timer) })
 </script>

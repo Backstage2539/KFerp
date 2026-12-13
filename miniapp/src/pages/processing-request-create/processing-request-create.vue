@@ -15,6 +15,9 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 const session = useSessionStore()
 const start = useProcessingProductStartStore()
 const product = ref<WorkOrderProduct | null>(null)
+const specifications = ref<WorkOrderProduct[]>([])
+const formBusy = ref(false)
+const submitted = ref(false)
 const loading = ref(true)
 const loadError = ref('')
 const redirected = ref(false)
@@ -55,11 +58,20 @@ async function load() {
       openProductList()
       return
     }
-    product.value = (rows || []).filter(isWorkOrderProduct).find(item => sameWorkOrderProduct(item, prefill)) || null
-    if (!product.value) openProductList()
+    const available = (rows || []).filter(isWorkOrderProduct)
+    const requestedProduct = available.find(item => sameWorkOrderProduct(item, prefill))
+    specifications.value = available.filter(item => item.product_id === prefill.productID)
+    if (!requestedProduct) openProductList()
+    else product.value = specifications.value.length === 1 ? requestedProduct : null
   } catch (error) {
     if (active) loadError.value = error instanceof Error ? error.message : '商品加载失败'
   } finally { if (active) loading.value = false }
+}
+
+function selectSpecification(event: { detail: { value: string | number } }) {
+  if (formBusy.value || submitted.value) return
+  const selected = specifications.value[Number(event.detail.value)]
+  if (selected) product.value = selected
 }
 
 onLoad(query => {
@@ -82,7 +94,15 @@ onBeforeUnmount(() => { active = false })
       <text>{{ loadError }}</text>
       <button size="mini" @tap="load">重试</button>
     </view>
-    <CustomerWorkOrderForm v-else-if="product && mayProduce && requestCustomer === session.currentCustomerID" :token="session.token" :product="product" :show-fees="showFees" />
+    <template v-else-if="specifications.length && mayProduce && requestCustomer === session.currentCustomerID">
+      <view v-if="specifications.length > 1 && !submitted" class="specification">
+        <text>生产规格</text>
+        <picker :range="specifications.map(item => item.spec_name || item.output_unit)" :disabled="formBusy" @change="selectSpecification">
+          <view class="spec-picker">{{ product ? (product.spec_name || product.output_unit) : '请选择规格' }} ▾</view>
+        </picker>
+      </view>
+      <CustomerWorkOrderForm v-if="product" :token="session.token" :product="product" :show-fees="showFees" @busy="formBusy = $event" @submitted="submitted = true" />
+    </template>
     <view v-else-if="redirected" class="state">
       <text>请从代加工工单选择要生产的商品。</text>
       <button size="mini" @tap="openProductList">返回代加工工单</button>
@@ -94,4 +114,6 @@ onBeforeUnmount(() => { active = false })
 <style scoped>
 .page { min-height: 100vh; padding: 26rpx; box-sizing: border-box; background: #f7f9fb; color: #142033; }
 .state { display: flex; flex-direction: column; gap: 16rpx; padding: 24rpx; }
+.specification { display:flex; flex-direction:column; gap:14rpx; background:white; padding:24rpx; margin-bottom:16rpx; border-radius:18rpx; }
+.spec-picker { border:2rpx solid #e1e7ee; border-radius:12rpx; padding:20rpx; }
 </style>

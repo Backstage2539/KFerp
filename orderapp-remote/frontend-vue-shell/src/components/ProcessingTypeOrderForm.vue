@@ -93,13 +93,15 @@ watch(
         (t) =>
           !props.prefill ||
           (props.prefill.product
-            ? t.id === props.prefill.product.id && t.product_id === props.prefill.product.product_id && t.bom_spec_id === props.prefill.product.bom_spec_id
+            ? t.product_id === props.prefill.product.product_id && (!props.prefill.product.bom_spec_id || t.bom_spec_id === props.prefill.product.bom_spec_id)
             : props.prefill.typeIDs.includes(t.id) &&
             t.sources?.some((s) => sourceKey(s) === sourceKey(props.prefill.source))),
       )
       if (props.prefill && types.value.length === 1) {
         typeID.value = types.value[0].id
         next()
+      } else if (props.prefill?.product && types.value.length > 1) {
+        step.value = 2
       }
     } catch (e) {
       if (current) error.value = e.message
@@ -149,8 +151,8 @@ async function submit() {
 <template>
   <section class="type-order" aria-label="新建工单">
     <header>
-      <h3>{{ step === 1 ? '选择工单类型' : type?.product_name || type?.name }}</h3>
-      <button type="button" class="quiet" :disabled="submitting" @click="emit('cancel')">返回工单</button>
+      <h3>{{ prefill?.product ? prefill.product.product_name : step === 1 ? '选择工单类型' : type?.product_name || type?.name }}</h3>
+      <button type="button" class="quiet" :disabled="submitting" @click="emit('cancel')">返回商品</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="loading" role="status">正在读取可用工单类型…</p>
@@ -173,6 +175,12 @@ async function submit() {
     </template>
     <form v-else @submit.prevent="submit">
       <fieldset :disabled="submitting">
+        <label v-if="prefill?.product && types.length > 1">生产规格
+          <select v-model.number="typeID" required>
+            <option :value="0" disabled>请选择规格</option>
+            <option v-for="row in types" :key="row.id" :value="row.id">{{ row.spec_name }}（{{ row.output_unit }}）</option>
+          </select>
+        </label>
         <section v-if="boundProduct" class="bom-summary">
           <p>{{ type.spec_name }} · {{ type.name }}</p>
           <h4>BOM 组成</h4>
@@ -184,7 +192,7 @@ async function submit() {
             </li>
           </ul>
         </section>
-        <label v-else
+        <label v-else-if="type && !prefill?.product"
           >我的原料<select v-model="sourceID">
             <option value="" disabled>选择我的原料</option>
             <option v-for="row in sources" :key="sourceKey(row)" :value="sourceKey(row)">
@@ -192,8 +200,8 @@ async function submit() {
             </option>
           </select></label
         >
-        <p v-if="!boundProduct && !sources.length">当前没有适用的原料库存。</p>
-        <label
+        <p v-if="type && !boundProduct && !sources.length">当前没有适用的原料库存。</p>
+        <label v-if="type"
           >{{ type?.output_kind === 'bulk_roasted' ? '目标熟豆重量' : '目标产量' }}（{{ unit }}）<input
             v-model="qty"
             type="number"

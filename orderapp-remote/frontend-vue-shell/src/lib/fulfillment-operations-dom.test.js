@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect'].includes(name)) {
+    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -387,7 +387,7 @@ test('客户工单停用后可通过旧单号打开本客户较早的详情，�
 test('停用代加工的有历史客户仍可在工单页查生产报表', async () => {
   const {component}=await loadComponent('../views/CustomerFulfillmentView.vue'), original=globalThis.fetch
   const calls=[]
-  globalThis.fetch=async url=>{
+  globalThis.fetch=async (url,init)=>{
     const path=String(url);calls.push(path)
     if(path.includes('/overview'))return response({customer_id:8,customer_name:'存档客户',has_processing_history:true,capabilities:[],operations:{},assets:[]})
     if(path.includes('/history/production'))return response({sections:['production','operations'],columns:['单号'],rows:[],total:0})
@@ -440,15 +440,19 @@ for (const customerAccountActor of [false, true]) test(`${customerAccountActor ?
   const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
   const original=globalThis.fetch, paths=[]
   const customer={id:41,name:'马孝金开发验收'}
-  globalThis.fetch=async url=>{
+  globalThis.fetch=async (url,init)=>{
     const path=String(url);paths.push(path)
     if(path.endsWith('/overview')) return response({customer_id:customer.id,customer_name:customer.name,capabilities:['processing','direct_ship'],operations:{},assets:[]})
     if(path.endsWith('/settings')) return response({modes:[{mode:'stock',enabled:true}]})
     if(path.includes('/customers')) return response({customers:[customer]})
     if(path.endsWith('/work-order-types')) return response({rows:[
       {id:8,version_id:9,product_id:10,bom_spec_id:11,bom_variant_id:12,name:'已发布模板',product_name:'客户 A',spec_name:'500 g'},
+      {id:18,version_id:19,product_id:10,bom_spec_id:21,bom_variant_id:22,name:'已发布模板',product_name:'客户 A',spec_name:'250 g',output_unit:'袋'},
       {id:1,version_id:2,name:'旧快捷加工类型',sources:[]},
     ]})
+    if (path.endsWith('/preview')) return response({can_submit:true,items:[]})
+    if (path.endsWith('/processing-requests') && init?.method === 'POST') return response({request:{id:88,request_no:'PJ-88'}})
+    if (path.endsWith('/processing-requests/88')) return response({request:{id:88,request_no:'PJ-88',items:[]}})
     return response({rows:[]})
   }
   const actor=customerAccountActor ? {account_type:'channel_customer',permissions:['customer_processing.read','customer_processing.submit']} : {basic_auth_admin:true}
@@ -457,15 +461,31 @@ for (const customerAccountActor of [false, true]) test(`${customerAccountActor ?
   try {
     app.mount(document.querySelector('#app'));await flush()
     button('工单').click();await flush()
-    assert.equal(Boolean(button('新建工单')), !customerAccountActor)
+    assert.equal(button('新建工单'), undefined)
     button('我的商品').click();await flush()
     const row=document.querySelector('.processing-product')
-    assert.match(row.textContent,/客户 A.*500 g/s)
+    assert.match(row.textContent,/客户 A.*共 2 个规格/s)
+    assert.equal(document.querySelectorAll('.processing-product').length,1)
     assert.doesNotMatch(row.parentElement.textContent,/旧快捷加工类型/)
     const scopedPath=paths.find(path=>path.endsWith('/work-order-types'))
     assert.match(scopedPath,customerAccountActor ? /\/portal\/work-order-types$/ : /\/internal\/41\/work-order-types$/)
     button('生产').click();await flush()
+    assert.equal(document.querySelector('[aria-selected=true]').textContent.trim(),'我的商品')
+    assert.match(document.querySelector('.type-order').textContent,/500 g.*250 g/s)
+    const spec = document.querySelector('.type-order select')
+    spec.value = '18'; spec.dispatchEvent(new Event('change', {bubbles:true})); await flush()
+    assert.match(document.querySelector('.type-order').textContent,/目标产量（袋）/)
+    const qty=document.querySelector('.type-order input[type=number]')
+    qty.value='50';qty.dispatchEvent(new Event('input',{bubbles:true}));await flush()
+    button('用料试算').click();await flush()
+    assert.equal(button('确认提交').disabled, false)
+    spec.value = '8'; spec.dispatchEvent(new Event('change', {bubbles:true})); await flush()
+    assert.equal(button('确认提交').disabled, true)
+    spec.value = '18'; spec.dispatchEvent(new Event('change', {bubbles:true})); await flush()
+    button('用料试算').click();await flush()
+    button('确认提交').click();await flush()
     assert.equal(document.querySelector('[aria-selected=true]').textContent.trim(),'工单')
+    assert.match(document.querySelector('.processing-detail-drawer').textContent,/PJ-88/)
   } finally {app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>'}
 })
 

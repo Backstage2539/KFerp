@@ -1008,6 +1008,9 @@ func normalizeStockDocumentCommand(cmd StockDocumentCommand) (StockDocumentComma
 		item.ToWarehouse = normalizeWarehouse(item.ToWarehouse)
 		if cmd.Purpose == PurposeCustomerReceipt {
 			item.OwnerCustomerID = cmd.CustomerID
+			if item.ItemType == itemTypeMaterial {
+				item.UnitCost = 0
+			}
 		}
 		normalizeStockDocumentWarehouses(cmd.Purpose, cmd.IsReturn, item)
 		if item.FromWarehouse != "" && item.FromWarehouse == item.ToWarehouse {

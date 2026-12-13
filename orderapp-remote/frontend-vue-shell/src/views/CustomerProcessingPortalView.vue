@@ -237,10 +237,7 @@
         </section>
       </template>
       <section v-else-if="portalPage === 'customerProcessing'" class="panel">
-        <ProcessingTypeOrderForm v-if="creating && canManageRequests" :base="processingEndpointBase()" :prefill="prefill"
-          :can-read-charges="canReadCharges" @cancel="creating=false" @created="processingCreated" />
-        <template v-else>
-        <div class="portal-head"><h3>客户工单</h3><button v-if="canManageRequests && !customerAccountActor" class="new-work-order" @click="creating=true">新建工单</button></div>
+        <div class="portal-head"><h3>客户工单</h3></div>
         <table>
           <thead>
             <tr>
@@ -265,7 +262,6 @@
           </tbody>
         </table>
         <nav v-if="processingPage > 1 || hasMoreRequests" aria-label="工单分页" class="processing-pages"><button :disabled="loadingPage || processingPage === 1" @click="changeProcessingPage(processingPage-1)">上一页</button><span>第 {{ processingPage }} 页</span><button :disabled="loadingPage || !hasMoreRequests" @click="changeProcessingPage(processingPage+1)">下一页</button></nav>
-        </template>
       </section>
       <section v-else-if="portalPage === 'customerSettlement'" class="panel">
         <h3>结算中心</h3>
@@ -405,7 +401,6 @@ import DeliveryNoteView from './DeliveryNoteView.vue'
 import { fetchCustomerFulfillmentOrders, fetchCustomerFulfillmentOrderDetail } from '../api/customer-fulfillment'
 import CustomerMallView from './CustomerMallView.vue'
 import { capabilityCodes, customerWorkspaceMenu, customerWorkspaceCapability, customerWorkspacePages } from '../lib/customer-workspace'
-import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
@@ -424,9 +419,7 @@ const props = defineProps({
   customerAccountActor: { type: Boolean, default: false }
 })
 const emit = defineEmits(['open-related-order'])
-const creating = ref(Boolean(props.prefill))
 const processingPage = ref(1), hasMoreRequests = ref(false), loadingPage = ref(false)
-watch(() => props.prefill, value => { creating.value=Boolean(value) })
 function openRelatedOrder(order) {
   selectedProcessingRequest.value=null
   emit('open-related-order', order)
@@ -678,12 +671,6 @@ async function increaseProcessing(item) {
     selectedProcessingRequest.value=result.request || result
     delete increaseTotals[item.id];message.value='原工单已更新'
   } catch (e) {error.value=e.message} finally {saving.value=false}
-}
-async function processingCreated(request) {
-  creating.value = false
-  message.value = '工单已提交'
-  selectedProcessingRequest.value = request
-  await Promise.all([selectProcessingRequest(request.id), loadProcessingWorkspace(false)]).catch(e => { error.value = e.message })
 }
 async function changeProcessingPage(nextPage) {
   if (loadingPage.value) return
