@@ -12,6 +12,18 @@ import (
 // Uses archives produced through the unchanged V3 path, then exercises V8 with
 // real domain services and the creator's outer transaction.
 func verifyV8ReuseDownstream(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string, svc *creatorapp.Service, bomSvc *bomapp.Service, semiID, productID int, routeID int64) {
+	// The V8 fixture needs an executable packaging route, including an active cost capacity.
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.manufacturing_operations(id,name,status) VALUES (700001,'包装','active');
+		INSERT INTO %[1]s.manufacturing_workstations(id,name,status) VALUES (700001,'包装台','active');
+		INSERT INTO %[1]s.manufacturing_workstation_capacities(id,workstation_id,name,status,batch_size_qty,batch_size_unit,standard_minutes,hourly_rate) VALUES (700001,700001,'包装产能','active',1,'盒',1,1);
+		INSERT INTO %[1]s.manufacturing_workstation_operations(workstation_id,operation_id) VALUES (700001,700001)
+	`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.process_route_operations(route_id,seq,operation,operation_id,standard_cost_capacity_id) VALUES ($1,1,'包装',700001,700001)`, schema), routeID); err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []creatorapp.ModuleKind{creatorapp.ModuleMaterial, creatorapp.ModuleProduct} {
 		t.Run("V8 reuse "+string(kind), func(t *testing.T) {
 			template, err := bomSvc.CreateProductionBomSpecTemplate(ctx, bomapp.CreateProductionBomSpecTemplateCommand{Name: "V8下游规格 " + string(kind), Actor: "integration-test"})
@@ -67,7 +79,7 @@ func verifyV8ReuseDownstream(t *testing.T, ctx context.Context, pool *pgxpool.Po
 				}
 				rowID = fmt.Sprint(specID)
 			}
-			inputs := map[string]map[string]any{"source": {"action": "reuse", key: id}, "down": {"main_input_source_node_id": "source", "main_input_source_row_id": rowID}, "out": {"action": "create", "name": "V8新盒装 " + string(kind), "owner": "factory"}}
+			inputs := map[string]map[string]any{"source": {"action": "reuse", key: id}, "down": {"main_input_source_node_id": "source", "main_input_source_row_id": rowID, "selected_spec_keys": []string{"box"}}, "out": {"action": "create", "name": "V8新盒装 " + string(kind), "owner": "factory"}}
 			run, err = svc.SaveRunDraft(ctx, run.ID, run.Revision, inputs, nil, "integration-test")
 			if err != nil {
 				t.Fatal(err)

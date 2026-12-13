@@ -182,6 +182,36 @@ func TestTemplateReapplyReplacesNineBagSpecsWithTwoKgSpecsPostgres(t *testing.T)
 			t.Fatalf("replacement/rollback boms/specs/originals=%d/%d/%d err=%v", boms, targetSpecs, originals, err)
 		}
 	}
+	// An explicitly selected subset is honored when creating a replacement.
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.products(id,name) VALUES(803,'Subset target')`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/production-boms/1/replacement-draft", strings.NewReader(`{"source_version_id":102,"name":"Subset replacement","output_type":"product","output_product_id":803,"specification_mode":"spec_group","output_qty":1,"output_unit":"kg","spec_template_version_id":112,"main_input_material_id":701,"selected_spec_keys":["spec-2"],"default_spec_key":"spec-2"}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("subset replacement: %d %s", rec.Code, rec.Body.String())
+	}
+	var subsetCount int
+	var subsetKey string
+	var subsetDefault, subsetExplicit bool
+	if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),min(s.source_spec_template_key),bool_and(x.is_default),bool_and(v.template_spec_selection_explicit) FROM %[1]s.production_boms b JOIN %[1]s.production_bom_versions v ON v.bom_id=b.id JOIN %[1]s.production_bom_version_variants x ON x.version_id=v.id JOIN %[1]s.production_bom_specs s ON s.id=x.bom_spec_id WHERE b.output_product_id=803`, schema)).Scan(&subsetCount, &subsetKey, &subsetDefault, &subsetExplicit); err != nil || subsetCount != 1 || subsetKey != "spec-2" || !subsetDefault || !subsetExplicit {
+		t.Fatalf("subset replacement count=%d key=%s default=%v explicit=%v err=%v", subsetCount, subsetKey, subsetDefault, subsetExplicit, err)
+	}
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_spec_template_versions SET published_at=now() WHERE id=112; INSERT INTO %[1]s.products(id,name) VALUES(804,'Conversion target'); INSERT INTO %[1]s.production_boms(id,code,name,output_type,output_product_id,specification_mode) VALUES(3,'SINGLE','Single','product',804,'single'); INSERT INTO %[1]s.production_bom_versions(id,bom_id,version_no,status) VALUES(103,3,'V001','draft')`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPut, "/api/production-boms/3/draft-workspace", strings.NewReader(`{"version_id":103,"name":"Converted","output_type":"product","output_product_id":804,"specification_mode":"spec_group","output_qty":1,"output_unit":"kg","spec_template_version_id":112,"main_input_material_id":701,"selected_spec_keys":["spec-2"],"default_spec_key":"spec-2"}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("subset conversion: %d %s", rec.Code, rec.Body.String())
+	}
+	if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),min(s.source_spec_template_key),bool_and(x.is_default),bool_and(v.template_spec_selection_explicit) FROM %[1]s.production_bom_versions v JOIN %[1]s.production_bom_version_variants x ON x.version_id=v.id JOIN %[1]s.production_bom_specs s ON s.id=x.bom_spec_id WHERE v.id=103`, schema)).Scan(&subsetCount, &subsetKey, &subsetDefault, &subsetExplicit); err != nil || subsetCount != 1 || subsetKey != "spec-2" || !subsetDefault || !subsetExplicit {
+		t.Fatalf("subset conversion count=%d key=%s default=%v explicit=%v err=%v", subsetCount, subsetKey, subsetDefault, subsetExplicit, err)
+	}
 	// Validation failure must retain the completed draft and its template provenance.
 	if _, err = pool.Exec(ctx, "UPDATE "+schema+".production_bom_spec_template_versions SET status='archived' WHERE id=112"); err != nil {
 		t.Fatal(err)

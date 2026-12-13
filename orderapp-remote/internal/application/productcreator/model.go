@@ -253,6 +253,19 @@ func (s *Service) SaveRunDraft(ctx context.Context, id, revision int64, inputs m
 	if run.Status != "draft" {
 		return Run{}, fmt.Errorf("run is no longer editable")
 	}
+	if inputs == nil {
+		inputs = map[string]map[string]any{}
+	}
+	for nodeID, previous := range run.Inputs {
+		if _, tracked := previous["spec_selection_pending"]; !tracked {
+			continue
+		}
+		if inputs[nodeID] == nil {
+			inputs[nodeID] = map[string]any{}
+		}
+		_, selected := inputs[nodeID]["selected_spec_keys"]
+		inputs[nodeID]["spec_selection_pending"] = !selected
+	}
 	inputs = ResolveWorkflowInputDefaults(run.Workflow, inputs)
 	if variableValues == nil {
 		variableValues = run.VariableValues

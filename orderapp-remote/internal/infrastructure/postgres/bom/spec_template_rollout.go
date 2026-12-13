@@ -187,7 +187,15 @@ func (r Repository) prepareTemplateRollout(ctx context.Context, tx pgx.Tx, targe
 	if err != nil {
 		return row, merge, main, err
 	}
-	merge = bomapp.MergeTemplateRollout(expandRolloutTemplate(before, main, unit), expandRolloutTemplate(after, main, unit), current)
+	var explicitSelection bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT template_spec_selection_explicit FROM %s.production_bom_versions WHERE id=$1`, r.schema), row.CurrentVersionID).Scan(&explicitSelection); err != nil {
+		return row, merge, main, err
+	}
+	if explicitSelection {
+		merge = bomapp.MergeSelectedTemplateRollout(expandRolloutTemplate(before, main, unit), expandRolloutTemplate(after, main, unit), current)
+	} else {
+		merge = bomapp.MergeTemplateRollout(expandRolloutTemplate(before, main, unit), expandRolloutTemplate(after, main, unit), current)
+	}
 	row.Changes = merge.Changes
 	if len(merge.Conflicts) > 0 {
 		row.Reason = strings.Join(merge.Conflicts, "；")

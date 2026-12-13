@@ -1855,8 +1855,13 @@ func (r Repository) CreateProductionBom(ctx context.Context, cmd bomapp.CreatePr
 		return bomapp.ProductionBomSummary{}, err
 	}
 	if cmd.SpecTemplateVersionID > 0 {
-		if err := copySpecTemplateToProductionBomWithComponentAndRouteTx(ctx, tx, r.schema, bomID, versionID, cmd.SpecTemplateVersionID, cmd.MainInputComponent, cmd.ProcessRouteOverrideID, cmd.Actor); err != nil {
+		if err := copySelectedSpecTemplateToProductionBomTx(ctx, tx, r.schema, bomID, versionID, cmd.SpecTemplateVersionID, cmd.MainInputComponent, cmd.ProcessRouteOverrideID, cmd.Actor, cmd.SelectedSpecKeys, cmd.DefaultSpecKey); err != nil {
 			return bomapp.ProductionBomSummary{}, err
+		}
+		if cmd.SelectedSpecKeys != nil {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET template_spec_selection_explicit=true WHERE id=$1`, r.schema), versionID); err != nil {
+				return bomapp.ProductionBomSummary{}, err
+			}
 		}
 	} else if cmd.OutputType == "product" {
 		if err := validateProductionBomDraftVariantUnitsTx(ctx, tx, r.schema, cmd.Variants); err != nil {
@@ -1878,7 +1883,7 @@ func (r Repository) CreateProductionBom(ctx context.Context, cmd bomapp.CreatePr
 			return bomapp.ProductionBomSummary{}, err
 		}
 	}
-	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom", &bomID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"bom_id": bomID, "bom_version_id": versionID, "name": strings.TrimSpace(cmd.Name), "output_type": cmd.OutputType, "specification_mode": cmd.SpecificationMode, "output_id": cmd.OutputID, "output_product_id": cmd.OutputProductID, "output_material_id": cmd.OutputMaterialID, "output_qty": cmd.OutputQty, "output_unit": strings.TrimSpace(cmd.OutputUnit), "group_id": groupID, "group_category_id": groupCategoryID, "spec_template_version_id": cmd.SpecTemplateVersionID, "main_input_material_id": cmd.MainInputMaterialID, "process_route_override_id": cmd.ProcessRouteOverrideID, "process_route_source": cmd.ProcessRouteSource, "process_route_node_id": cmd.ProcessRouteNodeID, "variant_count": len(cmd.Variants)}); err != nil {
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom", &bomID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"bom_id": bomID, "bom_version_id": versionID, "name": strings.TrimSpace(cmd.Name), "output_type": cmd.OutputType, "specification_mode": cmd.SpecificationMode, "output_id": cmd.OutputID, "output_product_id": cmd.OutputProductID, "output_material_id": cmd.OutputMaterialID, "output_qty": cmd.OutputQty, "output_unit": strings.TrimSpace(cmd.OutputUnit), "group_id": groupID, "group_category_id": groupCategoryID, "spec_template_version_id": cmd.SpecTemplateVersionID, "selected_spec_keys": cmd.SelectedSpecKeys, "default_spec_key": cmd.DefaultSpecKey, "main_input_material_id": cmd.MainInputMaterialID, "process_route_override_id": cmd.ProcessRouteOverrideID, "process_route_source": cmd.ProcessRouteSource, "process_route_node_id": cmd.ProcessRouteNodeID, "variant_count": len(cmd.Variants)}); err != nil {
 		return bomapp.ProductionBomSummary{}, err
 	}
 	if err := saveBusinessGroupAssignmentForProductionBomTx(ctx, tx, r.schema, strings.TrimSpace(cmd.Actor), bomID, groupID, groupCategoryID, cmd.OwnerCustomerID, cmd.CustomerCatalogNodeID); err != nil {
@@ -2325,6 +2330,9 @@ func (r Repository) CreateProductionBomVersion(ctx context.Context, cmd bomapp.C
 	`, r.schema), cmd.BomID, versionNo, yieldRate, outputQty, outputUnit, materialLossRate, strings.TrimSpace(cmd.Note), specialAttrsSchemaJSON, specialAttrsJSON, sourceProcessRouteID, sourceSpecTemplateVersionID, sourceMainInputMaterialID, sourceMainInputComponentType, sourceMainInputProductID, sourceMainInputBomSpecID, strings.TrimSpace(cmd.Actor)).Scan(&versionID); err != nil {
 		return bomapp.ProductionBomVersion{}, err
 	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_versions SET template_spec_selection_explicit=(SELECT template_spec_selection_explicit FROM %[1]s.production_bom_versions WHERE id=$2) WHERE id=$1`, r.schema), versionID, sourceVersionID); err != nil {
+		return bomapp.ProductionBomVersion{}, err
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s.production_bom_version_items(version_id, material_id, component_type, component_product_id, component_bom_spec_id, component_spec_g, consume_unit, qty_per_unit, ratio_pct, material_loss_rate, unit_cost_snapshot)
 		SELECT $1, material_id, component_type, component_product_id, component_bom_spec_id, component_spec_g, consume_unit, qty_per_unit, ratio_pct, material_loss_rate, unit_cost_snapshot
@@ -2560,8 +2568,13 @@ func (r Repository) UpdateProductionBomDraftWorkspace(ctx context.Context, cmd b
 		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, metadataOnly); err != nil {
 			return bomapp.ProductionBomDetail{}, err
 		}
-		if err := copySpecTemplateToProductionBomWithComponentTx(ctx, tx, r.schema, cmd.Bom.ID, cmd.Version.VersionID, cmd.SpecTemplateID, cmd.MainInputComponent, cmd.Version.Actor); err != nil {
+		if err := copySelectedSpecTemplateToProductionBomTx(ctx, tx, r.schema, cmd.Bom.ID, cmd.Version.VersionID, cmd.SpecTemplateID, cmd.MainInputComponent, 0, cmd.Version.Actor, cmd.SelectedSpecKeys, cmd.DefaultSpecKey); err != nil {
 			return bomapp.ProductionBomDetail{}, err
+		}
+		if cmd.SelectedSpecKeys != nil {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET template_spec_selection_explicit=true WHERE id=$1`, r.schema), cmd.Version.VersionID); err != nil {
+				return bomapp.ProductionBomDetail{}, err
+			}
 		}
 	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, cmd.Version); err != nil {
 		return bomapp.ProductionBomDetail{}, err
@@ -2664,8 +2677,13 @@ func (r Repository) CreateProductionBomReplacementDraft(ctx context.Context, cmd
 		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, metadataOnly); err != nil {
 			return bomapp.ProductionBomDetail{}, err
 		}
-		if err := copySpecTemplateToProductionBomWithComponentTx(ctx, tx, r.schema, newBomID, newVersionID, workspace.SpecTemplateID, workspace.MainInputComponent, workspace.Version.Actor); err != nil {
+		if err := copySelectedSpecTemplateToProductionBomTx(ctx, tx, r.schema, newBomID, newVersionID, workspace.SpecTemplateID, workspace.MainInputComponent, 0, workspace.Version.Actor, workspace.SelectedSpecKeys, workspace.DefaultSpecKey); err != nil {
 			return bomapp.ProductionBomDetail{}, err
+		}
+		if workspace.SelectedSpecKeys != nil {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET template_spec_selection_explicit=true WHERE id=$1`, r.schema), newVersionID); err != nil {
+				return bomapp.ProductionBomDetail{}, err
+			}
 		}
 	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, workspace.Version); err != nil {
 		return bomapp.ProductionBomDetail{}, err

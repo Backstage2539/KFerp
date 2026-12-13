@@ -77,6 +77,19 @@ func TestProductBOMTemplatePreviewValidatesGeneratedProductSpecificationIdentity
 		t.Fatalf("preview should include the selected template and main-input summary, got %+v", finalDetails)
 	}
 
+	// A template can contain the referenced key while the run excludes it.
+	repo.templates[0].Variants = append(repo.templates[0].Variants, bomapp.ProductionBomSpecTemplateVariant{SpecKey: "semi-500g", Name: "500g"})
+	executor = BusinessExecutor{bom: bomapp.NewService(repo)}
+	run.Inputs["semi-bom"]["selected_spec_keys"] = []any{"semi-500g"}
+	details, issues = executor.InspectConfigurationPreview(context.Background(), run)
+	if !previewHasCode(issues, "main_input_row_invalid") {
+		t.Fatalf("downstream must reject an unselected upstream specification: %+v", issues)
+	}
+	selected := details["semi-bom"]["specification_template"].(map[string]any)["variants"].([]bomapp.ProductionBomSpecTemplateVariant)
+	if len(selected) != 1 || selected[0].SpecKey != "semi-500g" || !selected[0].IsDefault {
+		t.Fatalf("preview must show only selected specs with resolved default: %+v", selected)
+	}
+	delete(run.Inputs["semi-bom"], "selected_spec_keys")
 	run.Inputs["finished-bom"]["main_input_source_row_id"] = "unknown-spec"
 	_, issues = executor.InspectConfigurationPreview(context.Background(), run)
 	if !previewHasCode(issues, "main_input_row_invalid") {

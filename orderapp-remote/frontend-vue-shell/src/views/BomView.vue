@@ -562,12 +562,21 @@
             <div v-if="canEditCurrentBomItems" class="inline-form bom-spec-template-reapply-form">
               <label>
                 <span>重新套用已发布模板</span>
-                <select v-model.number="reapplySpecTemplateVersionID">
+                <select v-model.number="reapplySpecTemplateVersionID" @change="loadReapplyTemplateSpecs">
                   <option :value="0">选择已发布模板版本</option>
                   <option v-for="row in specTemplateVersionOptions" :key="row.version_id" :value="row.version_id">{{ row.label }}</option>
                 </select>
-                <small>会用模板整组替换当前草稿；同来源且同单位沿用原规格，换模板或单位时生成新规格，历史版本保持不变。</small>
+                <small>重新套用会替换整份草稿的规格和配方，包括未勾选与手工新增的规格。</small>
               </label>
+              <div v-if="reapplyTemplateSpecs.length" class="bom-reapply-specs">
+                <strong>本商品使用的规格</strong>
+                <label><input type="checkbox" :checked="reapplySelectedSpecKeys.length === reapplyTemplateSpecs.length" @change="reapplySelectedSpecKeys = $event.target.checked ? reapplyTemplateSpecs.map(spec => String(spec.spec_key)) : []" /> 全选</label>
+                <div v-for="spec in reapplyTemplateSpecs" :key="spec.spec_key">
+                  <label><input v-model="reapplySelectedSpecKeys" type="checkbox" :value="String(spec.spec_key)" /> {{ spec.name }} · {{ spec.inventory_unit }}</label>
+                  <label v-if="reapplySelectedSpecKeys.includes(String(spec.spec_key))"><input v-model="reapplyDefaultSpecKey" type="radio" name="reapply-default-spec" :value="String(spec.spec_key)" /> 默认规格</label>
+                </div>
+                <small>请核对需要保留的规格与默认规格。重新套用会替换整份草稿的规格和配方。</small>
+              </div>
               <label>
                 <span>规格主体组件</span>
                 <select v-model="reapplyMainInputComponentType" @change="syncReapplyMainInputComponentType">
@@ -813,6 +822,7 @@
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { restoreTemplateSpecSelection } from '../lib/product-creator-spec-selection.js'
 import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
 import { customerClassificationNodeID, fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
@@ -881,6 +891,9 @@ const selectedSpecTemplateVersionID = ref(0)
 const templateDraftVariants = ref([])
 const selectedBomVariantID = ref(0)
 const reapplySpecTemplateVersionID = ref(0)
+const reapplyTemplateSpecs = ref([])
+const reapplySelectedSpecKeys = ref([])
+const reapplyDefaultSpecKey = ref('')
 const reapplyMainInputMaterialID = ref(0)
 const reapplyMainInputComponentType = ref('material')
 const reapplyMainInputProductID = ref(0)
@@ -1935,6 +1948,32 @@ async function removeProductionBomDraftVariant() {
   ok.value = '已从当前草稿删除规格；点击“保存 BOM 草稿”后生效'
 }
 
+async function loadReapplyTemplateSpecs() {
+  const versionID = Number(reapplySpecTemplateVersionID.value || 0)
+  reapplyTemplateSpecs.value = []
+  reapplySelectedSpecKeys.value = []
+  reapplyDefaultSpecKey.value = ''
+  if (!versionID) return
+  const template = productionBomSpecTemplates.value.find(row => (row.versions || []).some(version => Number(version.id) === versionID))
+  if (!template) return
+  try {
+    const detail = await apiGet(`/api/production-bom-spec-templates/${Number(template.id)}?version_id=${versionID}`)
+    if (versionID !== Number(reapplySpecTemplateVersionID.value)) return
+    reapplyTemplateSpecs.value = detail.variants || []
+    const sameTemplate = Number(selectedProductionBomVersion.value?.source_spec_template_id || 0) === Number(template.id)
+    const selection = restoreTemplateSpecSelection(reapplyTemplateSpecs.value, bomVariants.value, sameTemplate)
+    reapplySelectedSpecKeys.value = selection.selected_spec_keys
+    if (!reapplySelectedSpecKeys.value.length && reapplyTemplateSpecs.value.length === 1) reapplySelectedSpecKeys.value = [String(reapplyTemplateSpecs.value[0].spec_key)]
+    reapplyDefaultSpecKey.value = selection.default_spec_key || reapplySelectedSpecKeys.value[0] || ''
+  } catch (err) {
+    error.value = err.message || '读取规格模板失败'
+  }
+}
+
+watch(reapplySelectedSpecKeys, (keys) => {
+  if (!keys.includes(reapplyDefaultSpecKey.value)) reapplyDefaultSpecKey.value = keys[0] || ''
+})
+
 async function reapplyProductionBomSpecTemplate() {
   if (loading.value || !canEditCurrentBomItems.value) return
   const draftVersionID = Number(selectedProductionBomDraftVersion.value?.id || 0)
@@ -1950,6 +1989,11 @@ async function reapplyProductionBomSpecTemplate() {
     error.value = '请选择已发布规格模板版本和规格主体组件'
     return
   }
+  if (!reapplySelectedSpecKeys.value.length || !reapplySelectedSpecKeys.value.includes(reapplyDefaultSpecKey.value)) {
+    error.value = '请至少选择一个规格并设置默认规格'
+    return
+  }
+  if (!window.confirm('重新套用会替换整份草稿的规格和配方，包括未勾选与手工新增的规格。确定继续吗？')) return
   const completed = await mutate(async () => {
     const persistedMode = String(productionBomDetail.value?.specification_mode || selectedProductionBomRecord.value?.specification_mode || '').trim()
     const savedOutput = productionBomOutputIdentity(productionBomDetail.value || selectedProductionBomRecord.value || {})
@@ -1970,6 +2014,8 @@ async function reapplyProductionBomSpecTemplate() {
         spec_template_version_id: specTemplateVersionID,
         main_input_material_id: mainInputMaterialID,
         main_input_component: mainInputComponent,
+        selected_spec_keys: reapplySelectedSpecKeys.value,
+        default_spec_key: reapplyDefaultSpecKey.value,
       }
       if (strategy.mode === 'replacement') {
         const saved = await apiSend(`/api/production-boms/${bomForm.id}/replacement-draft`, {
@@ -2012,6 +2058,8 @@ async function reapplyProductionBomSpecTemplate() {
         spec_template_version_id: specTemplateVersionID,
         main_input_material_id: mainInputMaterialID,
         main_input_component: mainInputComponent,
+        selected_spec_keys: reapplySelectedSpecKeys.value,
+        default_spec_key: reapplyDefaultSpecKey.value,
       },
     })
     reapplySpecTemplateVersionID.value = 0

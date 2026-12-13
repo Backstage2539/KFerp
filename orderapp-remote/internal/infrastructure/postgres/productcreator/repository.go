@@ -251,8 +251,20 @@ func (r Repository) StartRun(ctx context.Context, templateID int64, actor string
 	if err != nil {
 		return app.Run{}, err
 	}
+	initialInputs := map[string]map[string]any{}
+	if snapshot.Version >= 4 {
+		for _, node := range snapshot.Nodes {
+			if node.Kind == app.ModuleBOM && stringValue(node.Config["output_type"]) == "product" {
+				initialInputs[node.ID] = map[string]any{"spec_selection_pending": true}
+			}
+		}
+	}
+	inputsJSON, err := json.Marshal(initialInputs)
+	if err != nil {
+		return app.Run{}, err
+	}
 	var id int64
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.product_creator_runs(template_id,template_version,workflow_snapshot,variable_values,created_by) VALUES($1,$2,$3::jsonb,$4::jsonb,$5) RETURNING id`, r.schema), templateID, version, workflow, variableValues, actor).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.product_creator_runs(template_id,template_version,workflow_snapshot,variable_values,inputs,created_by) VALUES($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6) RETURNING id`, r.schema), templateID, version, workflow, variableValues, inputsJSON, actor).Scan(&id); err != nil {
 		return app.Run{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "product_creator_run", &id, "create", postgresinfra.StrPtr("template_version"), nil, postgresinfra.StrPtr(fmt.Sprint(version)), postgresinfra.AuditMeta{"run_id": id, "template_id": templateID, "template_version": version}); err != nil {

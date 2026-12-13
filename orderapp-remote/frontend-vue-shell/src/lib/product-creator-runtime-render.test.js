@@ -251,3 +251,17 @@ test('product BOM without fixed specification template asks for a selection', as
   }) }))
   assert.match(html, /请选择规格模板/)
 })
+
+test('completed run renders its archived specification snapshot', async () => {
+  const workflow = {version:8,nodes:[
+    {id:'bom',kind:'bom',name:'包装 BOM',config:{output_type:'product'}},
+    {id:'out',kind:'product',name:'成品',config:{data_role:'output'}},
+  ],edges:[{id:'result',source:'bom',source_handle:'assembly',target:'out',target_handle:'from_bom',kind:'data'}]}
+  const modules = workflow.nodes.map(({kind}) => ({kind,name:kind,workflow_version:8,inputs:[],outputs:[],fields:[]}))
+  const run = {id:104,status:'config_committed',workflow,inputs:{bom:{spec_template_version_id:29,selected_spec_keys:['250'],default_spec_key:'250'},out:{name:'测试成品'}},preview:{steps:[{node_id:'bom',details:{specification_template:{name:'历史模板',version_no:'V001',variants:[{spec_key:'250',name:'250g',inventory_unit:'袋',is_default:true,items:[{material_id:206,component_name:'旧版客户包装袋',qty_per_unit:1}]}]}}}]}}
+  const html = await renderToString(createSSRApp({render:()=>h(Run,{run,modules})}))
+  assert.match(html,/历史模板/)
+  assert.match(html,/V001/)
+  assert.match(html,/旧版客户包装袋/)
+  assert.doesNotMatch(html,/引用的规格模板版本不再可用/)
+})

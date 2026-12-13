@@ -91,6 +91,111 @@ func TestSpecTemplateRolloutAtomicPublishPostgres(t *testing.T) {
 	}
 }
 
+func TestSelectedTemplateRolloutDoesNotAddUnselectedSpecsPostgres(t *testing.T) {
+	f, nextID := newRolloutFixture(t)
+	ctx, repo, pool, schema := f.ctx, f.repo, f.pool, f.schema
+	for _, q := range []string{
+		`UPDATE %s.production_bom_versions SET template_spec_selection_explicit=true WHERE id=$1`,
+	} {
+		if _, err := pool.Exec(ctx, fmt.Sprintf(q, schema), f.first.LatestVersionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_spec_template_variants(version_id,spec_key,name,inventory_unit,is_default,sort_order,logistics_weight_g) VALUES($1,'new-200','200g','袋',false,3,200)`, schema), nextID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.production_bom_spec_template_variant_items(variant_id,is_main_input,component_type,consume_unit,qty_per_unit) SELECT id,true,'material','main_input_unit',1 FROM %[1]s.production_bom_spec_template_variants WHERE version_id=$1 AND spec_key='new-200'`, schema), nextID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := bomapp.NewService(repo).ApplySpecTemplateRollout(ctx, bomapp.TemplateRolloutCommand{VersionID: nextID, Targets: []bomapp.TemplateRolloutTarget{{BomID: f.first.ID, ExpectedVersionID: f.first.LatestVersionID}}, Actor: "test"})
+	if err != nil || len(result.Rows) != 1 || result.Rows[0].Status != "updated" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var count int
+	var explicit bool
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),bool_and(v.template_spec_selection_explicit) FROM %[1]s.production_bom_versions v JOIN %[1]s.production_bom_version_variants x ON x.version_id=v.id WHERE v.id=$1`, schema), result.Rows[0].NewVersionID).Scan(&count, &explicit); err != nil || count != 1 || !explicit {
+		t.Fatalf("count=%d explicit=%t err=%v", count, explicit, err)
+	}
+}
+
+func TestSelectedDraftRemovalChecksStockAndOrdersPostgres(t *testing.T) {
+	f, v2 := newRolloutFixture(t)
+	ctx, repo, pool, schema := f.ctx, f.repo, f.pool, f.schema
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, fmt.Sprintf(q, schema), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO %s.production_bom_spec_template_variants(version_id,spec_key,name,inventory_unit,is_default,sort_order,logistics_weight_g) VALUES($1,'extra','附加规格','袋',false,3,500)`, v2)
+	exec(`INSERT INTO %[1]s.production_bom_spec_template_variant_items(variant_id,is_main_input,component_type,consume_unit,qty_per_unit) SELECT id,true,'material','main_input_unit',1 FROM %[1]s.production_bom_spec_template_variants WHERE version_id=$1 AND spec_key='extra'`, v2)
+	svc := bomapp.NewService(repo)
+	first, err := svc.ApplySpecTemplateRollout(ctx, bomapp.TemplateRolloutCommand{VersionID: v2, Targets: []bomapp.TemplateRolloutTarget{{BomID: f.first.ID, ExpectedVersionID: f.first.LatestVersionID}}, Actor: "test"})
+	if err != nil || first.Rows[0].Status != "updated" {
+		t.Fatalf("rollout=%+v err=%v", first, err)
+	}
+	current := first.Rows[0].NewVersionID
+	var extra, mainID int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT x.bom_spec_id,v.main_input_material_id FROM %[1]s.production_bom_versions v JOIN %[1]s.production_bom_version_variants x ON x.version_id=v.id JOIN %[1]s.production_bom_specs s ON s.id=x.bom_spec_id WHERE v.id=$1 AND s.source_spec_template_key='extra'`, schema), current).Scan(&extra, &mainID); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := repo.CreateProductionBomVersion(ctx, bomapp.CreateProductionBomVersionCommand{BomID: f.first.ID, SourceVersionID: current, Actor: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.ReapplyProductionBomSpecTemplateVersion(ctx, bomapp.ReapplyProductionBomSpecTemplateVersionCommand{VersionID: draft.ID, SpecTemplateVersionID: v2, MainInputMaterialID: mainID, SelectedSpecKeys: []string{"bag"}, DefaultSpecKey: "bag", Actor: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`CREATE TABLE %s.finished_inventory(product_id bigint,bom_spec_id bigint,onhand_units bigint,onhand_loose_g bigint)`)
+	exec(`INSERT INTO %s.finished_inventory VALUES($1,$2,1,0)`, f.productID, extra)
+	err = repo.ValidateAndPublishProductionBomVersion(ctx, bomapp.PublishProductionBomVersionCommand{VersionID: draft.ID, Actor: "test"})
+	if err == nil {
+		t.Fatal("stocked specification removal must be blocked")
+	}
+	exec(`UPDATE %s.finished_inventory SET onhand_units=0`)
+	exec(`CREATE TABLE IF NOT EXISTS %s.orders(id bigint,ship_status_id bigint,is_void boolean)`)
+	exec(`CREATE TABLE IF NOT EXISTS %s.order_items(order_id bigint,product_id bigint,bom_spec_id bigint)`)
+	exec(`ALTER TABLE %s.orders ADD COLUMN IF NOT EXISTS ship_status_id bigint NOT NULL DEFAULT 0`)
+	exec(`ALTER TABLE %s.orders ADD COLUMN IF NOT EXISTS is_void boolean NOT NULL DEFAULT false`)
+	exec(`ALTER TABLE %s.order_items ADD COLUMN IF NOT EXISTS bom_spec_id bigint NOT NULL DEFAULT 0`)
+	exec(`INSERT INTO %s.orders(id,ship_status_id,is_void) VALUES(1,0,false)`)
+	exec(`INSERT INTO %s.order_items(order_id,product_id,bom_spec_id) VALUES(1,$1,$2)`, f.productID, extra)
+	err = repo.ValidateAndPublishProductionBomVersion(ctx, bomapp.PublishProductionBomVersionCommand{VersionID: draft.ID, Actor: "test"})
+	if err == nil {
+		t.Fatal("ordered specification removal must be blocked")
+	}
+	exec(`UPDATE %s.orders SET is_void=true`)
+	if err = repo.ValidateAndPublishProductionBomVersion(ctx, bomapp.PublishProductionBomVersionCommand{VersionID: draft.ID, Actor: "test"}); err != nil {
+		t.Fatalf("publish after clearance: %v", err)
+	}
+}
+
+func TestCreateBomWithSelectedTemplateSpecificationPostgres(t *testing.T) {
+	f, nextID := newRolloutFixture(t)
+	ctx, repo, pool, schema := f.ctx, f.repo, f.pool, f.schema
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_spec_template_variants(version_id,spec_key,name,inventory_unit,is_default,sort_order,logistics_weight_g) VALUES($1,'new-500','500g','袋',false,3,500)`, schema), nextID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.production_bom_spec_template_variant_items(variant_id,is_main_input,component_type,consume_unit,qty_per_unit) SELECT id,true,'material','main_input_unit',0.5 FROM %[1]s.production_bom_spec_template_variants WHERE version_id=$1 AND spec_key='new-500'`, schema), nextID); err != nil {
+		t.Fatal(err)
+	}
+	var materialID int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT main_input_material_id FROM %s.production_bom_versions WHERE id=$1`, schema), f.first.LatestVersionID).Scan(&materialID); err != nil {
+		t.Fatal(err)
+	}
+	created, err := repo.CreateProductionBom(ctx, bomapp.CreateProductionBomCommand{Name: "选用500g", OutputType: "product", OutputID: f.productID, OutputProductID: f.productID, OutputQty: 1, OutputUnit: "袋", SpecificationMode: bomapp.ProductionBomSpecificationModeSpecGroup, SpecTemplateVersionID: nextID, MainInputMaterialID: materialID, SelectedSpecKeys: []string{"new-500"}, Actor: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	var key string
+	var isDefault, explicit bool
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),min(s.source_spec_template_key),bool_and(x.is_default),bool_and(v.template_spec_selection_explicit) FROM %[1]s.production_bom_versions v JOIN %[1]s.production_bom_version_variants x ON x.version_id=v.id JOIN %[1]s.production_bom_specs s ON s.id=x.bom_spec_id WHERE v.id=$1`, schema), created.LatestVersionID).Scan(&count, &key, &isDefault, &explicit); err != nil || count != 1 || key != "new-500" || !isDefault || !explicit {
+		t.Fatalf("count=%d key=%s default=%t explicit=%t err=%v", count, key, isDefault, explicit, err)
+	}
+}
+
 func TestSpecTemplateRolloutGuardsAndRollbackPostgres(t *testing.T) {
 	for _, scenario := range []string{"draft", "conflict", "local-name", "local-spec", "stale-bom", "stale-template", "publish-rollback", "unit-change", "new-spec"} {
 		t.Run(scenario, func(t *testing.T) {

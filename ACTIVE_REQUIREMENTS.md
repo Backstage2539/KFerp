@@ -6919,3 +6919,9 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 ### PR-782-CUSTOMER-MATERIAL-ENTRY
 - 分支 `codex/customer-material-entry`。客户物料批量建档、分组移动和库存单据来料入库。
 - DEV-PR782-ARCHIVE、DEV-PR782-GROUP、DEV-PR782-RECEIPT 已完成开发验证，待 Van 业务验收。开发环境版本 `a162584419ac`，物料 CSTM-0000000203 至 0205，入库单 SE-0000000397，流水 #725。详见 [验收记录](orderapp-remote/docs/acceptance/2026-12-11-customer-material-entry.md)。
+### PR-784-PRODUCT-SPEC-SELECTION
+- Branch: codex/product-spec-selection
+- Status: doing
+- Scope: 建品选择规格、BOM 版本与模板下发保留选择。
+- Verifier: 创建器、BOM 单元和接口测试，前端构建，开发环境业务链验收。
+- Deployment: pending
