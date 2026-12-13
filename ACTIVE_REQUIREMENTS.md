@@ -1,3 +1,10 @@
+### PR-786-DROPSHIP-QUANTITY-PRICING
+
+- 分支 `codex/dropship-tier-1213`，负责人 Codex，验收人 Van。
+- DEV-PR786-TIERS 员工和客户无库存代发按每行数量匹配授权价格表。
+- 两端 HTTP 预览和提交、数量边界、旧表重叠和订单价格快照已通过。生产发布及宋佳代发绑定变更已获授权，业务验收待 Van 确认。
+- 定向命令 `ORDERAPP_TEST_DATABASE_URL=<本地测试库> go test ./internal/application/customerfulfillment ./internal/infrastructure/postgres/customerfulfillment -run TestDirectShipQuantity`。详见 `orderapp-remote/docs/acceptance/2026-12-13-dropship-quantity-pricing.md`。
+
 ### PR-785-CUSTOMER-PRODUCT-PRODUCTION
 
 - 分支 `codex/customer-product-production-entry`，负责人 Codex，验收人 Van。
@@ -6933,4 +6940,4 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 - 分支 `codex/finance-ledger-orders`，验收人 Van。财务首页按日每张销售订单一行，点单号在原页核对商品、销售收入、成本依据。
 - DEV-PR787-LEDGER 负责先归单后分页及历史快照，DEV-PR787-DETAIL 负责弹窗、成本原因和财务手册。
-- 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。开发环境服务器空间待处理，业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。
+- 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。35 份旧开发源码已校验归档，开发发布按服务器发布锁串行执行，业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。

@@ -113,3 +113,12 @@ test('canonical fulfillment detail rows retain existing weight and price-source 
   assert.equal(added.unit, '袋')
   assert.equal(added.price_source_json, undefined, 'another item cannot inherit a historical price source or weight')
 })
+
+test('new on-demand edit lines use the tier for the entered quantity', () => {
+  const spec = { product_id: 7, bom_spec_id: 19, unit_price: 61, price_tiers: [
+    { min_qty: 1, max_qty: 23, unit_price: 61 }, { min_qty: 24, unit_price: 55 },
+  ] }
+  assert.equal(fulfillmentSpecRowPatch({}, spec, 'on_demand', null, 24).unit_price, 55)
+  spec.price_tiers.push({ min_qty: 24, unit_price: 51 })
+  assert.equal(fulfillmentSpecRowPatch({}, spec, 'on_demand', null, 24).price_missing, true)
+})

@@ -270,7 +270,7 @@
         </div>
           <p v-if="freeSampleSettlement" class="full-span no-payment">商品和运费均为零，无需填写收款方式或凭证。</p>
           </template>
-          <p v-else class="full-span fulfillment-explanation">{{ fulfillmentEditContext?.fulfillment_mode === 'stock' ? '库存一件代发：从本客户全部已购库存及待入库权益选择商品；货款在原购货单结算，本代发单不重复收取货款。' : '无库存一件代发：原单商品沿用确认价格，新增或更换规格按当前授权代发固定价，另计服务费和运费。' }}</p>
+          <p v-else class="full-span fulfillment-explanation">{{ fulfillmentEditContext?.fulfillment_mode === 'stock' ? '库存一件代发：从本客户全部已购库存及待入库权益选择商品；货款在原购货单结算，本代发单不重复收取货款。' : '无库存一件代发：原单商品沿用确认价格，新增或更换规格按本行数量取当前授权代发价格，另计服务费和运费。' }}</p>
           <p v-if="editBlockReason" class="full-span notice warn">{{ editBlockReason }}</p>
           </div>
         </Teleport>
@@ -2179,7 +2179,7 @@ function chooseProduct(row, product) {
   if (fulfillmentOrderEditing.value) {
     const spec = product.specs?.find(entry => entry.is_default || entry.is_default_sku) || product.specs?.[0]
     if (!spec) return
-    Object.assign(row, fulfillmentSpecRowPatch(product, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row)), { product_open: false })
+    Object.assign(row, fulfillmentSpecRowPatch(product, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty), { product_open: false })
     ensureTrailingBlankRow()
     return
   }
@@ -2282,7 +2282,7 @@ function onSpecChange(row) {
   if (fulfillmentOrderEditing.value) {
     const { family } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
     const spec = family?.specs?.find(spec => String(spec.bom_spec_id || spec.sku_id || spec.product_id) === String(row.spec_mode))
-    if (spec) Object.assign(row, fulfillmentSpecRowPatch(family, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row)))
+    if (spec) Object.assign(row, fulfillmentSpecRowPatch(family, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty))
     else Object.assign(row, { bom_spec_id: 0, bom_variant_id: 0, spec_label: '', unit_price: '', price_missing: true, historical_spec_readonly: false, spec_invalid_message: '请重新选择商品规格' })
     return
   }
@@ -2378,7 +2378,15 @@ function syncRowsForType(options = {}) {
 
 function syncPrice(row, options = {}) {
   row.preserve_retained_initial_snapshot = false
-  if (fulfillmentOrderEditing.value) return
+  if (fulfillmentOrderEditing.value) {
+    const { family, spec } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
+    if (spec) {
+      const price = fulfillmentSpecRowPatch(family, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty)
+      row.unit_price = price.unit_price
+      row.price_missing = price.price_missing
+    }
+    return
+  }
   if (isFrozenConversion(row)) return
   if (preservesSampleSpec(row, sampleOrderEditing.value) && row.manual_price && !options.force) return
   const product = productForRow(row)
@@ -2588,7 +2596,7 @@ function isTierActive(row, tier) {
 }
 
 function autoPriceLabel(row) {
-  if (fulfillmentOrderEditing.value) return fulfillmentEditContext.value?.fulfillment_mode === 'stock' ? '已购库存，货款不重复收取' : '授权代发价格表固定价'
+  if (fulfillmentOrderEditing.value) return fulfillmentEditContext.value?.fulfillment_mode === 'stock' ? '已购库存，货款不重复收取' : '授权代发价格表按数量核价'
   if (isFrozenConversion(row)) return "历史订单冻结价格"
   if (row?.price_selection_mode === 'tier') return `手动选档 ${row.tier_price_label || ''}`.trim()
   if (row?.price_selection_mode === 'manual' || row?.manual_price) return '手动输入单价'
