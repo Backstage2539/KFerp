@@ -70,7 +70,7 @@ export function createFinanceAdjustment(payload) {
 }
 
 export function fetchFinanceDailyLedger({ month, date = '', section = '', unavailable = false, page = 1, pageSize = 20 } = {}) {
-  const params = new URLSearchParams({ month: month || currentMonth(), page: String(page), page_size: String(pageSize) })
+  const params = new URLSearchParams({ month: month || currentMonth(), group_by: 'order', page: String(page), page_size: String(pageSize) })
   if (date) params.set('date', date)
   if (section) params.set('section', section)
   if (unavailable) params.set('unavailable', 'true')

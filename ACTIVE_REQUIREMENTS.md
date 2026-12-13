@@ -6946,3 +6946,9 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Scope: 建品选择规格、BOM 版本与模板下发保留选择。
 - Verifier: 创建器、BOM 单元和接口测试，前端构建，开发环境业务链验收。
 - Deployment: pending
+
+### PR-787-FINANCE-ORDER-LEDGER
+
+- 分支 `codex/finance-ledger-orders`，验收人 Van。财务首页按日每张销售订单一行，点单号在原页核对商品、销售收入、成本依据。
+- DEV-PR787-LEDGER 负责先归单后分页及历史快照，DEV-PR787-DETAIL 负责弹窗、成本原因和财务手册。
+- 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。35 份旧开发源码已校验归档，PR #352 已合并，开发 ERP 部署 `7ec0d9b0adc63f1ace723311063961fc5f106c04`。最终 2144 项前端测试通过，开发页面核对 5 行日流水、3 商品弹窗、待核算筛选与第 2 页返回。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261213205446-7ec0d9b0adc6`。业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。

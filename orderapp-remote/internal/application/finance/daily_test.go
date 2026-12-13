@@ -262,3 +262,36 @@ func TestClosedMonthlyReportAppliesPostClosingAdjustmentsOnce(t *testing.T) {
 		t.Fatalf("adjustment applied twice: %+v", report)
 	}
 }
+
+func TestDailyLedgerOrderGroupingPrecedesFiltersAndPagination(t *testing.T) {
+	repo := newFakeRepo()
+	repo.reportStatus = domain.MonthStatusDraft
+	repo.sourceDetails = []SourceDetail{
+		{Section: "revenue", SourceType: "order_revenue", SourceID: 7, Name: "SO-7", Date: "2026-05-01", Amount: 103},
+		{Section: "main_cost", SourceType: "order_sales_cost_pending", SourceID: 7, Name: "SO-7 · 曼特宁", Date: "2026-05-01", CostUnavailable: true},
+		{Section: "main_cost", SourceType: "order_sales_cost", SourceID: 7, Name: "SO-7 · 橘皮乌龙", Date: "2026-05-01", Amount: 12},
+		{Section: "period_expense", SourceType: "expense", SourceID: 7, Name: "房租", Date: "2026-05-01", Amount: 5},
+		{Section: "main_cost", SourceType: "order_sales_cost_return", SourceID: 7, Name: "SO-7 · 橘皮乌龙 退回", Date: "2026-05-02", Amount: -12},
+		{Section: "revenue", SourceType: "order_resolution", SourceID: 33, Name: "订单处理 · SO-7", Date: "2026-05-02", Amount: -10.3, Link: "/app/vue-shell?view=orders&order_id=7"},
+	}
+	service := NewService(repo)
+	f := DailyFilter{Month: "2026-05", GroupBy: "order", PageSize: 1, Page: 2}
+	got, err := service.DailyLedger(context.Background(), f)
+	if err != nil || got.Total != 3 || len(got.Entries) != 1 || got.Entries[0].OrderID != 7 || len(got.Entries[0].Rows) != 3 {
+		t.Fatalf("page=%+v err=%v", got, err)
+	}
+	f.Page = 1
+	f.Section = "revenue"
+	f.Unavailable = true
+	got, err = service.DailyLedger(context.Background(), f)
+	if err != nil || got.Total != 1 || got.Entries[0].Name != "SO-7" || len(got.Entries[0].Rows) != 3 {
+		t.Fatalf("filter=%+v err=%v", got, err)
+	}
+	f.Section = ""
+	f.Unavailable = false
+	f.Date = "2026-05-02"
+	got, err = service.DailyLedger(context.Background(), f)
+	if err != nil || got.Total != 1 || got.Entries[0].OrderID != 7 || len(got.Entries[0].Rows) != 2 {
+		t.Fatalf("returns=%+v err=%v", got, err)
+	}
+}
