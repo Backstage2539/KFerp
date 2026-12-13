@@ -213,6 +213,9 @@ func (r Repository) orderSalesCostDetails(ctx context.Context, filter appfinance
 			row.Quantity = math.Round(matched.pendingQty*10000) / 10000
 			row.CostUnavailable = true
 			row.PendingReason = "缺少可唯一确认的实际成本或完成数量"
+			if len(parts) == 0 {
+				row.PendingReason = "未匹配到该商品规格的出库扣减或生产批次分配记录"
+			}
 			if ambiguous {
 				row.PendingReason = "订单商品规格存在多行或缺少商品身份，无法唯一分配成本"
 			}
