@@ -2,7 +2,7 @@
 
 - 分支 `codex/product-archive-feedback-1213`，负责人 Codex，业务验收人 Van。
 - DEV-PR789-ARCHIVE 客户专属档案改名后回显、已发布规格试算、代加工开关待保存提示。
-- 定向回归、生产版前端构建、Chrome 操作及生产档案回读已通过。见 `orderapp-remote/docs/acceptance/2026-12-13-product-archive-feedback.md`。
+- 实现已合入 develop（548e4e8b9）并以 main 的 18920c522 发布生产。Chrome 回归、线上页面资源、档案与材料缺价试算均已核实。见 `orderapp-remote/docs/acceptance/2026-12-13-product-archive-feedback.md`。
 
 ### PR-788-DROPSHIP-BILLING-SPEED
 
