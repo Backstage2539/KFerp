@@ -642,10 +642,13 @@ type FulfillmentOperations struct {
 	PaidSettlementCents      int64 `json:"paid_settlement_cents"`
 }
 
+var ErrPurchaseProcessingFeesDisabled = errors.New("客户未开通费用查看")
+
 type Overview struct {
-	HasProcessingHistory bool                     `json:"has_processing_history"`
-	Operations           FulfillmentOperations    `json:"operations"`
-	Assets               []CustomerAssetInventory `json:"assets"`
+	HasPurchaseProcessing bool                     `json:"has_purchase_processing,omitempty"`
+	HasProcessingHistory  bool                     `json:"has_processing_history"`
+	Operations            FulfillmentOperations    `json:"operations"`
+	Assets                []CustomerAssetInventory `json:"assets"`
 
 	CustomerID       int64                    `json:"customer_id"`
 	CustomerName     string                   `json:"customer_name"`
@@ -747,6 +750,7 @@ type Repository interface {
 	SetExternalUserLoginEnabled(context.Context, SetExternalUserLoginEnabledCommand) (CustomerExternalUser, error)
 	CustomerFulfillmentOptions(context.Context, int64) (CustomerFulfillmentOptions, error)
 	CreateSettlement(context.Context, CreateSettlementCommand) (SettlementResult, error)
+	CustomerPurchaseProcessing(context.Context, int64, int64, int, bool) ([]salesapp.PurchaseProcessingHistoryLine, error)
 	Overview(context.Context, OverviewQuery) (Overview, error)
 	ListImports(context.Context, ListImportsQuery) ([]ImportBatch, error)
 }
@@ -1326,6 +1330,13 @@ func validateBillingSources(sources []BillingSource) error {
 		seen[key] = struct{}{}
 	}
 	return nil
+}
+
+func (s *Service) CustomerPurchaseProcessing(ctx context.Context, customer, before int64, limit int, fees bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	if customer <= 0 || before < 0 || limit < 1 || limit > 101 {
+		return nil, fmt.Errorf("查询范围无效")
+	}
+	return s.repo.CustomerPurchaseProcessing(ctx, customer, before, limit, fees)
 }
 
 func (s *Service) Overview(ctx context.Context, query OverviewQuery) (Overview, error) {

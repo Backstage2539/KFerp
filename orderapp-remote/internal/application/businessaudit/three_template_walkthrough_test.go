@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	salesapp "orderapp/internal/application/sales"
 	"testing"
 
 	customerfulfillmentapp "orderapp/internal/application/customerfulfillment"
@@ -1226,3 +1227,7 @@ var _ customerportalapp.Repository = (*threeTemplateWalkthroughStore)(nil)
 var _ customerfulfillmentapp.Repository = (*threeTemplateWalkthroughStore)(nil)
 var _ productionapp.Repository = (*threeTemplateWalkthroughStore)(nil)
 var _ financeapp.Repository = (*threeTemplateWalkthroughStore)(nil)
+
+func (*threeTemplateWalkthroughStore) CustomerPurchaseProcessing(context.Context, int64, int64, int, bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	return nil, nil
+}

@@ -390,7 +390,7 @@
             </div>
           </label>
 
-          <OrderPurchaseProcessing v-if="!customerPortal && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" />
+          <OrderPurchaseProcessing v-if="!customerPortal && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" :goods="rowTotal(row)" @quote="row.processing_preview = $event" />
           <label>
             <span>{{ quantityLabel(row) }}</span>
             <input v-model.number="row.qty" type="number" min="1" step="1" @input="syncPrice(row)" />
@@ -482,6 +482,7 @@
           </div>
         </article>
       </div>
+      <PurchaseProcessingTotals v-if="!feesInSummary || !fulfillmentOrderEditing" :totals="draftProcessingTotals" />
       <div class="line-actions">
         <button class="secondary" type="button" @click="addRow">新增明细</button>
       </div>
@@ -724,6 +725,8 @@
 </template>
 
 <script setup>
+import PurchaseProcessingTotals from '../components/PurchaseProcessingTotals.vue'
+import { draftProcessingLine, orderProcessingTotals } from '../lib/purchase-processing-display'
 import OrderPurchaseProcessing from '../components/OrderPurchaseProcessing.vue'
 import { convertedOrderRow, conversionSnapshot } from '../lib/spec-conversion.js'
 function isFrozenConversion(row) { return ['converted_tier','bom_tier'].includes(row.price_selection_mode) && row.spec_conversion?.reprice === false && Number(form.edit_id) > 0 }
@@ -1284,6 +1287,10 @@ const retailOrder = computed(() => {
 })
 
 const itemsTotal = computed(() => rows.value.reduce((sum, row) => sum + rowTotal(row), 0))
+const draftProcessingTotals = computed(() => orderProcessingTotals(
+  fulfillmentOrderEditing.value ? fulfillmentGoodsCents.value / 100 : Math.max(0, itemsTotal.value - Number(form.discount_amount || 0)),
+  rows.value.filter(row => row.purchase_processing).map(row => draftProcessingLine(row, rowTotal(row), row.processing_preview))
+))
 const orderTotalPreviewValue = computed(() => orderTotalPreview({
   itemsTotal: fulfillmentOrderEditing.value ? fulfillmentGoodsCents.value / 100 : itemsTotal.value,
   shippingAmount: fulfillmentOrderEditing.value ? (fulfillmentFeeSummary(fulfillmentCurrentFees.value).service + fulfillmentFeeSummary(fulfillmentCurrentFees.value).shipping) / 100 : form.shipping_amount,
@@ -3610,9 +3617,9 @@ watch(() => [form.receiver_name, form.receiver_phone, form.receiver_company, for
   fulfillmentPreviewCommand.value = null
   fulfillmentPreviewLoading.value = false
 }, { deep: true })
-watch(() => [fulfillmentCurrentFees.value, fulfillmentGoodsCents.value, orderFreight.value], () => {
+watch(() => [fulfillmentCurrentFees.value, fulfillmentGoodsCents.value, orderFreight.value, draftProcessingTotals.value], () => {
   if (!fulfillmentOrderEditing.value || !fulfillmentEditContext.value) return
-  emit('fee-summary', { order_id: Number(form.edit_id), fees: fulfillmentCurrentFees.value, goods_cents: fulfillmentGoodsCents.value, freight: orderFreight.value || {} })
+  emit('fee-summary', { order_id: Number(form.edit_id), processing_totals: draftProcessingTotals.value, fees: fulfillmentCurrentFees.value, goods_cents: fulfillmentGoodsCents.value, freight: orderFreight.value || {} })
 }, { immediate: true })
 watch(itemsTotal, () => {
   clearFieldErrorIfValid('payment_goods_amount')

@@ -15,6 +15,8 @@
     <template v-else>
       <div v-if="loading && !overview.customer_id" class="workspace-empty" role="status">正在加载客户工作台…</div>
       <FulfillmentOperationsOverview v-else-if="activeTab === 'overview'" :totals="overview.operations || {}" @navigate="openTodo" />
+      <PurchaseProcessingHistory v-if="overview.customer_id === normalizedCustomerId && overview.has_purchase_processing && (activeTab === 'workOrders' || (activeTab === 'fees' && canSeeProcessingBills))"
+        :customer-id="normalizedCustomerId" :fees="activeTab === 'fees'" :portal="customerAccountActor" @open-order="openFulfillmentOrderDetail" />
       <ProcessingCharges v-if="showWorkOrders && canSeeProcessingBills && ['overview','fees'].includes(activeTab)" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" />
       <ProcessingHistory v-if="showWorkOrders && (activeTab === 'overview' || (activeTab === 'fees' && canSeeProcessingBills))" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : workbenchSections.processing ? 'inventory' : 'production'" />
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
@@ -292,6 +294,7 @@
               <span>优惠：{{ activeOrderDetail?.discount_amount || activeOrderSummary.discount_amount || '0.00' }}</span>
               <span>应收：{{ activeOrderDetail?.grand_total || activeOrderSummary.grand_total || '0.00' }}</span>
             </div>
+            <PurchaseProcessingTotals v-if="canSeeProcessingBills" :totals="savedProcessingTotals(activeOrderDetail)" />
             <FulfillmentFeeAdjustment v-if="canInternal('customers.write') && activeOrderSummary.portal_service_code === 'direct_ship'" :customer-id="Number(customerId)" :order-id="Number(activeOrderSummary.id)" @saved="refreshConfirmationOrder" />
           </section>
 
@@ -326,7 +329,9 @@
                 </thead>
                 <tbody>
                   <tr v-for="(item, idx) in activeOrderDetail?.items || []" :key="`${activeOrderSummary.id}-${idx}`">
-                    <td>{{ item.product_name || '-' }}<OrderItemWeights :item="item" /></td>
+                    <td>{{ item.product_name || item.product || '-' }}<OrderItemWeights :item="item" />
+                      <PurchaseProcessingLine v-if="item.purchase_processing_status" :line="item.purchase_processing_status" :show-fees="canSeeProcessingBills" />
+                    </td>
                     <td>{{ item.spec || '-' }}</td>
                     <td>{{ item.qty || '-' }}{{ item.unit || '' }}</td>
                     <td>{{ item.unit_price || '-' }}</td>
@@ -411,6 +416,10 @@ import { billPaymentAction, billingPartialAllocation, customerBillingRowClass, i
 import { defaultContractStampPlacement } from '../lib/contract-stamp.js'
 import PDFStampPreview from '../components/PDFStampPreview.vue'
 import {freightLabel} from '../lib/freight'
+import PurchaseProcessingLine from '../components/PurchaseProcessingLine.vue'
+import PurchaseProcessingTotals from '../components/PurchaseProcessingTotals.vue'
+import PurchaseProcessingHistory from '../components/PurchaseProcessingHistory.vue'
+import { savedProcessingTotals } from '../lib/purchase-processing-display'
 import OrderDetailsCopyButton from '../components/OrderDetailsCopyButton.vue'
 import OrderItemWeights from '../components/OrderItemWeights.vue'
 import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
@@ -480,7 +489,7 @@ const canCustomerSubmit = computed(() => Boolean(props.actor?.permissions?.inclu
 const showWorkOrders = computed(() => Boolean(workbenchSections.value.processing || overview.value.has_processing_history || overview.value.processing_orders?.length))
 const canSeeProcessingBills = computed(() => workbenchSections.value.settlement && (props.customerAccountActor || canInternal('finance.read')))
 const canCreateProcessing = computed(() => workbenchSections.value.processing && (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
-const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value, workbenchSections.value.processing))
+const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value || overview.value.has_purchase_processing, workbenchSections.value.processing))
 const processingProducts = ref([])
 const dispatchSelections = reactive({})
 const groupedProcessingProducts = computed(() => {

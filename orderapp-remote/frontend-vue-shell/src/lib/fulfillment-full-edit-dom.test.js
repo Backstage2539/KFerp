@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderEntryView', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
+    if (['OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -574,4 +574,38 @@ test('physical replenishment is opt-in and saves only the reviewed batch preview
     assert.equal(writes.length, 1); assert.equal(writes[0].preview_token, 'reviewed-plan')
     assert.equal(toggle().checked, false, 'reopening cannot retain a business choice')
   } finally { app.unmount(); globalThis.fetch = oldFetch; document.body.innerHTML = '<div id="app"></div>' }
+})
+
+test('原单重开时展示两个加工行的真实豆款与合计，取消加工即时更新预估', async () => {
+  const {component} = await loadComponent('../views/OrdersView.vue')
+  const original = globalThis.fetch
+  const fixture = [[55,8],[56,2],[52,2],[59,2],[57,2]].map(([price,qty],i) => {
+    const processed = i >= 3
+    const quote = {route:{source_grams:454,drip_grams:10,bom_variant_id:800+i},whole_units:0,input_grams:908,bags:90,fee:108,token:'saved'}
+    return {...items[0], item_id:21+i,product_id:7+i,parent_product_id:7+i,bom_spec_id:19+i,bom_variant_id:1185+i,
+      product_name:['金色山脉','曜石','红岩','酒心巧克力','松饼'][i],spec_name:'454g袋装',qty,unit_price:price,line_amount:qty*price,line_total:qty*price,
+      ...(processed ? {processing_quote:quote,processing_options:{options:[{target_variant_id:800+i,grams:10}]},purchase_processing_status:{
+        purchased:qty,processed:qty,whole:0,unit_price:price,goods:qty*price,grams:10,expected:90,qualified:0,estimate:108,billed:0,paid:0}} : {})}
+  })
+  const demand={...context, fulfillment_mode:'on_demand',goods_total_cents:88800,total_amount:'888',items:fixture,catalog:{...context.catalog,fulfillment_mode:'on_demand',product_families:[]}}
+  globalThis.fetch=async url=>{
+    const path=new URL(String(url),window.location.origin).pathname
+    if(path==='/api/orders')return response({rows:[{...order,fulfillment_mode:'on_demand'}],summary:{}})
+    if(path.endsWith('/detail') || path==='/api/order/form')return response({...formData,edit_data:{...editData,...demand}})
+    if(path.endsWith('/fulfillment'))return response(demand)
+    return response({rows:[],profiles:[],groups:[],regions:[]})
+  }
+  const app=createApp(component)
+  app.config.warnHandler=()=>{}
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    document.querySelector('.order-link').click(); await flush()
+    const detail=document.querySelector('.detail-items'), editor=document.querySelector('.order-detail-drawer .order-entry') || document
+    for (const amount of ['118.00','114.00','226.00','222.00']) assert.ok(detail.textContent.includes(amount),amount)
+    const checks=editor.querySelectorAll('.purchase-processing input[type=checkbox]:checked')
+    assert.equal(checks.length,2)
+    assert.match(document.querySelector('.order-summary').textContent,/预计合计 ¥1104.00/)
+    checks[0].click();await flush()
+    assert.match(document.querySelector('.order-summary').textContent,/预计合计 ¥996.00/)
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })

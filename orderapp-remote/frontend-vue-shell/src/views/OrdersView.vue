@@ -370,6 +370,7 @@
                 <div><span v-for="line in orderOutsourceFeeLines(activeOrderDetail)" :key="line.key">{{ line.label }}：{{ line.value }}</span></div>
               </details>
               </template>
+              <PurchaseProcessingTotals :totals="editorFeeSummary ? editorFeeSummary.processing_totals : savedProcessingTotals(activeOrderDetail)" />
               <OrderPaymentSummary :order="activeOrderDetail" />
             </div>
           </section>
@@ -387,7 +388,7 @@
                   <strong>{{ fulfillmentItemProductName(item) || '-' }}</strong>
                   <span>{{ orderItemSpecLabel(item) }} × {{ item.qty }}{{ item.unit || '' }}</span>
                   <OrderItemWeights :item="item" />
-                  <template v-if="item.purchase_processing_status"><small>整豆交付 {{ item.purchase_processing_status.whole }} 袋 · 加工投入 {{ item.purchase_processing_status.input_grams }}g · 挂耳预计 {{ item.purchase_processing_status.expected }} 袋，已完工 {{ item.purchase_processing_status.qualified }} 袋</small><small>加工费预计 ¥{{ item.purchase_processing_status.estimate.toFixed(2) }} · 已出账 ¥{{ item.purchase_processing_status.billed.toFixed(2) }} · 已支付 ¥{{ item.purchase_processing_status.paid.toFixed(2) }}</small></template>
+                  <PurchaseProcessingLine v-if="item.purchase_processing_status" :line="item.purchase_processing_status" />
                   <small v-if="conversionSnapshot(item)">{{ conversionDescription(conversionSnapshot(item)) }}</small>
                 </div>
                 <div>
@@ -525,6 +526,9 @@ import { normalizePageSize, paginationFromApi } from '../lib/pagination'
 import { replaceHistoryURL } from '../lib/url-state'
 import DeliveryNoteView from './DeliveryNoteView.vue'
 import OrderEntryView from './OrderEntryView.vue'
+import PurchaseProcessingLine from '../components/PurchaseProcessingLine.vue'
+import PurchaseProcessingTotals from '../components/PurchaseProcessingTotals.vue'
+import { savedProcessingTotals } from '../lib/purchase-processing-display'
 import FulfillmentOrderFees from '../components/FulfillmentOrderFees.vue'
 import { fulfillmentItemProductName, fulfillmentListFeeLines, fulfillmentSavedGoodsCents, mergeFulfillmentDetailItems } from '../lib/fulfillment-order-edit'
 import OrderInvoiceView from './OrderInvoiceView.vue'

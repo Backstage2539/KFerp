@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"orderapp/internal/infrastructure/postgres/orderweight"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,9 +17,11 @@ import (
 
 	app "orderapp/internal/application/customerfulfillment"
 	customerportalapp "orderapp/internal/application/customerportal"
+	salesapp "orderapp/internal/application/sales"
 	catalogdomain "orderapp/internal/domain/catalog"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
+	postgressales "orderapp/internal/infrastructure/postgres/sales"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -5450,6 +5453,19 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 	return out, rows.Err()
 }
 
+func (r *Repository) CustomerPurchaseProcessing(ctx context.Context, customer, before int64, limit int, fees bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	if fees {
+		codes, err := r.listCustomerCapabilityCodes(ctx, customer)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(codes, "settlement") {
+			return nil, app.ErrPurchaseProcessingFeesDisabled
+		}
+	}
+	return postgressales.NewRepository(r.pool, r.schema).CustomerPurchaseProcessing(ctx, customer, before, limit, fees)
+}
+
 func (r *Repository) Overview(ctx context.Context, query app.OverviewQuery) (app.Overview, error) {
 	// Internal reads remain available after a customer's capability is disabled.
 	// The HTTP employee guard and customer-id predicates still isolate data.
@@ -5477,6 +5493,11 @@ func (r *Repository) Overview(ctx context.Context, query app.OverviewQuery) (app
 	}
 	if overview.ProcessingOrders, err = r.listProcessingOrders(ctx, query.CustomerID); err != nil {
 		return app.Overview{}, err
+	}
+	if relationExists(ctx, r.pool, r.schema+".order_purchase_processing") {
+		if err = r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.order_purchase_processing a JOIN %[1]s.orders o ON o.id=a.order_id AND o.customer_id=a.customer_id WHERE a.customer_id=$1 AND NOT o.is_void)`, r.schema), query.CustomerID).Scan(&overview.HasPurchaseProcessing); err != nil {
+			return app.Overview{}, err
+		}
 	}
 	overview.HasProcessingHistory = len(overview.ProcessingOrders) > 0
 	if !overview.HasProcessingHistory && relationExists(ctx, r.pool, r.schema+".processing_job_requests") {

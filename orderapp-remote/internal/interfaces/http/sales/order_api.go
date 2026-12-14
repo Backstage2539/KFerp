@@ -1345,6 +1345,8 @@ func editDataForAPI(ed *OrderEditData) map[string]any {
 		"drip_bean_list_publication_id":       dripPublicationID,
 		"bean_list_version_no":                beanListVersionNo,
 		"notes":                               ed.Notes,
+		"total_amount":                        ed.TotalAmount,
+		"grand_total":                         ed.GrandTotal,
 		"shipping_amount":                     ed.ShippingAmount,
 		"freight":                             ed.Freight,
 		"discount_amount":                     ed.DiscountAmount,
