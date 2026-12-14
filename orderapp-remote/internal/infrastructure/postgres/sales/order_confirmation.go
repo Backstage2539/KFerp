@@ -74,9 +74,10 @@ func ensureOrderConfirmationSchema(ctx context.Context, pool *pgxpool.Pool, sche
 }
 
 type orderContentSnapshot struct {
-	Freight json.RawMessage `json:"freight,omitempty"`
-	Order   json.RawMessage `json:"order"`
-	Items   json.RawMessage `json:"items"`
+	PurchaseProcessing json.RawMessage `json:"purchase_processing,omitempty"`
+	Freight            json.RawMessage `json:"freight,omitempty"`
+	Order              json.RawMessage `json:"order"`
+	Items              json.RawMessage `json:"items"`
 }
 
 func orderConfirmationRequestQuery(schema string) string {
@@ -109,6 +110,9 @@ func orderContentSnapshotTx(ctx context.Context, tx pgx.Tx, schema string, id in
 		if err == nil && exists {
 			err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE((SELECT snapshot_json FROM %s.order_freight_snapshots WHERE order_id=$1),'null'::jsonb)`, schema), id).Scan(&s.Freight)
 		}
+	}
+	if err == nil && relationExistsTx(ctx, tx, schema+".order_purchase_processing") {
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT jsonb_agg(to_jsonb(a) ORDER BY source_item_id) FROM %s.order_purchase_processing a WHERE order_id=$1`, schema), id).Scan(&s.PurchaseProcessing)
 	}
 	return s, err
 }
@@ -160,6 +164,9 @@ func applyOrderContentSnapshotTx(ctx context.Context, tx pgx.Tx, schema string, 
 			(SELECT COALESCE(jsonb_agg(value || jsonb_build_object('operation_notes_json',
 				COALESCE(NULLIF(value->'operation_notes_json','null'::jsonb),'[]'::jsonb))),'[]'::jsonb)
 			 FROM jsonb_array_elements($1::jsonb) value))`, schema), s.Items)
+	if err == nil && len(s.PurchaseProcessing) > 0 && string(s.PurchaseProcessing) != "null" {
+		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %[1]s.order_purchase_processing SELECT * FROM jsonb_populate_recordset(NULL::%[1]s.order_purchase_processing,$1::jsonb) a WHERE a.order_id=$2`, schema), s.PurchaseProcessing, id)
+	}
 	return err
 }
 
@@ -233,7 +240,10 @@ func (r Repository) orderConfirmationRead(ctx context.Context, queryer orderEdit
 		return result, err
 	}
 	state, err := loadOrderEditState(ctx, queryer, r.schema, id, false)
-	edit := salesapp.EvaluateOrderEditability(state)
+	if err != nil {
+		return result, err
+	}
+	edit, err := r.purchaseOrderEditability(ctx, queryer, id, state)
 	result.ProcessStatus = state.ProcessStatus
 	result.ShipStatus = state.ShipStatus
 	if err != nil {

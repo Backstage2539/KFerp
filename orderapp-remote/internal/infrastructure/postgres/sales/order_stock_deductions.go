@@ -15,6 +15,7 @@ import (
 const salesOrderShipmentStockSource = inventorydomain.ShipmentStockDeductionSource
 
 type orderStockDeductionAllocation struct {
+	RequireFactoryVariant     bool
 	OwnerCustomerID, ParcelID int64
 	ProductID                 int64
 	BomSpecID                 int64
@@ -165,6 +166,15 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 	if orderID <= 0 {
 		return nil
 	}
+	var pending, purchased bool
+	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing") {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*)>0,coalesce(bool_or(i.processing_planned_units>0),false) FROM %[1]s.order_purchase_processing a JOIN %[1]s.order_items i ON i.id=a.delivery_item_id WHERE a.order_id=$1`, r.schema), orderID).Scan(&purchased, &pending); err != nil {
+			return err
+		}
+		if pending {
+			return fmt.Errorf("挂耳加工尚未全部完工，请在确认实际交付数量后发货")
+		}
+	}
 	var alreadyDeducted bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.order_stock_deductions WHERE order_id=$1)`, r.schema), orderID).Scan(&alreadyDeducted); err != nil {
 		return err
@@ -223,6 +233,7 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 		}
 		validQuantity := (orderStockAllocationUsesUnits(alloc) && alloc.AllocatedUnits > 0) || (!orderStockAllocationUsesUnits(alloc) && alloc.SpecG > 0 && alloc.AllocatedG > 0)
 		if alloc.ProductID > 0 && validQuantity && strings.TrimSpace(alloc.BatchCode) != "" {
+			alloc.RequireFactoryVariant = purchased
 			allocations = append(allocations, alloc)
 		}
 	}
@@ -242,6 +253,16 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 		if err := r.deductLegacyFinishedInventoryAllocationTx(ctx, tx, orderID, alloc, warehouse, actor); err != nil {
 			return err
 		}
+	}
+	if purchased {
+		var missing bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.order_items i WHERE i.order_id=$1 AND i.processing_source_item_id IS NOT NULL AND i.qty<>(SELECT coalesce(sum(a.allocated_units),0) FROM %[1]s.order_stock_batch_allocations a WHERE a.order_item_id=i.id AND a.order_id=i.order_id AND a.batch_id>0 AND a.bom_variant_id=i.bom_variant_id))`, r.schema), orderID).Scan(&missing); err != nil {
+			return err
+		}
+		if missing {
+			return fmt.Errorf("挂耳实发批次与工单入库不一致，请核对后发货")
+		}
+		return r.deductRemainingDeliveryTx(ctx, tx, orderID, warehouse, actor, true, allocations...)
 	}
 	if len(allocations) == 0 {
 		return r.deductOrderSourceWarehouseItemsTx(ctx, tx, orderID, warehouse, actor)
@@ -364,9 +385,9 @@ func (r Repository) deductBOMSpecFinishedBatchAllocationTx(ctx context.Context, 
 		  AND b.batch_code=$2
 		  AND b.item_type='finished_product'
 		  AND b.item_id=$3
-		  AND b.bom_spec_id=$4
-		FOR UPDATE OF b
-	`, r.schema, r.schema, r.schema), alloc.BatchID, alloc.BatchCode, alloc.ProductID, alloc.BomSpecID).Scan(
+		  AND b.bom_spec_id=$4 AND (NOT $5 OR (COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=0 AND b.bom_variant_id=$6))
+        FOR UPDATE OF b
+	`, r.schema, r.schema, r.schema), alloc.BatchID, alloc.BatchCode, alloc.ProductID, alloc.BomSpecID, alloc.RequireFactoryVariant, alloc.BomVariantID).Scan(
 		&beforeUnits, &batchVariantID, &itemName, &qualityStatus, &warehouse,
 	)
 	if err != nil {
@@ -412,9 +433,9 @@ func (r Repository) deductBOMSpecFinishedInventoryAggregateTx(ctx context.Contex
 	err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT onhand_units
 		FROM %s.finished_inventory
-		WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=0 AND warehouse=$3
+		WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=0 AND warehouse=$3 AND (NOT $4 OR COALESCE((to_jsonb(finished_inventory)->>'owner_customer_id')::bigint,0)=0)
 		FOR UPDATE
-	`, r.schema), alloc.ProductID, alloc.BomSpecID, warehouse).Scan(&beforeUnits)
+	`, r.schema), alloc.ProductID, alloc.BomSpecID, warehouse, alloc.RequireFactoryVariant).Scan(&beforeUnits)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return fmt.Errorf("finished BOM spec inventory not found: %s", alloc.BatchCode)
@@ -428,8 +449,8 @@ func (r Repository) deductBOMSpecFinishedInventoryAggregateTx(ctx context.Contex
 		UPDATE %s.finished_inventory
 		SET onhand_units=$4,
 		    updated_at=now()
-		WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=0 AND warehouse=$3
-	`, r.schema), alloc.ProductID, alloc.BomSpecID, warehouse, beforeUnits-alloc.AllocatedUnits)
+		WHERE product_id=$1 AND bom_spec_id=$2 AND spec_g=0 AND warehouse=$3 AND (NOT $5 OR COALESCE((to_jsonb(finished_inventory)->>'owner_customer_id')::bigint,0)=0)
+	`, r.schema), alloc.ProductID, alloc.BomSpecID, warehouse, beforeUnits-alloc.AllocatedUnits, alloc.RequireFactoryVariant)
 	return err
 }
 
@@ -571,6 +592,10 @@ func (r Repository) deductBOMSpecFinishedInventoryAllocationTx(ctx context.Conte
 }
 
 func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse string, actor string) error {
+	return r.deductRemainingDeliveryTx(ctx, tx, orderID, warehouse, actor, false)
+}
+
+func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse, actor string, purchase bool, already ...orderStockDeductionAllocation) error {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT oi.product_id,
 		       COALESCE(oi.bom_spec_id,0)::bigint AS bom_spec_id,
@@ -583,7 +608,7 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 		FROM %s.order_items oi
 		LEFT JOIN %s.products p ON p.id=oi.product_id
 		WHERE oi.order_id=$1 AND oi.qty>COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)
-		GROUP BY oi.product_id, oi.bom_spec_id, oi.item_name, p.name,
+		GROUP BY oi.product_id, oi.bom_spec_id, oi.bom_variant_id, oi.item_name, p.name,
 		         CASE WHEN COALESCE(oi.bom_spec_id,0)>0 THEN 0
 		              ELSE COALESCE(NULLIF(regexp_replace(COALESCE(oi.spec,''), '[^0-9]', '', 'g'), ''), '0')::bigint
 		         END
@@ -604,13 +629,14 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 			continue
 		}
 		items = append(items, orderStockItem{
-			ProductID:    alloc.ProductID,
-			BomSpecID:    alloc.BomSpecID,
-			BomVariantID: alloc.BomVariantID,
-			ProductName:  alloc.ProductName,
-			SpecG:        alloc.SpecG,
-			Units:        units,
-			NeedG:        alloc.AllocatedG,
+			RequireFactoryVariant: purchase,
+			ProductID:             alloc.ProductID,
+			BomSpecID:             alloc.BomSpecID,
+			BomVariantID:          alloc.BomVariantID,
+			ProductName:           alloc.ProductName,
+			SpecG:                 alloc.SpecG,
+			Units:                 units,
+			NeedG:                 alloc.AllocatedG,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -620,6 +646,34 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 	items, err = r.canonicalizeOrderStockItems(ctx, tx, items)
 	if err != nil {
 		return err
+	}
+	if len(already) > 0 {
+		// The reserved batches have been deducted above. Use ordinary stock only for the remaining delivery.
+		for _, a := range already {
+			g, n := a.AllocatedG, a.AllocatedUnits
+			for i := range items {
+				item := &items[i]
+				if item.ProductID != a.ProductID || item.BomSpecID != a.BomSpecID || item.BomVariantID != a.BomVariantID || item.BomSpecID == 0 && item.SpecG != a.SpecG {
+					continue
+				}
+				if orderStockItemUsesUnits(*item) {
+					take := min(n, item.Units)
+					n -= take
+					item.Units -= take
+				} else {
+					take := min(g, item.NeedG)
+					g -= take
+					item.NeedG -= take
+				}
+			}
+		}
+		rest := items[:0]
+		for _, i := range items {
+			if orderStockItemUsesUnits(i) && i.Units > 0 || !orderStockItemUsesUnits(i) && i.NeedG > 0 {
+				rest = append(rest, i)
+			}
+		}
+		items = rest
 	}
 	allocations := make([]orderStockDeductionAllocation, 0, len(items))
 	for _, item := range items {
@@ -657,19 +711,27 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 					continue
 				}
 				batchAllocations = append(batchAllocations, orderStockDeductionAllocation{
-					ProductID:      line.ProductID,
-					BomSpecID:      line.BomSpecID,
-					BomVariantID:   line.BomVariantID,
-					ProductName:    line.ProductName,
-					SpecG:          line.SpecG,
-					BatchID:        batch.BatchID,
-					BatchCode:      batch.BatchCode,
-					AllocatedG:     batch.AllocatedG,
-					AllocatedUnits: batch.AllocatedUnits,
+					RequireFactoryVariant: purchase,
+					ProductID:             line.ProductID,
+					BomSpecID:             line.BomSpecID,
+					BomVariantID:          line.BomVariantID,
+					ProductName:           line.ProductName,
+					SpecG:                 line.SpecG,
+					BatchID:               batch.BatchID,
+					BatchCode:             batch.BatchCode,
+					AllocatedG:            batch.AllocatedG,
+					AllocatedUnits:        batch.AllocatedUnits,
 				})
 			}
 		}
 		if len(batchAllocations) > 0 {
+			for _, alloc := range batchAllocations {
+				if purchase && alloc.BatchID > 0 && alloc.BomSpecID > 0 {
+					if err := r.recordPurchaseWholeAllocationTx(ctx, tx, orderID, warehouse, actor, alloc); err != nil {
+						return err
+					}
+				}
+			}
 			for _, alloc := range batchAllocations {
 				if alloc.BatchID > 0 {
 					if err := r.deductFinishedBatchAllocationTx(ctx, tx, orderID, alloc, warehouse, actor); err != nil {

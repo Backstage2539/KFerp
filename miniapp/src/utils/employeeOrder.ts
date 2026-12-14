@@ -676,7 +676,10 @@ export function hydrateEmployeeOrderEditItems(
         ? Number(candidate.bom_spec_id || 0) === bomSpecID
         : Number(candidate.product_id || candidate.sku_id || 0) === productID,
     )
+    let savedProcessing
+    try {savedProcessing=JSON.parse(detail.price_source_json || '{}').purchase_processing} catch {}
     const historical = withEmployeeOrderItemDiscount({
+      ...(savedProcessing?{purchase_processing:{processed_units:Number(detail.qty)-savedProcessing.whole_units,target_variant_id:savedProcessing.route.bom_variant_id,quote_token:savedProcessing.token}}:{}),
       ...createEmployeeOrderItem(`edit-${detail.item_id || detail.id || index + 1}`),
       item_id: Number(detail.item_id || detail.id || 0),
       customer_product_alias_id: aliasID,
@@ -912,6 +915,7 @@ export function buildEmployeeOrderItemsPayload(items: EmployeeOrderDraftItem[]) 
         price_override: Boolean(item.price_override),
         price_selection_mode: item.price_override ? 'manual' : (item.price_selection_mode || 'auto'),
         selected_price_row_key: ['tier', 'converted_tier', 'bom_tier'].includes(item.price_selection_mode || '') ? String(item.selected_price_row_key || '') : '',
+        ...(item.purchase_processing ? {purchase_processing:item.purchase_processing}:item.processing_cancelled?{purchase_processing:{cancel:true,processed_units:0,target_variant_id:0}}:{}),
         spec_conversion: ['converted_tier','bom_tier'].includes(item.price_selection_mode || '') ? item.spec_conversion : undefined,
         price_source_json: String(item.price_source_json || ''),
       }

@@ -205,6 +205,9 @@ func orderItemCommandsFromCreateRequest(req CreateOrderRequest) []salesapp.Order
 			ProductKind:                        strings.TrimSpace(getStr(req.ProductKind, i)),
 			SalesUnit:                          strings.TrimSpace(getStr(req.SalesUnit, i)),
 		}
+		if i < len(req.PurchaseProcessing) {
+			it.PurchaseProcessing = req.PurchaseProcessing[i]
+		}
 		it.OperationNotes, _ = parseOrderOperationNotes(i, req.ItemOperationNotes)
 
 		it.ItemID, _ = strconv.ParseInt(getStr(req.ItemID, i), 10, 64)

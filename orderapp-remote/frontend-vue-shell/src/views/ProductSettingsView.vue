@@ -1649,6 +1649,7 @@
           <button class="secondary compact-action" type="button" @click="closeProductProductionConfigDrawer">关闭</button>
         </div>
         <div class="drawer-body product-production-config-body">
+          <FactoryProcessingServices v-if="productProductionConfigProduct?.id && !Number(productProductionConfigProduct.customer_id)" :product-id="Number(productProductionConfigProduct.id)" />
           <p v-if="error" class="error" role="alert">{{ error }}</p>
           <section class="drawer-section">
             <div class="field-group-head">
@@ -1989,6 +1990,7 @@
 </template>
 
 <script setup>
+import FactoryProcessingServices from '../components/FactoryProcessingServices.vue'
 import SpecConversionManager from '../components/SpecConversionManager.vue'
 const conversionManagerOpen = ref(false)
 import { customerCatalogProjection, customerCatalogCopyPayload, customerCatalogCustomerID, customerCatalogProductRows } from '../lib/customer-catalog.js'

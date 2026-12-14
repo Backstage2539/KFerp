@@ -387,6 +387,7 @@
                   <strong>{{ fulfillmentItemProductName(item) || '-' }}</strong>
                   <span>{{ orderItemSpecLabel(item) }} × {{ item.qty }}{{ item.unit || '' }}</span>
                   <OrderItemWeights :item="item" />
+                  <template v-if="item.purchase_processing_status"><small>整豆交付 {{ item.purchase_processing_status.whole }} 袋 · 加工投入 {{ item.purchase_processing_status.input_grams }}g · 挂耳预计 {{ item.purchase_processing_status.expected }} 袋，已完工 {{ item.purchase_processing_status.qualified }} 袋</small><small>加工费预计 ¥{{ item.purchase_processing_status.estimate.toFixed(2) }} · 已出账 ¥{{ item.purchase_processing_status.billed.toFixed(2) }} · 已支付 ¥{{ item.purchase_processing_status.paid.toFixed(2) }}</small></template>
                   <small v-if="conversionSnapshot(item)">{{ conversionDescription(conversionSnapshot(item)) }}</small>
                 </div>
                 <div>

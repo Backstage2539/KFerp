@@ -379,7 +379,9 @@ export type CustomerOrderSummary = {
   items?: CustomerOrderItemSummary[]
 }
 
+export type PurchaseProcessingStatus = { estimate:number;expected:number;input_grams:number;whole:number;qualified:number;billed:number;paid:number }
 export type CustomerOrderItemSummary = OrderWeightSnapshot & {
+  purchase_processing_status?: PurchaseProcessingStatus
   id: number
   item_name: string
   product_kind?: string
@@ -560,7 +562,13 @@ export type CreateDirectShipBatchPayload = {
 
 export type ProcessingExecutionStep = {work_order_id:number; work_order_no:string; sequence:number; operation:string; status:string; actual_input_qty:number|null; input_unit?:string; actual_output_qty:number|null; output_unit?:string}
 export type ProcessingOperation = { step_id: number; operation_id: number; operation_name: string; output_name: string }
+export type PurchaseProcessingSelection = { cancel?:boolean; processed_units:number; target_variant_id:number; quote_token?:string }
+export type PurchaseProcessingOptions = { default_grams:number; label:string; options:Array<{target_variant_id:number;grams:number}> }
+export type PurchaseProcessingQuote = { token:string; whole_units:number; input_grams:number; bags:number; fee:number }
+
 export type ProcessingTargetItem = OrderWeightSnapshot & {
+ purchase_processing?:PurchaseProcessingSelection
+ processing_quote?:PurchaseProcessingQuote
   stock_source?: import('../utils/processingStockRoute').ProcessingStockSource
   stock_action?: import('../utils/processingStockRoute').ProcessingStockAction
   operation_step_ids?: number[]
@@ -1372,6 +1380,9 @@ export type EmployeeCustomerRecipientParseResponse = {
 }
 
 export type EmployeeOrderDraftItem = {
+ processing_cancelled?:boolean
+ purchase_processing?:PurchaseProcessingSelection
+ processing_quote?:PurchaseProcessingQuote
   item_id?: number
   key: string
   product_family_key: string
@@ -1482,6 +1493,7 @@ export type EmployeeOrderProductTier = {
 }
 
 export type EmployeeOrderProductSpec = {
+ purchase_processing?:PurchaseProcessingOptions
   purchased_qty?: number | null
   received_qty?: number | null
   physical_available_qty?: number
@@ -1592,6 +1604,7 @@ export type EmployeeOrder = {
 }
 
 export type EmployeeOrderDetailItem = OrderWeightSnapshot & {
+  purchase_processing_status?: PurchaseProcessingStatus
   id?: number
   item_id?: number
   line_no?: number
@@ -1891,6 +1904,9 @@ export function generateEmployeeOrderDocument(
   })
 }
 
+export function quoteEmployeePurchaseProcessing(token:string,data:Record<string,unknown>){
+ return miniRequest<PurchaseProcessingQuote>('/api/mini/employee/purchase-processing/quote',{method:'POST',token,data})
+}
 export function createEmployeeOrder(token: string, data: Record<string, unknown>): Promise<{ order_id: number; order_no: string }> {
   return miniRequest(buildEmployeeOrdersPath(), { method: 'POST', token, data })
 }

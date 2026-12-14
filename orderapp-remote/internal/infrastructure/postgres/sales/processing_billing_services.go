@@ -37,6 +37,24 @@ func (r Repository) frozenProcessingBillingVersionTx(ctx context.Context, tx pgx
 	if err != nil {
 		return 0, err
 	}
+	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing_jobs") {
+		var minPurchase, maxPurchase int64
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(min((a.quote->>'template_version_id')::bigint),0),coalesce(max((a.quote->>'template_version_id')::bigint),0)
+ FROM %[1]s.order_purchase_processing a JOIN %[1]s.order_purchase_processing_jobs j USING(source_item_id) WHERE a.customer_id=$1 AND j.work_order_id=ANY($2)`, r.schema), customerID, ids).Scan(&minPurchase, &maxPurchase)
+		if err != nil {
+			return 0, err
+		}
+		if minPurchase > 0 {
+			if low == 0 && high == 0 {
+				low = minPurchase
+			} else if minPurchase < low {
+				low = minPurchase
+			}
+			if maxPurchase > high {
+				high = maxPurchase
+			}
+		}
+	}
 	if low != high {
 		return 0, fmt.Errorf("所选工单的锁定价目版本不同，请按版本分别出账")
 	}

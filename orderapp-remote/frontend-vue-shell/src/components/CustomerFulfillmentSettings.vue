@@ -10,6 +10,14 @@
         <label class="toggle"><input type="checkbox" checked disabled />商品下单已自动开启</label>
         <p class="hint">库存代发或无库存代发开启期间，商品下单不能单独关闭；价格仍按客户已绑定的商品下单价格表核对。</p>
       </div>
+      <fieldset :disabled="saving"><legend>购买商品加工</legend>
+        <label class="toggle"><input v-model="form.purchase_processing.enabled" type="checkbox" /> 购买咖啡豆时允许代加工挂耳</label>
+        <template v-if="form.purchase_processing.enabled">
+          <p>使用此客户绑定的代加工费用模板。</p>
+          <label>默认挂耳规格（克/袋）<input v-model.number="form.purchase_processing.default_grams" type="number" min="1" step="1" /></label>
+          <label>标签及印刷要求<input v-model.trim="form.purchase_processing.label" maxlength="500" /></label>
+        </template>
+      </fieldset>
       <fieldset v-for="mode in form.modes" :key="mode.mode" :disabled="saving">
         <legend><label class="toggle"><input v-model="mode.enabled" type="checkbox" /> {{ mode.mode === 'stock' ? '库存代发' : '现做现发' }}</label></legend>
         <template v-if="mode.enabled">

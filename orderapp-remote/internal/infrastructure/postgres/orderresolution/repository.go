@@ -193,8 +193,37 @@ func (r Repository) load(ctx context.Context, q querier, id int64) (domain.Conte
 	if c.DeliveryMode != "customer_stock" {
 		c.FulfillmentIssue = fulfillmentIssue
 	}
+	// A returned production bag carries its share of the purchased beans. The
+	// separate processing bill retains its own adjustment and payment lifecycle.
+	amounts := map[int64]int64{}
+	for _, i := range snap.Items {
+		purchased, whole := num(i, "purchased_units"), num(i, "qty")
+		if purchased <= 0 {
+			continue
+		}
+		source := int64(num(i, "id"))
+		total := cents(num(i, "line_total"))
+		wholeCents := int64(math.Round(float64(total) * whole / purchased))
+		for _, d := range snap.Items {
+			if int64(num(d, "processing_source_item_id")) == source && num(d, "qty") > 0 {
+				amounts[source] = wholeCents
+				amounts[int64(num(d, "id"))] = total - wholeCents
+				break
+			}
+		}
+	}
 	for _, i := range snap.Items {
 		l := domain.Line{ID: int64(num(i, "id")), Name: str(i, "item_name"), Unit: str(i, "unit"), Quantity: num(i, "qty"), Closed: num(i, "resolution_closed_qty"), AmountCents: cents(num(i, "line_total"))}
+		if a, ok := amounts[l.ID]; ok {
+			l.AmountCents = a
+			if l.Quantity == 0 {
+				continue
+			}
+		} else if n := num(i, "purchased_units"); n > 0 {
+			l.Quantity = n
+		} else if num(i, "processing_source_item_id") > 0 && l.Quantity == 0 {
+			continue
+		}
 		for _, e := range snap.Entitlements {
 			if int64(num(e, "source_order_item_id")) == l.ID {
 				l.Delivered = num(e, "received_qty")
@@ -594,7 +623,7 @@ func (r Repository) apply(ctx context.Context, tx pgx.Tx, id, requestID int64, c
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.order_resolution_line_events(request_id,order_item_id,closed_delta,return_delta,credit_cents)VALUES($1,$2,$3,$4,$5)`, r.schema), requestID, l.ItemID, l.ClosedDelta, l.ReturnDelta, l.CreditCents); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET resolution_closed_qty=resolution_closed_qty+$2 WHERE id=$1 AND order_id=$3`, r.schema), l.ItemID, l.ClosedDelta, id); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items i SET resolution_closed_qty=CASE WHEN $4 AND (to_jsonb(i)->>'purchased_units') IS NOT NULL THEN i.qty ELSE i.resolution_closed_qty+$2 END WHERE i.id=$1 AND i.order_id=$3`, r.schema), l.ItemID, l.ClosedDelta, id, cmd.Action == "cancel" || cmd.Action == "amend"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_stock_entitlements SET closed_qty=closed_qty+$2::bigint,updated_at=now() WHERE source_order_item_id=$1`, r.schema), l.ItemID, l.ClosedDelta); err != nil {

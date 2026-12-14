@@ -18,12 +18,12 @@ import (
 func (r Repository) ListProcessingBillingCustomerOptions(ctx context.Context) ([]salesapp.ProcessingBillingCustomerOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT d.customer_id,COALESCE(c.name,'')
-		FROM %s.customer_processing_production_demands d
-		JOIN %s.customers c ON c.id=d.customer_id
+		FROM (SELECT customer_id FROM %[1]s.customer_processing_production_demands UNION SELECT customer_id FROM %[1]s.order_purchase_processing) d
+		JOIN %[1]s.customers c ON c.id=d.customer_id
 		WHERE d.customer_id>0
 		GROUP BY d.customer_id,c.name
 		ORDER BY c.name,d.customer_id
-	`, r.schema, r.schema))
+	`, r.schema))
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func (r Repository) ListProcessingBillingCandidates(ctx context.Context, custome
 		quoteJoin = fmt.Sprintf(" LEFT JOIN %s.processing_job_requests req ON req.id=(to_jsonb(d)->>'request_id')::bigint AND req.customer_id=d.customer_id", r.schema)
 		quoteCols = "COALESCE((to_jsonb(req)->'pricing_quote'->>'template_version_id')::bigint,0),COALESCE((to_jsonb(req)->'pricing_quote'->>'template_name')||' V'||(to_jsonb(req)->'pricing_quote'->>'version_no'),'')"
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+	query := fmt.Sprintf(`
 		SELECT DISTINCT ON (wo.id)
 		       wo.id,COALESCE(wo.work_order_no,''),d.customer_id,COALESCE(c.name,''),COALESCE(d.request_no,''),
 		       COALESCE(wo.product_id,0),COALESCE(wo.product_name,''),COALESCE(wo.spec_g,0),COALESCE(wo.status,''),
@@ -62,7 +62,20 @@ func (r Repository) ListProcessingBillingCandidates(ctx context.Context, custome
 			%s
 		WHERE d.customer_id=$1 AND wo.status='completed'
 		ORDER BY wo.id,d.id
-	`, quoteCols, r.schema, r.schema, r.schema, r.schema, quoteJoin), customerID)
+	`, quoteCols, r.schema, r.schema, r.schema, r.schema, quoteJoin)
+	var hasPurchased bool
+	if err := r.pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", r.schema+".order_purchase_processing_jobs").Scan(&hasPurchased); err != nil {
+		return nil, err
+	}
+	if hasPurchased {
+		query = "(" + query + ") UNION ALL " + fmt.Sprintf(`SELECT wo.id,wo.work_order_no,a.customer_id,c.name,o.order_no,wo.product_id,wo.product_name,wo.spec_g,wo.status,to_char(wo.completed_at,'YYYY-MM-DD HH24:MI'),bwo.id IS NOT NULL,coalesce(bwo.billing_run_id,0),v.id,t.name||' V'||v.version_no
+ FROM %[1]s.order_purchase_processing_jobs j JOIN %[1]s.order_purchase_processing a USING(source_item_id)
+ JOIN %[1]s.work_orders wo ON wo.id=j.work_order_id JOIN %[1]s.orders o ON o.id=a.order_id JOIN %[1]s.customers c ON c.id=a.customer_id
+ JOIN %[1]s.outsource_template_versions v ON v.id=(a.quote->>'template_version_id')::bigint JOIN %[1]s.outsource_templates t ON t.id=v.template_id
+ LEFT JOIN %[1]s.processing_billing_work_orders bwo ON bwo.work_order_id=wo.id AND bwo.run_kind='standard'
+ WHERE a.customer_id=$1 AND j.completed AND wo.status='completed' ORDER BY 1`, r.schema)
+	}
+	rows, err := r.pool.Query(ctx, query, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +362,16 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 			if billed {
 				return salesapp.ProcessingBillingPreview{}, fmt.Errorf("work order already billed: %d", workOrderID)
 			}
+		}
+		purchased, charges, fee, matched, err := r.purchaseProcessingBillingTx(ctx, tx, customerID, workOrderID, template.CurrentVersionID, rules)
+		if err != nil {
+			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if matched {
+			preview.WorkOrders = append(preview.WorkOrders, purchased)
+			preview.Lines = append(preview.Lines, charges...)
+			preview.TotalAmount = roundProcessingBillingMoney(preview.TotalAmount + fee)
+			continue
 		}
 		metrics, err := r.processingBillingMetricsTx(ctx, tx, customerID, workOrderID)
 		if err != nil {

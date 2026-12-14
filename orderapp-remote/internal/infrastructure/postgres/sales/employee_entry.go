@@ -34,8 +34,8 @@ func EnsureEntryRevisions(ctx context.Context, pool *pgxpool.Pool, schema string
  ELSIF TG_TABLE_NAME='production_bom_version_variants' THEN
    IF EXISTS(SELECT 1 FROM %[1]s.production_bom_versions WHERE status='published' AND id IN (OLD.version_id,NEW.version_id)) THEN new_owner:='0'; END IF;
  ELSIF TG_TABLE_NAME='production_bom_output_bindings' THEN
-   IF TG_OP<>'INSERT' AND OLD.is_default AND OLD.output_type='product' THEN old_owner:='0'; END IF;
-   IF TG_OP<>'DELETE' AND NEW.is_default AND NEW.output_type='product' THEN new_owner:='0'; END IF;
+   IF TG_OP<>'INSERT' AND OLD.is_default AND OLD.output_type IN ('product','material') THEN old_owner:='0'; END IF;
+   IF TG_OP<>'DELETE' AND NEW.is_default AND NEW.output_type IN ('product','material') THEN new_owner:='0'; END IF;
  ELSIF TG_NARGS=1 THEN
    new_owner:='0';
  ELSE
@@ -53,6 +53,9 @@ func EnsureEntryRevisions(ctx context.Context, pool *pgxpool.Pool, schema string
 	for _, entry := range []struct{ table, section, owner string }{
 		{"customers", "base", ""}, {"company_employees", "base", ""}, {"sources", "base", ""}, {"order_types", "base", ""}, {"pay_statuses", "base", ""}, {"ship_statuses", "base", ""},
 		{"products", "catalog", ""}, {"product_unit_templates", "catalog", ""}, {"product_categories", "catalog", ""}, {"product_config_templates", "catalog", ""},
+		{"customer_fulfillment_settings", "catalog", "customer_id"}, {"customer_portal_profiles", "catalog", "customer_id"},
+		{"outsource_templates", "catalog", ""}, {"outsource_template_versions", "catalog", ""}, {"outsource_template_rules", "catalog", ""}, {"materials", "catalog", ""},
+		{"production_boms", "catalog", ""}, {"production_bom_version_items", "catalog", ""}, {"process_routes", "catalog", ""}, {"process_route_operations", "catalog", ""}, {"manufacturing_operations", "catalog", ""},
 		{"business_groups", "catalog", ""}, {"business_group_usages", "catalog", ""},
 		{"production_bom_output_bindings", "catalog", ""}, {"production_bom_versions", "catalog", ""}, {"production_bom_version_variants", "catalog", ""}, {"production_bom_specs", "catalog", ""},
 		{"customer_product_aliases", "catalog", "customer_id"}, {"product_customer_references", "catalog", "customer_id"}, {"customer_sku_public_usage", "catalog", "customer_id"},
@@ -102,6 +105,9 @@ func (r Repository) EmployeeEntryData(ctx context.Context, part string, customer
 		return data, err
 	}
 	data.ProductBOMSpecOptions, err = r.fetchOrderBOMSpecOptions(ctx)
+	if err == nil {
+		err = r.PopulatePurchaseProcessingOptions(ctx, customerID, data.ProductBOMSpecOptions)
+	}
 	return data, err
 }
 

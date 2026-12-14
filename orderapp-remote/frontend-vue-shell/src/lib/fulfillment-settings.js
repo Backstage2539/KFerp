@@ -8,14 +8,14 @@ export function explicitMoneyCents(value) {
 }
 const money = cents => (Number(cents || 0) / 100).toFixed(2)
 export function fulfillmentSettingsForm(data = {}) {
-  return { defaults: data.defaults || { modes: [] }, defaults_revision: Number(data.defaults_revision || 0), customer_id: Number(data.customer_id || 0), revision: Number(data.revision || 0), modes: ['stock', 'on_demand'].map(mode => {
+  return { purchase_processing: { enabled: false, default_grams: 10, label: '', ...data.purchase_processing }, defaults: data.defaults || { modes: [] }, defaults_revision: Number(data.defaults_revision || 0), customer_id: Number(data.customer_id || 0), revision: Number(data.revision || 0), modes: ['stock', 'on_demand'].map(mode => {
     const row = (data.modes || []).find(r => r.mode === mode) || {}
     const policy = row.shipping_policy
     return { inherited_fields: Array.isArray(row.inherited_fields) ? [...row.inherited_fields] : [], mode, enabled: row.enabled === true, warehouse_code: row.warehouse_code || '', shipping_free: policy ? policy.free_shipping === true : row.shipping_free === true, shipping_template_id: Number(policy ? policy.template_id || 0 : row.shipping_template_id || 0), shipping_policy_revision: Number(policy?.revision || 0), surcharge: money(policy?.surcharge_cents), fixed_fee: row.fee_configured ? money(row.fixed_fee_cents) : '', per_package_fee: row.fee_configured ? money(row.per_package_fee_cents) : '' }
   }) }
 }
 export function fulfillmentSettingsPayload(form) {
-  return { defaults_revision: Number(form.defaults_revision || 0), customer_id: form.customer_id, expected_revision: form.revision, modes: form.modes.map(row => {
+  return { purchase_processing: form.purchase_processing, defaults_revision: Number(form.defaults_revision || 0), customer_id: form.customer_id, expected_revision: form.revision, modes: form.modes.map(row => {
     if (!row.enabled) return { mode: row.mode, enabled: false }
     if (!row.shipping_template_id && !row.shipping_free && explicitMoneyCents(row.surcharge) !== 0) throw new Error('继承运费配置时不能单独设置附加运费；请选模板后设置')
     if (row.mode === 'stock' && !row.warehouse_code) throw new Error('库存代发必须绑定此客户的成品仓')
