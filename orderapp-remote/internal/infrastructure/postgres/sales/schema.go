@@ -80,6 +80,9 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 	if err := ensureOrderFulfillmentColumns(ctx, pool, schema); err != nil {
 		return err
 	}
+	if err := ensurePurchaseProcessingOrders(ctx, pool, schema); err != nil {
+		return err
+	}
 	if err := ensureOrderItemUnitPricingColumns(ctx, pool, schema); err != nil {
 		return err
 	}

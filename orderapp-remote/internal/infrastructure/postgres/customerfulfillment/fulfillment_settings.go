@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	salesapp "orderapp/internal/application/sales"
+	salespg "orderapp/internal/infrastructure/postgres/sales"
 	freightdomain "orderapp/internal/domain/freight"
 	freightpg "orderapp/internal/infrastructure/postgres/freight"
 	"strings"
@@ -25,6 +27,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.customer_fulfillment_settings (
  customer_id BIGINT PRIMARY KEY REFERENCES %[1]s.customers(id) ON DELETE CASCADE,
  revision BIGINT NOT NULL DEFAULT 1, modes_json JSONB NOT NULL DEFAULT '[]',
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_by TEXT NOT NULL DEFAULT '');
+ALTER TABLE %[1]s.customer_fulfillment_settings ADD COLUMN IF NOT EXISTS purchase_processing JSONB NOT NULL DEFAULT '{"enabled":false,"default_grams":10,"label":""}';
 CREATE TABLE IF NOT EXISTS %[1]s.shipping_fee_templates (
  id BIGSERIAL PRIMARY KEY,name TEXT NOT NULL,active BOOLEAN NOT NULL DEFAULT true,revision BIGINT NOT NULL DEFAULT 1,
  packaging_weight_g BIGINT NOT NULL DEFAULT 0 CHECK(packaging_weight_g>=0),rules_json JSONB NOT NULL DEFAULT '[]',
@@ -51,7 +54,7 @@ CREATE TRIGGER guard_fulfillment_shipping_fee_snapshot BEFORE UPDATE OF shipping
 }
 
 func defaultFulfillmentSettings(id int64) app.FulfillmentSettings {
-	return app.FulfillmentSettings{CustomerID: id, Modes: []app.FulfillmentModeSettings{{Mode: "stock"}, {Mode: "on_demand"}}}
+	return app.FulfillmentSettings{CustomerID: id, PurchaseProcessing: &app.PurchaseProcessingSettings{DefaultGrams: 10}, Modes: []app.FulfillmentModeSettings{{Mode: "stock"}, {Mode: "on_demand"}}}
 }
 
 func fulfillmentPolicyProjection(p freightdomain.Policy) *app.FulfillmentShippingPolicy {
@@ -77,15 +80,17 @@ func (r *Repository) loadFulfillmentSettings(ctx context.Context, q miniDirectSh
 	if id <= 0 {
 		return s, fmt.Errorf("请选择客户")
 	}
-	var raw []byte
+	var raw, processing []byte
 	clause := ""
 	if lock {
 		clause = " FOR SHARE"
 	}
-	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT revision,modes_json FROM %s.customer_fulfillment_settings WHERE customer_id=$1%s`, r.schema, clause), id).Scan(&s.Revision, &raw)
+	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT revision,modes_json,purchase_processing FROM %s.customer_fulfillment_settings WHERE customer_id=$1%s`, r.schema, clause), id).Scan(&s.Revision, &raw, &processing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	} else if err != nil {
+		return s, err
+	} else if err = json.Unmarshal(processing, s.PurchaseProcessing); err != nil {
 		return s, err
 	} else if err = json.Unmarshal(raw, &s.Modes); err != nil {
 		return s, err
@@ -181,6 +186,21 @@ func (r *Repository) SaveFulfillmentSettings(ctx context.Context, c app.SaveFulf
 	if old.Revision != c.ExpectedRevision {
 		return old, fmt.Errorf("履约设置已变化，请刷新后重试")
 	}
+	if c.Settings.PurchaseProcessing == nil {
+		c.Settings.PurchaseProcessing = old.PurchaseProcessing
+	} else if c.Settings.PurchaseProcessing.Enabled {
+		var version int64
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT v.id FROM %[1]s.customer_portal_profiles p
+ JOIN %[1]s.outsource_templates t ON t.id=p.processing_price_template_id AND t.active
+ JOIN LATERAL (SELECT id FROM %[1]s.outsource_template_versions WHERE template_id=t.id AND status='published' ORDER BY version_no DESC LIMIT 1) v ON true
+ WHERE p.customer_id=$1 AND EXISTS(SELECT 1 FROM %[1]s.outsource_template_rules WHERE version_id=v.id) FOR SHARE OF p,t`, r.schema), c.Settings.CustomerID).Scan(&version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return old, fmt.Errorf("请先为该客户绑定已发布的代加工费用模板")
+		}
+		if err != nil {
+			return old, err
+		}
+	}
 	requested := c.Settings.Modes
 	for i := range requested {
 		for _, existing := range old.Modes {
@@ -274,7 +294,7 @@ func (r *Repository) SaveFulfillmentSettings(ctx context.Context, c app.SaveFulf
 	if err != nil {
 		return old, err
 	}
-	_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_fulfillment_settings(customer_id,revision,modes_json,updated_by) VALUES($1,$2,$3,$4) ON CONFLICT(customer_id) DO UPDATE SET revision=EXCLUDED.revision,modes_json=EXCLUDED.modes_json,updated_by=EXCLUDED.updated_by,updated_at=now()`, r.schema), c.Settings.CustomerID, c.Settings.Revision, raw, c.Actor)
+	_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_fulfillment_settings(customer_id,revision,modes_json,updated_by,purchase_processing) VALUES($1,$2,$3,$4,$5) ON CONFLICT(customer_id) DO UPDATE SET revision=EXCLUDED.revision,modes_json=EXCLUDED.modes_json,purchase_processing=EXCLUDED.purchase_processing,updated_by=EXCLUDED.updated_by,updated_at=now()`, r.schema), c.Settings.CustomerID, c.Settings.Revision, raw, c.Actor, c.Settings.PurchaseProcessing)
 	if err != nil {
 		return old, err
 	}
@@ -320,6 +340,17 @@ func (r *Repository) QuoteFulfillmentFees(ctx context.Context, c app.Fulfillment
 }
 func (r *Repository) QuoteFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, c app.FulfillmentFeeQuoteCommand) (app.FulfillmentFeeQuote, error) {
 	var out app.FulfillmentFeeQuote
+	var physical []app.FulfillmentFeeItem
+	for _, item := range c.Items {
+		selection := item.PurchaseProcessing
+		if selection == nil { physical = append(physical,item); continue }
+		if c.FulfillmentMode != "sale" {return out,fmt.Errorf("仅商品销售支持购豆加工")}
+		q,err:=salespg.NewRepository(r.pool,r.schema).QuotePurchaseProcessingTx(ctx,tx,salesapp.PurchaseProcessingRequest{CustomerID:c.CustomerID, ProductID:item.ProductID, SpecID:item.BomSpecID,VariantID:item.BomVariantID,Purchased:item.Qty,Processed:selection.Processed,TargetVariantID:selection.TargetVariantID})
+		if err!=nil{return out,err}
+		if q.WholeUnits>0{item.Qty=q.WholeUnits;physical=append(physical,item)}
+		physical=append(physical,app.FulfillmentFeeItem{ProductID:q.Route.ProductID,BomSpecID:q.Route.SpecID,BomVariantID:q.Route.VariantID,Qty:q.Bags})
+	}
+	c.Items=physical
 	if c.FreightProtocol == freightdomain.OrderProtocol {
 		if !c.EmployeeAdjustment || c.FulfillmentMode != "sale" {
 			return out, fmt.Errorf("仅员工普通录单可调整运费")

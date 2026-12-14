@@ -90,7 +90,7 @@ type productionDemandQueryer interface {
 
 func fetchUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, schema, from, to string, customerID int64) ([]UnprodNeedRow, error) {
 	where := fmt.Sprintf(`WHERE o.is_void=false AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND COALESCE(to_jsonb(o)->>'confirmation_status','accepted')='accepted' AND p.active=true AND %s
-	AND COALESCE(oi.product_id,0) > 0 AND oi.qty>COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)
+	AND COALESCE(oi.product_id,0) > 0 AND COALESCE((to_jsonb(oi)->>'processing_planned_units')::numeric,oi.qty)>COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)
 	AND NOT EXISTS (
 		SELECT 1 FROM %s.ship_statuses ss
 		WHERE ss.id=o.ship_status_id
@@ -273,6 +273,7 @@ func excludeReservedOrderFulfillment(ctx context.Context, pool productionDemandQ
 }
 
 type productionQuantitySnapshot struct {
+	PurchaseSourceItemID     int64   `json:"purchase_source_item_id,omitempty"`
 	SKUID                    int64   `json:"sku_id"`
 	ParentProductID          int64   `json:"parent_product_id"`
 	BomSpecID                int64   `json:"bom_spec_id,omitempty"`
@@ -319,7 +320,8 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 				0
 			) AS effective_operation_template_id,
 			COALESCE(o.order_no,''),
-			GREATEST(0,COALESCE(oi.qty,0)-COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0))::float8,
+			(CASE WHEN (to_jsonb(oi)->>'processing_source_item_id') IS NOT NULL THEN COALESCE((to_jsonb(oi)->>'processing_planned_units')::numeric,0)
+ ELSE GREATEST(0,COALESCE(oi.qty,0)-COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0))::float8 END),
 			(COALESCE(osd.decision,'')='produce'),
 			COALESCE(oi.price_source_json,'{}'::jsonb)::text,
 			COALESCE(NULLIF(oi.sales_unit,''),NULLIF(oi.unit,''),''),
@@ -344,7 +346,7 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 				)
 			END,'') AS inventory_unit,
 			COALESCE(o.customer_id,0),
-			'' AS target_warehouse,oi.id,o.id,COALESCE(rule_customer.name,''),COALESCE(parent_product.name,p.name,'')
+			'' AS target_warehouse,oi.id,o.id,COALESCE(rule_customer.name,''),COALESCE(parent_product.name,p.name,''),COALESCE((to_jsonb(oi)->>'processing_source_item_id')::bigint,0)
 		FROM %s.order_items oi
 		JOIN %s.orders o ON o.id=oi.order_id
 		JOIN %s.products p ON p.id=oi.product_id
@@ -389,7 +391,7 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 	bySnapshot := map[string]*productionDemand{}
 	order := make([]string, 0)
 	for rows.Next() {
-		var orderItemID, orderID int64
+		var orderItemID, orderID, purchaseSource int64
 		var customerName, parentName string
 		var (
 			productID, parentProductID, bomSpecID, bomVariantID, customerID      int64
@@ -405,7 +407,7 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 			&productID, &bomSpecID, &bomVariantID, &parentProductID, &product, &productionKind,
 			&typeID, &subtypeID, &typeName, &subtypeName, &operationTemplateID,
 			&orderNo, &qty, &forceProduce, &priceSourceJSON, &salesUnit, &specLabel,
-			&netContentQty, &netContentUnit, &inventoryUnit, &customerID, &targetWarehouse, &orderItemID, &orderID, &customerName, &parentName,
+			&netContentQty, &netContentUnit, &inventoryUnit, &customerID, &targetWarehouse, &orderItemID, &orderID, &customerName, &parentName, &purchaseSource,
 		); err != nil {
 			return nil, err
 		}
@@ -464,6 +466,10 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 			continue
 		}
 		snapshot.CustomerID = customerID
+		snapshot.PurchaseSourceItemID = purchaseSource
+		if purchaseSource > 0 {
+			forceProduce = true
+		}
 		snapshot.TargetWarehouse = strings.TrimSpace(targetWarehouse)
 		snapshotJSONBytes, _ := json.Marshal(snapshot)
 		snapshotJSON = string(snapshotJSONBytes)
@@ -665,7 +671,7 @@ func productionQuantitySnapshotGroupKey(snapshot productionQuantitySnapshot) str
 		strings.TrimSpace(snapshot.ConversionSource),
 		strconv.FormatInt(snapshot.CustomerID, 10),
 		strings.TrimSpace(snapshot.TargetWarehouse),
-		strconv.FormatInt(snapshot.ProcessingRequestItemID, 10),
+		strconv.FormatInt(snapshot.ProcessingRequestItemID, 10), strconv.FormatInt(snapshot.PurchaseSourceItemID, 10),
 	}, "\x1f")
 }
 
@@ -1100,6 +1106,14 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 			productionQuantitySnapshotCustomerID(row.SalesSpecSnapshotJSON),
 			productionQuantitySnapshotTargetWarehouse(row.SalesSpecSnapshotJSON),
 		)
+		var frozen productionQuantitySnapshot
+		if row.SalesSpecSnapshotJSON != "" {
+			_ = json.Unmarshal([]byte(row.SalesSpecSnapshotJSON), &frozen)
+		}
+		if frozen.PurchaseSourceItemID > 0 {
+			row.SelectionKey += fmt.Sprintf(":purchase:%d", frozen.PurchaseSourceItemID)
+			row.DemandSource = "purchase_processing"
+		}
 		if strings.TrimSpace(row.BlockingReason) != "" {
 			row.NeedUnits = int64(math.Ceil(demand.SalesSpecCount))
 			row.DemandSelectable = false
@@ -1112,6 +1126,9 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 		}
 		availabilityKey := productionDemandSelectionKey(row.ProductID, row.BomSpecID, row.SpecG) + "\x1f" + warehouse
 		current := availability[availabilityKey]
+		if frozen.PurchaseSourceItemID > 0 {
+			current = nil
+		}
 		if current == nil {
 			current = &finishedInventoryAvailability{}
 		}

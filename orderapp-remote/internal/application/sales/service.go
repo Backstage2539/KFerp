@@ -98,6 +98,7 @@ type SaveOrderCommand struct {
 }
 
 type OrderItemCommand struct {
+	PurchaseProcessing                 *PurchaseProcessingSelection
 	OperationNotes                     *[]OrderOperationNote
 	SpecConversion                     *SpecConversionSelection
 	PreserveExistingSnapshot           bool `json:"-"`
@@ -374,27 +375,28 @@ type ProductTierOption struct {
 // lookup key. New writes use WriteProductID + WriteBomSpecID and never overload
 // a product id with a BOM spec id.
 type ProductBOMSpecOption struct {
-	ParentProductID      int64               `json:"parent_product_id"`
-	OwnerCustomerID      int64               `json:"owner_customer_id"`
-	LegacyChildProductID int64               `json:"legacy_child_product_id,omitempty"`
-	BomID                int64               `json:"bom_id"`
-	BomVersionID         int64               `json:"bom_version_id"`
-	BomVersionNo         string              `json:"bom_version_no"`
-	BomSpecID            int64               `json:"bom_spec_id"`
-	BomVariantID         int64               `json:"bom_variant_id,omitempty"`
-	SpecCode             string              `json:"spec_code"`
-	Barcode              string              `json:"barcode,omitempty"`
-	SpecKey              string              `json:"spec_key"`
-	SpecName             string              `json:"spec_name"`
-	InventoryUnit        string              `json:"inventory_unit"`
-	Published            bool                `json:"published"`
-	IsDefault            bool                `json:"is_default"`
-	SortOrder            int                 `json:"sort_order"`
-	MigrationState       string              `json:"migration_state"`
-	WriteProductID       int64               `json:"write_product_id"`
-	WriteBomSpecID       int64               `json:"write_bom_spec_id,omitempty"`
-	WriteBomVariantID    int64               `json:"write_bom_variant_id,omitempty"`
-	Tiers                []ProductTierOption `json:"tiers,omitempty"`
+	PurchaseProcessing   *PurchaseProcessingOptions `json:"purchase_processing,omitempty"`
+	ParentProductID      int64                      `json:"parent_product_id"`
+	OwnerCustomerID      int64                      `json:"owner_customer_id"`
+	LegacyChildProductID int64                      `json:"legacy_child_product_id,omitempty"`
+	BomID                int64                      `json:"bom_id"`
+	BomVersionID         int64                      `json:"bom_version_id"`
+	BomVersionNo         string                     `json:"bom_version_no"`
+	BomSpecID            int64                      `json:"bom_spec_id"`
+	BomVariantID         int64                      `json:"bom_variant_id,omitempty"`
+	SpecCode             string                     `json:"spec_code"`
+	Barcode              string                     `json:"barcode,omitempty"`
+	SpecKey              string                     `json:"spec_key"`
+	SpecName             string                     `json:"spec_name"`
+	InventoryUnit        string                     `json:"inventory_unit"`
+	Published            bool                       `json:"published"`
+	IsDefault            bool                       `json:"is_default"`
+	SortOrder            int                        `json:"sort_order"`
+	MigrationState       string                     `json:"migration_state"`
+	WriteProductID       int64                      `json:"write_product_id"`
+	WriteBomSpecID       int64                      `json:"write_bom_spec_id,omitempty"`
+	WriteBomVariantID    int64                      `json:"write_bom_variant_id,omitempty"`
+	Tiers                []ProductTierOption        `json:"tiers,omitempty"`
 }
 
 type ProductOption struct {

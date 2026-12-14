@@ -352,27 +352,28 @@ type SubmitCustomerDirectShipOrderCommand struct {
 }
 
 type SubmitCustomerDirectShipOrderItem struct {
-	BeanListPublicationID              int64   `json:"-"`
-	ProductID                          int64   `json:"product_id"`
-	BomSpecID                          int64   `json:"bom_spec_id,omitempty"`
-	BomVariantID                       int64   `json:"bom_variant_id,omitempty"`
-	BomSpecKey                         string  `json:"bom_spec_key,omitempty"`
-	BomSpecName                        string  `json:"bom_spec_name,omitempty"`
-	InventoryUnit                      string  `json:"inventory_unit,omitempty"`
-	CustomerProductAliasID             int64   `json:"customer_product_alias_id,omitempty"`
-	CustomerProductReferenceID         int64   `json:"customer_product_reference_id,omitempty"`
-	CustomerProductDisplayNameSnapshot string  `json:"customer_product_display_name_snapshot,omitempty"`
-	CustomerItemCodeSnapshot           string  `json:"customer_item_code_snapshot,omitempty"`
-	ProductCodeSnapshot                string  `json:"product_code_snapshot,omitempty"`
-	ProductNameSnapshot                string  `json:"product_name_snapshot,omitempty"`
-	ProductName                        string  `json:"product_name,omitempty"`
-	Spec                               string  `json:"spec,omitempty"`
-	SpecG                              int64   `json:"spec_g,omitempty"`
-	SalesUnit                          string  `json:"sales_unit,omitempty"`
-	QuantityUnits                      int64   `json:"quantity_units"`
-	DiscountType                       string  `json:"discount_type,omitempty"`
-	DiscountValue                      float64 `json:"discount_value,omitempty"`
-	Note                               string  `json:"note,omitempty"`
+	PurchaseProcessing                 *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
+	BeanListPublicationID              int64                                 `json:"-"`
+	ProductID                          int64                                 `json:"product_id"`
+	BomSpecID                          int64                                 `json:"bom_spec_id,omitempty"`
+	BomVariantID                       int64                                 `json:"bom_variant_id,omitempty"`
+	BomSpecKey                         string                                `json:"bom_spec_key,omitempty"`
+	BomSpecName                        string                                `json:"bom_spec_name,omitempty"`
+	InventoryUnit                      string                                `json:"inventory_unit,omitempty"`
+	CustomerProductAliasID             int64                                 `json:"customer_product_alias_id,omitempty"`
+	CustomerProductReferenceID         int64                                 `json:"customer_product_reference_id,omitempty"`
+	CustomerProductDisplayNameSnapshot string                                `json:"customer_product_display_name_snapshot,omitempty"`
+	CustomerItemCodeSnapshot           string                                `json:"customer_item_code_snapshot,omitempty"`
+	ProductCodeSnapshot                string                                `json:"product_code_snapshot,omitempty"`
+	ProductNameSnapshot                string                                `json:"product_name_snapshot,omitempty"`
+	ProductName                        string                                `json:"product_name,omitempty"`
+	Spec                               string                                `json:"spec,omitempty"`
+	SpecG                              int64                                 `json:"spec_g,omitempty"`
+	SalesUnit                          string                                `json:"sales_unit,omitempty"`
+	QuantityUnits                      int64                                 `json:"quantity_units"`
+	DiscountType                       string                                `json:"discount_type,omitempty"`
+	DiscountValue                      float64                               `json:"discount_value,omitempty"`
+	Note                               string                                `json:"note,omitempty"`
 }
 
 type AdjustCustodyInventoryCommand struct {
@@ -1526,7 +1527,7 @@ func (s *Service) submitSharedSalesOrder(ctx context.Context, cmd SubmitCustomer
 		if spec <= 0 && item.BomSpecID == 0 {
 			spec = parseCustomerFulfillmentSpecG(item.Spec)
 		}
-		save.Items = append(save.Items, salesapp.OrderItemCommand{ProductID: &id, BeanListPublicationID: item.BeanListPublicationID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, CustomerProductAliasID: item.CustomerProductAliasID, CustomerProductReferenceID: item.CustomerProductReferenceID, CustomerProductDisplayNameSnapshot: item.CustomerProductDisplayNameSnapshot, CustomerItemCodeSnapshot: item.CustomerItemCodeSnapshot, ProductCodeSnapshot: item.ProductCodeSnapshot, ProductNameSnapshot: item.ProductNameSnapshot, Name: item.ProductName, SpecG: spec, SalesUnit: item.SalesUnit, Unit: item.InventoryUnit, Units: item.QuantityUnits, Note: item.Note, DiscountType: item.DiscountType, DiscountValue: item.DiscountValue})
+		save.Items = append(save.Items, salesapp.OrderItemCommand{PurchaseProcessing: item.PurchaseProcessing, ProductID: &id, BeanListPublicationID: item.BeanListPublicationID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID, CustomerProductAliasID: item.CustomerProductAliasID, CustomerProductReferenceID: item.CustomerProductReferenceID, CustomerProductDisplayNameSnapshot: item.CustomerProductDisplayNameSnapshot, CustomerItemCodeSnapshot: item.CustomerItemCodeSnapshot, ProductCodeSnapshot: item.ProductCodeSnapshot, ProductNameSnapshot: item.ProductNameSnapshot, Name: item.ProductName, SpecG: spec, SalesUnit: item.SalesUnit, Unit: item.InventoryUnit, Units: item.QuantityUnits, Note: item.Note, DiscountType: item.DiscountType, DiscountValue: item.DiscountValue})
 	}
 	result, err := s.sales.SaveOrder(ctx, save)
 	if err != nil {

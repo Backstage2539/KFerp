@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PurchaseProcessingChoice from './PurchaseProcessingChoice.vue'
 import { priceUsageForMode } from '../utils/customerOrderFees'
 import {orderProgressLabel, directShipProgressLabel} from '../utils/orderProgress'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -489,7 +490,8 @@ async function submitRequest() {
       return
     }
     if (!checked.price_quote_token) throw new Error('报价版本缺失，请重新提交')
-    if (props.inventorySelection && (displayedQuote?.price_quote_token !== checked.price_quote_token || displayedQuote?.fee_quote_token !== checked.fee_quote_token)) {
+    const hasProcessing=command.items.some(item=>item.purchase_processing)
+    if ((props.inventorySelection || hasProcessing) && (displayedQuote?.price_quote_token !== checked.price_quote_token || displayedQuote?.fee_quote_token !== checked.fee_quote_token)) {
       errorMessage.value = '代发费用已更新，请核对后再提交'
       return
     }
@@ -690,6 +692,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <text v-else class="spec-empty">请先选择商品</text>
         <text class="field-label">数量（{{ line.sales_unit || line.inventory_unit || '件' }}）</text>
         <view class="quantity-field"><input v-model.number="line.qty" type="number" :disabled="readOnly || submitting" placeholder="填写数量" @input="invalidatePreview()" /><text>{{ line.sales_unit || line.inventory_unit || '件' }}</text></view>
+        <PurchaseProcessingChoice v-if="isProductOrder && !retainedPurchase && selectedSpecForLine(line)?.purchase_processing" :options="selectedSpecForLine(line)!.purchase_processing!" :selection="line.purchase_processing" :purchased="line.qty" :disabled="readOnly || submitting" :quote="previewItemForLine(line)?.processing_quote" @change="value => { line.purchase_processing=value; invalidatePreview() }" />
         <view v-if="stockScenario && stockRow(line) && firstStockLine(line)" class="stock-line-status">
           <text v-if="stockRow(line)!.gap > 0" class="stock-gap">还能安排{{ stockRow(line)!.available }}{{ stockRow(line)!.unit }}，本单{{ stockRow(line)!.requested }}{{ stockRow(line)!.unit }}，还需购货{{ stockRow(line)!.gap }}{{ stockRow(line)!.unit }}。</text>
           <text v-else-if="stockRow(line)!.requested > stockRow(line)!.physical" class="muted">本单还需等{{ stockRow(line)!.requested - stockRow(line)!.physical }}{{ stockRow(line)!.unit }}备货完成，入库齐全后发货。商品货款不重复收取。</text>

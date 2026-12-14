@@ -1009,6 +1009,9 @@ func (r Repository) finishOperationWorkOrderTx(ctx context.Context, tx pgx.Tx, w
 	}
 
 	if remaining == 0 {
+		if err = reconcilePurchaseProcessingJobTx(ctx, tx, r.schema, wo.ID, actor); err != nil {
+			return err
+		}
 		if err = closeCustomerProcessingSupplyTx(ctx, tx, r.schema, wo.ID, actor); err != nil {
 			return err
 		}

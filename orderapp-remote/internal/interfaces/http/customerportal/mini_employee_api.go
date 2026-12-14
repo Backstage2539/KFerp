@@ -2,6 +2,7 @@ package customerportal
 
 import (
 	"context"
+ "crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,31 +248,33 @@ type miniEmployeeDocumentMetadata struct {
 }
 
 type miniEmployeeOrderItemRequest struct {
-	SpecConversion         *salesapp.SpecConversionSelection `json:"spec_conversion,omitempty"`
-	ItemID                 int64                             `json:"item_id"`
-	ProductID              int64                             `json:"product_id"`
-	ParentProductID        int64                             `json:"parent_product_id"`
-	BomSpecID              int64                             `json:"bom_spec_id"`
-	BomVariantID           int64                             `json:"bom_variant_id"`
-	CustomerProductAliasID int64                             `json:"customer_product_alias_id"`
-	BeanListPublicationID  int64                             `json:"bean_list_publication_id"`
-	BeanListVersionNo      string                            `json:"bean_list_version_no"`
-	PriceSourceJSON        string                            `json:"price_source_json"`
-	PriceSelectionMode     string                            `json:"price_selection_mode"`
-	SelectedPriceRowKey    string                            `json:"selected_price_row_key"`
-	PriceOverride          bool                              `json:"price_override"`
-	Name                   string                            `json:"name"`
-	Qty                    int64                             `json:"qty"`
-	Unit                   string                            `json:"unit"`
-	SpecG                  int64                             `json:"spec_g"`
-	ProductKind            string                            `json:"product_kind"`
-	SalesUnit              string                            `json:"sales_unit"`
-	UnitBagCount           int64                             `json:"unit_bag_count"`
-	UnitBeanG              float64                           `json:"unit_bean_g"`
-	UnitPrice              float64                           `json:"unit_price"`
+	PurchaseProcessing     *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
+	SpecConversion         *salesapp.SpecConversionSelection     `json:"spec_conversion,omitempty"`
+	ItemID                 int64                                 `json:"item_id"`
+	ProductID              int64                                 `json:"product_id"`
+	ParentProductID        int64                                 `json:"parent_product_id"`
+	BomSpecID              int64                                 `json:"bom_spec_id"`
+	BomVariantID           int64                                 `json:"bom_variant_id"`
+	CustomerProductAliasID int64                                 `json:"customer_product_alias_id"`
+	BeanListPublicationID  int64                                 `json:"bean_list_publication_id"`
+	BeanListVersionNo      string                                `json:"bean_list_version_no"`
+	PriceSourceJSON        string                                `json:"price_source_json"`
+	PriceSelectionMode     string                                `json:"price_selection_mode"`
+	SelectedPriceRowKey    string                                `json:"selected_price_row_key"`
+	PriceOverride          bool                                  `json:"price_override"`
+	Name                   string                                `json:"name"`
+	Qty                    int64                                 `json:"qty"`
+	Unit                   string                                `json:"unit"`
+	SpecG                  int64                                 `json:"spec_g"`
+	ProductKind            string                                `json:"product_kind"`
+	SalesUnit              string                                `json:"sales_unit"`
+	UnitBagCount           int64                                 `json:"unit_bag_count"`
+	UnitBeanG              float64                               `json:"unit_bean_g"`
+	UnitPrice              float64                               `json:"unit_price"`
 }
 
 type miniEmployeeOrderRequest struct {
+ RequestID string `json:"request_id,omitempty"`
 	PaymentVoucherAssetID int64                          `json:"payment_voucher_asset_id"`
 	PaymentGoodsAmount    *float64                       `json:"payment_goods_amount"`
 	PaymentShippingAmount *float64                       `json:"payment_shipping_amount"`
@@ -605,6 +608,16 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 	e.PUT("/api/mini/employee/orders/:id", orders.update)
 	e.PUT("/api/mini/employee/orders/:id/status", orders.updateStatus)
 
+	e.POST("/api/mini/employee/purchase-processing/quote",func(c echo.Context)error{
+  if _,err:=requireMiniEmployee(c.Request().Context(),c.Request().Header.Get(echo.HeaderAuthorization),portal,"orders.write");err!=nil{return miniEmployeeAuthError(c,err)}
+  quoter,ok:=sales.(interface{QuotePurchaseProcessing(context.Context,salesapp.PurchaseProcessingRequest)(salesapp.PurchaseProcessingQuote,error)})
+  if !ok{return miniInternalError(c)}
+  var req salesapp.PurchaseProcessingRequest
+  if err:=c.Bind(&req);err!=nil{return c.JSON(400,map[string]string{"error":"加工数量或规格无效"})}
+  q,err:=quoter.QuotePurchaseProcessing(c.Request().Context(),req)
+  if err!=nil{return c.JSON(400,map[string]string{"error":err.Error()})}
+  return c.JSON(200,q)
+ })
 	e.POST("/api/mini/employee/orders", func(c echo.Context) error {
 		employee, err := requireMiniEmployee(c.Request().Context(), c.Request().Header.Get(echo.HeaderAuthorization), portal, "orders.write")
 		if err != nil {
@@ -626,6 +639,11 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 		} else if message != "" {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": message})
 		}
+		if req.RequestID!=""{
+ if len(req.RequestID)<16||len(req.RequestID)>100{return c.JSON(400,map[string]string{"error":"录单请求编号无效"})}
+ raw,err:=json.Marshal(req);if err!=nil{return miniInternalError(c)}
+ cmd.CustomerRequestID=req.RequestID;cmd.CustomerRequestHash=fmt.Sprintf("%x",sha256.Sum256(raw))
+ }
 		cmd.DraftEmployeeID = employee.EmployeeID
 		// Old employee clients submit a fixed current-order charge without quote fields.
 		// Keep that meaning instead of treating their missing protocol as deferred consent.
@@ -672,9 +690,10 @@ func miniEmployeeSaveOrderCommand(req miniEmployeeOrderRequest, actor string, ed
 	for _, item := range req.Items {
 		productID := item.ProductID
 		command := salesapp.OrderItemCommand{
-			SpecConversion: item.SpecConversion,
-			ItemID:         item.ItemID,
-			ProductID:      &productID, ParentProductID: item.ParentProductID,
+			PurchaseProcessing: item.PurchaseProcessing,
+			SpecConversion:     item.SpecConversion,
+			ItemID:             item.ItemID,
+			ProductID:          &productID, ParentProductID: item.ParentProductID,
 			BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID,
 			CustomerProductAliasID: item.CustomerProductAliasID,
 			BeanListPublicationID:  item.BeanListPublicationID,
