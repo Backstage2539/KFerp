@@ -2927,6 +2927,7 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 	).Scan(&id); err != nil {
 		return productionapp.WorkOrderRow{}, nil, err
 	}
+	if err:=bindPurchaseProcessingJobTx(ctx,tx,schema,id,item.ProductID,item.BomVersionID,item.BomVariantID,item.PlannedInventoryQty,[]byte(defaultJSONObject(item.SalesSpecSnapshotJSON)));err!=nil{return productionapp.WorkOrderRow{},nil,err}
 	cards, err := createPendingJobCardsForWorkOrderTx(ctx, tx, schema, id, item.ProcessSnapshotJSON, item.OperationTemplateID, item.PlannedG, item.SalesSpecCount, splits)
 	if err != nil {
 		return productionapp.WorkOrderRow{}, nil, err

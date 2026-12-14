@@ -6,14 +6,22 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	salesapp "orderapp/internal/application/sales"
 	freight "orderapp/internal/domain/freight"
 	"strings"
 )
 
 // Fulfillment settings are customer-owned configuration, independent of portal templates.
+type PurchaseProcessingSettings struct {
+	Enabled      bool   `json:"enabled"`
+	DefaultGrams int64  `json:"default_grams"`
+	Label        string `json:"label"`
+}
+
 type FulfillmentSettings struct {
-	DefaultsRevision int64                `json:"defaults_revision"`
-	Defaults         *FulfillmentDefaults `json:"defaults,omitempty"`
+	PurchaseProcessing *PurchaseProcessingSettings `json:"purchase_processing,omitempty"`
+	DefaultsRevision   int64                       `json:"defaults_revision"`
+	Defaults           *FulfillmentDefaults        `json:"defaults,omitempty"`
 
 	CustomerID int64                     `json:"customer_id"`
 	Revision   int64                     `json:"revision"`
@@ -56,6 +64,7 @@ type SaveShippingFeeTemplateCommand struct {
 	Actor            string
 }
 type FulfillmentFeeItem struct {
+	PurchaseProcessing *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
 	ProductID    int64 `json:"product_id"`
 	BomSpecID    int64 `json:"bom_spec_id,omitempty"`
 	BomVariantID int64 `json:"bom_variant_id,omitempty"`
@@ -192,6 +201,14 @@ const maxFulfillmentFeeCents int64 = 999999999999
 func ValidateFulfillmentSettings(s FulfillmentSettings) error {
 	if s.CustomerID <= 0 {
 		return fmt.Errorf("请选择客户")
+	}
+	if p := s.PurchaseProcessing; p != nil {
+		if p.DefaultGrams <= 0 {
+			return fmt.Errorf("请填写有效的默认挂耳克重")
+		}
+		if len([]rune(p.Label)) > 500 {
+			return fmt.Errorf("标签及印刷要求最多500字")
+		}
 	}
 	seen := map[string]bool{}
 	for _, m := range s.Modes {

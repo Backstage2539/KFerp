@@ -162,6 +162,13 @@ func orderStockAllocationUsesUnits(alloc orderStockDeductionAllocation) bool {
 }
 
 func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, orderID int64, actor string) error {
+	var pending, purchased bool
+ if err:=tx.QueryRow(ctx,fmt.Sprintf(`SELECT coalesce(bool_or((to_jsonb(i)->>'processing_planned_units')::bigint>0),false),count(to_jsonb(i)->>'processing_source_item_id')>0 FROM %s.order_items i WHERE order_id=$1`,r.schema),orderID).Scan(&pending,&purchased);err!=nil{
+		return err
+	}
+	if pending {
+		return fmt.Errorf("挂耳加工尚未全部完工，请在确认实际交付数量后发货")
+	}
 	if orderID <= 0 {
 		return nil
 	}
@@ -243,9 +250,15 @@ func (r Repository) deductOrderAllocatedStockTx(ctx context.Context, tx pgx.Tx, 
 			return err
 		}
 	}
-	if len(allocations) == 0 {
-		return r.deductOrderSourceWarehouseItemsTx(ctx, tx, orderID, warehouse, actor)
-	}
+	if purchased{
+  var missing bool
+  if err:=tx.QueryRow(ctx,fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.order_items i WHERE i.order_id=$1 AND i.processing_source_item_id IS NOT NULL AND i.qty<>(SELECT coalesce(sum(a.allocated_units),0) FROM %[1]s.order_stock_batch_allocations a WHERE a.order_item_id=i.id AND a.order_id=i.order_id AND a.batch_id>0 AND a.bom_variant_id=i.bom_variant_id))`,r.schema),orderID).Scan(&missing);err!=nil{return err}
+  if missing{return fmt.Errorf("挂耳实发批次与工单入库不一致，请核对后发货")}
+  return r.deductOrderSourceWarehouseItemsTx(ctx,tx,orderID,warehouse,actor,allocations...)
+ }
+ if len(allocations) == 0 {
+  return r.deductOrderSourceWarehouseItemsTx(ctx, tx, orderID, warehouse, actor)
+ }
 	return nil
 }
 
@@ -570,7 +583,7 @@ func (r Repository) deductBOMSpecFinishedInventoryAllocationTx(ctx context.Conte
 	)
 }
 
-func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse string, actor string) error {
+func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse string, actor string, already ...orderStockDeductionAllocation) error {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT oi.product_id,
 		       COALESCE(oi.bom_spec_id,0)::bigint AS bom_spec_id,
@@ -621,6 +634,20 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 	if err != nil {
 		return err
 	}
+	if len(already)>0{
+   // The reserved batches have been deducted above. Use ordinary stock only for the remaining delivery.
+   for _,a:=range already{
+     g,n:=a.AllocatedG,a.AllocatedUnits
+     for i:=range items{
+       item:=&items[i]
+       if item.ProductID!=a.ProductID||item.BomSpecID!=a.BomSpecID||item.BomSpecID==0&&item.SpecG!=a.SpecG{continue}
+       if orderStockItemUsesUnits(*item){take:=min(n,item.Units);n-=take;item.Units-=take}else{take:=min(g,item.NeedG);g-=take;item.NeedG-=take}
+     }
+   }
+   rest:=items[:0]
+   for _,i:=range items{if orderStockItemUsesUnits(i)&&i.Units>0||!orderStockItemUsesUnits(i)&&i.NeedG>0{rest=append(rest,i)}}
+   items=rest
+ }
 	allocations := make([]orderStockDeductionAllocation, 0, len(items))
 	for _, item := range items {
 		alloc := orderStockDeductionAllocation{

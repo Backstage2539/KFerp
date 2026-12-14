@@ -51,6 +51,9 @@ func (h orderAPIHandler) catalog(c echo.Context) error {
 			ids = append(ids, id)
 		}
 	}
+	if err = h.sales.PopulatePurchaseProcessingOptions(c.Request().Context(), customerID, form.ProductBOMSpecOptions); err != nil {
+		return err
+	}
 	resolved, err := salesapp.ResolveOrderCatalog(form, customerID, ids, true)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})

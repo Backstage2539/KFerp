@@ -1364,6 +1364,8 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	}
 
 	type item struct {
+		processing                         *salesapp.PurchaseProcessingSelection
+		processingQuote                    *salesapp.PurchaseProcessingQuote
 		conversion                         *salesapp.SpecConversionSelection
 		conversionQuote                    *salesapp.SpecConversionQuote
 		frozenConversion                   bool
@@ -1426,6 +1428,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			continue
 		}
 		it := item{
+			processing:                         src.PurchaseProcessing,
 			conversion:                         src.SpecConversion,
 			preserveExistingSnapshot:           src.PreserveExistingSnapshot,
 			itemID:                             src.ItemID,
@@ -1772,6 +1775,22 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
+	storedPurchases,e:=r.editablePurchasedLinesTx(ctx,tx,orderID)
+ if e!=nil{return salesapp.SaveOrderResult{},e}
+ for idx:=range items{
+   it:=&items[idx]
+   old,exists:=storedPurchases[it.itemID]
+   if !exists{
+    if it.processing!=nil&&it.processing.Cancel{it.processing=nil}
+    continue
+   }
+   if it.processing!=nil&&it.processing.Cancel{it.processing=nil;continue}
+   if it.processing==nil{
+    if it.productID==nil||*it.productID!=old.Product||it.bomSpecID!=old.Spec||it.bomVariantID!=old.Variant||it.units!=old.Purchased{return salesapp.SaveOrderResult{},fmt.Errorf("原订单含挂耳加工，请重新确认加工数量和规格")}
+    it.processing=&salesapp.PurchaseProcessingSelection{Processed:old.Processed,TargetVariantID:old.Quote.Route.VariantID,QuoteToken:old.Quote.Token}
+    it.processingQuote=&old.Quote
+   }
+ }
 	preservedItemIDs := map[int64]bool{}
 	resolutionSnapshotsAvailable := false
 	if editID > 0 {
@@ -2029,6 +2048,24 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		}
 	}
 
+	for idx := range items {
+		it := &items[idx]
+		if it.processing == nil || it.processingQuote!=nil {
+			continue
+		}
+		if it.productID == nil || it.preserveExistingSnapshot || it.conversion != nil || (cmd.DeliveryMode != "" && cmd.DeliveryMode != "ship") || cmd.FulfillmentMode != "" {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("购豆加工仅适用于本单购买并发货的工厂商品")
+		}
+		req := salesapp.PurchaseProcessingRequest{CustomerID: cmd.CustomerID, ProductID: *it.productID, SpecID: it.bomSpecID, VariantID: it.bomVariantID, Purchased: it.units, Processed: it.processing.Processed, TargetVariantID: it.processing.TargetVariantID}
+		quote, err := r.quotePurchaseProcessingTx(ctx, tx, req)
+		if err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
+		if quote.Token != it.processing.QuoteToken {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("加工配方或费用已变化，请重新试算并确认")
+		}
+		it.processingQuote = &quote
+	}
 	publicationIDs := []int64{}
 	for _, item := range items {
 		if item.itemBeanListPublicationID > 0 {
@@ -2723,7 +2760,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			if i.productID == nil {
 				return salesapp.SaveOrderResult{}, fmt.Errorf("商品无效")
 			}
-			weightItems = append(weightItems, freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units})
+			weightItems=appendPurchaseDeliveryWeights(weightItems,freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units},i.processingQuote)
 		}
 		override := cmd.FreightOverride
 		if legacyEmployeeFreight {
@@ -2788,7 +2825,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			if i.productID == nil {
 				return salesapp.SaveOrderResult{}, fmt.Errorf("商品未配置物流重量")
 			}
-			weightItems = append(weightItems, freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units})
+			weightItems=appendPurchaseDeliveryWeights(weightItems,freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units},i.processingQuote)
 		}
 		grams, weightBasis, e := fr.WeightTotals(ctx, tx, cmd.CustomerID, weightItems, true)
 		if e != nil {
@@ -3399,6 +3436,11 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		if err := tx.QueryRow(ctx, insertItemSQL+" RETURNING id", orderID, idx+1, it.productID, it.bomSpecID, it.bomVariantID, it.customerProductAliasID, it.customerProductReferenceID, nil, it.customerProductDisplayNameSnapshot, it.customerItemCodeSnapshot, it.brandNameSnapshot, it.productCodeSnapshot, it.productNameSnapshot, it.tierID, it.priceOverride, it.productKind, usage.PublicationID, usage.VersionNo, it.name, it.note, qtyAny, notNullTextPtr(it.unit), notNullTextPtr(it.spec), it.unitPrice, it.baseLineTotal, it.discountType, it.discountValue, it.discountAmount, it.lineTotal, it.salesUnit, it.unitBagCount, it.unitBeanG, it.matchedPriceQty, priceSourceJSON).Scan(&insertedItemID); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
+		if q := it.processingQuote; q != nil {
+			if err := r.savePurchaseProcessingTx(ctx, tx, orderID, insertedItemID, cmd.CustomerID, it.units, it.processing.Processed, len(items)+idx+1, it.productNameSnapshot, cmd.Actor, *q); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+		}
 		if err := r.saveOrderOperationNotesTx(ctx, tx, orderID, insertedItemID, cmd.Actor, productID, it.bomSpecID, it.bomVariantID, it.operationNotesSubmitted, it.operationNotes); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
@@ -3429,6 +3471,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	stockItems := make([]orderStockItem, 0, len(items))
 	for _, it := range items {
+		if it.processingQuote!=nil{it.units=it.processingQuote.WholeUnits}
 		if it.productID == nil || *it.productID <= 0 || it.units <= 0 {
 			continue
 		}

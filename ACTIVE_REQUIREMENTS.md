@@ -1,3 +1,15 @@
+### PR-790-BEAN-PURCHASE-PROCESSING
+
+- 分支 `codex/bean-purchase-processing`，目标 develop，负责人 Codex。
+- DEV-PR790-01 来料加工回归。
+- DEV-PR790-02 客户授权与费用模板。
+- DEV-PR790-03 工厂同源 BOM 匹配。
+- DEV-PR790-04 购豆加工试算及快照。
+- DEV-PR790-05 客户与员工录单。
+- DEV-PR790-06 销售交付拆分和生产。
+- DEV-PR790-07 加工结算与实际发货。
+- DEV-PR790-08 隔离验收与操作手册。
+
 ### PR-789-PRODUCT-ARCHIVE-FEEDBACK
 
 - 分支 `codex/product-archive-feedback-1213`，负责人 Codex，业务验收人 Van。

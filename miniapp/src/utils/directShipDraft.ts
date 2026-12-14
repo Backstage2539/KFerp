@@ -7,6 +7,7 @@ import {
 } from './employeeOrder'
 
 export type DirectShipDraftLine = {
+  purchase_processing?: ProcessingTargetItem['purchase_processing']
   key: string
   product_family_key: string
   product_id: number
@@ -44,6 +45,7 @@ export function selectDirectShipDraftSpec(
   const canonical = bomSpecID > 0 || bomVariantID > 0 || spec.migration_state === 'cutover'
   return {
     ...line,
+    purchase_processing: undefined,
     product_id: Number(spec.sku_id || spec.product_id || 0),
     bom_spec_id: canonical ? bomSpecID : undefined,
     bom_variant_id: canonical ? bomVariantID : undefined,
@@ -89,6 +91,15 @@ export function directShipDraftValidation(lines: DirectShipDraftLine[] = []): st
   if (entered.some((line) => !Number.isFinite(Number(line.qty)) || Number(line.qty) <= 0)) {
     return '商品数量必须大于 0'
   }
+  const targets=new Map<string,number>()
+  for (const line of lines) {
+    const s=line.purchase_processing
+    if (!s) continue
+    if (!Number.isInteger(s.processed_units) || s.processed_units<1 || s.processed_units>line.qty) return '加工数量须在购买数量以内'
+    const key=[line.product_id,line.bom_variant_id].join('-')
+    if (targets.has(key) && targets.get(key)!==s.target_variant_id) return '同一豆款规格请选择一种挂耳规格'
+    targets.set(key,s.target_variant_id)
+  }
   return ''
 }
 
@@ -108,12 +119,19 @@ export function buildDirectShipDraftItems(lines: DirectShipDraftLine[] = []): Pr
       ? `${productID}:bom_spec:${bomSpecID}:${bomVariantID}`
       : `${productID}:legacy:${specG}`
     const current = merged.get(key)
-    if (current) current.qty += qty
+    if (current) {
+      current.qty += qty
+      if (line.purchase_processing) {
+        if (current.purchase_processing) current.purchase_processing.processed_units += line.purchase_processing.processed_units
+        else current.purchase_processing={...line.purchase_processing}
+      }
+    }
     else if (canonical) {
       merged.set(key, {
         product_id: productID,
         bom_spec_id: bomSpecID,
         bom_variant_id: bomVariantID,
+        ...(line.purchase_processing ? { purchase_processing:{...line.purchase_processing} } : {}),
         inventory_unit: String(line.inventory_unit || '').trim() || undefined,
         sales_unit: String(line.sales_unit || '').trim() || undefined,
         spec_g: 0,

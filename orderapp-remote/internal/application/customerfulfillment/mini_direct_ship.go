@@ -28,6 +28,8 @@ var (
 )
 
 type MiniDirectShipItemCommand struct {
+	PurchaseProcessing     *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
+	ProcessingQuote        *salesapp.PurchaseProcessingQuote     `json:"processing_quote,omitempty"`
 	pricedPublicationID    int64
 	ProductID              int64   `json:"product_id"`
 	BomSpecID              int64   `json:"bom_spec_id,omitempty"`
@@ -742,7 +744,14 @@ func (s *Service) SubmitMiniDirectShip(ctx context.Context, cmd MiniDirectShipCo
 		}
 		items := make([]SubmitCustomerDirectShipOrderItem, 0, len(prepared.Command.Items))
 		for index, item := range prepared.Command.Items {
+			var processing *salesapp.PurchaseProcessingSelection
+			if q := pricedItems[index].ProcessingQuote; q != nil {
+				copy := *item.PurchaseProcessing
+				copy.QuoteToken = q.Token
+				processing = &copy
+			}
 			items = append(items, SubmitCustomerDirectShipOrderItem{
+				PurchaseProcessing:    processing,
 				BeanListPublicationID: pricedItems[index].pricedPublicationID,
 				ProductID:             item.ProductID, BomSpecID: item.BomSpecID, BomVariantID: item.BomVariantID,
 				BomSpecKey: item.BomSpecKey, InventoryUnit: item.InventoryUnit, ProductName: item.ProductName,
@@ -816,7 +825,29 @@ func (s *Service) pricePreparedMiniDirectShipOrder(ctx context.Context, prepared
 	if err != nil {
 		return nil, 0, err
 	}
-	return priceMiniDirectShipItems(prepared.Command.Items, products, prepared.Command.FulfillmentMode == "on_demand")
+	items, total, err := priceMiniDirectShipItems(prepared.Command.Items, products, prepared.Command.FulfillmentMode == "on_demand")
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range items {
+		item := &items[i]
+		if item.PurchaseProcessing == nil {
+			continue
+		}
+		quoter, ok := s.sales.(interface {
+			QuotePurchaseProcessing(context.Context, salesapp.PurchaseProcessingRequest) (salesapp.PurchaseProcessingQuote, error)
+		})
+		if !ok {
+			return nil, 0, ErrMiniDirectShipUnavailable
+		}
+		selection := item.PurchaseProcessing
+		q, err := quoter.QuotePurchaseProcessing(ctx, salesapp.PurchaseProcessingRequest{CustomerID: prepared.Command.CustomerID, ProductID: item.ProductID, SpecID: item.BomSpecID, VariantID: item.BomVariantID, Purchased: item.Qty, Processed: selection.Processed, TargetVariantID: selection.TargetVariantID})
+		if err != nil {
+			return nil, 0, err
+		}
+		item.ProcessingQuote = &q
+	}
+	return items, total, nil
 }
 
 func miniDirectShipPriceQuoteToken(prepared PreparedMiniDirectShipOrder, items []MiniDirectShipItemCommand) (string, error) {
@@ -1032,6 +1063,9 @@ func miniDirectShipCatalogFromSales(query MiniDirectShipCatalogQuery, tables []M
 				specRow["sku_id"] = option.ParentProductID
 				specRow["bom_spec_id"] = option.BomSpecID
 				specRow["bom_variant_id"] = option.BomVariantID
+				if query.UsageCode == "product_order" && option.PurchaseProcessing != nil {
+					specRow["purchase_processing"] = option.PurchaseProcessing
+				}
 				specRow["spec_code"] = option.SpecCode
 				specRow["spec_key"] = option.SpecKey
 				specRow["spec_name"] = option.SpecName
@@ -1463,6 +1497,17 @@ func normalizeMiniDirectShipCommand(cmd MiniDirectShipCommand, requireIdempotenc
 	if !retainedPurchase && cmd.DetailAddress == "" {
 		return MiniDirectShipCommand{}, fmt.Errorf("detail_address required")
 	}
+	for _, item := range cmd.Items {
+		if item.PurchaseProcessing == nil {
+			continue
+		}
+		if cmd.UsageCode != "product_order" || cmd.FulfillmentMode != "" || cmd.DeliveryMode == "customer_stock" {
+			return cmd, fmt.Errorf("购豆加工请从商品下单选择订单交付")
+		}
+		if item.PurchaseProcessing.Processed <= 0 || item.PurchaseProcessing.Processed > item.Qty || item.PurchaseProcessing.TargetVariantID <= 0 {
+			return cmd, fmt.Errorf("请核对加工数量和挂耳规格")
+		}
+	}
 	items, err := normalizeMiniDirectShipItems(cmd.Items)
 	if err != nil {
 		return MiniDirectShipCommand{}, err
@@ -1497,6 +1542,7 @@ func normalizeMiniDirectShipItems(items []MiniDirectShipItemCommand) ([]MiniDire
 		}
 		// Names and codes are response snapshots, never trusted from the mini
 		// client when reserving stock.
+		item.ProcessingQuote = nil
 		item.MaterialUnitWeightG = nil
 		item.MaterialItemWeightG = nil
 		item.LogisticsUnitWeightG = nil
@@ -1519,6 +1565,9 @@ func normalizeMiniDirectShipItems(items []MiniDirectShipItemCommand) ([]MiniDire
 			if canonicalBOMSpec && out[idx].BomVariantID == 0 {
 				out[idx].BomVariantID = item.BomVariantID
 			}
+			if out[idx].PurchaseProcessing!=nil || item.PurchaseProcessing!=nil {
+                return nil,fmt.Errorf("同一豆款规格请合并为一行，填写购买总数及其中的加工数量")
+            }
 			out[idx].Qty += item.Qty
 			continue
 		}
@@ -1541,7 +1590,7 @@ func miniFulfillmentFeeCommand(cmd MiniDirectShipCommand) FulfillmentFeeQuoteCom
 		out.FulfillmentMode = "sale"
 	}
 	for _, i := range cmd.Items {
-		out.Items = append(out.Items, FulfillmentFeeItem{ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty})
+		out.Items = append(out.Items, FulfillmentFeeItem{PurchaseProcessing:i.PurchaseProcessing, ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty})
 	}
 	return out
 }

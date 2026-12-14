@@ -606,12 +606,12 @@ func (r Repository) buildSalesOrderSnapshotTx(ctx context.Context, tx pgx.Tx, or
 		snapshot.Seal = &salesdomain.SalesOrderAssetRef{ID: settings.Seal.ID, Label: settings.Seal.Filename, ObjectKey: settings.Seal.ObjectKey, ContentType: settings.Seal.ContentType, URL: settings.Seal.URL, XMM: settings.SealXMM, YMM: settings.SealYMM, WidthMM: settings.SealWidthMM}
 	}
 
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT COALESCE(NULLIF(oi.item_name,''), p.name, ''), COALESCE(oi.item_note,''), COALESCE(oi.spec,''), COALESCE(oi.qty,0)::float8,
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT COALESCE(NULLIF(oi.item_name,''), p.name, ''), COALESCE(oi.item_note,''), COALESCE(oi.spec,''), COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty,0)::float8,
 			COALESCE(oi.unit,''), COALESCE(oi.price_source_json->>'quantity_basis',''),
 			COALESCE(oi.unit_price,0)::float8, COALESCE(oi.discount_amount,0)::float8, COALESCE(oi.line_total,0)::float8
 		FROM %s.order_items oi
 		LEFT JOIN %s.products p ON p.id=oi.product_id
-		WHERE oi.order_id=$1 AND oi.qty>0
+		WHERE oi.order_id=$1 AND to_jsonb(oi)->>'processing_source_item_id' IS NULL AND COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty)>0
 		ORDER BY oi.line_no, oi.id`, r.schema, r.schema), orderID)
 	if err != nil {
 		return salesdomain.SalesOrderSnapshot{}, err

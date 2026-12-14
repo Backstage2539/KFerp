@@ -681,6 +681,8 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
 		return result, err
 	}
+	boms,err=scopePurchasedGrindingTx(ctx,tx,schema,&result,boms,available)
+ if err!=nil{return result,err}
 	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
 	if err != nil {
 		return result, err
@@ -819,6 +821,15 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				return result, err
 			}
 		}
+		if strings.HasPrefix(node.Item.Scope,"purchase:") && item.OutputType=="material" {
+    origins:=manufacturingUpstreamDemandRoots(expansion,node.Item.Key())
+    if len(origins)!=1{return result,fmt.Errorf("研磨工单缺少唯一销售订单行")}
+    var identity productionQuantitySnapshot
+    if err=json.Unmarshal([]byte(origins[0].SalesSpecSnapshotJSON),&identity);err!=nil{return result,err}
+    if planID>0{
+     if err=tx.QueryRow(ctx,fmt.Sprintf(`UPDATE %s.production_plan_items SET sales_spec_snapshot_json=sales_spec_snapshot_json||jsonb_build_object('purchase_source_item_id',$2::bigint,'processing_graph_key',$3::text) WHERE id=$1 RETURNING sales_spec_snapshot_json::text`,schema),item.ID,identity.PurchaseSourceItemID,node.Item.Key()).Scan(&item.SalesSpecSnapshotJSON);err!=nil{return result,err}
+    }
+  }
 		items[node.Item.Key()] = item
 		result.Items = append(result.Items, item)
 	}

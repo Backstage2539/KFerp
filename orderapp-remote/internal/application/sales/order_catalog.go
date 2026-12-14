@@ -232,6 +232,7 @@ func OrderBOMSpecFamilies(
 			"migration_state":   "cutover",
 			"bom_spec_id":       option.BomSpecID,
 			"bom_variant_id":    option.BomVariantID,
+ "purchase_processing":option.PurchaseProcessing,
 			"spec_code":         option.SpecCode,
 			"barcode":           option.Barcode,
 			"spec_key":          option.SpecKey,
