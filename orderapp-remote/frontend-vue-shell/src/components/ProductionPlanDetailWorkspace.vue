@@ -61,6 +61,8 @@
             <button v-if="isDraft" class="secondary" type="button" :disabled="saving" @click="$emit('bulk-material-transfer')">生成所有缺料调拨单</button>
           </div>
 
+          <ProductionPlanSupplyReview v-if="isDraft && detail.items?.some(isPurchasedGrindingTask)" aria-label="重算物料供应"
+            :detail="detail" :disabled="saving || dirty" @updated="plan => $emit('supply-reviewed',plan)" />
           <div v-if="stages.length" id="plan-stages" class="stage-list">
             <article v-for="(stage, stageIndex) in stages" :key="stage.key" class="stage-card">
               <div class="stage-rail"><span>{{ stageIndex + 1 }}</span><i v-if="stageIndex < stages.length - 1" /></div>
@@ -69,7 +71,7 @@
                 <div class="task-grid">
                   <article v-for="task in stage.tasks" :id="`plan-item-${task.id}`" :key="task.id" class="task-card">
                           <div class="task-top">
-                            <div><span class="task-kind">{{ task.kind_label }}</span><h4>{{ task.item.output_name || task.item.product_name || '-' }}</h4></div>
+                            <div><span class="task-kind">{{ isPurchasedGrindingTask(task.item) ? "研磨产出 · 咖啡粉" : task.kind_label }}</span><h4>{{ task.item.output_name || task.item.product_name || '-' }}</h4></div>
                             <strong>{{ task.quantity_label }}</strong>
                           </div>
                           <div class="task-meta">
@@ -87,7 +89,7 @@
                           <div v-if="task.order_nos.length" class="trace-row"><span>订单</span><div><b v-for="orderNo in task.order_nos" :key="orderNo">{{ orderNo }}</b></div></div>
                           <div v-if="task.dependencies.length" class="dependency-row"><span>等待</span><div v-for="link in task.dependencies" :key="link.item.id">{{ link.item.output_name || link.item.product_name }} {{ link.quantity_label }}</div></div>
                           <div v-if="task.supplies.length" class="dependency-row supplies"><span>供应</span><div v-for="link in task.supplies" :key="link.item.id">{{ link.item.output_name || link.item.product_name }} {{ link.quantity_label }}</div></div>
-                          <ProductionPreparation v-if="detail.picking_version && task.component_sources.length" :sources="task.component_sources" :documents="detail.material_transfer_documents || []" :items="detail.items || []" :supply-allocations="detail.supply_allocations || []" :work-orders="detail.related_work_orders || []" :editable="isDraft" :saving="saving" :show-note="false" :planning-draft="isDraft" @material-stock="source => $emit('material-stock', source)" @material-transfer="source => $emit('material-transfer', source)" @adjust="(source, allocations) => $emit('adjust-source', source, allocations)" @issue="issueWorkOrder" />
+                          <ProductionPreparation v-if="detail.picking_version && task.component_sources.length" :grinding="isPurchasedGrindingTask(task.item)" :sources="task.component_sources" :documents="detail.material_transfer_documents || []" :items="detail.items || []" :supply-allocations="detail.supply_allocations || []" :work-orders="detail.related_work_orders || []" :editable="isDraft" :saving="saving" :show-note="false" :planning-draft="isDraft" @material-stock="source => $emit('material-stock', source)" @material-transfer="source => $emit('material-transfer', source)" @adjust="(source, allocations) => $emit('adjust-source', source, allocations)" @issue="issueWorkOrder" />
                           <div v-else-if="task.component_sources.length" class="legacy-source-list">
                             <article v-for="source in task.component_sources" :id="`component-source-${source.id}`" :key="sourceIdentity(source)" class="legacy-source-row">
                               <div><strong>{{ source.component_name }}</strong><small>本项需求 {{ sourceRequired(source) }} · {{ source.source_warehouse || '待选择来源' }} · {{ source.source_owner_customer_id ? `客户 #${source.source_owner_customer_id}` : '工厂' }}</small></div>
@@ -167,6 +169,8 @@
 
 <script setup>
 import { computed, nextTick } from 'vue'
+import ProductionPlanSupplyReview from './ProductionPlanSupplyReview.vue'
+import { isPurchasedGrindingTask } from '../lib/produce-plan'
 import ProductionPreparation from './ProductionPreparation.vue'
 import { IconChevronDown } from '@tabler/icons-vue'
 import {
@@ -190,7 +194,7 @@ const props = defineProps({
   dirty: { type: Boolean, default: false },
   notice: { type: String, default: '' },
 })
-const emit = defineEmits(['back', 'reload', 'save', 'submit', 'edit-splits', 'refresh', 'cancel', 'replan', 'navigate', 'source-change', 'warehouse-change', 'adjust-source'])
+const emit = defineEmits(['supply-reviewed','back', 'reload', 'save', 'submit', 'edit-splits', 'refresh', 'cancel', 'replan', 'navigate', 'source-change', 'warehouse-change', 'adjust-source'])
 
 const stages = computed(() => buildProductionPlanStages(props.detail).map((stage) => ({ ...stage, tasks: buildProductionPlanTaskGroups(stage, props.detail).flatMap((group) => group.tasks) })))
 const materialIssues = computed(() => (props.detail?.readiness?.issues || []).filter((issue) => issue.category !== 'operation'))

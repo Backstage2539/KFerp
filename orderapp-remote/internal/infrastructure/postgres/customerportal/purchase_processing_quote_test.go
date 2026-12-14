@@ -20,12 +20,18 @@ import (
 )
 
 func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
-	verifyPurchaseThroughShipping(t, false)
+	verifyPurchaseThroughShipping(t, false, nil)
 }
 func TestOnDemandOriginalOrderDripThroughShipping(t *testing.T) {
-	verifyPurchaseThroughShipping(t, true)
+	verifyPurchaseThroughShipping(t, true, nil)
 }
-func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
+func TestPurchaseRoastDraftReview(t *testing.T) {
+	verifyPurchaseThroughShipping(t, false, verifyPurchaseRoastDraft)
+}
+
+type purchaseDraftCheck func(*testing.T, context.Context, *pgxpool.Pool, string, portalProcessingBOMSpecFixture, sales.SaveOrderCommand, int64, int64, int64)
+
+func verifyPurchaseThroughShipping(t *testing.T, direct bool, check purchaseDraftCheck) {
 	ctx := context.Background()
 	pool, schema := newCustomerPortalTestDB(t)
 	f := seedPortalProcessingBOMSpecFixture(t, ctx, pool, schema)
@@ -119,6 +125,10 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	}
 	if err != nil {
 		t.Fatal("保存购豆加工订单", err)
+	}
+	if check != nil {
+		check(t, ctx, pool, schema, f, cmd, target, powder, emp)
+		return
 	}
 	shipped := id(`INSERT INTO %s.ship_statuses(id,name) VALUES(790,'已发货') RETURNING id`)
 	tracking := sales.FillOrderTrackingCommand{OrderID: saved.OrderID, TrackingNo: "SF790000000001", Actor: "仓库"}

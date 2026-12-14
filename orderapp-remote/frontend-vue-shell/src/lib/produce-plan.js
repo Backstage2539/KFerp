@@ -1704,3 +1704,11 @@ export function productionGapConclusion(productRows = [], materialRows = []) {
   if (manufacture) return `本次需生产 ${productSummary}，需先制造${manufacture.name} ${manufacture.shortage_label}`
   return `本次需生产 ${productSummary}，生产用料已满足`
 }
+
+export function isPurchasedGrindingTask(item) {
+  if (item?.output_type !== 'material') return false
+  try {
+    const snapshot = typeof item.sales_spec_snapshot_json === 'string' ? JSON.parse(item.sales_spec_snapshot_json) : item.sales_spec_snapshot_json
+    return Number(snapshot?.purchase_source_item_id) > 0
+  } catch { return false }
+}
