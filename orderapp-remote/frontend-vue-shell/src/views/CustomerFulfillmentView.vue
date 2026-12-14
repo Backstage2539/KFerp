@@ -17,8 +17,11 @@
       <FulfillmentOperationsOverview v-else-if="activeTab === 'overview'" :totals="overview.operations || {}" @navigate="openTodo" />
       <PurchaseProcessingHistory v-if="overview.customer_id === normalizedCustomerId && overview.has_purchase_processing && activeTab === 'workOrders'"
         :customer-id="normalizedCustomerId" :portal="customerAccountActor" @open-order="openFulfillmentOrderDetail" />
-      <ProcessingCharges v-if="showWorkOrders && canSeeProcessingBills && ['overview','fees'].includes(activeTab)" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" />
-      <ProcessingHistory @open-order="openFulfillmentOrderDetail" v-if="(showWorkOrders && activeTab === 'overview') || ((showWorkOrders || overview.has_purchase_processing) && activeTab === 'fees' && canSeeProcessingBills)" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : workbenchSections.processing ? 'inventory' : 'production'" />
+      <template v-if="activeTab === 'overview' && showWorkOrders">
+        <ProcessingCharges v-if="canSeeProcessingBills" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" />
+        <ProcessingHistory :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor"
+          :initial-section="workbenchSections.processing ? 'inventory' : 'production'" @open-order="openFulfillmentOrderDetail" />
+      </template>
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
         <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
         <button v-if="activeTab === 'inventory' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'inventory' ? '' : 'inventory'" :disabled="!workbenchSections.inventory" :title="!workbenchSections.inventory ? '未开通库存托管，仍可查看历史库存' : ''">调整库存</button>

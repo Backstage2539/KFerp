@@ -314,6 +314,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-792-DRIP-FEE-LIST", title: "挂耳加工费并入履约费用列表", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-12-14-drip-fee-list.md"},
 		{table: "req_dev", code: "DEV-PR792-01", title: "客户费用列表、加工账单追溯及双端验收", status: "testing", assignee: "Codex", evidence: "docs/acceptance/2026-12-14-drip-fee-list.md"},
+		{table: "req_dev", code: "DEV-PR792-02", title: "移除履约费用页顶部的累计费用和加工历史入口", status: "testing", assignee: "Codex", evidence: "docs/acceptance/2026-12-14-drip-fee-list.md"},
 		{table: "req_product", code: "PR-791-PURCHASE-DRIP-TRACE", title: "购豆挂耳货款、工单与费用追溯", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-12-14-purchase-drip-trace.md"},
 		{table: "req_dev", code: "DEV-PR791-01", title: "订单加工明细和金额", status: "testing", assignee: "Codex", evidence: "docs/acceptance/2026-12-14-purchase-drip-trace.md"},
 		{table: "req_dev", code: "DEV-PR791-02", title: "履约加工进度和费用追溯", status: "testing", assignee: "Codex", evidence: "docs/acceptance/2026-12-14-purchase-drip-trace.md"},
