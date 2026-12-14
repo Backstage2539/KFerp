@@ -47,8 +47,27 @@ func bindPurchaseProcessingJobTx(ctx context.Context, tx pgx.Tx, schema string, 
 	return err
 }
 
-// Each purchase has its own grinding run. The purchased roasted bean is the starting
-// material, even when the factory can also manufacture that bean from green stock.
+// Factory stock outside the ordinary plan's selected stock budget may cover this
+// purchase directly. Route the remainder through the shared bean node, which
+// nets selected stock and in-flight supply before manufacturing a single batch.
+func purchasedBeanComponents(bean domain.ManufacturingItemRef, required float64, physical, available map[string]float64) []domain.ManufacturingBOMComponent {
+	key := bean.Key()
+	extra := min(required, max(0, physical[key]-available[key]))
+	components := []domain.ManufacturingBOMComponent{}
+	if extra > 0 {
+		physical[key] -= extra
+		stock := bean
+		stock.Scope = "purchase:factory-roasted"
+		available[stock.Key()] += extra
+		components = append(components, domain.ManufacturingBOMComponent{Item: stock, Qty: extra})
+	}
+	if remainder := required - extra; remainder > 0.000000001 {
+		components = append(components, domain.ManufacturingBOMComponent{Item: bean, Qty: remainder})
+	}
+	return components
+}
+
+// Grinding and packing retain the sale's frozen identity and recipe.
 func scopePurchasedGrindingTx(ctx context.Context, tx pgx.Tx, schema string, exp *manufacturingExpansion, boms []domain.ManufacturingBOM, available, physicalAvailable map[string]float64) ([]domain.ManufacturingBOM, error) {
 	for i := range boms {
 		root, ok := exp.Roots[boms[i].Output.Key()]
@@ -90,24 +109,8 @@ func scopePurchasedGrindingTx(ctx context.Context, tx pgx.Tx, schema string, exp
 			if factor <= 0 || beanFactor <= 0 || target < 1 || q.Bags != int64(root.PlannedInventoryQty) {
 				return nil, fmt.Errorf("研磨投入量与本单挂耳需求不一致")
 			}
-			baseKey := bean.Key()
-			if _, ok := physicalAvailable[baseKey]; !ok {
-				options, err := componentSourceOptionsTx(ctx, tx, schema, app.ProductionPlanComponentSource{ComponentType: "material", ComponentID: bean.ID}, 0)
-				if err != nil {
-					return nil, err
-				}
-				for _, o := range options {
-					if o.OwnerCustomerID == 0 {
-						physicalAvailable[baseKey] += float64(o.AvailableG) / beanFactor
-					}
-				}
-			}
-			bean.Scope = "purchase:factory-roasted"
-			reserved := min(physicalAvailable[baseKey], float64(q.InputGrams)/beanFactor)
-			physicalAvailable[baseKey] -= reserved
-			available[bean.Key()] += reserved
-			available[baseKey] = min(available[baseKey], physicalAvailable[baseKey])
-			scoped := domain.ManufacturingBOM{Output: powder, VersionID: basis.VersionID, OutputQty: target / factor, Components: []domain.ManufacturingBOMComponent{{Item: bean, Qty: float64(q.InputGrams) / beanFactor}}}
+			components := purchasedBeanComponents(bean, float64(q.InputGrams)/beanFactor, physicalAvailable, available)
+			scoped := domain.ManufacturingBOM{Output: powder, VersionID: basis.VersionID, OutputQty: target / factor, Components: components}
 			existing := slices.IndexFunc(boms, func(b domain.ManufacturingBOM) bool { return b.Output.Key() == powder.Key() })
 			if existing >= 0 {
 				boms[existing] = scoped

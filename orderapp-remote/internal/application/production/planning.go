@@ -203,10 +203,22 @@ func (s *Service) RefreshProductionPlanSupply(ctx context.Context, id int64, ope
 	return repo.RefreshProductionPlanSupply(ctx, id, operator)
 }
 
+type SupplyReviewRow struct {
+	Kind     string  `json:"kind"`
+	Name     string  `json:"name"`
+	OrderNos string  `json:"order_nos,omitempty"`
+	Before   float64 `json:"before"`
+	After    float64 `json:"after"`
+	Unit     string  `json:"unit"`
+}
+
 type ProductionPlanSupplySyncResult struct {
-	Plan    ProductionPlanDetail `json:"plan"`
-	Changed bool                 `json:"changed"`
-	Summary string               `json:"summary"`
+	ReviewRequired bool                 `json:"review_required,omitempty"`
+	PreviewToken   string               `json:"preview_token,omitempty"`
+	Changes        []SupplyReviewRow    `json:"changes,omitempty"`
+	Plan           ProductionPlanDetail `json:"plan"`
+	Changed        bool                 `json:"changed"`
+	Summary        string               `json:"summary"`
 }
 
 func (s *Service) SyncProductionPlanSupply(ctx context.Context, id int64, operator, token string, checkOnly bool) (ProductionPlanSupplySyncResult, error) {
@@ -220,6 +232,19 @@ func (s *Service) SyncProductionPlanSupply(ctx context.Context, id int64, operat
 		return ProductionPlanSupplySyncResult{}, fmt.Errorf("supply sync unavailable")
 	}
 	return repo.SyncProductionPlanSupply(ctx, id, operator, token, checkOnly)
+}
+
+func (s *Service) ReviewProductionPlanSupply(ctx context.Context, id int64, operator, token, previewToken string, checkOnly bool) (ProductionPlanSupplySyncResult, error) {
+	if id <= 0 || operator == "" || token == "" || (!checkOnly && previewToken == "") {
+		return ProductionPlanSupplySyncResult{}, fmt.Errorf("请先预览本草稿的物料供应")
+	}
+	repo, ok := s.repo.(interface {
+		ReviewProductionPlanSupply(context.Context, int64, string, string, string, bool) (ProductionPlanSupplySyncResult, error)
+	})
+	if !ok {
+		return ProductionPlanSupplySyncResult{}, fmt.Errorf("物料供应重算不可用")
+	}
+	return repo.ReviewProductionPlanSupply(ctx, id, operator, token, previewToken, checkOnly)
 }
 
 func planningUnitWeightGrams(unit string) float64 {

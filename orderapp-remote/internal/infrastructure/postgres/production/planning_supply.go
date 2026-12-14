@@ -323,6 +323,7 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if len(roots) == 1 {
 		replenishmentInputs = replenishmentProductInputs(roots[0])
 	}
+	purchaseBeans := map[string]domain.ManufacturingItemRef{}
 	rootNeeds := map[int64][]materialConsumptionNeed{}
 	allNeeds := []materialConsumptionNeed{}
 	for i, root := range roots {
@@ -336,6 +337,21 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 		}
 		rootNeeds[root.ID] = needs
 		allNeeds = append(allNeeds, needs...)
+		// A sale may have locked an earlier grinding recipe with a different
+		// input bean from today's default. Include its roast recipe in traversal.
+		var sale productionQuantitySnapshot
+		if err := json.Unmarshal([]byte(defaultJSONObject(root.SalesSpecSnapshotJSON)), &sale); err != nil {
+			return result, err
+		}
+		if sale.PurchaseSourceItemID > 0 {
+			bean := domain.ManufacturingItemRef{Type: "material"}
+			err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT m.id,m.name,m.unit FROM %[1]s.order_purchase_processing p JOIN %[1]s.materials m ON m.id=(p.quote->'route'->>'bean_material_id')::bigint WHERE p.source_item_id=$1 AND m.deprecated_at IS NULL AND COALESCE(m.owner_customer_id,0)=0`, schema), sale.PurchaseSourceItemID).Scan(&bean.ID, &bean.Name, &bean.Unit)
+			if err != nil {
+				return result, fmt.Errorf("无法读取订单锁定的工厂熟豆: %w", err)
+			}
+			purchaseBeans[bean.Key()] = bean
+			allNeeds = append(allNeeds, materialConsumptionNeed{MaterialID: bean.ID})
+		}
 	}
 	bases, boms, specs, err := loadDefaultManufacturingOutputBOMsForPlanningTx(ctx, tx, schema, allNeeds)
 	if err != nil {
@@ -594,6 +610,9 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 		result.Roots[ref.Key()] = root
 	}
 	refs := map[string]domain.ManufacturingItemRef{}
+	for key, bean := range purchaseBeans {
+		refs[key] = bean
+	}
 	for _, b := range boms {
 		for _, c := range b.Components {
 			refs[c.Item.Key()] = c.Item
@@ -629,7 +648,15 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			}
 			eligibleWarehouses[o.Warehouse] = true
 			if o.OwnerCustomerID == owner {
-				g += o.AvailableG
+				grams := o.AvailableG
+				if _, purchase := purchaseBeans[key]; purchase && grams > 0 {
+					unbound, _, e := unboundWorkOrderReservationQtyTx(ctx, tx, schema, 0, ref.ID, o.Warehouse, owner)
+					if e != nil {
+						return result, e
+					}
+					grams = max(int64(0), grams-unbound)
+				}
+				g += grams
 				n += o.AvailableUnits
 			}
 		}
@@ -690,6 +717,12 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
 	if err != nil {
 		return result, err
+	}
+	for _, edge := range result.Plan.Edges {
+		bean, isBean := purchaseBeans[edge.SupplierKey]
+		if isBean && strings.Contains(edge.ConsumerKey, "::purchase:") && edge.ShortageQty > 0 && result.Bases[edge.SupplierKey].VersionID == 0 {
+			return result, fmt.Errorf("%s熟豆缺少已发布的烘焙配方", strings.TrimSuffix(bean.Name, "-半成品"))
+		}
 	}
 	return result, validateManufacturingPlanOwners(result)
 }
@@ -825,7 +858,7 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				return result, err
 			}
 		}
-		if strings.HasPrefix(node.Item.Scope, "purchase:") && item.OutputType == "material" {
+		if isGrindingMaterial(node.Item.Scope) && item.OutputType == "material" {
 			origins := manufacturingUpstreamDemandRoots(expansion, node.Item.Key())
 			if len(origins) != 1 {
 				return result, fmt.Errorf("研磨工单缺少唯一销售订单行")
@@ -838,6 +871,13 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				if err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET sales_spec_snapshot_json=sales_spec_snapshot_json||jsonb_build_object('purchase_source_item_id',$2::bigint,'processing_graph_key',$3::text) WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, identity.PurchaseSourceItemID, node.Item.Key()).Scan(&item.SalesSpecSnapshotJSON); err != nil {
 					return result, err
 				}
+			} else {
+				// The creation preview uses the same sales-line identity as the saved task.
+				raw, err := json.Marshal(map[string]any{"purchase_source_item_id": identity.PurchaseSourceItemID, "processing_graph_key": node.Item.Key()})
+				if err != nil {
+					return result, err
+				}
+				item.SalesSpecSnapshotJSON = string(raw)
 			}
 		}
 		items[node.Item.Key()] = item
@@ -1238,6 +1278,12 @@ func (r Repository) RefreshProductionPlanSupply(ctx context.Context, id int64, o
 }
 
 func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, operator, token string, checkOnly bool) (app.ProductionPlanSupplySyncResult, error) {
+	return r.syncProductionPlanSupply(ctx, id, operator, token, "", checkOnly, false)
+}
+func (r Repository) ReviewProductionPlanSupply(ctx context.Context, id int64, operator, token, previewToken string, checkOnly bool) (app.ProductionPlanSupplySyncResult, error) {
+	return r.syncProductionPlanSupply(ctx, id, operator, token, previewToken, checkOnly, true)
+}
+func (r Repository) syncProductionPlanSupply(ctx context.Context, id int64, operator, token, previewToken string, checkOnly, review bool) (app.ProductionPlanSupplySyncResult, error) {
 	result := app.ProductionPlanSupplySyncResult{}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1265,6 +1311,17 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 	if err != nil {
 		return result, err
 	}
+	if review && !checkOnly && previewToken != "" {
+		var applied bool
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.audit_logs WHERE entity_type='production_plan' AND entity_id=$1 AND action='recalculate_material_supply' AND meta->>'preview_token'=$2)`, r.schema), id, previewToken).Scan(&applied); err != nil {
+			return result, err
+		}
+		if applied {
+			result.Plan = current
+			result.Summary = "该预览已确认"
+			return result, nil
+		}
+	}
 	if token != "" && token != current.DraftToken {
 		return result, fmt.Errorf("生产计划草稿版本已变化，请重新核对")
 	}
@@ -1277,7 +1334,16 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 		return result, err
 	}
 	result.Plan, result.Changed = current, changed || corrected
-	if corrected && !changed {
+	orders := purchaseGrindingOrders(current.Items)
+	if review && len(orders) == 0 {
+		return result, fmt.Errorf("此计划没有购豆加工需求")
+	}
+	if len(orders) > 0 && result.Changed && !review {
+		result.ReviewRequired = true
+		result.Summary = "购豆加工的供应已变化，请重算物料供应并确认"
+		return result, nil
+	}
+	if corrected && !changed && !review {
 		result.Summary = "已重新匹配客户原料的来源仓"
 		if checkOnly {
 			return result, nil
@@ -1291,12 +1357,12 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 		}
 		return result, tx.Commit(ctx)
 	}
-	if !changed {
+	if !result.Changed {
 		result.Summary = "已按最新供应核对"
 		return result, nil
 	}
 	result.Summary = "库存或在产供应已变化，生产安排需要更新"
-	if checkOnly {
+	if checkOnly && !review {
 		return result, nil
 	}
 	// An order draft created before manual selection must keep its original
@@ -1359,6 +1425,25 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 	if err != nil {
 		return result, err
 	}
+	if review {
+		var old domain.ManufacturingPlan
+		if len(current.SupplyPlan) > 0 {
+			if err = json.Unmarshal(current.SupplyPlan, &old); err != nil {
+				return result, err
+			}
+		}
+		result.Changes = purchaseSupplyRows(old, expansion.Plan, orders)
+		result.PreviewToken, err = purchaseSupplyPreviewToken(current, expansion)
+		if err != nil {
+			return result, err
+		}
+		if checkOnly {
+			return result, nil
+		}
+		if result.PreviewToken != previewToken {
+			return result, fmt.Errorf("供应版本已变化，请重新预览")
+		}
+	}
 	for _, table := range []string{"production_supply_allocations", "production_plan_item_dependencies", "production_plan_supply_gaps"} {
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.%s WHERE production_plan_id=$1`, r.schema, table), id); err != nil {
 			return result, err
@@ -1391,7 +1476,14 @@ func (r Repository) SyncProductionPlanSupply(ctx context.Context, id int64, oper
 		return result, err
 	}
 	result.Summary = productionSupplyChangeSummary(current.Items, expanded.Items)
-	if err = infra.AuditInsertTx(ctx, tx, r.schema, operator, "production_plan", &id, "refresh_supply", nil, nil, nil, infra.AuditMeta{"item_count": len(expanded.Items), "changes": result.Summary}); err != nil {
+	action := "refresh_supply"
+	meta := infra.AuditMeta{"item_count": len(expanded.Items), "changes": result.Summary}
+	if review {
+		action = "recalculate_material_supply"
+		meta["preview_token"] = previewToken
+		meta["supply_changes"] = result.Changes
+	}
+	if err = infra.AuditInsertTx(ctx, tx, r.schema, operator, "production_plan", &id, action, nil, nil, nil, meta); err != nil {
 		return result, err
 	}
 	result.Plan, err = loadProductionPlanDetailTx(ctx, tx, r.schema, id)

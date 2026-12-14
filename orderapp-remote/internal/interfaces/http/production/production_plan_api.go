@@ -206,8 +206,10 @@ func registerProductionPlanAPI(e *echo.Echo, productionSvc *productionapp.Servic
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid plan id"})
 		}
 		var req struct {
-			CheckOnly  *bool   `json:"check_only"`
-			DraftToken *string `json:"draft_token"`
+			ReviewMaterials bool    `json:"review_materials"`
+			PreviewToken    string  `json:"preview_token"`
+			CheckOnly       *bool   `json:"check_only"`
+			DraftToken      *string `json:"draft_token"`
 		}
 		if c.Request().ContentLength != 0 {
 			if err := c.Bind(&req); err != nil {
@@ -222,7 +224,13 @@ func registerProductionPlanAPI(e *echo.Echo, productionSvc *productionapp.Servic
 		if req.DraftToken != nil {
 			token = *req.DraftToken
 		}
-		result, err := productionSvc.SyncProductionPlanSupply(c.Request().Context(), id, support.ActorOf(c), token, checkOnly)
+		var result productionapp.ProductionPlanSupplySyncResult
+		if req.ReviewMaterials {
+			legacy = false
+			result, err = productionSvc.ReviewProductionPlanSupply(c.Request().Context(), id, support.ActorOf(c), token, req.PreviewToken, checkOnly)
+		} else {
+			result, err = productionSvc.SyncProductionPlanSupply(c.Request().Context(), id, support.ActorOf(c), token, checkOnly)
+		}
 		if err != nil {
 			status := http.StatusBadRequest
 			if strings.Contains(err.Error(), "版本已变化") {

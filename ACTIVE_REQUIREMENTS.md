@@ -6982,3 +6982,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 分支 `codex/drip-fee-list`。DEV-PR792-01 使用数据库、HTTP、Vue 和开发浏览器核对费用列表及加工账单，业务验收人 Van。
 
 DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部、概览的加工历史和原有费用列表，验收人 Van。
+
+### PR-793-PURCHASE-ROAST-SUPPLY
+
+分支 `codex/drip-roast-supply`。DEV-PR793-01 购豆加工按熟豆净缺口排烘焙，DEV-PR793-02 原草稿预览、确认与物料准备。验收人 Van。
