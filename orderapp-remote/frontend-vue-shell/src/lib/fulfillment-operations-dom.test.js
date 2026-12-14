@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -294,7 +294,7 @@ test('客户和员工从订单详情逐票核对实际数量和运单', async ()
 })
 
 
-test('无结算权限隐藏加工账单入口，概览仍可查生产工单并下载，有权限可查账单', async () => {
+test('概览按权限查看加工账单或生产报表，费用页直接显示费用列表', async () => {
   const {component} = await loadComponent('../views/CustomerFulfillmentView.vue')
   const originalFetch = globalThis.fetch
   const originalClick = window.HTMLAnchorElement.prototype.click
@@ -315,21 +315,24 @@ test('无结算权限隐藏加工账单入口，概览仍可查生产工单并�
       app.config.warnHandler=()=>{}
       try {
         app.mount(document.querySelector('#app'));await flush()
-        if (!settlement) {
-          button('代加工历史与报表 查看').click();await flush()
+        button('代加工历史与报表 查看').click();await flush()
+        if (settlement) {
+          assert.ok(document.querySelector('.processing-charges'))
+          button('加工账单').click();await flush()
+          assert.ok(requests.includes('/api/customer-processing/portal/history/bills'))
+        } else {
+          assert.equal(button('加工账单'), undefined)
           button('生产工单').click();await flush()
           assert.ok(requests.includes('/api/customer-processing/portal/history/production'))
           button('下载综合 Excel').click();await flush()
           assert.deepEqual(downloads,['pj.xlsx'])
         }
+        const beforeFees = requests.length
         button('费用').click();await flush()
-        if (settlement) {
-          button('加工账单与历史报表 查看').click();await flush()
-          assert.ok(requests.includes('/api/customer-processing/portal/history/bills'))
-        } else {
-          assert.equal(button('加工账单与历史报表 查看'),undefined,'费用页仍显示客户无权进入的加工账单')
-          assert.ok(!requests.includes('/api/customer-processing/portal/history/bills'))
-        }
+        assert.ok(document.querySelector('.billing-workspace .unbilled-table'))
+        assert.equal(document.querySelector('.processing-charges'), null, '费用页显示了累计费用')
+        assert.equal(document.querySelector('.history-panel'), null, '费用页显示了加工账单与历史报表')
+        assert.ok(!requests.slice(beforeFees).some(path => path.includes('/history/')))
       } finally {app.unmount()}
     }
   } finally {globalThis.fetch=originalFetch;window.HTMLAnchorElement.prototype.click=originalClick}
