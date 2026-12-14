@@ -80,6 +80,13 @@ func TestAPIProductsCarriesTierDisplayUnit(t *testing.T) {
 	}
 }
 
+func TestEditDataForAPIIncludesSavedGoodsAndPayableWhenOpenedFromProcessing(t *testing.T) {
+	data := editDataForAPI(&OrderEditData{TotalAmount: "888.00", GrandTotal: "883.00", DiscountAmount: "5.00"})
+	if data["total_amount"] != "888.00" || data["grand_total"] != "883.00" {
+		t.Fatalf("缺少已存商品金额或优惠后应收: total=%v grand=%v", data["total_amount"], data["grand_total"])
+	}
+}
+
 func TestEditDataForAPIPreservesManualCountPriceSource(t *testing.T) {
 	got := editDataForAPI(&OrderEditData{Items: []OrderEditItem{{
 		ProductID:       558,

@@ -6975,4 +6975,4 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。35 份旧开发源码已校验归档，PR #352 已合并，开发 ERP 部署 `7ec0d9b0adc63f1ace723311063961fc5f106c04`。最终 2144 项前端测试通过，开发页面核对 5 行日流水、3 商品弹窗、待核算筛选与第 2 页返回。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261213205446-7ec0d9b0adc6`。业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。
 
 ### PR-791-PURCHASE-DRIP-TRACE
-- 分支 codex/purchase-drip-trace。DEV-PR791-01/02 集成验证，验收覆盖 ERP 编辑与查看、履约订单、工单、费用。
+- 分支 codex/purchase-drip-trace。DEV-PR791-01/02 通过全量 Go、2149 项前端测试、Vue 构建、开发服务器隔离数据库和 Chrome 五入口验收。PR #359 已合入 develop，后续提交补齐订单详情汇总与履约费用能力校验。业务验收人 Van。

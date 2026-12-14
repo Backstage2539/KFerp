@@ -642,6 +642,8 @@ type FulfillmentOperations struct {
 	PaidSettlementCents      int64 `json:"paid_settlement_cents"`
 }
 
+var ErrPurchaseProcessingFeesDisabled = errors.New("客户未开通费用查看")
+
 type Overview struct {
 	HasPurchaseProcessing bool                     `json:"has_purchase_processing,omitempty"`
 	HasProcessingHistory  bool                     `json:"has_processing_history"`
