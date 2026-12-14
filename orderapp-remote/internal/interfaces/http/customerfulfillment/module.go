@@ -30,6 +30,7 @@ type Service interface {
 	SetExternalUserLoginEnabled(context.Context, app.SetExternalUserLoginEnabledCommand) (app.CustomerExternalUser, error)
 	CustomerFulfillmentOptions(context.Context, int64) (app.CustomerFulfillmentOptions, error)
 	CreateSettlement(context.Context, app.CreateSettlementCommand) (app.SettlementResult, error)
+	CustomerPurchaseProcessing(context.Context, int64, int64, int, bool) ([]salesapp.PurchaseProcessingHistoryLine, error)
 	Overview(context.Context, app.OverviewQuery) (app.Overview, error)
 	BillingSummary(context.Context, int64) (app.BillingTotals, error)
 	ListUnbilledCharges(context.Context, app.BillingQuery) (app.BillingPage, error)
@@ -79,6 +80,8 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	registerPortalDirectShipAPI(e, deps)
 	api := api{authz: deps.Authz, svc: deps.CustomerFulfillment, customers: deps.Customers, messages: deps.MessageCenter, sales: deps.Sales, sharedProcessing: deps.SharedProcessing, assetDir: deps.AssetDir}
 	api.registerProcessingHistory(e)
+	e.GET("/api/customer-fulfillment/:customer_id/purchase-processing", api.purchaseHistory(false))
+	e.GET("/api/customer-processing/portal/fulfillment/purchase-processing", api.purchaseHistory(true))
 	api.registerProcessingParcels(e)
 	e.GET("/api/customer-fulfillment/customers", api.listCustomers)
 	e.GET("/api/customer-fulfillment/:customer_id/overview", api.overview)

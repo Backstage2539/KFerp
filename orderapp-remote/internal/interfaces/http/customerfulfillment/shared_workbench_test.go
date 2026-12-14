@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	app "orderapp/internal/application/customerfulfillment"
 	portal "orderapp/internal/application/customerportal"
+	salesapp "orderapp/internal/application/sales"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,32 @@ func TestWebExpiredProcessingTypeRefreshesSelection(t *testing.T) {
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), r)
 	if err := customerPortalError(c, portal.ErrWorkOrderTypeUnavailable); err != nil || r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "重新选择") {
 		t.Fatalf("stale type response = %d %s (%v)", r.Code, r.Body.String(), err)
+	}
+}
+
+func TestPurchaseProcessingWorkbenchBoundHistoryAndFees(t *testing.T) {
+	svc := &fakeCustomerFulfillmentService{customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149},
+		purchaseHistory: []salesapp.PurchaseProcessingHistoryLine{{OrderNo: "SO-TEST", PurchaseProcessingStatus: salesapp.PurchaseProcessingStatus{Estimate: 108}, Bills: []salesapp.PurchaseProcessingBill{{Number: "TEST-BILL"}}}}}
+	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error { c.Set("employee_id", int64(23)); return next(c) }
+	})
+	RegisterRoutes(e, Dependencies{CustomerFulfillment: svc, Sales: testSalesSaver})
+	for _, tc := range []struct {
+		url       string
+		want      int
+		financial bool
+	}{
+		{"?customer_id=999", 200, false}, {"?fees=1", 403, false}, {"?before=invalid", 400, false}, {"?fees=1&customer_id=999", 200, true},
+	} {
+		if tc.financial {
+			svc.customerOverviewResult.Capabilities = []string{"settlement"}
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/customer-processing/portal/fulfillment/purchase-processing"+tc.url, nil))
+		body := rec.Body.String()
+		if rec.Code != tc.want || tc.want == 200 && (svc.purchaseCustomer != 149 || !strings.Contains(body, "SO-TEST") || strings.Contains(body, "TEST-BILL") != tc.financial || strings.Contains(body, `"estimate":108`) != tc.financial) {
+			t.Fatalf("%s: %d %s", tc.url, rec.Code, body)
+		}
 	}
 }

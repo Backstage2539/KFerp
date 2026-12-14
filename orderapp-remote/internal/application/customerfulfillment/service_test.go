@@ -3,6 +3,7 @@ package customerfulfillment
 import (
 	"bytes"
 	"context"
+	salesapp "orderapp/internal/application/sales"
 	"regexp"
 	"strings"
 	"testing"
@@ -682,4 +683,8 @@ func (r *fakeCustomerFulfillmentRepository) Overview(ctx context.Context, query 
 func (r *fakeCustomerFulfillmentRepository) ListImports(ctx context.Context, query ListImportsQuery) ([]ImportBatch, error) {
 	r.listImportsQuery = query
 	return r.listImportsResult, nil
+}
+
+func (r *fakeCustomerFulfillmentRepository) CustomerPurchaseProcessing(context.Context, int64, int64, int, bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	return nil, nil
 }

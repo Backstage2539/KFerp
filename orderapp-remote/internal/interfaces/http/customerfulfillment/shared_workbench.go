@@ -42,7 +42,7 @@ func (a api) portalWorkbenchOverview(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
-	result := app.Overview{CustomerID: bound.CustomerID, CustomerName: bound.CustomerName, Capabilities: bound.Capabilities, HasProcessingHistory: o.HasProcessingHistory}
+	result := app.Overview{CustomerID: bound.CustomerID, CustomerName: bound.CustomerName, Capabilities: bound.Capabilities, HasProcessingHistory: o.HasProcessingHistory, HasPurchaseProcessing: o.HasPurchaseProcessing}
 	if portalHasCapability(bound, "inventory_custody") || portalHasCapability(bound, "direct_ship") {
 		result.Assets = o.Assets
 	}
@@ -83,5 +83,70 @@ func (a api) portalWorkbenchBilling(handler echo.HandlerFunc) echo.HandlerFunc {
 			return fmt.Errorf("missing billing handler")
 		}
 		return handler(c)
+	}
+}
+
+func (a api) purchaseHistory(portal bool) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		var customer int64
+		fees := c.QueryParam("fees") == "1"
+		if portal {
+			capability := ""
+			if fees {
+				capability = "settlement"
+			}
+			o, err := a.portalWorkbenchScope(c, capability)
+			if err != nil {
+				return err
+			}
+			customer = o.CustomerID
+		} else {
+			id, err := parseID(c.Param("customer_id"), "customer")
+			if err != nil {
+				return echo.NewHTTPError(400, "客户无效")
+			}
+			customer = id
+			if fees {
+				actor, ok, err := support.CurrentActor(c, a.authz)
+				if err != nil || !ok || !actor.Can("finance.read") {
+					return echo.NewHTTPError(403, "无费用查看权限")
+				}
+				o, err := a.svc.InternalCustomerPortalOverview(c.Request().Context(), id)
+				if err != nil || !portalHasCapability(o, "settlement") {
+					return echo.NewHTTPError(403, "客户未开通费用查看")
+				}
+			}
+		}
+		var before int64
+		if raw := c.QueryParam("before"); raw != "" {
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || v <= 0 {
+				return echo.NewHTTPError(400, "分页位置无效")
+			}
+			before = v
+		}
+		const size = 30
+		lines, err := a.svc.CustomerPurchaseProcessing(c.Request().Context(), customer, before, size+1, fees)
+		if err != nil {
+			return customerFulfillmentError(c, 400, err)
+		}
+		var next int64
+		if len(lines) > size {
+			lines = lines[:size]
+			next = lines[size-1].SourceItemID
+		}
+		for i := range lines {
+			if !fees {
+				l := &lines[i]
+				l.Bills = nil
+				l.UnbilledActual = nil
+				l.Billed = 0
+				l.Paid = 0
+				l.Estimate = 0
+				l.UnitPrice = 0
+				l.Goods = 0
+			}
+		}
+		return c.JSON(200, map[string]any{"rows": lines, "next": next})
 	}
 }

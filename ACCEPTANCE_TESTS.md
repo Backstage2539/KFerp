@@ -1,3 +1,7 @@
+## PR-791 购豆挂耳货款、工单与费用追溯
+
+按五个入口核对货款、加工投入、产量、费用及客户隔离。[验收记录](orderapp-remote/docs/acceptance/2026-12-14-purchase-drip-trace.md)。
+
 ## PR-786 无库存代发按单行数量核价
 
 员工与客户自助下单均覆盖三档边界、区间冲突及已保存订单金额。[验收记录](orderapp-remote/docs/acceptance/2026-12-13-dropship-quantity-pricing.md)。

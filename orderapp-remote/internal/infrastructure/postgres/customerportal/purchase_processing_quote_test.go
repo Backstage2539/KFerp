@@ -238,6 +238,17 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	if got := id(`SELECT d.qty FROM %[1]s.order_items d JOIN %[1]s.order_purchase_processing a ON a.delivery_item_id=d.id WHERE a.order_id=$1`, saved.OrderID); got != 88 {
 		t.Fatalf("挂耳交付 %d", got)
 	}
+	// Read the first posted batch while this work order is still open.
+	exec(`UPDATE %s.order_purchase_processing_jobs SET qualified_units=40,completed=false WHERE work_order_id=$1`, dripWork)
+	part, e := repo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 20, true)
+	if e != nil || len(part) != 1 || part[0].Qualified != 40 || part[0].UnbilledActual != nil || part[0].Billed != 0 {
+		t.Fatalf("分批报工时只确认已入库袋数 %+v %v", part, e)
+	}
+	exec(`UPDATE %s.order_purchase_processing_jobs SET qualified_units=88,completed=true WHERE work_order_id=$1`, dripWork)
+	ready, e := repo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 20, true)
+	if e != nil || len(ready) != 1 || ready[0].UnbilledActual == nil || *ready[0].UnbilledActual != 105.6 || ready[0].Billed != 0 {
+		t.Fatalf("完工待出账 %+v %v", ready, e)
+	}
 	billCmd := sales.ConfirmProcessingBillingCommand{CustomerID: f.CustomerID, TemplateVersionID: 791, WorkOrderIDs: []int64{dripWork}, Actor: "财务"}
 	bill, err := repo.ConfirmProcessingBilling(ctx, billCmd)
 	if err != nil || bill.TotalAmount != 105.6 {
@@ -251,6 +262,14 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	statuses, err := repo.PurchaseProcessingStatuses(ctx, []int64{sourceItem})
 	if err != nil || statuses[sourceItem] == nil || statuses[sourceItem].Billed != 105.6 || statuses[sourceItem].Qualified != 88 || statuses[sourceItem].Paid != 0 {
 		t.Fatalf("订单加工费用状态 %v %v", statuses, err)
+	}
+	history, err := repo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 20, true)
+	if err != nil || len(history) != 1 || history[0].SourceItemID != sourceItem || len(history[0].Jobs) != 2 || len(history[0].Bills) != 1 || history[0].Bills[0].Number == "" || history[0].UnbilledActual != nil || history[0].Purchased != 10 || history[0].Processed != 2 || history[0].Grams != 10 {
+		t.Fatalf("购豆加工追溯 %+v %v", history, err)
+	}
+	foreignHistory, err := repo.CustomerPurchaseProcessing(ctx, f.CustomerID+1000, 0, 20, true)
+	if err != nil || len(foreignHistory) != 0 {
+		t.Fatalf("客户隔离 %+v %v", foreignHistory, err)
 	}
 	_, err = repo.PayProcessingBilling(ctx, sales.PayProcessingBillingCommand{BillingRunID: bill.BillingRunID, Actor: "财务"})
 	if err != nil {

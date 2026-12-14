@@ -31,7 +31,37 @@ type PurchaseProcessingRoute struct {
 	Ambiguous         bool    `json:"ambiguous"`
 }
 
+type PurchaseProcessingJob struct {
+	ID        int64  `json:"id"`
+	Number    string `json:"number"`
+	Stage     string `json:"stage"`
+	Status    string `json:"status"`
+	Qualified int64  `json:"qualified"`
+}
+
+type PurchaseProcessingBill struct {
+	Number string  `json:"number"`
+	Amount float64 `json:"amount"`
+	Paid   float64 `json:"paid"`
+}
+
+type PurchaseProcessingHistoryLine struct {
+	UnbilledActual *float64 `json:"unbilled_actual,omitempty"`
+	PurchaseProcessingStatus
+	OrderID      int64                    `json:"order_id"`
+	OrderNo      string                   `json:"order_no"`
+	SourceItemID int64                    `json:"source_item_id"`
+	ProductName  string                   `json:"product_name"`
+	Jobs         []PurchaseProcessingJob  `json:"jobs"`
+	Bills        []PurchaseProcessingBill `json:"bills,omitempty"`
+}
+
 type PurchaseProcessingStatus struct {
+	Purchased  int64   `json:"purchased"`
+	Processed  int64   `json:"processed"`
+	Grams      int64   `json:"grams"`
+	UnitPrice  float64 `json:"unit_price"`
+	Goods      float64 `json:"goods"`
 	Estimate   float64 `json:"estimate"`
 	Expected   int64   `json:"expected"`
 	InputGrams int64   `json:"input_grams"`
