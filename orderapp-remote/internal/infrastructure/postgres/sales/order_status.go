@@ -215,6 +215,17 @@ func (r Repository) updateOrderStatusTx(ctx context.Context, tx pgx.Tx, cmd sale
 			return err
 		}
 	}
+	if curShip != cmd.ShipStatusID && relationExistsTx(ctx, tx, r.schema+".order_purchase_processing") {
+		var purchased bool
+		if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.order_purchase_processing WHERE order_id=$1)", r.schema), cmd.OrderID).Scan(&purchased); err != nil {
+			return err
+		}
+		if purchased {
+			if err = r.applySavedOrderShipmentTx(ctx, tx, cmd.OrderID, curShip, cmd.ShipStatusID, actor); err != nil {
+				return err
+			}
+		}
+	}
 	if err = invalidateConfirmedOrderDocumentsTx(ctx, tx, r.schema, cmd.OrderID); err != nil {
 		return err
 	}

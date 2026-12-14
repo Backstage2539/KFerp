@@ -42,7 +42,7 @@ func (r Repository) QuotePurchaseProcessing(ctx context.Context, request app.Pur
 }
 
 func (r Repository) QuotePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, request app.PurchaseProcessingRequest) (app.PurchaseProcessingQuote, error) {
-	return r.quotePurchaseProcessingTx(ctx,tx,request)
+	return r.quotePurchaseProcessingTx(ctx, tx, request)
 }
 
 func (r Repository) quotePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, request app.PurchaseProcessingRequest) (app.PurchaseProcessingQuote, error) {
@@ -51,7 +51,7 @@ func (r Repository) quotePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, re
 		return out, fmt.Errorf("请重新选择购买商品和挂耳规格")
 	}
 	var templateID int64
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT s.purchase_processing->>'label',p.processing_price_template_id FROM %[1]s.customer_fulfillment_settings s
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(s.purchase_processing->>'label',''),p.processing_price_template_id FROM %[1]s.customer_fulfillment_settings s
  JOIN %[1]s.customer_portal_profiles p ON p.customer_id=s.customer_id
  WHERE s.customer_id=$1 AND s.purchase_processing->>'enabled'='true' FOR SHARE OF s,p`, r.schema), request.CustomerID).Scan(&out.Label, &templateID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -81,14 +81,33 @@ func (r Repository) quotePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, re
 			return out, err
 		}
 		out.TemplateID, out.TemplateVersionID = tpl.ID, tpl.CurrentVersionID
-		materials:=map[int64]app.ProcessingMaterialMeasure{}
-  for _,rule:=range rules{
-   if rule.Basis!=app.BillingBasisFactoryMaterialConsumed||rule.MaterialID==route.BeanMaterialID||rule.MaterialID==route.PowderMaterialID{continue}
-   var m app.ProcessingMaterialMeasure
-   err=tx.QueryRow(ctx,fmt.Sprintf(`SELECT coalesce(ceil(sum(CASE lower(i.consume_unit) WHEN 'kg' THEN i.qty_per_unit*1000 WHEN 'g' THEN i.qty_per_unit WHEN '千克' THEN i.qty_per_unit*1000 WHEN '公斤' THEN i.qty_per_unit*1000 WHEN '克' THEN i.qty_per_unit ELSE 0 END)*$4::bigint),0)::bigint,
- coalesce(ceil(sum(CASE WHEN lower(i.consume_unit) NOT IN('g','kg','千克','公斤','克') THEN i.qty_per_unit ELSE 0 END)*$4::bigint),0)::bigint FROM %s.production_bom_version_items i WHERE i.version_id=$1 AND i.variant_id=$2 AND i.material_id=$3`,r.schema),route.VersionID,route.VariantID,rule.MaterialID,out.Bags).Scan(&m.Grams,&m.Units)
-   if err!=nil{return out,err};materials[rule.MaterialID]=m
-  }
+		materials := map[int64]app.ProcessingMaterialMeasure{}
+		var ids []int64
+		for _, rule := range rules {
+			if rule.Basis == app.BillingBasisFactoryMaterialConsumed && rule.MaterialID != route.BeanMaterialID && rule.MaterialID != route.PowderMaterialID {
+				ids = append(ids, rule.MaterialID)
+			}
+		}
+		if len(ids) > 0 {
+			rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT i.material_id,ceil(sum((CASE lower(i.consume_unit) WHEN 'kg' THEN i.qty_per_unit*1000 WHEN 'g' THEN i.qty_per_unit WHEN '千克' THEN i.qty_per_unit*1000 WHEN '公斤' THEN i.qty_per_unit*1000 WHEN '克' THEN i.qty_per_unit ELSE 0 END)/nullif(1-i.material_loss_rate,0))*$4::bigint/v.output_qty)::bigint,
+ ceil(sum((CASE WHEN lower(i.consume_unit) NOT IN('g','kg','千克','公斤','克') THEN i.qty_per_unit ELSE 0 END)/nullif(1-i.material_loss_rate,0))*$4::bigint/v.output_qty)::bigint FROM %[1]s.production_bom_version_items i JOIN %[1]s.production_bom_versions v ON v.id=i.version_id WHERE i.version_id=$1 AND i.variant_id=$2 AND i.material_id=ANY($3) GROUP BY i.material_id,v.output_qty`, r.schema), route.VersionID, route.VariantID, ids, out.Bags)
+			if e != nil {
+				return out, e
+			}
+			for rows.Next() {
+				var id int64
+				var m app.ProcessingMaterialMeasure
+				if e := rows.Scan(&id, &m.Grams, &m.Units); e != nil {
+					rows.Close()
+					return out, e
+				}
+				materials[id] = m
+			}
+			rows.Close()
+			if e := rows.Err(); e != nil {
+				return out, e
+			}
+		}
 		out.FeeLines, out.Fee, err = route.ProcessingCharges(out.Bags, rules, materials)
 		if err != nil {
 			return out, err

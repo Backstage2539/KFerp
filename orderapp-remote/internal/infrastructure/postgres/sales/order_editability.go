@@ -77,5 +77,19 @@ func (r Repository) OrderEditability(ctx context.Context, orderID int64) (salesa
 	if err != nil {
 		return salesapp.OrderEditability{}, err
 	}
+	return r.purchaseOrderEditability(ctx, r.pool, orderID, state)
+}
+
+func (r Repository) purchaseOrderEditability(ctx context.Context, q orderEditabilityQueryer, id int64, state salesapp.OrderEditState) (salesapp.OrderEditability, error) {
+	if state.HasProductionPlan && !state.HasProduceBatch && !state.HasShipment && !state.HasStockAllocation && !state.HasStockDeduction {
+		plans, err := r.unstartedPurchasePlans(ctx, q, id)
+		if err != nil {
+			return salesapp.OrderEditability{}, err
+		}
+		if len(plans) > 0 {
+			state.HasProductionPlan = false
+			state.HasWorkOrder = false
+		}
+	}
 	return salesapp.EvaluateOrderEditability(state), nil
 }

@@ -379,7 +379,9 @@ export type CustomerOrderSummary = {
   items?: CustomerOrderItemSummary[]
 }
 
+export type PurchaseProcessingStatus = { estimate:number;expected:number;input_grams:number;whole:number;qualified:number;billed:number;paid:number }
 export type CustomerOrderItemSummary = OrderWeightSnapshot & {
+  purchase_processing_status?: PurchaseProcessingStatus
   id: number
   item_name: string
   product_kind?: string
@@ -1602,6 +1604,7 @@ export type EmployeeOrder = {
 }
 
 export type EmployeeOrderDetailItem = OrderWeightSnapshot & {
+  purchase_processing_status?: PurchaseProcessingStatus
   id?: number
   item_id?: number
   line_no?: number

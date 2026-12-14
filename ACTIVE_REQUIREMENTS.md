@@ -9,6 +9,8 @@
 - DEV-PR790-06 销售交付拆分和生产。
 - DEV-PR790-07 加工结算与实际发货。
 - DEV-PR790-08 隔离验收与操作手册。
+- 本地 PostgreSQL 走通生产、实收、发货、退货及重复提交。ERP 与小程序构建通过。开发环境发布等待共享服务器构建空间，生产和微信正式版待开发验收。
+- 验证记录见 `orderapp-remote/docs/acceptance/2026-12-14-purchase-processing.md`。
 
 ### PR-789-PRODUCT-ARCHIVE-FEEDBACK
 

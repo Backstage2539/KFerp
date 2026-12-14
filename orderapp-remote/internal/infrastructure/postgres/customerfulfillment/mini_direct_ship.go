@@ -1710,10 +1710,10 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 	}
 	orderItems, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id,COALESCE(product_id,0),COALESCE(bom_spec_id,0),COALESCE(bom_variant_id,0),
-		       COALESCE(item_name,''),COALESCE(spec,''),COALESCE(unit,''),COALESCE(qty,0)::bigint,
+		       COALESCE(item_name,''),COALESCE(spec,''),COALESCE(unit,''),COALESCE((to_jsonb(order_items)->>'purchased_units')::bigint,qty,0)::bigint,
 		       COALESCE(unit_price,0)::float8,COALESCE(line_total,0)::float8,
 		       COALESCE(bean_list_publication_id,0),COALESCE(price_source_json,'{}'::jsonb)
-		FROM %s.order_items WHERE order_id=$1 ORDER BY line_no,id
+		FROM %s.order_items WHERE order_id=$1 AND to_jsonb(order_items)->>'processing_source_item_id' IS NULL ORDER BY line_no,id
 	`, r.schema), order.OrderID)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
@@ -1833,6 +1833,12 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 	// Retained purchases create future customer stock; recording the portal
 	// request must keep the source sale eligible for production planning.
 	needsProduction := (usageCode == "product_order" && cmd.DeliveryMode == "customer_stock") || cmd.FulfillmentMode == "on_demand" || len(outputAllocations) > 0 || len(shortages) > 0
+	for _, i := range cmd.Items {
+		if i.PurchaseProcessing != nil {
+			needsProduction = true
+			break
+		}
+	}
 	processName := "库存待发货"
 	if needsProduction {
 		processName = "待生产"

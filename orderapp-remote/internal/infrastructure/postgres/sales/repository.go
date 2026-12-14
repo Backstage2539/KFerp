@@ -1699,6 +1699,9 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 				return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("订单已被其他操作修改，请重新打开后再编辑")
 			}
 		}
+		if err := r.withdrawPurchasePlansTx(ctx, tx, orderID, cmd.Actor); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
 		if cmd.RequirePreProductionEdit {
 			state, err := loadOrderEditState(ctx, tx, r.schema, orderID, false)
 			if err != nil {
@@ -1775,22 +1778,47 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
-	storedPurchases,e:=r.editablePurchasedLinesTx(ctx,tx,orderID)
- if e!=nil{return salesapp.SaveOrderResult{},e}
- for idx:=range items{
-   it:=&items[idx]
-   old,exists:=storedPurchases[it.itemID]
-   if !exists{
-    if it.processing!=nil&&it.processing.Cancel{it.processing=nil}
-    continue
-   }
-   if it.processing!=nil&&it.processing.Cancel{it.processing=nil;continue}
-   if it.processing==nil{
-    if it.productID==nil||*it.productID!=old.Product||it.bomSpecID!=old.Spec||it.bomVariantID!=old.Variant||it.units!=old.Purchased{return salesapp.SaveOrderResult{},fmt.Errorf("原订单含挂耳加工，请重新确认加工数量和规格")}
-    it.processing=&salesapp.PurchaseProcessingSelection{Processed:old.Processed,TargetVariantID:old.Quote.Route.VariantID,QuoteToken:old.Quote.Token}
-    it.processingQuote=&old.Quote
-   }
- }
+	storedPurchases, e := r.editablePurchasedLinesTx(ctx, tx, orderID)
+	if e != nil {
+		return salesapp.SaveOrderResult{}, e
+	}
+	for idx := range items {
+		it := &items[idx]
+		old, exists := storedPurchases[it.itemID]
+		if !exists {
+			if it.itemID == 0 && it.productID != nil && it.processing == nil {
+				for _, v := range storedPurchases {
+					if v.Product == *it.productID && v.Spec == it.bomSpecID {
+						return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("请重新打开含购豆加工的订单，核对原商品明细")
+					}
+				}
+			}
+			if it.processing != nil && it.processing.Cancel {
+				it.processing = nil
+			}
+			continue
+		}
+		if it.processing != nil && it.processing.Cancel {
+			it.processing = nil
+			it.preserveExistingSnapshot = false
+			continue
+		}
+		if old.Customer != cmd.CustomerID || (cmd.DeliveryMode != "" && cmd.DeliveryMode != "ship") || cmd.FulfillmentMode != "" || it.conversion != nil {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("保留购豆加工要求时须使用原客户并按销售订单交付")
+		}
+		if it.processing != nil && it.productID != nil && *it.productID == old.Product && it.bomSpecID == old.Spec && it.bomVariantID == old.Variant && it.units == old.Purchased && it.processing.Processed == old.Processed && it.processing.TargetVariantID == old.Quote.Route.VariantID && it.processing.QuoteToken == old.Quote.Token {
+			it.processingQuote = &old.Quote
+		} else if it.processing != nil {
+			it.preserveExistingSnapshot = false
+		}
+		if it.processing == nil {
+			if it.productID == nil || *it.productID != old.Product || it.bomSpecID != old.Spec || it.bomVariantID != old.Variant || it.units != old.Purchased {
+				return salesapp.SaveOrderResult{}, fmt.Errorf("原订单含挂耳加工，请重新确认加工数量和规格")
+			}
+			it.processing = &salesapp.PurchaseProcessingSelection{Processed: old.Processed, TargetVariantID: old.Quote.Route.VariantID, QuoteToken: old.Quote.Token}
+			it.processingQuote = &old.Quote
+		}
+	}
 	preservedItemIDs := map[int64]bool{}
 	resolutionSnapshotsAvailable := false
 	if editID > 0 {
@@ -1841,7 +1869,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			lineTotal, unitBeanG, matchedPriceQty                    float64
 			priceOverride                                            bool
 		}
-		query := fmt.Sprintf(`SELECT COALESCE(product_id,0),COALESCE(bom_spec_id,0),COALESCE(bom_variant_id,0),COALESCE(customer_product_alias_id,0),COALESCE(customer_product_reference_id,0),COALESCE(bean_list_publication_id,0),COALESCE(price_tier_id,0),COALESCE(bean_list_version_no,''),COALESCE(item_name,''),COALESCE(item_note,''),COALESCE(qty,0)::bigint,COALESCE(unit,''),COALESCE(spec,''),COALESCE(unit_price,0)::float8,COALESCE(line_total_before_discount,0)::float8,COALESCE(discount_type,''),COALESCE(discount_value,0)::float8,COALESCE(discount_amount,0)::float8,COALESCE(line_total,0)::float8,COALESCE(price_overridden,false),COALESCE(product_kind,'roasted'),COALESCE(sales_unit,''),COALESCE(unit_bag_count,0),COALESCE(unit_bean_g,0)::float8,COALESCE(matched_price_qty,0)::float8,COALESCE(price_source_json,'{}'::jsonb)::text,COALESCE(customer_product_display_name_snapshot,''),COALESCE(customer_item_code_snapshot,''),COALESCE(brand_name_snapshot,''),COALESCE(product_code_snapshot,''),COALESCE(product_name_snapshot,'') FROM %s.order_items WHERE order_id=$1 AND id=$2 FOR UPDATE`, r.schema)
+		query := fmt.Sprintf(`SELECT COALESCE(product_id,0),COALESCE(bom_spec_id,0),COALESCE(bom_variant_id,0),COALESCE(customer_product_alias_id,0),COALESCE(customer_product_reference_id,0),COALESCE(bean_list_publication_id,0),COALESCE(price_tier_id,0),COALESCE(bean_list_version_no,''),COALESCE(item_name,''),COALESCE(item_note,''),COALESCE((to_jsonb(order_items)->>'purchased_units')::bigint,qty,0)::bigint,COALESCE(unit,''),COALESCE(spec,''),COALESCE(unit_price,0)::float8,COALESCE(line_total_before_discount,0)::float8,COALESCE(discount_type,''),COALESCE(discount_value,0)::float8,COALESCE(discount_amount,0)::float8,COALESCE(line_total,0)::float8,COALESCE(price_overridden,false),COALESCE(product_kind,'roasted'),COALESCE(sales_unit,''),COALESCE(unit_bag_count,0),COALESCE(unit_bean_g,0)::float8,COALESCE(matched_price_qty,0)::float8,COALESCE(price_source_json,'{}'::jsonb)::text,COALESCE(customer_product_display_name_snapshot,''),COALESCE(customer_item_code_snapshot,''),COALESCE(brand_name_snapshot,''),COALESCE(product_code_snapshot,''),COALESCE(product_name_snapshot,'') FROM %s.order_items WHERE order_id=$1 AND id=$2 FOR UPDATE`, r.schema)
 		err := tx.QueryRow(ctx, query, orderID, items[idx].itemID).Scan(
 			&stored.productID, &stored.bomSpecID, &stored.bomVariantID, &stored.aliasID, &stored.referenceID, &stored.publicationID, &stored.tierID,
 			&stored.version, &stored.name, &stored.note, &stored.qty, &stored.unit, &stored.spec, &stored.unitPrice, &stored.baseLineTotal,
@@ -2050,7 +2078,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	for idx := range items {
 		it := &items[idx]
-		if it.processing == nil || it.processingQuote!=nil {
+		if it.processing == nil || it.processingQuote != nil {
 			continue
 		}
 		if it.productID == nil || it.preserveExistingSnapshot || it.conversion != nil || (cmd.DeliveryMode != "" && cmd.DeliveryMode != "ship") || cmd.FulfillmentMode != "" {
@@ -2760,7 +2788,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			if i.productID == nil {
 				return salesapp.SaveOrderResult{}, fmt.Errorf("商品无效")
 			}
-			weightItems=appendPurchaseDeliveryWeights(weightItems,freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units},i.processingQuote)
+			weightItems = appendPurchaseDeliveryWeights(weightItems, freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units}, i.processingQuote)
 		}
 		override := cmd.FreightOverride
 		if legacyEmployeeFreight {
@@ -2825,7 +2853,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			if i.productID == nil {
 				return salesapp.SaveOrderResult{}, fmt.Errorf("商品未配置物流重量")
 			}
-			weightItems=appendPurchaseDeliveryWeights(weightItems,freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units},i.processingQuote)
+			weightItems = appendPurchaseDeliveryWeights(weightItems, freightpg.WeightItem{ProductID: *i.productID, BomSpecID: i.bomSpecID, BomVariantID: i.bomVariantID, Qty: i.units}, i.processingQuote)
 		}
 		grams, weightBasis, e := fr.WeightTotals(ctx, tx, cmd.CustomerID, weightItems, true)
 		if e != nil {
@@ -3214,6 +3242,9 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			}
 			seenFrozenItems[it.itemID] = true
 			frozenItemIDs = append(frozenItemIDs, it.itemID)
+			if purchase, ok := storedPurchases[it.itemID]; ok && it.processingQuote != nil {
+				frozenItemIDs = append(frozenItemIDs, purchase.Delivery)
+			}
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.order_items WHERE order_id=$1 AND NOT(id=ANY($2::bigint[]))", r.schema), orderID, frozenItemIDs); err != nil {
 			return salesapp.SaveOrderResult{}, err
@@ -3471,7 +3502,9 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	stockItems := make([]orderStockItem, 0, len(items))
 	for _, it := range items {
-		if it.processingQuote!=nil{it.units=it.processingQuote.WholeUnits}
+		if it.processingQuote != nil {
+			it.units = it.processingQuote.WholeUnits
+		}
 		if it.productID == nil || *it.productID <= 0 || it.units <= 0 {
 			continue
 		}

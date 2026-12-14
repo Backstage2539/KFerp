@@ -20,6 +20,14 @@ const family: EmployeeOrderProductFamily = {
 }
 
 describe('direct shipment draft lines', () => {
+  it('keeps total purchased quantity and the portion allocated to drip bags separate', () => {
+    const bean = { ...createDirectShipDraftLine('one'), product_id: 1, spec_label: '454g袋装', bom_spec_id: 230, bom_variant_id: 3420, qty: 10 }
+    const selected = { ...bean, purchase_processing: { processed_units: 2, target_variant_id: 1923 } }
+    expect(directShipDraftValidation([selected])).toBe('')
+    expect(buildDirectShipDraftItems([selected])).toMatchObject([{qty:10,purchase_processing:{processed_units:2,target_variant_id:1923}}])
+    expect(directShipDraftValidation([{...selected, qty:1}])).toContain('加工数量')
+    expect(buildDirectShipDraftItems([bean])[0].purchase_processing).toBeUndefined()
+  })
   it('starts with an empty row whose quantity is ready at one', () => {
     expect(createDirectShipDraftLine('line-a')).toEqual({
       key: 'line-a',

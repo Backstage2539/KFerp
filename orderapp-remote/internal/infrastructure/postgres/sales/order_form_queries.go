@@ -2467,7 +2467,18 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 	}
 
 	rows.Close()
+	var purchaseIDs []int64
+	for _, it := range d.Items {
+		if strings.Contains(it.PriceSourceJSON, "\"purchase_processing\"") {
+			purchaseIDs = append(purchaseIDs, it.ItemID)
+		}
+	}
+	statuses, err := r.PurchaseProcessingStatuses(ctx, purchaseIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range d.Items {
+		d.Items[i].PurchaseProcessingStatus = statuses[d.Items[i].ItemID]
 		enriched, err := orderPublicationTraceSnapshot(ctx, r.pool, r.schema, d.Items[i].BeanListPublicationID, d.Items[i].PriceSourceJSON, true)
 		if err != nil {
 			return nil, err

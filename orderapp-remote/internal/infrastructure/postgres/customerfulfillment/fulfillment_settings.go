@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	salesapp "orderapp/internal/application/sales"
-	salespg "orderapp/internal/infrastructure/postgres/sales"
 	freightdomain "orderapp/internal/domain/freight"
 	freightpg "orderapp/internal/infrastructure/postgres/freight"
+	salespg "orderapp/internal/infrastructure/postgres/sales"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -343,14 +343,24 @@ func (r *Repository) QuoteFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, c ap
 	var physical []app.FulfillmentFeeItem
 	for _, item := range c.Items {
 		selection := item.PurchaseProcessing
-		if selection == nil { physical = append(physical,item); continue }
-		if c.FulfillmentMode != "sale" {return out,fmt.Errorf("仅商品销售支持购豆加工")}
-		q,err:=salespg.NewRepository(r.pool,r.schema).QuotePurchaseProcessingTx(ctx,tx,salesapp.PurchaseProcessingRequest{CustomerID:c.CustomerID, ProductID:item.ProductID, SpecID:item.BomSpecID,VariantID:item.BomVariantID,Purchased:item.Qty,Processed:selection.Processed,TargetVariantID:selection.TargetVariantID})
-		if err!=nil{return out,err}
-		if q.WholeUnits>0{item.Qty=q.WholeUnits;physical=append(physical,item)}
-		physical=append(physical,app.FulfillmentFeeItem{ProductID:q.Route.ProductID,BomSpecID:q.Route.SpecID,BomVariantID:q.Route.VariantID,Qty:q.Bags})
+		if selection == nil {
+			physical = append(physical, item)
+			continue
+		}
+		if c.FulfillmentMode != "sale" {
+			return out, fmt.Errorf("仅商品销售支持购豆加工")
+		}
+		q, err := salespg.NewRepository(r.pool, r.schema).QuotePurchaseProcessingTx(ctx, tx, salesapp.PurchaseProcessingRequest{CustomerID: c.CustomerID, ProductID: item.ProductID, SpecID: item.BomSpecID, VariantID: item.BomVariantID, Purchased: item.Qty, Processed: selection.Processed, TargetVariantID: selection.TargetVariantID})
+		if err != nil {
+			return out, err
+		}
+		if q.WholeUnits > 0 {
+			item.Qty = q.WholeUnits
+			physical = append(physical, item)
+		}
+		physical = append(physical, app.FulfillmentFeeItem{ProductID: q.Route.ProductID, BomSpecID: q.Route.SpecID, BomVariantID: q.Route.VariantID, Qty: q.Bags})
 	}
-	c.Items=physical
+	c.Items = physical
 	if c.FreightProtocol == freightdomain.OrderProtocol {
 		if !c.EmployeeAdjustment || c.FulfillmentMode != "sale" {
 			return out, fmt.Errorf("仅员工普通录单可调整运费")
