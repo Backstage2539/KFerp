@@ -238,19 +238,34 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	if got := id(`SELECT d.qty FROM %[1]s.order_items d JOIN %[1]s.order_purchase_processing a ON a.delivery_item_id=d.id WHERE a.order_id=$1`, saved.OrderID); got != 88 {
 		t.Fatalf("挂耳交付 %d", got)
 	}
+	historyRepo := fulfillment.NewRepository(pool, schema)
+	exec(`INSERT INTO %s.customer_service_capabilities(customer_id,capability_code,enabled)VALUES($1,'settlement',true)ON CONFLICT(customer_id,capability_code) DO UPDATE SET enabled=true`, f.CustomerID)
+	feeQuery := cf.BillingQuery{CustomerID: f.CustomerID, FeeType: "purchase_processing", IncludePurchaseProcessing: true}
 	// Read the first posted batch while this work order is still open.
 	exec(`UPDATE %s.order_purchase_processing_jobs SET qualified_units=40,completed=false WHERE work_order_id=$1`, dripWork)
 	part, e := repo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 20, true)
 	if e != nil || len(part) != 1 || part[0].Qualified != 40 || part[0].UnbilledActual != nil || part[0].Billed != 0 {
 		t.Fatalf("分批报工时只确认已入库袋数 %+v %v", part, e)
 	}
+	pendingPage, err := historyRepo.ListUnbilledCharges(ctx, feeQuery)
+	if err != nil || len(pendingPage.Rows) != 1 || pendingPage.Rows[0].ConfirmationStatus != "awaiting_completion" || pendingPage.Rows[0].DisplayAmountCents != 10800 || pendingPage.Rows[0].OrderID != saved.OrderID || pendingPage.Rows[0].SourceNo == "" || pendingPage.Rows[0].DueCents != 0 || pendingPage.SelectableTotal != 0 {
+		t.Fatalf("未完工加工费 %+v %v", pendingPage, err)
+	}
+	for _, q := range []cf.BillingQuery{
+		{CustomerID: f.CustomerID + 1000, IncludePurchaseProcessing: true, FeeType: "purchase_processing"},
+		{CustomerID: f.CustomerID, FeeType: "purchase_processing"},
+		{CustomerID: f.CustomerID, IncludePurchaseProcessing: true, DateTo: "2000-01-01", FeeType: "purchase_processing"},
+	} {
+		got, e := historyRepo.ListUnbilledCharges(ctx, q)
+		if e != nil || got.Total != 0 {
+			t.Fatalf("查询范围 %+v %+v %v", q, got, e)
+		}
+	}
 	exec(`UPDATE %s.order_purchase_processing_jobs SET qualified_units=88,completed=true WHERE work_order_id=$1`, dripWork)
 	ready, e := repo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 20, true)
 	if e != nil || len(ready) != 1 || ready[0].UnbilledActual == nil || *ready[0].UnbilledActual != 105.6 || ready[0].Billed != 0 {
 		t.Fatalf("完工待出账 %+v %v", ready, e)
 	}
-	historyRepo := fulfillment.NewRepository(pool, schema)
-	exec(`INSERT INTO %s.customer_service_capabilities(customer_id,capability_code,enabled)VALUES($1,'settlement',true)ON CONFLICT(customer_id,capability_code) DO UPDATE SET enabled=true`, f.CustomerID)
 	if _, e := historyRepo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 30, true); e != nil {
 		t.Fatal("购豆客户按费用能力查看", e)
 	}
@@ -258,11 +273,27 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	if _, e := historyRepo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 30, true); e == nil {
 		t.Fatal("停用费用权限仍可读取金额")
 	}
+	exec(`UPDATE %s.customer_service_capabilities SET enabled=true WHERE customer_id=$1 AND capability_code='settlement'`, f.CustomerID)
+	page, e := historyRepo.ListUnbilledCharges(ctx, feeQuery)
+	if e != nil || len(page.Rows) != 1 || page.Rows[0].DisplayAmountCents != 10560 || page.Rows[0].DueCents != 0 || page.SelectableTotal != 0 {
+		t.Fatalf("实际加工费 %+v %v", page, e)
+	}
 	billCmd := sales.ConfirmProcessingBillingCommand{CustomerID: f.CustomerID, TemplateVersionID: 791, WorkOrderIDs: []int64{dripWork}, Actor: "财务"}
 	bill, err := repo.ConfirmProcessingBilling(ctx, billCmd)
 	if err != nil || bill.TotalAmount != 105.6 {
 		t.Fatalf("加工出账 %+v err=%v", bill, err)
 	}
+	page, e = historyRepo.ListUnbilledCharges(ctx, feeQuery)
+	if e != nil || page.Total != 0 {
+		t.Fatalf("已出账行仍未移除 %+v %v", page, e)
+	}
+	// One billed production batch may cover only part of the original plan.
+	exec(`UPDATE %s.order_purchase_processing_jobs SET planned_units=45 WHERE work_order_id=$1`, dripWork)
+	partialPage, e := historyRepo.ListUnbilledCharges(ctx, feeQuery)
+	if e != nil || len(partialPage.Rows) != 1 || partialPage.Rows[0].ConfirmationStatus != "partially_billed" || partialPage.Rows[0].DueCents != 0 {
+		t.Fatalf("分批出账后保留尚待加工的原单行 %+v %v", partialPage, e)
+	}
+	exec(`UPDATE %s.order_purchase_processing_jobs SET planned_units=90 WHERE work_order_id=$1`, dripWork)
 	replay, err := repo.ConfirmProcessingBilling(ctx, billCmd)
 	if err != nil || replay.BillingRunID != bill.BillingRunID || !replay.Reused {
 		t.Fatalf("重复出账 %+v %v", replay, err)
@@ -283,6 +314,10 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	_, err = repo.PayProcessingBilling(ctx, sales.PayProcessingBillingCommand{BillingRunID: bill.BillingRunID, Actor: "财务"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	detail, err := NewRepository(pool, schema).GetCustomerProcessingBill(ctx, f.CustomerID, bill.SettlementBatchID)
+	if err != nil || len(detail.WorkOrders) != 1 || detail.WorkOrders[0].SourceOrderID != saved.OrderID || detail.WorkOrders[0].SourceItemName == "" || detail.WorkOrders[0].ReceivedCents != 10560 || detail.WorkOrders[0].DueCents != 0 {
+		t.Fatalf("加工账单原单收款明细 %+v %v", detail, err)
 	}
 	statuses, err = repo.PurchaseProcessingStatuses(ctx, []int64{sourceItem})
 	if err != nil || statuses[sourceItem].Paid != 105.6 {
@@ -442,6 +477,15 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	editCmd.Items[0].PurchaseProcessing = &sales.PurchaseProcessingSelection{Cancel: true}
 	if _, err := repo.SaveOrder(ctx, editCmd); err != nil {
 		t.Fatal("取消未开工的加工", err)
+	}
+	remaining, e := historyRepo.ListUnbilledCharges(ctx, feeQuery)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, row := range remaining.Rows {
+		if row.OrderID == cancelledOrder.OrderID {
+			t.Fatal("取消加工后预估仍在未出账列表")
+		}
 	}
 	if got := id(`SELECT count(*) FROM %s.order_purchase_processing WHERE order_id=$1`, cancelledOrder.OrderID); got != 0 {
 		t.Fatal("取消后仍有加工需求", got)

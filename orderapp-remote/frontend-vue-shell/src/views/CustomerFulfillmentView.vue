@@ -15,10 +15,10 @@
     <template v-else>
       <div v-if="loading && !overview.customer_id" class="workspace-empty" role="status">正在加载客户工作台…</div>
       <FulfillmentOperationsOverview v-else-if="activeTab === 'overview'" :totals="overview.operations || {}" @navigate="openTodo" />
-      <PurchaseProcessingHistory v-if="overview.customer_id === normalizedCustomerId && overview.has_purchase_processing && (activeTab === 'workOrders' || (activeTab === 'fees' && canSeeProcessingBills))"
-        :customer-id="normalizedCustomerId" :fees="activeTab === 'fees'" :portal="customerAccountActor" @open-order="openFulfillmentOrderDetail" />
+      <PurchaseProcessingHistory v-if="overview.customer_id === normalizedCustomerId && overview.has_purchase_processing && activeTab === 'workOrders'"
+        :customer-id="normalizedCustomerId" :portal="customerAccountActor" @open-order="openFulfillmentOrderDetail" />
       <ProcessingCharges v-if="showWorkOrders && canSeeProcessingBills && ['overview','fees'].includes(activeTab)" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" />
-      <ProcessingHistory v-if="showWorkOrders && (activeTab === 'overview' || (activeTab === 'fees' && canSeeProcessingBills))" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : workbenchSections.processing ? 'inventory' : 'production'" />
+      <ProcessingHistory @open-order="openFulfillmentOrderDetail" v-if="(showWorkOrders && activeTab === 'overview') || ((showWorkOrders || overview.has_purchase_processing) && activeTab === 'fees' && canSeeProcessingBills)" :key="normalizedCustomerId + activeTab" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" :initial-section="activeTab === 'fees' ? 'bills' : workbenchSections.processing ? 'inventory' : 'production'" />
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
         <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
         <button v-if="activeTab === 'inventory' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'inventory' ? '' : 'inventory'" :disabled="!workbenchSections.inventory" :title="!workbenchSections.inventory ? '未开通库存托管，仍可查看历史库存' : ''">调整库存</button>
@@ -119,7 +119,7 @@
       :can-read-charges="canSeeProcessingBills" :can-read-bills="canSeeProcessingBills" :customer-context-id="normalizedCustomerId"
       :customer-context-label="overview.customer_name || selectedCustomerLabel" :view-params="processingParams" :prefill="processingPrefill"
       @open-related-order="openRelatedOrder" />
-    <ProcessingHistory v-if="activeTab === 'workOrders' && showWorkOrders" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" initial-section="production" />
+    <ProcessingHistory @open-order="openFulfillmentOrderDetail" v-if="activeTab === 'workOrders' && showWorkOrders" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-portal="customerAccountActor" initial-section="production" />
     <section class="grid-2">
       <DataPanel v-if="activeTab === 'workOrders' && showWorkOrders && overview.processing_orders?.length" title="历史托管加工工单（最近 100 单）" :rows="overview.processing_orders" empty="暂无加工工单">
         <table>
@@ -153,21 +153,26 @@
             <label><span>开始日期</span><input v-model="billingFilter.date_from" type="date" /></label>
             <label><span>结束日期</span><input v-model="billingFilter.date_to" type="date" /></label>
           </template>
-          <span class="muted">共 {{ billingTotal }} 笔可出账费用</span>
+          <span class="muted">共 {{ billingTotal }} 笔费用，其中 {{ billingSelectableTotal }} 笔可出账</span>
         </div>
 
         <div v-if="billingView === 'unbilled'" class="table-scroll">
-          <table class="billing-table">
+          <table class="billing-table unbilled-table">
+            <colgroup>
+              <col v-if="canInternal('stock.write')" class="select-col" />
+              <col class="date-col" /><col class="type-col" /><col class="source-col" />
+              <col /><col class="amount-col" /><col class="balance-col" /><col class="balance-col" /><col class="status-col" />
+            </colgroup>
             <thead><tr>
-              <th v-if="canInternal('stock.write')"><input type="checkbox" aria-label="全选当前页" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" /></th>
+              <th v-if="canInternal('stock.write')"><input type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" /></th>
               <th>发生日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>已收</th><th>未收</th><th>确认状态</th>
             </tr></thead>
             <tbody>
               <tr v-for="row in unbilledCharges" :key="row.id">
-                <td v-if="canInternal('stock.write')"><input type="checkbox" :aria-label="`选择${row.source_no || row.description || row.id}`" :checked="selectedBillingSources.has(row.id)" :disabled="row.confirmation_status === 'pending_billing' || Number(row.due_cents) <= 0" @change="toggleBillingRow(row,$event.target.checked)" /></td>
+                <td v-if="canInternal('stock.write')"><input type="checkbox" :aria-label="`选择${row.source_no || row.description || row.id}`" :checked="selectedBillingSources.has(row.id)" :disabled="!isSelectableBillingRow(row)" @change="toggleBillingRow(row,$event.target.checked)" /></td>
                 <td>{{ row.occurred_at }}</td><td>{{ chargeTypeLabel(row.charge_type) }}</td>
-                <td><button v-if="row.source_type === 'order'" class="link-button" type="button" @click="openSalesOrderDrawer({ id: row.source_id })">{{ row.source_no }}</button><span v-else>{{ row.source_no || (row.charge_type === 'shipping' ? '未记录' : `${businessLabel(row.source_type)} #${row.source_id}`) }}</span></td>
-                <td>{{ row.description || chargeTypeLabel(row.charge_type) }}<div v-if="row.detail?.order_id" class="billing-source-detail"><div>订单收货地址：{{ row.detail.receiver_address || '未记录' }}<span v-if="row.detail.receiver_address_source">（{{ row.detail.receiver_address_source }}）</span></div><div v-for="(shipment, index) in row.detail.shipments || []" :key="index">运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="row.charge_type === 'shipping' && !row.detail.shipments?.length">寄件重量：未记录</div></div></td><td>{{ moneyFromCents(row.receivable_cents) }}</td><td>{{ moneyFromCents(row.received_cents) }}</td><td>{{ moneyFromCents(row.due_cents) }}</td><td>{{ confirmationLabel(row.confirmation_status) }}</td>
+                <td><button v-if="row.charge_type === 'purchase_processing'" class="link-button" type="button" @click="openFulfillmentOrderDetail({id:row.order_id, order_no:row.source_no})">{{ row.source_no }}</button><button v-else-if="row.source_type === 'order'" class="link-button" type="button" @click="openSalesOrderDrawer({ id: row.source_id })">{{ row.source_no }}</button><span v-else>{{ row.source_no || (row.charge_type === 'shipping' ? '未记录' : `${businessLabel(row.source_type)} #${row.source_id}`) }}</span></td>
+                <td class="charge-description">{{ row.description || chargeTypeLabel(row.charge_type) }}<div v-if="row.detail?.order_id" class="billing-source-detail"><div>订单收货地址：{{ row.detail.receiver_address || '未记录' }}<span v-if="row.detail.receiver_address_source">（{{ row.detail.receiver_address_source }}）</span></div><div v-for="(shipment, index) in row.detail.shipments || []" :key="index">运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="row.charge_type === 'shipping' && !row.detail.shipments?.length">寄件重量：未记录</div></div></td><template v-if="row.charge_type === 'purchase_processing'"><td>{{ processingFeeAmount(row) }}</td><td>—</td><td>—</td></template><template v-else><td>{{ moneyFromCents(row.receivable_cents) }}</td><td>{{ moneyFromCents(row.received_cents) }}</td><td>{{ moneyFromCents(row.due_cents) }}</td></template><td>{{ confirmationLabel(row.confirmation_status) }}</td>
               </tr>
               <tr v-if="!billingLoading && !unbilledCharges.length"><td colspan="9" class="muted">没有符合条件的未出账费用</td></tr>
             </tbody>
@@ -400,6 +405,7 @@ import ProcessingParcelShipment from '../components/ProcessingParcelShipment.vue
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingHistory from '../components/ProcessingHistory.vue'
 import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
+import { isSelectableBillingRow } from '../lib/customer-billing.js'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
 import FulfillmentOperationsOverview from '../components/FulfillmentOperationsOverview.vue'
 import FulfillmentInventory from '../components/FulfillmentInventory.vue'
@@ -609,6 +615,7 @@ const billingPage = ref(1), billingLimit = ref(25), billingTotal = ref(0), billi
 const billPage = ref(1), billTotal = ref(0), billStatusFilter = ref('all')
 const billingDateMode = ref('all')
 const billingDateOptions = [{ value: 'all', label: '全部日期' }, { value: 'previous', label: '上月' }, { value: 'current', label: '当月' }, { value: 'custom', label: '自定义' }]
+const billingSelectableTotal = ref(0)
 const billingFilter = reactive({ fee_type: '', date_from: '', date_to: '' })
 const selectedBillingSources = ref(new Map())
 const billingPreview = ref(null), billingPreviewLoading = ref(false), billingIssueLoading = ref(false), billingExportLoading = ref(false)
@@ -641,7 +648,7 @@ const custodyItemOptions = computed(() => fulfillmentOptions.value?.custody_item
 const adjustmentItemOptions = computed(() => custodyItemOptions.value.filter((row) => row.item_type === adjustment.item_type))
 const settlementChargeOptions = computed(() => buildSettlementChargeOptions(overview.value.fees || []))
 const billingPageSelection = computed(() => pageSelectionState(unbilledCharges.value, new Set(selectedBillingSources.value.keys())))
-const billingFilterOptions = computed(() => [{ value: '', label: '全部费用类型' }, ...settlementChargeOptions.value])
+const billingFilterOptions = computed(() => [{ value: '', label: '全部费用类型' }, ...settlementChargeOptions.value, ...(canSeeProcessingBills.value ? [{value:'purchase_processing', label:'代加工'}] : [])])
 const billingPreviewCategories = computed(() => {
   const totals = new Map()
   for (const line of billingPreview.value?.lines || []) totals.set(line.charge_type, (totals.get(line.charge_type) || 0) + Number(line.amount_cents || 0))
@@ -719,7 +726,7 @@ function resetCustomerWorkspace() {
  selectedSalesOrders.value=[]; activeSalesOrderIDs.value=[]; customerLoadSequence++; orderLoadSequence++; overview.value={}; fulfillmentOptions.value={}; fulfillmentOrders.value=[]; fulfillmentOrdersSummary.value={}; effectiveSettings.value=null
 adjustmentItemValue.value='';Object.assign(adjustment,{item_type:'raw_bean',item_name:'',spec:'',quantity_g_delta:0,quantity_units_delta:0,note:''})
  processingPrefill.value=null;fromOrderRequest.value=0;activeTab.value='overview';activeAction.value='';orderQueue.value='';orderSearch.value='';settingsDrawerOpen.value=false;editingDefaults.value=false;dispatchMode.value=''
- billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingPage.value=1;billPage.value=1
+ billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingSelectableTotal.value=0;billingPage.value=1;billPage.value=1
  billingIdempotencyKey.value='';billPaymentError.value='';billPaymentNotice.value='';billPaymentNeedsRefresh.value=false;billPaymentPrompt.value=null;billPaymentMethod.value='';billPDFSettings.value={seal_asset_id:0,placements:[]};billSeals.value=[];billPDFPages.value=[]
 }
 async function refreshReceivedInventory(receipt) {
@@ -795,6 +802,7 @@ async function loadBillingWorkspace(page = 1) {
     if (billingView.value === 'unbilled') {
       unbilledCharges.value = listing?.rows || []
       billingTotal.value = Number(listing?.total || 0)
+      billingSelectableTotal.value = Number(listing?.selectable_total ?? listing?.total ?? 0)
       billingPage.value = Number(listing?.page || page)
     } else {
       issuedBills.value = listing?.rows || []
@@ -851,6 +859,7 @@ function toggleBillingPage(checked) {
 
 function toggleBillingRow(row, checked) {
   const next = new Map(selectedBillingSources.value)
+  if (!isSelectableBillingRow(row)) return
   if (checked) next.set(String(row.id), row)
   else next.delete(String(row.id))
   selectedBillingSources.value = next
@@ -1245,10 +1254,20 @@ function closeDeliveryNoteDrawer() {
 }
 
 function chargeTypeLabel(value) {
+  if (value === 'purchase_processing') return '代加工'
   return settlementChargeOptions.value.find(row => row.value === value)?.label || businessLabel(value)
 }
 
+function processingFeeAmount(row) {
+  const amount = '¥' + moneyFromCents(row.display_amount_cents)
+  if (row.confirmation_status === 'pending_billing') return amount
+  if (row.confirmation_status === 'partially_billed') return '原行预计 ' + amount
+  return '预计 ' + amount
+}
+
 function confirmationLabel(value) {
+  if (value === 'awaiting_completion') return '待完工'
+  if (value === 'partially_billed') return '部分已出账，余量待完工'
   if (value === 'confirmed') return '已确认'
   if (value === 'pending_confirmation') return '待确认'
   if (value === 'pending_billing') return '待出账'
@@ -1964,4 +1983,14 @@ td {
 .processing-product:last-child { border-bottom:0 }
 .processing-product h4,.processing-product p { margin:0 }
 .processing-product p { margin-top:5px;color:#596b79 }
+
+.unbilled-table .select-col { width: 34px; }
+.unbilled-table .date-col { width: 100px; }
+.unbilled-table .type-col { width: 82px; }
+.unbilled-table .source-col { width: 156px; }
+.unbilled-table .amount-col { width: 115px; }
+.unbilled-table .balance-col { width: 82px; }
+.unbilled-table .status-col { width: 112px; }
+.unbilled-table .charge-description { white-space: normal; overflow-wrap: anywhere; }
+.unbilled-table td:last-child { white-space: normal; }
 </style>

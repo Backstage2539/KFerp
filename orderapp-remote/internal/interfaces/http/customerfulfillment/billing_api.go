@@ -3,6 +3,7 @@ package customerfulfillment
 import (
 	"fmt"
 	"net/http"
+	"orderapp/internal/interfaces/http/support"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,16 @@ func (a api) unbilledCharges(c echo.Context) error {
 	query, err := billingQuery(c, customerID)
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	// The portal wrapper binds the customer and verifies the settlement capability.
+	if c.Path() == "/api/customer-processing/portal/fulfillment/billing/unbilled" {
+		query.IncludePurchaseProcessing = true
+	} else {
+		actor, ok, actorErr := support.CurrentActor(c, a.authz)
+		if actorErr != nil {
+			return actorErr
+		}
+		query.IncludePurchaseProcessing = ok && actor.Can("finance.read")
 	}
 	row, err := a.svc.ListUnbilledCharges(c.Request().Context(), query)
 	if err != nil {

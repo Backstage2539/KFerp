@@ -6976,3 +6976,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 ### PR-791-PURCHASE-DRIP-TRACE
 - 分支 codex/purchase-drip-trace。DEV-PR791-01/02 通过全量 Go、2149 项前端测试、Vue 构建、开发服务器隔离数据库和 Chrome 五入口验收。PR #359 已合入 develop，后续提交补齐订单详情汇总与履约费用能力校验。业务验收人 Van。
+
+### PR-792-DRIP-FEE-LIST
+
+分支 `codex/drip-fee-list`。DEV-PR792-01 使用数据库、HTTP、Vue 和开发浏览器核对费用列表及加工账单，业务验收人 Van。

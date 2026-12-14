@@ -108,17 +108,9 @@ func (r Repository) CustomerPurchaseProcessing(ctx context.Context, customer, be
 		if status := statuses[line.SourceItemID]; status != nil {
 			line.PurchaseProcessingStatus = *status
 			if charge, ok := pending[line.SourceItemID]; ok {
-				_, rules, e := r.loadProcessingBillingTemplateTx(ctx, tx, 0, charge.version, true)
+				total, e := r.UnbilledPurchaseProcessingAmount(ctx, tx, customer, charge.version, charge.works)
 				if e != nil {
 					return nil, e
-				}
-				total := 0.0
-				for _, work := range charge.works {
-					_, _, amount, _, e := r.purchaseProcessingBillingTx(ctx, tx, customer, work, charge.version, rules)
-					if e != nil {
-						return nil, e
-					}
-					total += amount
 				}
 				line.UnbilledActual = &total
 			}
@@ -126,4 +118,24 @@ func (r Repository) CustomerPurchaseProcessing(ctx context.Context, customer, be
 		}
 	}
 	return result, nil
+}
+
+// UnbilledPurchaseProcessingAmount values completed work at the sale's frozen rate.
+func (r Repository) UnbilledPurchaseProcessingAmount(ctx context.Context, tx pgx.Tx, customer, version int64, works []int64) (float64, error) {
+	_, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, 0, version, true)
+	if err != nil {
+		return 0, err
+	}
+	total := 0.0
+	for _, work := range works {
+		_, _, amount, found, err := r.purchaseProcessingBillingTx(ctx, tx, customer, work, version, rules)
+		if err != nil {
+			return 0, err
+		}
+		if !found {
+			return 0, fmt.Errorf("未找到加工工单 %d 的费用记录", work)
+		}
+		total += amount
+	}
+	return total, nil
 }
