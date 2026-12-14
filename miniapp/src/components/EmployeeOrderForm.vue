@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import EmployeePurchaseProcessing from './EmployeePurchaseProcessing.vue'
 import EmployeeFreightEstimate from './EmployeeFreightEstimate.vue'
 import {emptyFreightState,freightStateFromOrder} from '../utils/orderFreight'
 import type {FreightSnapshot} from '../api/customerPortal'
@@ -222,7 +223,8 @@ function selectDeliveryWarehouse(event: { detail: { value: string | number } }) 
 }
 const orderFreight=ref<FreightSnapshot|undefined>()
 const freightEstimator=ref<InstanceType<typeof EmployeeFreightEstimate>|null>(null)
-const freightItems=computed(()=>form.value.items.filter(i=>Number(i.product_id)>0&&Number(i.qty)>0).map(i=>({product_id:Number(i.product_id),bom_spec_id:Number(i.bom_spec_id||0),bom_variant_id:Number(i.bom_variant_id||0),qty:Number(i.qty),name:String(i.product_name||'')})))
+let lastSubmission:{fingerprint:string;key:string}|undefined
+const freightItems=computed(()=>form.value.items.filter(i=>Number(i.product_id)>0&&Number(i.qty)>0).map(i=>({product_id:Number(i.product_id),bom_spec_id:Number(i.bom_spec_id||0),bom_variant_id:Number(i.bom_variant_id||0),qty:Number(i.qty),purchase_processing:i.purchase_processing,name:String(i.product_name||'')})))
 
 
 const namedPriceTableGroups = computed(() => priceTableGroups(cachedPricePreview.value?.price_table_options ?? formData.value?.price_table_options ?? []))
@@ -290,6 +292,8 @@ function familyForItem(item: EmployeeOrderDraftItem): EmployeeOrderProductFamily
 function specLabelsForItem(item: EmployeeOrderDraftItem): string[] {
   return familyForItem(item)?.specs.map(productSpecLabel) || []
 }
+
+function purchaseOptions(item:EmployeeOrderDraftItem) {return familyForItem(item)?.specs.find(s=>s.bom_variant_id && s.bom_variant_id===item.bom_variant_id)?.purchase_processing}
 
 function selectedSpecIndexForItem(item: EmployeeOrderDraftItem): number {
   const family = familyForItem(item)
@@ -1247,7 +1251,10 @@ async function submit() {
       returnToOrderDetail()
       return
     }
-    const result = await createEmployeeOrder(token, payload)
+    const fingerprint=JSON.stringify(payload)
+    if (!lastSubmission || lastSubmission.fingerprint!==fingerprint) lastSubmission={fingerprint,key:`employee-${Date.now()}-${Math.random().toString(36).slice(2)}`}
+    const result = await createEmployeeOrder(token, {...payload, request_id:lastSubmission.key})
+    lastSubmission=undefined
     if (revision !== recipientRevision) return
     // The backend creates the order and clears the employee draft atomically.
     resetAfterSubmit()
@@ -1497,6 +1504,7 @@ watch(() => props.resumeVersion, () => {
           </view>
         </picker>
 
+        <EmployeePurchaseProcessing v-if="!retainedOrder && purchaseOptions(item)" :item="item" :options="purchaseOptions(item)!" :customer-id="Number(form.customer_id)" :token="session.token" />
         <text class="label">数量（{{ displayedSalesUnit(item) }}）</text>
         <view class="input-with-unit">
           <input :value="quantityInputValue(item)" type="number" class="field" :placeholder="`填写数量（${displayedSalesUnit(item)}） *`" @input="quantityChanged(item, $event)" @blur="quantityBlurred(item)" />

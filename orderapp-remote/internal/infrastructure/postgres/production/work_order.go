@@ -1140,6 +1140,9 @@ func createWorkOrderForRunningItemTx(ctx context.Context, tx pgx.Tx, schema stri
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.work_orders w SET operation_material_bindings=COALESCE((SELECT bindings FROM %[1]s.production_bom_operation_bindings WHERE bom_version_id=w.bom_version_id AND bom_variant_id=w.bom_variant_id),'{}'::jsonb) WHERE w.id=$1`, schema), workOrderID); err != nil {
 		return 0, err
 	}
+	if err := bindPurchaseProcessingJobTx(ctx, tx, schema, workOrderID, productID, bomVersionID, quantity.BomVariantID, quantity.PlannedInventoryQty, salesSpecSnapshotJSON); err != nil {
+		return 0, err
+	}
 	if _, err := assignDefaultLeadsToPendingJobCardsTx(ctx, tx, schema, workOrderID); err != nil {
 		return 0, err
 	}
@@ -1210,6 +1213,9 @@ func completeWorkOrderForRunningItemTx(ctx context.Context, tx pgx.Tx, schema st
 		if err == pgx.ErrNoRows {
 			return nil
 		}
+		return err
+	}
+	if err := reconcilePurchaseProcessingJobTx(ctx, tx, schema, workOrderID, operator); err != nil {
 		return err
 	}
 	// Material cards report actual quantities in the material unit, while receipts use grams.

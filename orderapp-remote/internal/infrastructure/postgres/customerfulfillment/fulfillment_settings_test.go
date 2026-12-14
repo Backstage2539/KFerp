@@ -41,8 +41,8 @@ func TestFulfillmentSettingsPersistValidateWarehouseQuoteAndBillOnce(t *testing.
 	if err = pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.products(name,net_content_qty,net_content_unit) VALUES('曜石454g',454,'g') RETURNING id`, schema)).Scan(&productID); err != nil {
 		t.Fatal(err)
 	}
-	seedManualFreightWeight(t, pool, schema, productID, 454)
-	quote, err := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: customerID, FulfillmentMode: "stock", Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: productID, SpecG: 1, Qty: 12}}})
+	specID, variantID := seedManualFreightWeight(t, pool, schema, productID, 454)
+	quote, err := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: customerID, FulfillmentMode: "stock", Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: productID, BomSpecID: specID, BomVariantID: variantID, Qty: 12}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +179,10 @@ func TestFulfillmentStockWeightUsesManualLogisticsInsteadOfConversionOrPriceTabl
 }
 
 // Legacy freight fixtures now explicitly configure manual published spec weight.
-func seedManualFreightWeight(t *testing.T, pool *pgxpool.Pool, schema string, productID int64, grams float64) {
+func seedManualFreightWeight(t *testing.T, pool *pgxpool.Pool, schema string, productID int64, grams float64) (int64, int64) {
 	t.Helper()
 	ctx := context.Background()
-	var bom, version, spec int64
+	var bom, version, spec, variant int64
 	if e := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_boms(code,name,output_type,output_product_id,specification_mode,status)VALUES($1,'手填物流重量','product',$2,'spec_group','active')RETURNING id`, schema), fmt.Sprintf("MANUAL-WEIGHT-%d", productID), productID).Scan(&bom); e != nil {
 		t.Fatal(e)
 	}
@@ -192,10 +192,11 @@ func seedManualFreightWeight(t *testing.T, pool *pgxpool.Pool, schema string, pr
 	if e := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_specs(bom_id,code,spec_key,name,inventory_unit)VALUES($1,$2,'manual','手填物流规格','袋')RETURNING id`, schema), bom, fmt.Sprintf("MANUAL-SPEC-%d", productID)).Scan(&spec); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_version_variants(version_id,bom_spec_id,spec_name_snapshot,inventory_unit,is_default,logistics_weight_g)VALUES($1,$2,'手填物流规格','袋',true,$3)`, schema), version, spec, grams); e != nil {
+	if e := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_version_variants(version_id,bom_spec_id,spec_name_snapshot,inventory_unit,is_default,logistics_weight_g)VALUES($1,$2,'手填物流规格','袋',true,$3) RETURNING id`, schema), version, spec, grams).Scan(&variant); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_bom_output_bindings(output_type,output_id,bom_id,bom_version_id,is_default)VALUES('product',$1,$2,$3,true)`, schema), productID, bom, version); e != nil {
 		t.Fatal(e)
 	}
+	return spec, variant
 }

@@ -107,7 +107,7 @@ func (r *Repository) submitExplicitDirectShipOrderTx(ctx context.Context, tx pgx
 		save.ShipStatusID = customerFulfillmentStatusID(ctx, tx, r.schema, "ship_statuses", "未发货", "待发货")
 		for _, it := range cmd.Items {
 			id := it.ProductID
-			save.Items = append(save.Items, salesapp.OrderItemCommand{ProductID: &id, BeanListPublicationID: it.BeanListPublicationID, Name: it.ProductName, BomSpecID: it.BomSpecID, BomVariantID: it.BomVariantID, SpecG: it.SpecG, Units: it.QuantityUnits, Unit: it.InventoryUnit, SalesUnit: it.SalesUnit})
+			save.Items = append(save.Items, salesapp.OrderItemCommand{PurchaseProcessing: it.PurchaseProcessing, ProductID: &id, BeanListPublicationID: it.BeanListPublicationID, Name: it.ProductName, BomSpecID: it.BomSpecID, BomVariantID: it.BomVariantID, SpecG: it.SpecG, Units: it.QuantityUnits, Unit: it.InventoryUnit, SalesUnit: it.SalesUnit})
 		}
 		result, e := postgressales.NewRepository(r.pool, r.schema).WithOrderTransaction(tx).SaveOrder(ctx, save)
 		if e != nil {

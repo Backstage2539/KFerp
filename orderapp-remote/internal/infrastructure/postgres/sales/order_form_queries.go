@@ -273,7 +273,7 @@ func orderEditItemsQuery(schema string) string {
 				COALESCE(oi.product_name_snapshot,''),
 				COALESCE(oi.item_note,''),
 				COALESCE(oi.spec,''),
-				COALESCE(oi.qty,0),
+				COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty,0),
 				COALESCE(oi.unit,''),
 				COALESCE(oi.unit_price,0),
 				COALESCE(oi.line_total,0),
@@ -298,7 +298,7 @@ func orderEditItemsQuery(schema string) string {
 				COALESCE(to_jsonb(oi)->>'operation_notes_json','[]')
 		FROM %s.order_items oi
 		LEFT JOIN %s.products p ON p.id=oi.product_id
-		WHERE oi.order_id=$1 AND oi.qty>0
+		WHERE oi.order_id=$1 AND to_jsonb(oi)->>'processing_source_item_id' IS NULL AND COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty)>0
 		ORDER BY oi.line_no, oi.id
 	`, schema, schema)
 }
@@ -2467,7 +2467,18 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 	}
 
 	rows.Close()
+	var purchaseIDs []int64
+	for _, it := range d.Items {
+		if strings.Contains(it.PriceSourceJSON, "\"purchase_processing\"") {
+			purchaseIDs = append(purchaseIDs, it.ItemID)
+		}
+	}
+	statuses, err := r.PurchaseProcessingStatuses(ctx, purchaseIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range d.Items {
+		d.Items[i].PurchaseProcessingStatus = statuses[d.Items[i].ItemID]
 		enriched, err := orderPublicationTraceSnapshot(ctx, r.pool, r.schema, d.Items[i].BeanListPublicationID, d.Items[i].PriceSourceJSON, true)
 		if err != nil {
 			return nil, err

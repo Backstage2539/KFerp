@@ -2056,6 +2056,7 @@ export function buildOrderPayload({ form, rows }) {
     item_name: [],
     item_note: [],
     item_operation_notes: [],
+    purchase_processing: [],
     qty: [],
     unit: [],
     spec: [],
@@ -2103,6 +2104,7 @@ export function buildOrderPayload({ form, rows }) {
     payload.unit_price.push(String(row.unit_price ?? ''))
     payload.item_name.push(row.product_name || row.item_name || '')
     payload.item_note.push(String(row.item_note || '').trim())
+    payload.purchase_processing.push(row.purchase_processing || (row.processing_cancelled ? {cancel:true} : null))
     payload.item_operation_notes.push(Array.isArray(row.operation_notes) ? JSON.stringify(row.operation_notes) : '')
     payload.qty.push(String(qty))
     payload.unit.push(productKind === 'drip_bag' ? dripSpec.unitLabel : (row.unit || '件'))

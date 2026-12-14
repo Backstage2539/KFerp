@@ -185,6 +185,7 @@ func startNeedProductionSnapshotGroupKey(need productionapp.StartNeed) string {
 	if raw := strings.TrimSpace(need.SalesSpecSnapshotJSON); raw != "" {
 		var frozen productionQuantitySnapshot
 		if json.Unmarshal([]byte(raw), &frozen) == nil {
+			snapshot.PurchaseSourceItemID = frozen.PurchaseSourceItemID
 			snapshot.ConversionSource = frozen.ConversionSource
 			if frozen.CustomerID > 0 {
 				snapshot.CustomerID = frozen.CustomerID

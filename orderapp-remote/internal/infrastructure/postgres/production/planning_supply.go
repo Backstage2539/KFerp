@@ -605,6 +605,7 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	}
 	sort.Strings(keys)
 	available := map[string]float64{}
+	physicalAvailable := map[string]float64{}
 	inflight := map[string]float64{}
 	for _, key := range keys {
 		ref := refs[key]
@@ -633,6 +634,7 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			}
 		}
 		available[key] = manufacturingQtyFromCanonical(g, n, ref.Unit)
+		physicalAvailable[key] = available[key]
 		if policy == "manual" && ref.Type == "material" {
 			if _, isManufactured := bases[key]; isManufactured {
 				var isSemi bool
@@ -679,6 +681,10 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 		return result, err
 	}
 	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
+		return result, err
+	}
+	boms, err = scopePurchasedGrindingTx(ctx, tx, schema, &result, boms, available, physicalAvailable)
+	if err != nil {
 		return result, err
 	}
 	result.Plan, err = domain.BuildMultilevelManufacturingPlanWithSupply(demands, boms, available, inflight)
@@ -817,6 +823,21 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 			}
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET customer_id=$2,target_warehouse=COALESCE(NULLIF($6,''),target_warehouse),sales_spec_snapshot_json=CASE WHEN $3='' THEN sales_spec_snapshot_json ELSE sales_spec_snapshot_json||jsonb_build_object('processing_graph_key',$4::text,'processing_consumer_request_item_id',$5::bigint) END WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, item.CustomerID, node.Item.Scope, node.Item.Key(), processingConsumer, input.SupplierWarehouse).Scan(&item.SalesSpecSnapshotJSON); err != nil {
 				return result, err
+			}
+		}
+		if strings.HasPrefix(node.Item.Scope, "purchase:") && item.OutputType == "material" {
+			origins := manufacturingUpstreamDemandRoots(expansion, node.Item.Key())
+			if len(origins) != 1 {
+				return result, fmt.Errorf("研磨工单缺少唯一销售订单行")
+			}
+			var identity productionQuantitySnapshot
+			if err = json.Unmarshal([]byte(origins[0].SalesSpecSnapshotJSON), &identity); err != nil {
+				return result, err
+			}
+			if planID > 0 {
+				if err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET sales_spec_snapshot_json=sales_spec_snapshot_json||jsonb_build_object('purchase_source_item_id',$2::bigint,'processing_graph_key',$3::text) WHERE id=$1 RETURNING sales_spec_snapshot_json::text`, schema), item.ID, identity.PurchaseSourceItemID, node.Item.Key()).Scan(&item.SalesSpecSnapshotJSON); err != nil {
+					return result, err
+				}
 			}
 		}
 		items[node.Item.Key()] = item

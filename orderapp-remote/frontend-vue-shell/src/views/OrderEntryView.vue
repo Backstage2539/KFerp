@@ -390,6 +390,7 @@
             </div>
           </label>
 
+          <OrderPurchaseProcessing v-if="!customerPortal && !fulfillmentOrderEditing && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" />
           <label>
             <span>{{ quantityLabel(row) }}</span>
             <input v-model.number="row.qty" type="number" min="1" step="1" @input="syncPrice(row)" />
@@ -723,6 +724,7 @@
 </template>
 
 <script setup>
+import OrderPurchaseProcessing from '../components/OrderPurchaseProcessing.vue'
 import { convertedOrderRow, conversionSnapshot } from '../lib/spec-conversion.js'
 function isFrozenConversion(row) { return ['converted_tier','bom_tier'].includes(row.price_selection_mode) && row.spec_conversion?.reprice === false && Number(form.edit_id) > 0 }
 
@@ -1057,7 +1059,7 @@ function currentOrderProductFamilies() {
 const rows = ref([newRow()])
 const orderFreight=ref(null)
 const freightEstimator=ref(null)
-const freightItems=computed(()=>rows.value.filter(r=>Number(r.product_id)>0&&Number(r.qty)>0).map(r=>({product_id:Number(r.product_id),bom_spec_id:Number(r.bom_spec_id||0),bom_variant_id:Number(r.bom_variant_id||0),qty:Number(r.qty),name:String(r.product_name||r.name||'')})))
+const freightItems=computed(()=>rows.value.filter(r=>Number(r.product_id)>0&&Number(r.qty)>0).map(r=>({product_id:Number(r.product_id),bom_spec_id:Number(r.bom_spec_id||0),bom_variant_id:Number(r.bom_variant_id||0),qty:Number(r.qty),purchase_processing:r.purchase_processing,name:String(r.product_name||r.name||'')})))
 
 const hasUnpricedPublishedRow = computed(() => rows.value.some(rowHasBlockingPrice))
 const paymentVoucher = ref(null)
@@ -2262,6 +2264,10 @@ function chooseProduct(row, product) {
   ensureTrailingBlankRow()
 }
 
+function processingOptions(row) {
+  return productFamilyForRow(row)?.specs?.find(s=>Number(s.bom_variant_id)===Number(row.bom_variant_id))?.purchase_processing
+}
+
 function specOptions(row) {
   if (fulfillmentOrderEditing.value) {
     const { family } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
@@ -2799,7 +2805,10 @@ function applyEditData(data) {
       || 10
     const retailSpecs = (product?.retail_specs || []).map(toInt)
     const shouldUseCustomSpec = productKind !== 'drip_bag' && retailOrder.value && !retailSpecs.includes(toInt(spec))
+    let savedProcessing
+    try {savedProcessing=JSON.parse(item.price_source_json || '{}').purchase_processing} catch {}
     const hydrated = {
+      purchase_processing:savedProcessing?{processed_units:Number(item.qty)-savedProcessing.whole_units,target_variant_id:savedProcessing.route.bom_variant_id,quote_token:savedProcessing.token}:undefined,
       ...newRow(),
       item_id: copyMode.value ? 0 : Number(item.item_id || 0),
       bom_spec_id: Number(item.bom_spec_id || 0),

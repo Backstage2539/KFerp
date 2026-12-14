@@ -194,6 +194,9 @@ func createStockEntryRecordTx(ctx context.Context, tx pgx.Tx, schema string, cmd
 			}
 		}
 	}
+	if err := reservePurchasedDripReceiptTx(ctx, tx, schema, cmd); err != nil {
+		return productionapp.StockEntryDetail{}, err
+	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, schema, cmd.Operator, "stock_entry", &entryID, "submit", postgresinfra.StrPtr("entry_type"), nil, postgresinfra.StrPtr(cmd.EntryType), postgresinfra.AuditMeta{"entry_no": entryNo, "purpose": cmd.Purpose, "is_return": cmd.IsReturn, "work_order_id": cmd.WorkOrderID, "job_card_id": cmd.JobCardID, "running_item_id": cmd.RunningItemID, "source_type": cmd.SourceType, "source_id": cmd.SourceID}); err != nil {
 		return productionapp.StockEntryDetail{}, err
 	}
