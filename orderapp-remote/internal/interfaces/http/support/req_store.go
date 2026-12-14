@@ -321,6 +321,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR790-06", title: "销售交付拆分和生产", status: "testing", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PR790-07", title: "加工结算与实际发货", status: "testing", assignee: "Codex"},
 		{table: "req_dev", code: "DEV-PR790-08", title: "隔离验收与操作手册", status: "testing", assignee: "Codex"},
+		{table: "req_dev", code: "DEV-PR790-09", title: "现做现发原单分配挂耳并合并交付", status: "testing", assignee: "Codex"},
 		{table: "req_product", code: "PR-789-PRODUCT-ARCHIVE-FEEDBACK", title: "客户商品档案改名与代加工提示", status: "review", assignee: "Van"},
 		{table: "req_dev", code: "DEV-PR789-ARCHIVE", title: "客户档案名称回显、发布版规格试算与开关提示", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-12-13-product-archive-feedback.md"},
 		{table: "req_product", code: "PR-788-DROPSHIP-BILLING-SPEED", title: "现做现发货款核对与代发下单提速", status: "review", assignee: "Van"},

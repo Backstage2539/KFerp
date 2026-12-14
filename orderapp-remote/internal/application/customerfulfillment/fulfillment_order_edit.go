@@ -3,6 +3,7 @@ package customerfulfillment
 import (
 	"context"
 	"fmt"
+	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
 	"strings"
 )
@@ -32,44 +33,47 @@ type FulfillmentOrderEditCommand struct {
 }
 
 type FulfillmentOrderEditItemCommand struct {
-	ItemID              int64    `json:"item_id"`
-	ProductID           int64    `json:"product_id"`
-	BomSpecID           int64    `json:"bom_spec_id"`
-	BomVariantID        int64    `json:"bom_variant_id"`
-	SpecG               int64    `json:"spec_g,omitempty"`
-	Qty                 int64    `json:"qty"`
-	SalesUnit           string   `json:"sales_unit,omitempty"`
-	PublicationID       int64    `json:"publication_id,omitempty"`
-	PriceSelectionMode  string   `json:"price_selection_mode,omitempty"`
-	SelectedPriceRowKey string   `json:"selected_price_row_key,omitempty"`
-	UnitPrice           *float64 `json:"unit_price,omitempty"`
+	PurchaseProcessing  *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
+	ItemID              int64                                 `json:"item_id"`
+	ProductID           int64                                 `json:"product_id"`
+	BomSpecID           int64                                 `json:"bom_spec_id"`
+	BomVariantID        int64                                 `json:"bom_variant_id"`
+	SpecG               int64                                 `json:"spec_g,omitempty"`
+	Qty                 int64                                 `json:"qty"`
+	SalesUnit           string                                `json:"sales_unit,omitempty"`
+	PublicationID       int64                                 `json:"publication_id,omitempty"`
+	PriceSelectionMode  string                                `json:"price_selection_mode,omitempty"`
+	SelectedPriceRowKey string                                `json:"selected_price_row_key,omitempty"`
+	UnitPrice           *float64                              `json:"unit_price,omitempty"`
 }
 
 type FulfillmentOrderEditItem struct {
-	ItemID              int64   `json:"item_id"`
-	RequestItemID       int64   `json:"request_item_id"`
-	ProductID           int64   `json:"product_id"`
-	BomSpecID           int64   `json:"bom_spec_id"`
-	BomVariantID        int64   `json:"bom_variant_id"`
-	BomSpecKey          string  `json:"bom_spec_key"`
-	ProductName         string  `json:"product_name"`
-	SKUCode             string  `json:"sku_code"`
-	SpecName            string  `json:"spec_name"`
-	SpecLabel           string  `json:"spec_label"`
-	InventoryUnit       string  `json:"inventory_unit"`
-	SalesUnit           string  `json:"sales_unit"`
-	SpecG               int64   `json:"spec_g"`
-	Qty                 int64   `json:"qty"`
-	UnitPrice           float64 `json:"unit_price"`
-	LineAmount          float64 `json:"line_amount"`
-	BaseLineAmount      float64 `json:"base_line_amount"`
-	DiscountAmount      float64 `json:"discount_amount"`
-	DiscountType        string  `json:"discount_type,omitempty"`
-	DiscountValue       float64 `json:"discount_value,omitempty"`
-	PublicationID       int64   `json:"publication_id"`
-	PriceSelectionMode  string  `json:"price_selection_mode,omitempty"`
-	SelectedPriceRowKey string  `json:"selected_price_row_key,omitempty"`
-	PriceSourceJSON     string  `json:"-"`
+	ProcessingQuote     *salesapp.PurchaseProcessingQuote   `json:"processing_quote,omitempty"`
+	ProcessingOptions   *salesapp.PurchaseProcessingOptions `json:"processing_options,omitempty"`
+	ItemID              int64                               `json:"item_id"`
+	RequestItemID       int64                               `json:"request_item_id"`
+	ProductID           int64                               `json:"product_id"`
+	BomSpecID           int64                               `json:"bom_spec_id"`
+	BomVariantID        int64                               `json:"bom_variant_id"`
+	BomSpecKey          string                              `json:"bom_spec_key"`
+	ProductName         string                              `json:"product_name"`
+	SKUCode             string                              `json:"sku_code"`
+	SpecName            string                              `json:"spec_name"`
+	SpecLabel           string                              `json:"spec_label"`
+	InventoryUnit       string                              `json:"inventory_unit"`
+	SalesUnit           string                              `json:"sales_unit"`
+	SpecG               int64                               `json:"spec_g"`
+	Qty                 int64                               `json:"qty"`
+	UnitPrice           float64                             `json:"unit_price"`
+	LineAmount          float64                             `json:"line_amount"`
+	BaseLineAmount      float64                             `json:"base_line_amount"`
+	DiscountAmount      float64                             `json:"discount_amount"`
+	DiscountType        string                              `json:"discount_type,omitempty"`
+	DiscountValue       float64                             `json:"discount_value,omitempty"`
+	PublicationID       int64                               `json:"publication_id"`
+	PriceSelectionMode  string                              `json:"price_selection_mode,omitempty"`
+	SelectedPriceRowKey string                              `json:"selected_price_row_key,omitempty"`
+	PriceSourceJSON     string                              `json:"-"`
 }
 
 type FulfillmentOrderEditContext struct {
@@ -151,7 +155,7 @@ func (s *Service) FulfillmentOrderEdit(ctx context.Context, id int64) (Fulfillme
 		return v, e
 	}
 	if v.FulfillmentMode == "on_demand" {
-		v.Catalog, e = s.MiniDirectShipCatalog(ctx, MiniDirectShipCatalogQuery{CustomerID: v.CustomerID, FulfillmentMode: v.FulfillmentMode, UsageCode: "direct_ship"})
+		v.Catalog, e = s.MiniDirectShipCatalog(ctx, MiniDirectShipCatalogQuery{CustomerID: v.CustomerID, FulfillmentMode: v.FulfillmentMode, UsageCode: "direct_ship", editOnDemand: true})
 		if e != nil {
 			v.Catalog = MiniDirectShipCatalog{CurrentCustomerID: v.CustomerID, FulfillmentMode: v.FulfillmentMode, ProductFamilies: []map[string]any{}, PriceTables: []MiniDirectShipPriceTable{}}
 			v.CatalogWarning = e.Error()

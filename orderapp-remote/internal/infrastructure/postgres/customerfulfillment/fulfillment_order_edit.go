@@ -98,7 +98,7 @@ func (r *Repository) beginFulfillmentEdit(ctx context.Context, id, expectedCusto
 	if e != nil {
 		return fail(e)
 	}
-	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT i.id,COALESCE(ri.id,0),COALESCE(i.product_id,0),COALESCE(i.bom_spec_id,0),COALESCE(i.bom_variant_id,0),COALESCE(ri.bom_spec_key,''),COALESCE(i.item_name,''),COALESCE(ri.sku_code,''),COALESCE(i.spec,''),COALESCE(ri.inventory_unit,i.unit,''),COALESCE(NULLIF(i.sales_unit,''),i.unit,''),COALESCE(ri.spec_g,0),i.qty::bigint,COALESCE(i.unit_price,0)::float8,COALESCE(i.line_total,0)::float8,COALESCE(i.line_total_before_discount,0)::float8,COALESCE(i.discount_amount,0)::float8,COALESCE(i.discount_type,''),COALESCE(i.discount_value,0)::float8,COALESCE(i.bean_list_publication_id,0),COALESCE(i.price_source_json,'{}'::jsonb)::text FROM %[1]s.order_items i LEFT JOIN %[1]s.customer_direct_ship_request_items ri ON ri.request_id=$2 AND ri.line_no=i.line_no WHERE i.order_id=$1 AND i.qty>0 ORDER BY i.line_no,i.id FOR UPDATE OF i`, r.schema), id, v.RequestID)
+	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT i.id,COALESCE(ri.id,0),COALESCE(i.product_id,0),COALESCE(i.bom_spec_id,0),COALESCE(i.bom_variant_id,0),COALESCE(ri.bom_spec_key,''),COALESCE(i.item_name,''),COALESCE(ri.sku_code,''),COALESCE(i.spec,''),COALESCE(ri.inventory_unit,i.unit,''),COALESCE(NULLIF(i.sales_unit,''),i.unit,''),COALESCE(ri.spec_g,0),COALESCE((to_jsonb(i)->>'purchased_units')::bigint,i.qty::bigint),COALESCE(i.unit_price,0)::float8,COALESCE(i.line_total,0)::float8,COALESCE(i.line_total_before_discount,0)::float8,COALESCE(i.discount_amount,0)::float8,COALESCE(i.discount_type,''),COALESCE(i.discount_value,0)::float8,COALESCE(i.bean_list_publication_id,0),COALESCE(i.price_source_json,'{}'::jsonb)::text FROM %[1]s.order_items i LEFT JOIN %[1]s.customer_direct_ship_request_items ri ON ri.request_id=$2 AND ri.line_no=i.line_no WHERE i.order_id=$1 AND (to_jsonb(i)->>'processing_source_item_id') IS NULL AND COALESCE((to_jsonb(i)->>'purchased_units')::bigint,i.qty)>0 ORDER BY i.line_no,i.id FOR UPDATE OF i`, r.schema), id, v.RequestID)
 	if e != nil {
 		return fail(e)
 	}
@@ -111,6 +111,14 @@ func (r *Repository) beginFulfillmentEdit(ctx context.Context, id, expectedCusto
 		if i.BaseLineAmount == 0 && i.LineAmount+i.DiscountAmount > 0 {
 			i.BaseLineAmount = i.LineAmount + i.DiscountAmount
 		}
+		var snapshot struct {
+			Quote *salesapp.PurchaseProcessingQuote `json:"purchase_processing"`
+		}
+		if e = json.Unmarshal([]byte(i.PriceSourceJSON), &snapshot); e != nil {
+			rows.Close()
+			return fail(e)
+		}
+		i.ProcessingQuote = snapshot.Quote
 		i.SpecLabel = i.SpecName
 		if i.RequestItemID == 0 {
 			rows.Close()
@@ -151,6 +159,19 @@ func (r *Repository) FulfillmentOrderEdit(ctx context.Context, id int64) (app.Fu
 	defer tx.Rollback(ctx)
 	if v.FulfillmentMode == "stock" {
 		v.Catalog, e = r.fulfillmentEditStockCatalog(ctx, tx, v)
+	}
+	if v.FulfillmentMode == "on_demand" && v.CanEdit {
+		// Stored lines can retain an older price publication. Match the exact saved manufacturing variant.
+		specs := make([]salesapp.ProductBOMSpecOption, len(v.Items))
+		for index, item := range v.Items {
+			specs[index] = salesapp.ProductBOMSpecOption{ParentProductID: item.ProductID, BomVariantID: item.BomVariantID}
+		}
+		if e = postgressales.NewRepository(r.pool, r.schema).PopulatePurchaseProcessingOptionsTx(ctx, tx, v.CustomerID, specs); e != nil {
+			return v, e
+		}
+		for index, spec := range specs {
+			v.Items[index].ProcessingOptions = spec.PurchaseProcessing
+		}
 	}
 	// On-demand catalogs are enriched by the application service, using the same
 	// selected-publication authority as order creation.
@@ -196,7 +217,7 @@ func (r *Repository) UpdateFulfillmentOrder(ctx context.Context, c app.Fulfillme
 	if e = orderweight.MarkHistoricalUnknown(ctx, tx, r.schema, v.OrderID); e != nil {
 		return app.FulfillmentOrderEditResult{}, e
 	}
-	if e = r.saveFulfillmentEditItems(ctx, tx, v, &p); e != nil {
+	if e = r.saveFulfillmentEditItems(ctx, tx, v, &p, c.Actor); e != nil {
 		return app.FulfillmentOrderEditResult{}, e
 	}
 	if v.FulfillmentMode == "stock" {
@@ -373,6 +394,9 @@ func (r *Repository) previewFulfillmentEditTx(ctx context.Context, tx pgx.Tx, v 
 			line.UnitPrice, line.LineAmount, line.BaseLineAmount, line.DiscountAmount, line.DiscountValue, line.PublicationID = 0, 0, 0, 0, 0, 0
 			line.DiscountType = ""
 		}
+		if e := r.resolveEditProcessing(ctx, tx, v, in, prev, &line); e != nil {
+			return fail(e)
+		}
 		p.Items = append(p.Items, line)
 		if line.LineAmount < 0 || line.LineAmount > 100000000 {
 			return fail(fmt.Errorf("商品金额无效"))
@@ -441,7 +465,15 @@ func (r *Repository) previewFulfillmentEditTx(ctx context.Context, tx pgx.Tx, v 
 		}
 	}
 	for _, i := range p.Items {
-		fc.Items = append(fc.Items, app.FulfillmentFeeItem{ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty})
+		item := app.FulfillmentFeeItem{ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty}
+		if quote := i.ProcessingQuote; quote != nil {
+			if quote.WholeUnits > 0 {
+				item.Qty = quote.WholeUnits
+				fc.Items = append(fc.Items, item)
+			}
+			item = app.FulfillmentFeeItem{ProductID: quote.Route.ProductID, BomSpecID: quote.Route.SpecID, BomVariantID: quote.Route.VariantID, Qty: quote.Bags}
+		}
+		fc.Items = append(fc.Items, item)
 	}
 	var e error
 	p.Fees, e = r.previewFulfillmentOrderEditFeesTx(ctx, tx, fc)
@@ -638,7 +670,7 @@ func (r *Repository) fulfillmentEditStockCatalog(ctx context.Context, tx pgx.Tx,
 	return out, nil
 }
 
-func (r *Repository) saveFulfillmentEditItems(ctx context.Context, tx pgx.Tx, v app.FulfillmentOrderEditContext, p *app.FulfillmentOrderEditPreview) error {
+func (r *Repository) saveFulfillmentEditItems(ctx context.Context, tx pgx.Tx, v app.FulfillmentOrderEditContext, p *app.FulfillmentOrderEditPreview, actor string) error {
 	old := map[int64]app.FulfillmentOrderEditItem{}
 	for _, i := range v.Items {
 		old[i.ItemID] = i
@@ -647,6 +679,24 @@ func (r *Repository) saveFulfillmentEditItems(ctx context.Context, tx pgx.Tx, v 
 	var maxLine int
 	if e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(MAX(line_no),0) FROM %s.order_items WHERE order_id=$1`, r.schema), v.OrderID).Scan(&maxLine); e != nil {
 		return e
+	}
+	// Remove replaced derived delivery lines before assigning new line numbers.
+	retained := map[int64]bool{}
+	for _, item := range p.Items {
+		previous := old[item.ItemID]
+		if previous.ProcessingQuote != nil && item.ProcessingQuote != nil && previous.ProcessingQuote.Token == item.ProcessingQuote.Token {
+			retained[item.ItemID] = true
+		}
+	}
+	for id, previous := range old {
+		if previous.ProcessingQuote != nil && !retained[id] {
+			if _, e := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.order_items WHERE order_id=$1 AND processing_source_item_id=$2", r.schema), v.OrderID, id); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.order_items SET purchased_units=NULL,price_source_json=price_source_json-'purchase_processing' WHERE id=$1", r.schema), id); e != nil {
+				return e
+			}
+		}
 	}
 	desiredExisting := map[int64]bool{}
 	for _, i := range p.Items {
@@ -686,13 +736,17 @@ func (r *Repository) saveFulfillmentEditItems(ctx context.Context, tx pgx.Tx, v 
 				return e
 			}
 		}
-		if _, e := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET product_id=$2,bom_spec_id=$3,bom_variant_id=$4,item_name=$5,spec=$6,qty=$7,unit=$8,sales_unit=$9,unit_price=$10,line_total=$11,line_total_before_discount=CASE WHEN $14::boolean THEN line_total_before_discount ELSE $11 END,discount_type=CASE WHEN $14::boolean THEN discount_type ELSE '' END,discount_value=CASE WHEN $14::boolean THEN discount_value ELSE 0 END,discount_amount=CASE WHEN $14::boolean THEN discount_amount ELSE 0 END,bean_list_publication_id=NULLIF($12,0),price_source_json=$13::jsonb,weight_snapshot_json=CASE WHEN product_id=$2 AND bom_spec_id=$3 AND bom_variant_id=$4 THEN weight_snapshot_json ELSE '{}'::jsonb END WHERE id=$1`, r.schema), i.ItemID, i.ProductID, i.BomSpecID, i.BomVariantID, i.ProductName, i.SpecName, i.Qty, i.InventoryUnit, i.SalesUnit, i.UnitPrice, i.LineAmount, i.PublicationID, i.PriceSourceJSON, func() bool {
+		if _, e := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET product_id=$2,bom_spec_id=$3,bom_variant_id=$4,item_name=$5,spec=$6,qty=$7,unit=$8,sales_unit=$9,unit_price=$10,line_total=$11,line_total_before_discount=CASE WHEN $14::boolean THEN line_total_before_discount ELSE $11 END,discount_type=CASE WHEN $14::boolean THEN discount_type ELSE '' END,discount_value=CASE WHEN $14::boolean THEN discount_value ELSE 0 END,discount_amount=CASE WHEN $14::boolean THEN discount_amount ELSE 0 END,bean_list_publication_id=NULLIF($12,0),price_source_json=$13::jsonb-'purchase_processing',weight_snapshot_json=CASE WHEN product_id=$2 AND bom_spec_id=$3 AND bom_variant_id=$4 THEN weight_snapshot_json ELSE '{}'::jsonb END WHERE id=$1`, r.schema), i.ItemID, i.ProductID, i.BomSpecID, i.BomVariantID, i.ProductName, i.SpecName, i.Qty, i.InventoryUnit, i.SalesUnit, i.UnitPrice, i.LineAmount, i.PublicationID, i.PriceSourceJSON, func() bool {
 			prev, exists := old[i.ItemID]
 			return exists && prev.ProductID == i.ProductID && prev.BomSpecID == i.BomSpecID && prev.BomVariantID == i.BomVariantID && prev.Qty == i.Qty
 		}()); e != nil {
 			return e
 		}
-		snapshot := mustPayloadJSON(map[string]any{"order_item_id": i.ItemID, "product_id": i.ProductID, "bom_spec_id": i.BomSpecID, "bom_variant_id": i.BomVariantID, "bom_spec_key": i.BomSpecKey, "product_name": i.ProductName, "sku_code": i.SKUCode, "spec_label": i.SpecName, "inventory_unit": i.InventoryUnit, "sales_unit": i.SalesUnit, "spec_g": i.SpecG, "qty": i.Qty, "unit_price": i.UnitPrice, "line_amount": i.LineAmount, "price_table_publication_id": i.PublicationID})
+		snapshotFields := map[string]any{"order_item_id": i.ItemID, "product_id": i.ProductID, "bom_spec_id": i.BomSpecID, "bom_variant_id": i.BomVariantID, "bom_spec_key": i.BomSpecKey, "product_name": i.ProductName, "sku_code": i.SKUCode, "spec_label": i.SpecName, "inventory_unit": i.InventoryUnit, "sales_unit": i.SalesUnit, "spec_g": i.SpecG, "qty": i.Qty, "unit_price": i.UnitPrice, "line_amount": i.LineAmount, "price_table_publication_id": i.PublicationID}
+		if i.ProcessingQuote != nil {
+			snapshotFields["purchase_processing"] = i.ProcessingQuote
+		}
+		snapshot := mustPayloadJSON(snapshotFields)
 		if i.RequestItemID == 0 {
 			if e := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.customer_direct_ship_request_items(request_id,line_no,product_id,bom_spec_id,bom_variant_id,bom_spec_key,product_name,sku_code,spec_label,inventory_unit,spec_g,qty,snapshot)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)RETURNING id`, r.schema), v.RequestID, line, i.ProductID, i.BomSpecID, i.BomVariantID, i.BomSpecKey, i.ProductName, i.SKUCode, i.SpecName, i.InventoryUnit, i.SpecG, i.Qty, snapshot).Scan(&i.RequestItemID); e != nil {
 				return e
@@ -700,6 +754,18 @@ func (r *Repository) saveFulfillmentEditItems(ctx context.Context, tx pgx.Tx, v 
 		} else {
 			if _, e := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_direct_ship_request_items SET product_id=$2,bom_spec_id=$3,bom_variant_id=$4,bom_spec_key=$5,product_name=$6,sku_code=$7,spec_label=$8,inventory_unit=$9,spec_g=$10,qty=$11,snapshot=$12::jsonb WHERE id=$1`, r.schema), i.RequestItemID, i.ProductID, i.BomSpecID, i.BomVariantID, i.BomSpecKey, i.ProductName, i.SKUCode, i.SpecName, i.InventoryUnit, i.SpecG, i.Qty, snapshot); e != nil {
 				return e
+			}
+		}
+		if quote := i.ProcessingQuote; quote != nil {
+			if retained[i.ItemID] {
+				if _, e := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.order_items SET qty=$2,purchased_units=$3,price_source_json=jsonb_set(price_source_json,'{purchase_processing}',$4::jsonb) WHERE id=$1", r.schema), i.ItemID, quote.WholeUnits, i.Qty, quote); e != nil {
+					return e
+				}
+			} else {
+				maxLine++
+				if e := postgressales.NewRepository(r.pool, r.schema).SavePurchaseProcessingTx(ctx, tx, v.OrderID, i.ItemID, v.CustomerID, i.Qty, i.Qty-quote.WholeUnits, maxLine, i.ProductName, actor, *quote); e != nil {
+					return e
+				}
 			}
 		}
 		kept[i.ItemID] = true
@@ -1013,4 +1079,37 @@ func (r *Repository) fulfillmentEditAmountsTx(ctx context.Context, tx pgx.Tx, v 
 		return a, fmt.Errorf("修改后商品应收金额无效")
 	}
 	return a, nil
+}
+
+// Keep the agreed quote for unrelated edits. Recalculate changed allocations inside the save transaction.
+func (r *Repository) resolveEditProcessing(ctx context.Context, tx pgx.Tx, v app.FulfillmentOrderEditContext, in app.FulfillmentOrderEditItemCommand, prev app.FulfillmentOrderEditItem, line *app.FulfillmentOrderEditItem) error {
+	selection, frozen := in.PurchaseProcessing, prev.ProcessingQuote
+	line.ProcessingQuote = nil
+	if selection == nil && frozen == nil {
+		return nil
+	}
+	if v.FulfillmentMode != "on_demand" {
+		return fmt.Errorf("仅现做现发代发订单支持购豆加工")
+	}
+	if selection != nil && selection.Cancel {
+		return nil
+	}
+	if frozen != nil && line.ProductID == prev.ProductID && line.BomSpecID == prev.BomSpecID && line.BomVariantID == prev.BomVariantID && line.Qty == prev.Qty {
+		if selection == nil || selection.Processed == prev.Qty-frozen.WholeUnits && selection.TargetVariantID == frozen.Route.VariantID && selection.QuoteToken == frozen.Token {
+			line.ProcessingQuote = frozen
+			return nil
+		}
+	}
+	if selection == nil {
+		return fmt.Errorf("请核对原挂耳加工数量和规格，或取消加工")
+	}
+	quote, err := postgressales.NewRepository(r.pool, r.schema).QuotePurchaseProcessingTx(ctx, tx, salesapp.PurchaseProcessingRequest{CustomerID: v.CustomerID, ProductID: line.ProductID, SpecID: line.BomSpecID, VariantID: line.BomVariantID, Purchased: line.Qty, Processed: selection.Processed, TargetVariantID: selection.TargetVariantID})
+	if err != nil {
+		return err
+	}
+	if selection.QuoteToken != "" && quote.Token != selection.QuoteToken {
+		return fmt.Errorf("加工报价已变化，请重新试算")
+	}
+	line.ProcessingQuote = &quote
+	return nil
 }

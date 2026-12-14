@@ -3468,7 +3468,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 		if q := it.processingQuote; q != nil {
-			if err := r.savePurchaseProcessingTx(ctx, tx, orderID, insertedItemID, cmd.CustomerID, it.units, it.processing.Processed, len(items)+idx+1, it.productNameSnapshot, cmd.Actor, *q); err != nil {
+			if err := r.SavePurchaseProcessingTx(ctx, tx, orderID, insertedItemID, cmd.CustomerID, it.units, it.processing.Processed, len(items)+idx+1, it.productNameSnapshot, cmd.Actor, *q); err != nil {
 				return salesapp.SaveOrderResult{}, err
 			}
 		}

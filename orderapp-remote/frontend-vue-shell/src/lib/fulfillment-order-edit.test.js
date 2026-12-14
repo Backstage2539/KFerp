@@ -122,3 +122,14 @@ test('new on-demand edit lines use the tier for the entered quantity', () => {
   spec.price_tiers.push({ min_qty: 24, unit_price: 51 })
   assert.equal(fulfillmentSpecRowPatch({}, spec, 'on_demand', null, 24).price_missing, true)
 })
+
+test('on-demand edit sends a partial drip allocation and an explicit cancellation on the original line', () => {
+  const context = { edit_revision: 'rev', fulfillment_mode: 'on_demand' }
+  const address = { receiver_name: '收件人', receiver_phone: '13800000000', receiver_address: '原地址' }
+  const selection = { processed_units: 2, target_variant_id: 44, quote_token: 'quote' }
+  const line = { item_id: 21, product_id: 7, bom_spec_id: 19, bom_variant_id: 30, qty: 10, purchase_processing: selection }
+  const item = fulfillmentEditCommand(context, address, [line]).items[0]
+  assert.equal(item.qty, 10)
+  assert.deepEqual(item.purchase_processing, selection)
+  assert.deepEqual(fulfillmentEditCommand(context, address, [{...line, purchase_processing: undefined, processing_cancelled: true}]).items[0].purchase_processing, { cancel: true })
+})

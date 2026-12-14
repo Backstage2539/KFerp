@@ -26,6 +26,14 @@ watch(()=>[props.customerId,props.row.product_id,props.row.bom_spec_id,props.row
   const selection=props.row.purchase_processing
   quote.value=null;error.value=''
   if (!selection) return
+  const frozen=props.row.processing_quote
+  if (frozen && props.row.qty-selection.processed_units===frozen.whole_units &&
+      selection.processed_units*frozen.route.source_grams===frozen.input_grams &&
+      selection.target_variant_id===frozen.route.bom_variant_id) {
+    quote.value=frozen
+    selection.quote_token=frozen.token
+    return
+  }
   selection.quote_token=''
   if(!props.options.options.some(s=>s.target_variant_id===selection.target_variant_id)){toggle(false);return}
   const timer=setTimeout(async()=>{
