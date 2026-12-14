@@ -74,13 +74,26 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 		return customerportalapp.CustomerBillDetail{}, err
 	}
 
+	sourceFields := "0,'','',0,0"
+	sourceJoin := ""
+	if portalRelationExists(ctx, r.pool, r.schema+".order_purchase_processing_jobs") {
+		sourceFields = `COALESCE(o.id,0),COALESCE(o.order_no,''),COALESCE(i.item_name,''),
+       CASE WHEN s.paid_at IS NOT NULL OR s.status='paid' THEN fees.amount ELSE 0 END,
+       CASE WHEN s.paid_at IS NOT NULL OR s.status='paid' THEN 0 ELSE fees.amount END`
+		sourceJoin = fmt.Sprintf(`LEFT JOIN %[1]s.order_purchase_processing_jobs j ON j.work_order_id=bwo.work_order_id
+       LEFT JOIN %[1]s.order_purchase_processing a ON a.source_item_id=j.source_item_id AND a.customer_id=s.customer_id
+       LEFT JOIN %[1]s.orders o ON o.id=a.order_id AND o.customer_id=a.customer_id
+       LEFT JOIN %[1]s.order_items i ON i.id=a.source_item_id AND i.order_id=o.id
+       CROSS JOIN LATERAL (SELECT COALESCE(round(sum(l.amount)*100),0)::bigint AS amount FROM %[1]s.processing_billing_line_snapshots l
+        WHERE l.billing_run_id=r.id AND l.work_order_id=bwo.work_order_id) fees`, r.schema)
+	}
 	workOrderRows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT bwo.work_order_id,COALESCE(bwo.work_order_no,''),COALESCE(bwo.product_name,''),
-		       COALESCE(to_char(bwo.completed_at,'YYYY-MM-DD HH24:MI'),'')
+		       COALESCE(to_char(bwo.completed_at,'YYYY-MM-DD HH24:MI'),''), `+sourceFields+`
 		FROM %s.processing_billing_work_orders bwo
 		JOIN %s.processing_billing_runs r ON r.id=bwo.billing_run_id
 		JOIN %s.customer_settlement_batches s ON s.processing_billing_run_id=r.id
-		WHERE s.customer_id=$1 AND s.id=$2 AND r.id=$3
+		`+sourceJoin+` WHERE s.customer_id=$1 AND s.id=$2 AND r.id=$3
 		  AND s.processing_billing_run_id>0
 		  AND s.status IN ('confirmed','settled','paid','reversed')
 		ORDER BY bwo.id
@@ -90,7 +103,7 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 	}
 	for workOrderRows.Next() {
 		var row customerportalapp.CustomerBillWorkOrder
-		if err := workOrderRows.Scan(&row.WorkOrderID, &row.WorkOrderNo, &row.ProductName, &row.CompletedAt); err != nil {
+		if err := workOrderRows.Scan(&row.WorkOrderID, &row.WorkOrderNo, &row.ProductName, &row.CompletedAt, &row.SourceOrderID, &row.SourceOrderNo, &row.SourceItemName, &row.ReceivedCents, &row.DueCents); err != nil {
 			workOrderRows.Close()
 			return customerportalapp.CustomerBillDetail{}, err
 		}

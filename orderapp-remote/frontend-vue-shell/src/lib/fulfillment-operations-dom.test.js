@@ -522,6 +522,7 @@ test('仅购豆加工的客户可以在工单、订单和费用核对同一销�
     const path=new URL(String(url),window.location.origin).pathname
     if(path.endsWith('/overview')) return response({customer_id:8,capabilities:['product_order','settlement'],has_purchase_processing:true})
     if(path.endsWith('/customers'))return response({customers:[{id:8,name:'测试客户'}]})
+    if(path.endsWith('/billing/unbilled'))return response({total:2,selectable_total:0,rows:rows.map(r=>({id:'p'+r.source_item_id,order_id:r.order_id,source_no:r.order_no,charge_type:'purchase_processing',description:r.product_name+'挂耳 10g × 90袋',display_amount_cents:10800,confirmation_status:'awaiting_completion',due_cents:0}))})
     if(path.endsWith('/purchase-processing'))return response({rows})
     if(path.endsWith('/detail'))return response({edit_data:{total_amount:'888',items:rows.map(r=>({product_name:r.product_name,purchase_processing_status:r}))}})
     return response({rows:[]})
@@ -538,7 +539,16 @@ test('仅购豆加工的客户可以在工单、订单和费用核对同一销�
     assert.match(document.querySelector('.order-detail-drawer').textContent,/本行预计合计 ¥222.00/)
     document.querySelector('.order-detail-drawer .drawer-head button').click();await flush()
     button('费用').click();await flush()
-    assert.equal(document.querySelectorAll('.history article').length,2)
-    assert.match(document.querySelector('.history').textContent,/预计加工费 ¥108.00 · 预计，待完工/)
+    assert.equal(document.querySelectorAll('.history article').length,0)
+    assert.ok(document.querySelector('.billing-table thead input').disabled)
+    const charges=[...document.querySelectorAll('.billing-table tbody tr')]
+    assert.equal(charges.length,2)
+    for(const charge of charges){
+      assert.match(charge.textContent,/代加工.*SO-TEST-TRACE.*预计 ¥108.00.*—.*—.*待完工/)
+      assert.ok(charge.querySelector('input').disabled)
+    }
+    assert.match(document.querySelector('.billing-filters').textContent,/共 2 笔费用，其中 0 笔可出账/)
+    charges[0].querySelector('button').click();await flush()
+    assert.match(document.querySelector('.order-detail-drawer').textContent,/预计合计 ¥1104.00/)
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })

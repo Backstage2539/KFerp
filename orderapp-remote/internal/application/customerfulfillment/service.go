@@ -90,13 +90,14 @@ type CreateSettlementCommand struct {
 }
 
 type BillingQuery struct {
-	CustomerID int64
-	FeeType    string
-	Status     string
-	DateFrom   string
-	DateTo     string
-	Page       int
-	Limit      int
+	IncludePurchaseProcessing bool `json:"-"`
+	CustomerID                int64
+	FeeType                   string
+	Status                    string
+	DateFrom                  string
+	DateTo                    string
+	Page                      int
+	Limit                     int
 }
 
 type BillingSource struct {
@@ -106,7 +107,9 @@ type BillingSource struct {
 }
 
 type BillingCharge struct {
-	ID string `json:"id"`
+	OrderID            int64  `json:"order_id,omitempty"`
+	DisplayAmountCents int64  `json:"display_amount_cents,omitempty"`
+	ID                 string `json:"id"`
 	BillingSource
 	Detail             *BillingLineDetail `json:"detail,omitempty"`
 	SourceNo           string             `json:"source_no,omitempty"`
@@ -148,10 +151,11 @@ type BillingReceipt struct {
 }
 
 type BillingPage struct {
-	Rows  []BillingCharge `json:"rows"`
-	Total int             `json:"total"`
-	Page  int             `json:"page"`
-	Limit int             `json:"limit"`
+	SelectableTotal int             `json:"selectable_total"`
+	Rows            []BillingCharge `json:"rows"`
+	Total           int             `json:"total"`
+	Page            int             `json:"page"`
+	Limit           int             `json:"limit"`
 }
 
 type IssuedBillSummary struct {

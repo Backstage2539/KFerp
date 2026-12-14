@@ -6,7 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
+	salespg "orderapp/internal/infrastructure/postgres/sales"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,15 +30,50 @@ type billingReader interface {
 }
 
 func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQuery) (app.BillingPage, error) {
-	rows, err := r.loadUnbilledCharges(ctx, r.pool, query)
+	includeProcessing := query.IncludePurchaseProcessing && (query.FeeType == "" || query.FeeType == purchaseProcessingCharge)
+	if includeProcessing {
+		capabilities, err := r.listCustomerCapabilityCodes(ctx, query.CustomerID)
+		if err != nil {
+			return app.BillingPage{}, err
+		}
+		includeProcessing = slices.Contains(capabilities, "settlement")
+	}
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return app.BillingPage{}, err
 	}
+	defer tx.Rollback(ctx)
+	rows, err := r.loadUnbilledCharges(ctx, tx, query)
+	if err != nil {
+		return app.BillingPage{}, err
+	}
+	selectable := len(rows)
+	var pending map[int64]pendingDripWork
+	if includeProcessing && relationExists(ctx, tx, r.schema+".order_purchase_processing") {
+		var processing []app.BillingCharge
+		processing, pending, err = r.unbilledDripRows(ctx, tx, query)
+		if err != nil {
+			return app.BillingPage{}, err
+		}
+		rows = append(rows, processing...)
+	}
+	sortBillingCharges(rows)
 	page := pageBillingCharges(rows, query.Page, query.Limit)
+	page.SelectableTotal = selectable
 	for i := range page.Rows {
 		row := &page.Rows[i]
+		if row.SourceType == "purchase_processing_item" {
+			if work, ok := pending[row.SourceID]; ok {
+				amount, err := salespg.NewRepository(r.pool, r.schema).UnbilledPurchaseProcessingAmount(ctx, tx, query.CustomerID, work.version, work.ids)
+				if err != nil {
+					return app.BillingPage{}, err
+				}
+				row.DisplayAmountCents = int64(math.Round(amount * 100))
+			}
+			continue
+		}
 		line := app.SettlementLineSummary{ChargeType: row.ChargeType, SourceType: row.SourceType, SourceID: row.SourceID, AmountCents: row.DueCents}
-		detail, detailErr := r.billingLineDetail(ctx, r.pool, query.CustomerID, line, "原单当前信息")
+		detail, detailErr := r.billingLineDetail(ctx, tx, query.CustomerID, line, "原单当前信息")
 		if detailErr != nil {
 			return app.BillingPage{}, detailErr
 		}
@@ -117,13 +155,16 @@ func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, q
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+func sortBillingCharges(out []app.BillingCharge) {
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].OccurredAt == out[j].OccurredAt {
 			return out[i].ID > out[j].ID
 		}
 		return out[i].OccurredAt > out[j].OccurredAt
 	})
-	return out, nil
 }
 
 func (r *Repository) issuedOrderGoodsSources(ctx context.Context, q billingRows, customerID int64) (map[int64]bool, error) {

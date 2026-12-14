@@ -22,10 +22,15 @@ type CustomerBillSummary struct {
 }
 
 type CustomerBillWorkOrder struct {
-	WorkOrderID int64  `json:"work_order_id"`
-	WorkOrderNo string `json:"work_order_no"`
-	ProductName string `json:"product_name"`
-	CompletedAt string `json:"completed_at,omitempty"`
+	SourceOrderID  int64  `json:"source_order_id,omitempty"`
+	SourceOrderNo  string `json:"source_order_no,omitempty"`
+	SourceItemName string `json:"source_item_name,omitempty"`
+	ReceivedCents  int64  `json:"received_cents"`
+	DueCents       int64  `json:"due_cents"`
+	WorkOrderID    int64  `json:"work_order_id"`
+	WorkOrderNo    string `json:"work_order_no"`
+	ProductName    string `json:"product_name"`
+	CompletedAt    string `json:"completed_at,omitempty"`
 }
 
 type CustomerBillLine struct {

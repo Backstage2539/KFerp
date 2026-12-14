@@ -116,3 +116,32 @@ func TestPurchaseProcessingWorkbenchBoundHistoryAndFees(t *testing.T) {
 		}
 	}
 }
+
+func TestUnbilledDripRowsRequireFinancialAccessAndBoundCustomer(t *testing.T) {
+	for _, tc := range []struct {
+		path                string
+		permissions         []string
+		settlement, include bool
+		status              int
+	}{
+		{"/api/customer-fulfillment/149/billing/unbilled", []string{"stock.read"}, true, false, 200},
+		{"/api/customer-fulfillment/149/billing/unbilled", []string{"finance.read"}, true, true, 200},
+		{"/api/customer-processing/portal/fulfillment/billing/unbilled?customer_id=999", nil, true, true, 200},
+		{"/api/customer-processing/portal/fulfillment/billing/unbilled", nil, false, false, 403},
+	} {
+		svc := &fakeCustomerFulfillmentService{customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149}}
+		if tc.settlement {
+			svc.customerOverviewResult.Capabilities = []string{"settlement"}
+		}
+		e := echo.New()
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error { c.Set("employee_id", int64(23)); return next(c) }
+		})
+		RegisterRoutes(e, Dependencies{CustomerFulfillment: svc, Authz: historyEmployeePermissions{codes: tc.permissions}})
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest("GET", tc.path, nil))
+		if rec.Code != tc.status || svc.unbilledQuery.IncludePurchaseProcessing != tc.include || tc.status == 200 && svc.unbilledQuery.CustomerID != 149 {
+			t.Fatalf("%s: status=%d query=%+v", tc.path, rec.Code, svc.unbilledQuery)
+		}
+	}
+}

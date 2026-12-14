@@ -19,14 +19,14 @@ export function customerBillingRowClass(row, shipped = false) {
 }
 
 export function pageSelectionState(rows = [], selected = new Set()) {
-  const ids = rows.filter(isSelectable).map((row) => String(row.id))
+  const ids = rows.filter(isSelectableBillingRow).map((row) => String(row.id))
   const count = ids.filter((id) => selected.has(id)).length
   return { checked: ids.length > 0 && count === ids.length, indeterminate: count > 0 && count < ids.length }
 }
 
 export function togglePageSelection(rows = [], selected = new Set(), checked = false) {
   const next = new Set(selected)
-  for (const row of rows.filter(isSelectable)) {
+  for (const row of rows.filter(isSelectableBillingRow)) {
     const id = String(row.id)
     if (checked) next.add(id)
     else next.delete(id)
@@ -35,10 +35,11 @@ export function togglePageSelection(rows = [], selected = new Set(), checked = f
 }
 
 export function visibleChargeSelection(rows = [], selected = new Set()) {
-  return new Set(rows.filter(isSelectable).map((row) => String(row.id)).filter((id) => selected.has(id)))
+  return new Set(rows.filter(isSelectableBillingRow).map((row) => String(row.id)).filter((id) => selected.has(id)))
 }
 
-function isSelectable(row) {
+export function isSelectableBillingRow(row) {
+  if (row?.charge_type === 'purchase_processing') return false
   const amount = row?.due_cents ?? row?.amount_cents
   return row?.confirmation_status !== 'pending_billing' && (amount === undefined || Number(amount) > 0)
 }
