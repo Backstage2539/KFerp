@@ -4,10 +4,11 @@
     <div v-if="!sources.length" class="empty">暂无备料项</div>
     <div v-if="planningDraft" class="plan-material-list">
       <article v-for="source in sources" :id="`component-source-${source.id}`" :key="source.id" class="plan-material-row">
-        <button class="material-name" type="button" @click="$emit('material-stock', source)">{{ source.component_name }}</button>
+        <button class="material-name" type="button" @click="$emit('material-stock', source)">{{ grinding ? '投料 · ' + roastedBeanName(source.component_name) : source.component_name }}</button>
         <div><span>需求</span><strong>{{ amount(source, 'demand') }}</strong></div>
-        <div><span>WIP库存</span><strong>{{ amount(source, 'wip_covered') }}</strong><b v-if="stockMissing(source)" class="missing">缺料 {{ stockMissingAmount(source) }}</b><b v-if="upstreamWaiting(source)" class="waiting">等待前道生产 {{ amount(source, 'upstream') }}</b><b v-if="!stockMissing(source) && !upstreamWaiting(source)">充足</b></div>
-        <button v-if="transferAvailable(source)" type="button" :disabled="saving" @click="$emit('material-transfer', source)">生成调拨单</button>
+        <div><span>WIP库存</span><strong>{{ amount(source, 'wip_covered') }}</strong><b v-if="stockMissing(source)" class="missing">{{ grinding && !source.shortage_g && source.transfer_g ? '待调入' : '缺料' }} {{ stockMissingAmount(source) }}</b><b v-if="upstreamWaiting(source)" class="waiting">{{ grinding ? '等待前道烘焙' : '等待前道生产' }} {{ amount(source, 'upstream') }}<template v-for="order in upstreamOrders(source)" :key="order.supplier_work_order_id"> · {{ order.supplier_work_order_no }}</template></b><b v-if="!stockMissing(source) && !upstreamWaiting(source)">充足</b></div>
+        <div v-if="grinding && stockMissing(source) && source.allocations?.some(a => a.warehouse !== 'wip')"><span>从现货仓调入</span><strong v-for="a in source.allocations.filter(a => a.warehouse !== 'wip')" :key="a.warehouse">{{ a.warehouse_name || a.warehouse }} · {{ quantity(a.qty_g,a.qty_units,source) }}</strong></div>
+        <button v-if="transferAvailable(source) && (!grinding || stockMissing(source))" type="button" :disabled="saving" @click="$emit('material-transfer', source)">生成调拨单</button>
         <p v-for="doc in documentsFor(source)" :key="`${doc.id}-${doc.source_id}`" class="plan-transfer-document">{{ doc.entry_no || `#${doc.id}` }} · {{ documentStatus(doc.status) }} · {{ quantity(doc.qty_g, doc.qty_units, source) }}</p>
       </article>
     </div>
@@ -52,9 +53,13 @@
 </template>
 <script setup>
 import { computed, ref } from 'vue'
-const props = defineProps({sources:{type:Array,default:()=>[]},documents:{type:Array,default:()=>[]},items:{type:Array,default:()=>[]},supplyAllocations:{type:Array,default:()=>[]},workOrders:{type:Array,default:()=>[]},editable:{type:Boolean,default:false},saving:{type:Boolean,default:false},showNote:{type:Boolean,default:true},planningDraft:{type:Boolean,default:false}})
+const props = defineProps({grinding:Boolean,sources:{type:Array,default:()=>[]},documents:{type:Array,default:()=>[]},items:{type:Array,default:()=>[]},supplyAllocations:{type:Array,default:()=>[]},workOrders:{type:Array,default:()=>[]},editable:{type:Boolean,default:false},saving:{type:Boolean,default:false},showNote:{type:Boolean,default:true},planningDraft:{type:Boolean,default:false}})
 const emit=defineEmits(['adjust','issue','material-stock','material-transfer'])
 const editing=ref(null), edits=ref([]), editError=ref('')
+function roastedBeanName(name = '') {
+  const base = name.replace(/-半成品$/, '')
+  return base.endsWith('熟豆') ? base : base + '熟豆'
+}
 const isProduct=(s)=>['product','finished_product'].includes(String(s.component_type||''))
 const isWeight=(s)=>(!props.planningDraft||!(isProduct(s)&&(Number(s.demand_units||0)>0||Number(s.required_units||0)>0)))&&Number(s.demand_g||s.required_g||0)>0
 const displayUnit=(s)=>isWeight(s)?(['kg','g'].includes(s.unit)?s.unit:'g'):(props.planningDraft&&isProduct(s)?'件':(s.unit||'件'))

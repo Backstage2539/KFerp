@@ -79,6 +79,7 @@
         @next-capacity="advanceToProductionCapacity"
         @material-stock="source => openPlanTransferDrawer('stock', source)"
         @material-transfer="source => openPlanTransferDrawer('single', source)"
+        @supply-reviewed="plan => applySemiFinishedStockPlan(plan, 'recalculate')"
         @bulk-material-transfer="openPlanTransferDrawer('bulk')"
         @refresh="refreshProductionPlanDetailSupply"
         @cancel="cancelProductionPlanDraft(productionPlanDetail, 'detail')"
@@ -2396,6 +2397,7 @@ async function syncProductionPlanSupply() {
     const current = productionPlanDetail.value || productionPlanSplitDrawer.value
     if (Number(current?.id) !== planID) return
     if (current.draft_token !== plan.draft_token) return
+    if (result.review_required) { productionSupplyStatus.value = result.summary; return }
     if (dirty || hasUnsavedPlanningChanges() || saving.value || productionPlanDetailSaving.value || productionPlanSplitDrawerSaving.value) {
       mergeReadonlySupplyObservations(productionPlanDetail.value, result.plan)
       mergeReadonlySupplyObservations(productionPlanSplitDrawer.value, result.plan)
@@ -2447,7 +2449,7 @@ function applySemiFinishedStockPlan(plan, action = 'selection') {
     productionPlanSplitSavedFingerprint.value = productionPlanSplitFingerprint(rows)
     scheduleProductionPlanSplitPreview()
   }
-  notice.value = action === 'transfer' ? '半成品已转入 WIP 仓。' : '半成品选择已保存，请核对更新后的生产与产能安排。'
+  notice.value = action === 'recalculate' ? '物料供应已更新，请核对生产与产能安排。' : action === 'transfer' ? '半成品已转入 WIP 仓。' : '半成品选择已保存，请核对更新后的生产与产能安排。'
 }
 
 function handleProductionSupplyVisibility() {

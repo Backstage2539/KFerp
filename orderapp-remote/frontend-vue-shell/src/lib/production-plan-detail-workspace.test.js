@@ -23,6 +23,7 @@ async function workspaceComponent() {
   for (const binding of Object.values(compiled.imports)) {
     if (!modules.has(binding.source)) {
       if (binding.source === 'vue') modules.set(binding.source, Vue)
+      else if (binding.source === './ProductionPlanSupplyReview.vue') modules.set(binding.source, { default: { render: () => h('button','重算物料供应') } })
       else if (binding.source === './ProductionPreparation.vue') {
         modules.set(binding.source, { default: {
           props: ['sources'],
