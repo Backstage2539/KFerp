@@ -10,7 +10,7 @@
 - DEV-PR790-07 加工结算与实际发货。
 - DEV-PR790-08 隔离验收与操作手册。
 - DEV-PR790-09 现做现发原单加工与合并发货。分支 `codex/ondemand-drip-edit`。隔离验收见 `TestOnDemandOriginalOrderDripThroughShipping`。
-- 本地 PostgreSQL 走通生产、实收、发货、退货及重复提交。ERP 与小程序构建通过。开发环境发布等待共享服务器构建空间，生产和微信正式版待开发验收。
+- 本地 PostgreSQL 走通生产、实收、发货、退货及重复提交。ERP 与小程序构建通过。开发环境已部署 `f8017c7b3`，已验证公开登录页、购豆加工接口、录单组件和导入包。生产发布跟踪见 GitHub PR #355。
 - 验证记录见 `orderapp-remote/docs/acceptance/2026-12-14-purchase-processing.md`。
 
 ### PR-789-PRODUCT-ARCHIVE-FEEDBACK
@@ -79,10 +79,14 @@
 
 ### PR-774-EMPLOYEE-CUSTOMER-CONTACT
 
+- 2026-11-26 已合入 main 并部署生产，运行提交 `1f5ada4cf65cd7d382efee3496eed41953de1331`。 生产后台创建接口逐项拒绝空白联系人、联系电话和联系地址。
+
 - 员工新增客户三项联系方式必填。负责人 Codex，验收人 Van；与 PR-771 共用分支 `codex/sf-return-batch-selection` 并发布开发环境。
 - DEV-PR774-VALIDATE、DEV-PR774-UI。已与 PR-771 合入 develop 并部署开发环境，运行版本 `0c70d178839b43b679064ea5c155defb601c438e`，待 Van 业务验收。开发接口逐项拦截空白，导出小程序包校验通过。见 `orderapp-remote/docs/acceptance/2026-11-25-employee-customer-contact.md`。
 
 ### PR-771-SHIPPING-RETURN-BATCH-SELECTION
+
+- 2026-11-26 已合入 main 并部署生产，运行提交 `1f5ada4cf65cd7d382efee3496eed41953de1331`。 生产批次 6 有 11 行，其中 8 行未匹配、2 行待选择、1 行跳过。
 - 分支 `codex/sf-return-batch-selection`，负责人 Codex。已与 PR-774 合入 develop 并部署开发环境，运行版本 `0c70d178839b43b679064ea5c155defb601c438e`，待 Van 业务验收。开发库当前无历史回传批次。同批两票、发货与扣库、跨页筛选已在隔离数据库与 Chrome 验证。发布与回滚记录见 `orderapp-remote/docs/acceptance/2026-11-25-shipping-return-batch.md`。
 - DEV-PR771-READ、DEV-PR771-CONFIRM、DEV-PR771-UI。
 
@@ -93,7 +97,7 @@
 - 已合入 develop 并部署开发环境，运行提交 `22ea1e18498bd2e65d92b260d74cfada86b65810`。员工取消接口、手册和需求表已核对，开发包 `/Users/yiiiple-work/KFerp-miniapp-mp-weixin-dev` 已验证。待员工真机验收。证据见 `orderapp-remote/docs/acceptance/2026-11-25-mini-order-cancel.md`。
 
 ### PR-770-MINIAPP-PRIVACY
-- 分支 `codex/miniapp-privacy-review`，负责人 Codex。小程序 576 项测试、类型检查与开发构建通过。待开发部署、手机验收及微信复审。
+- 分支 `codex/miniapp-privacy-review`，负责人 Codex。小程序 576 项测试、类型检查与开发构建通过。员工和客户手机验收已获 Van 确认，正式候选包的 572 项测试通过。微信复审待取得平台版本记录。
 - DEV-PR770-LOGIN 统一登录前主动同意并验证旧会话。DEV-PR770-ADDRESS 收件授权、撤回、真机验证及微信复审。
 - 验收覆盖账号密码、微信手机号、分享寄样、员工代录及拒绝后继续浏览。
 
@@ -6900,15 +6904,16 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Verifier: 微信身份绑定与关注时序、通知选择权限、发货事务与收件权限、真实微信收件和跳转。
 - Deployment: 开发环境已部署 `0e9bdb0f759cf5e94e69eb1683ca11ddb761866c`，开发包 `/Users/yiiiple-work/KFerp-miniapp-mp-weixin-dev`；微信开放平台关联、部分发货及真实验收待完成。
 
+
 ### PR-775-MINI-ENTRY-CACHE
-- Branch: codex/mini-entry-cache
-- DEV-PR775-READ / DEV-PR775-MINI：录单基础资料与客户目录按配置版本复用，开发者工具验收。
+- 开发 PR #341、#343、#345。生产 PR #342、#344、#346。开发已部署 `ed65d4a6`。
+- DEV-PR775-READ / DEV-PR775-MINI：录单基础资料与客户目录按配置版本复用。开发者工具每场景 20 次，选品 P95 达标，首屏 P95 超标。详见 [PR-775 验收记录](orderapp-remote/docs/acceptance/2026-11-26-mini-entry-cache.md)。
 
 ### PR-776-MINI-HOME-ORDER-SEARCH
 - Branch: codex/mini-home-order-search
 - DEV-PR776-HOME / DEV-PR776-HANDOFF：员工首页搜索客户、续填草稿及一次性交接。
 - 验证：小程序单测、接口、类型、微信构建、开发环境及前台真机新旧包计时。
-- 状态：开发实现通过小程序 603 项测试、类型检查、微信构建及 Go/API 回归。真机通过后安排正式发布。验收人 Van。
+- 状态：PR #347 已合并并部署 development，提交 e43e1c099。小程序 603 项测试、类型检查、微信构建及 Go/API 回归通过，开发环境已核对需求记录和包清单。2026-11-28 Van 确认改在正式环境完成业务及真机验收。验收人 Van。
 
 ### DEV-PR776-PRICES
 
@@ -6967,4 +6972,4 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 
 - 分支 `codex/finance-ledger-orders`，验收人 Van。财务首页按日每张销售订单一行，点单号在原页核对商品、销售收入、成本依据。
 - DEV-PR787-LEDGER 负责先归单后分页及历史快照，DEV-PR787-DETAIL 负责弹窗、成本原因和财务手册。
-- 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。35 份旧开发源码已校验归档，开发发布按服务器发布锁串行执行，业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。
+- 本地已通过订单跨页、部分待核算、费用与成本冲回、快照、API、2143 项 Vue 回归及两种宽度的 Chrome 弹窗操作。35 份旧开发源码已校验归档，PR #352 已合并，开发 ERP 部署 `7ec0d9b0adc63f1ace723311063961fc5f106c04`。最终 2144 项前端测试通过，开发页面核对 5 行日流水、3 商品弹窗、待核算筛选与第 2 页返回。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261213205446-7ec0d9b0adc6`。业务验收待 Van 确认。见[验收记录](orderapp-remote/docs/acceptance/2026-12-13-finance-order-ledger.md)。
