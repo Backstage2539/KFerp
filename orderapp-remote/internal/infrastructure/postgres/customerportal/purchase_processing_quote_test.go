@@ -3,6 +3,7 @@ package customerportal
 import (
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	cf "orderapp/internal/application/customerfulfillment"
 	pa "orderapp/internal/application/production"
 	sales "orderapp/internal/application/sales"
@@ -13,11 +14,18 @@ import (
 	resolution "orderapp/internal/infrastructure/postgres/orderresolution"
 	prod "orderapp/internal/infrastructure/postgres/production"
 	dbsales "orderapp/internal/infrastructure/postgres/sales"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
+	verifyPurchaseThroughShipping(t, false)
+}
+func TestOnDemandOriginalOrderDripThroughShipping(t *testing.T) {
+	verifyPurchaseThroughShipping(t, true)
+}
+func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	ctx := context.Background()
 	pool, schema := newCustomerPortalTestDB(t)
 	f := seedPortalProcessingBOMSpecFixture(t, ctx, pool, schema)
@@ -101,9 +109,27 @@ func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
 	exec(`UPDATE %s.customers SET responsible_employee_id=$2,default_source_id=$3,default_order_type_id=$4 WHERE id=$1`, f.CustomerID, emp, source, typ)
 	price := 61.0
 	cmd := sales.SaveOrderCommand{Actor: "employee:790", LegacyEmployeeFreight: true, DraftEmployeeID: emp, CustomerID: f.CustomerID, OrderDate: time.Now(), DocumentDate: time.Now(), PayStatusID: 1, ShipStatusID: 1, Items: []sales.OrderItemCommand{{ProductID: &f.ProductID, Name: "金色山脉", Units: 10, BomSpecID: f.BomSpecID, BomVariantID: f.BomVariantID, SalesUnit: "袋", ManualPrice: &price, PurchaseProcessing: &sales.PurchaseProcessingSelection{Processed: 2, TargetVariantID: ten, QuoteToken: q.Token}}}}
-	saved, err := repo.SaveOrder(ctx, cmd)
+	var originalAddress string
+	var saved sales.SaveOrderResult
+	var err error
+	if direct {
+		saved.OrderID, originalAddress = editOriginalOrderToDrip(t, pool, schema, f, ten, twelve)
+	} else {
+		saved, err = repo.SaveOrder(ctx, cmd)
+	}
 	if err != nil {
 		t.Fatal("保存购豆加工订单", err)
+	}
+	shipped := id(`INSERT INTO %s.ship_statuses(id,name) VALUES(790,'已发货') RETURNING id`)
+	tracking := sales.FillOrderTrackingCommand{OrderID: saved.OrderID, TrackingNo: "SF790000000001", Actor: "仓库"}
+	if direct {
+		item := id(`SELECT source_item_id FROM %s.order_purchase_processing WHERE order_id=$1`, saved.OrderID)
+		if _, e := repo.ShipProcessingParcel(ctx, sales.ProcessingParcelCommand{CustomerID: f.CustomerID, OrderID: saved.OrderID, Actor: "仓库", TrackingNo: "SF790000000002", Items: []sales.ProcessingParcelItem{{OrderItemID: item, Qty: 1}}}); e == nil || !strings.Contains(e.Error(), "一起发货") {
+			t.Fatalf("禁止整豆单独出库 %v", e)
+		}
+		if _, e := repo.FillOrderTracking(ctx, tracking); e == nil || !strings.Contains(e.Error(), "尚未全部完工") {
+			t.Fatalf("挂耳完工前发货检查 %v", e)
+		}
 	}
 	var purchased, whole, planned, physical, grams int64
 	var total float64
@@ -139,17 +165,19 @@ func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
 		}
 		return plan
 	}
-	draftPlan := makePlan("before-edit")
-	change := cmd
-	change.EditID = saved.OrderID
-	change.Items = append([]sales.OrderItemCommand(nil), cmd.Items...)
-	change.Items[0].ItemID = id(`SELECT source_item_id FROM %s.order_purchase_processing WHERE order_id=$1`, saved.OrderID)
-	change.Notes = "开工前重新确认标签与加工数量"
-	if _, err := repo.SaveOrder(ctx, change); err != nil {
-		t.Fatal("开工前更新有草稿计划的订单", err)
-	}
-	if got := id(`SELECT count(*) FROM %s.production_plans WHERE id=$1 AND status='cancelled'`, draftPlan.ID); got != 1 {
-		t.Fatal("旧计划未撤销")
+	if !direct {
+		draftPlan := makePlan("before-edit")
+		change := cmd
+		change.EditID = saved.OrderID
+		change.Items = append([]sales.OrderItemCommand(nil), cmd.Items...)
+		change.Items[0].ItemID = id(`SELECT source_item_id FROM %s.order_purchase_processing WHERE order_id=$1`, saved.OrderID)
+		change.Notes = "开工前重新确认标签与加工数量"
+		if _, err := repo.SaveOrder(ctx, change); err != nil {
+			t.Fatal("开工前更新有草稿计划的订单", err)
+		}
+		if got := id(`SELECT count(*) FROM %s.production_plans WHERE id=$1 AND status='cancelled'`, draftPlan.ID); got != 1 {
+			t.Fatal("旧计划未撤销")
+		}
 	}
 	exec(`UPDATE %s.production_bom_versions SET status='archived' WHERE id IN ($1,$2)`, g, v)
 	nextVersion := id(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,main_input_material_id,output_qty,output_unit,process_route_id)VALUES($1,'V002','published',$2,1,'袋',$3)RETURNING id`, b, powder, drip)
@@ -234,21 +262,34 @@ func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
 	}
 	exec(`INSERT INTO %s.finished_inventory(product_id,bom_spec_id,bom_variant_id,spec_g,warehouse,onhand_units,onhand_loose_g)VALUES($1,$2,$3,0,'finished_goods',8,0)`, f.ProductID, f.BomSpecID, f.BomVariantID)
 	exec(`INSERT INTO %s.stock_batches(batch_code,item_type,item_id,item_name,bom_spec_id,bom_variant_id,spec_g,qty_units,remaining_units,quality_status) VALUES('PP-WHOLE','finished_product',$1,'金色山脉',$2,$3,0,8,8,'pass')`, f.ProductID, f.BomSpecID, f.BomVariantID)
-	exec(`UPDATE %s.orders SET ship_method='pickup' WHERE id=$1`, saved.OrderID)
-	shipped := id(`INSERT INTO %s.ship_statuses(id,name) VALUES(790,'已发货') RETURNING id`)
-	edit, err := repo.OrderStatusEditData(ctx, saved.OrderID)
-	if err != nil {
-		t.Fatal("订单详情", err)
-	}
-	err = repo.UpdateOrderStatus(ctx, sales.UpdateOrderStatusCommand{OrderID: saved.OrderID, ExpectedEditRevision: edit.EditRevision, PaymentUnchanged: true, ShipStatusID: shipped, Actor: "仓库"})
-	if err != nil {
-		t.Fatal("实际发货", err)
+	if direct {
+		result, e := repo.FillOrderTracking(ctx, tracking)
+		if e != nil || result.Updated != 1 {
+			t.Fatalf("原单回填运单 %+v %v", result, e)
+		}
+	} else {
+		exec(`UPDATE %s.orders SET ship_method='pickup' WHERE id=$1`, saved.OrderID)
+
+		edit, err := repo.OrderStatusEditData(ctx, saved.OrderID)
+		if err != nil {
+			t.Fatal("订单详情", err)
+		}
+		err = repo.UpdateOrderStatus(ctx, sales.UpdateOrderStatusCommand{OrderID: saved.OrderID, ExpectedEditRevision: edit.EditRevision, PaymentUnchanged: true, ShipStatusID: shipped, Actor: "仓库"})
+		if err != nil {
+			t.Fatal("实际发货", err)
+		}
 	}
 	if got := id(`SELECT sum(deducted_units)::bigint FROM %s.order_stock_deductions WHERE order_id=$1 AND product_id=$2`, saved.OrderID, target); got != 88 {
 		t.Fatalf("挂耳扣库 %d", got)
 	}
 	if got := id(`SELECT sum(deducted_units)::bigint FROM %s.order_stock_deductions WHERE order_id=$1 AND product_id=$2`, saved.OrderID, f.ProductID); got != 8 {
 		t.Fatalf("整豆扣库 %d", got)
+	}
+	if direct {
+		if id(`SELECT count(*) FROM %s.orders WHERE id=$1 AND receiver_name='原收件人' AND receiver_address=$2 AND ship_tracking_no=$3 AND portal_service_code='direct_ship'`, saved.OrderID, originalAddress, tracking.TrackingNo) != 1 {
+			t.Fatal("混合发货未关联原收件人")
+		}
+		return
 	}
 
 	rr := resolution.NewRepository(pool, schema)
@@ -440,4 +481,96 @@ func TestPurchaseProcessingQuoteFromPublishedFactoryRecipes(t *testing.T) {
 	if routes, e := repo.FactoryProcessingRoutes(ctx, f.ProductID, 0, 0); e != nil || len(routes) != 0 {
 		t.Fatalf("private material exposed: %+v err=%v", routes, e)
 	}
+}
+
+func editOriginalOrderToDrip(t *testing.T, pool *pgxpool.Pool, schema string, f portalProcessingBOMSpecFixture, ten, twelve int64) (int64, string) {
+	t.Helper()
+	ctx := context.Background()
+	id := func(query string, args ...any) int64 {
+		t.Helper()
+		var n int64
+		if e := pool.QueryRow(ctx, fmt.Sprintf(query, schema), args...).Scan(&n); e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, e := pool.Exec(ctx, fmt.Sprintf(query, schema), args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	repo := fulfillment.NewRepository(pool, schema)
+	svc := cf.NewService(repo)
+	svc.UseSalesOrderService(sales.NewService(dbsales.NewRepository(pool, schema)))
+	content := fmt.Sprintf(`{"price_rows":[{"product_id":%[1]d,"parent_product_id":%[1]d,"bom_spec_id":%[2]d,"bom_variant_id":%[3]d,"source_price_record_id":1,"min_qty":1,"final_unit_price":61,"price_unit":"袋","inventory_unit":"袋","quantity_basis":"sales_spec_count","effective_sales_spec":{"product_id":%[1]d,"parent_product_id":%[1]d,"bom_spec_id":%[2]d,"bom_variant_id":%[3]d,"net_content_qty":454,"net_content_unit":"g","sales_unit":"袋","inventory_unit":"袋"}}]}`, f.ProductID, f.BomSpecID, f.BomVariantID)
+	pub := id(`INSERT INTO %s.bean_list_publications(list_type,version_no,status,owner_type,owner_key,publication_purpose,content_json)VALUES('commercial','PP-790','published','official','','factory_supply',$1::jsonb) RETURNING id`, content)
+	exec(`INSERT INTO %s.customer_order_price_table_bindings(customer_id,usage_code,product_type_key,publication_id)VALUES($1,'direct_ship','commercial',$2)`, f.CustomerID, pub)
+	exec(`INSERT INTO %s.customer_service_capabilities(customer_id,capability_code,enabled)VALUES($1,'direct_ship',true) ON CONFLICT(customer_id,capability_code) DO UPDATE SET enabled=true`, f.CustomerID)
+	exec(`UPDATE %s.production_bom_version_variants SET logistics_weight_g=CASE id WHEN $1::bigint THEN 465 ELSE 12 END WHERE id IN ($1,$2,$3)`, f.BomVariantID, ten, twelve)
+	settings, err := repo.LoadFulfillmentSettings(ctx, f.CustomerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Modes = []cf.FulfillmentModeSettings{{Mode: "on_demand", Enabled: true, FeeConfigured: true, ShippingFree: true, FixedFeeCents: 100}}
+	_, err = repo.SaveFulfillmentSettings(ctx, cf.SaveFulfillmentSettingsCommand{Settings: settings, ExpectedRevision: settings.Revision, Actor: "员工"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cf.MiniDirectShipCommand{UsageCode: "direct_ship", FulfillmentMode: "on_demand", CustomerID: f.CustomerID, Actor: "员工", RecipientName: "原收件人", RecipientPhone: "13800000000", DetailAddress: "天津市和平区原地址", Province: "天津市", City: "天津市", District: "和平区", IdempotencyKey: "DIRECT-ORIGINAL", FreightProtocol: "deferred_freight_v1", Items: []cf.MiniDirectShipItemCommand{{ProductID: f.ProductID, BomSpecID: f.BomSpecID, BomVariantID: f.BomVariantID, Qty: 10}}}
+	prev, err := svc.PreviewMiniDirectShip(ctx, c)
+	if err != nil {
+		t.Fatal("原单试算", err)
+	}
+	c.PriceQuoteToken, c.FeeQuoteToken = prev.PriceQuoteToken, prev.FeeQuoteToken
+	orig, err := svc.SubmitMiniDirectShip(ctx, c)
+	if err != nil {
+		t.Fatal("原单提交", err)
+	}
+	read := func() cf.FulfillmentOrderEditContext {
+		t.Helper()
+		v, e := svc.FulfillmentOrderEdit(ctx, orig.OrderID)
+		if e != nil || !v.CanEdit || len(v.Items) != 1 || v.Items[0].Qty != 10 || v.Items[0].ProcessingOptions == nil {
+			t.Fatalf("读取原单 %v %+v", e, v)
+		}
+		return v
+	}
+	edit := func(sel *sales.PurchaseProcessingSelection) cf.FulfillmentOrderEditResult {
+		t.Helper()
+		v := read()
+		i := v.Items[0]
+		cmd := cf.FulfillmentOrderEditCommand{OrderID: v.OrderID, Actor: "员工", ExpectedEditRevision: v.EditRevision, OrderDate: v.OrderDate, ReceiverName: v.ReceiverName, ReceiverPhone: v.ReceiverPhone, ReceiverAddress: v.ReceiverAddress, Province: v.Province, City: v.City, District: v.District, Items: []cf.FulfillmentOrderEditItemCommand{{ItemID: i.ItemID, ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, Qty: i.Qty, PurchaseProcessing: sel}}}
+		p, e := svc.PreviewFulfillmentOrderEdit(ctx, cmd)
+		if e != nil {
+			t.Fatal("预览", e)
+		}
+		cmd.PreviewToken = p.PreviewToken
+		result, e := svc.UpdateFulfillmentOrder(ctx, cmd)
+		if e != nil || result.OrderID != orig.OrderID || result.RequestID != orig.ID || result.GoodsTotalCents != 61000 {
+			t.Fatalf("保存原单 %v %+v", e, result)
+		}
+		if _, e = svc.UpdateFulfillmentOrder(ctx, cmd); e == nil && sel != nil {
+			t.Fatal("重复请求不应再次修改")
+		}
+		return result
+	}
+	originalAddress := read().ReceiverAddress
+	edit(&sales.PurchaseProcessingSelection{Processed: 10, TargetVariantID: twelve})
+	if q := read().Items[0].ProcessingQuote; q == nil || q.WholeUnits != 0 || q.Bags != 378 {
+		t.Fatalf("全部加工 %+v", q)
+	}
+	edit(&sales.PurchaseProcessingSelection{Cancel: true})
+	if read().Items[0].ProcessingQuote != nil {
+		t.Fatal("取消加工失败")
+	}
+	result := edit(&sales.PurchaseProcessingSelection{Processed: 2, TargetVariantID: ten})
+	if q := result.Items[0].ProcessingQuote; q == nil || q.Bags != 90 || q.WholeUnits != 8 || q.Fee != 108 {
+		t.Fatalf("部分加工 %+v", q)
+	}
+	before := id(`SELECT delivery_item_id FROM %s.order_purchase_processing WHERE order_id=$1`, orig.OrderID)
+	edit(nil)
+	if id(`SELECT delivery_item_id FROM %s.order_purchase_processing WHERE order_id=$1`, orig.OrderID) != before {
+		t.Fatal("其他编辑重复创建挂耳行")
+	}
+	return orig.OrderID, originalAddress
 }
