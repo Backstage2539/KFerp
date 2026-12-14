@@ -249,6 +249,15 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool) {
 	if e != nil || len(ready) != 1 || ready[0].UnbilledActual == nil || *ready[0].UnbilledActual != 105.6 || ready[0].Billed != 0 {
 		t.Fatalf("完工待出账 %+v %v", ready, e)
 	}
+	historyRepo := fulfillment.NewRepository(pool, schema)
+	exec(`INSERT INTO %s.customer_service_capabilities(customer_id,capability_code,enabled)VALUES($1,'settlement',true)ON CONFLICT(customer_id,capability_code) DO UPDATE SET enabled=true`, f.CustomerID)
+	if _, e := historyRepo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 30, true); e != nil {
+		t.Fatal("购豆客户按费用能力查看", e)
+	}
+	exec(`UPDATE %s.customer_service_capabilities SET enabled=false WHERE customer_id=$1 AND capability_code='settlement'`, f.CustomerID)
+	if _, e := historyRepo.CustomerPurchaseProcessing(ctx, f.CustomerID, 0, 30, true); e == nil {
+		t.Fatal("停用费用权限仍可读取金额")
+	}
 	billCmd := sales.ConfirmProcessingBillingCommand{CustomerID: f.CustomerID, TemplateVersionID: 791, WorkOrderIDs: []int64{dripWork}, Actor: "财务"}
 	bill, err := repo.ConfirmProcessingBilling(ctx, billCmd)
 	if err != nil || bill.TotalAmount != 105.6 {

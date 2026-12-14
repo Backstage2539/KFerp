@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"orderapp/internal/infrastructure/postgres/orderweight"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -5453,6 +5454,15 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 }
 
 func (r *Repository) CustomerPurchaseProcessing(ctx context.Context, customer, before int64, limit int, fees bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	if fees {
+		codes, err := r.listCustomerCapabilityCodes(ctx, customer)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(codes, "settlement") {
+			return nil, app.ErrPurchaseProcessingFeesDisabled
+		}
+	}
 	return postgressales.NewRepository(r.pool, r.schema).CustomerPurchaseProcessing(ctx, customer, before, limit, fees)
 }
 

@@ -10,3 +10,9 @@
 新增回归先复现缺少客户加工查询和金额展示。Go 验证覆盖 `TestOnDemandOriginalOrderDripThroughShipping`、`TestPurchaseProcessingQuoteFromPublishedFactoryRecipes` 和 `TestPurchaseProcessingWorkbenchBoundHistoryAndFees`。Vue 测试挂载真实订单编辑、详情、履约工单及费用组件。
 
 分批读取另用隔离数据库模拟首批合格 40 袋、工单尚未完结，验证显示 40 袋且没有待出账实绩；完结后再核对 88 袋。
+
+使用真实 HTTP 响应另复现订单详情遗漏整单金额。从履约工单打开原单时无需订单列表提供金额，详情接口直接返回已保存的商品金额及优惠后应收。
+
+## 开发环境浏览器验收
+
+在开发服务器的独立验收数据库创建测试客户，以历史订单快照复现 888 元货款和两条 108 元加工预估。Chrome 加载 Vue 发布构建，读取真实 HTTP 接口，逐项检查 ERP 原单编辑、ERP 详情、履约工单、从工单打开的订单详情和费用页。五处通过。独立费用能力可查询加工费，关闭费用能力后服务端拒绝金额查询。验收覆盖原生产单读模型，未使用正式订单执行写入。

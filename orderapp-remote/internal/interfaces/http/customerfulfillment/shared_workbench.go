@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -111,10 +112,6 @@ func (a api) purchaseHistory(portal bool) echo.HandlerFunc {
 				if err != nil || !ok || !actor.Can("finance.read") {
 					return echo.NewHTTPError(403, "无费用查看权限")
 				}
-				o, err := a.svc.InternalCustomerPortalOverview(c.Request().Context(), id)
-				if err != nil || !portalHasCapability(o, "settlement") {
-					return echo.NewHTTPError(403, "客户未开通费用查看")
-				}
 			}
 		}
 		var before int64
@@ -127,6 +124,9 @@ func (a api) purchaseHistory(portal bool) echo.HandlerFunc {
 		}
 		const size = 30
 		lines, err := a.svc.CustomerPurchaseProcessing(c.Request().Context(), customer, before, size+1, fees)
+		if errors.Is(err, app.ErrPurchaseProcessingFeesDisabled) {
+			return customerFulfillmentError(c, http.StatusForbidden, err)
+		}
 		if err != nil {
 			return customerFulfillmentError(c, 400, err)
 		}
