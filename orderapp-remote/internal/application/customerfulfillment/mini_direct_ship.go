@@ -85,6 +85,7 @@ type MiniDirectShipCommand struct {
 }
 
 type MiniDirectShipCatalogQuery struct {
+	editOnDemand    bool
 	FulfillmentMode string
 	CustomerID      int64
 	Q               string
@@ -1063,7 +1064,7 @@ func miniDirectShipCatalogFromSales(query MiniDirectShipCatalogQuery, tables []M
 				specRow["sku_id"] = option.ParentProductID
 				specRow["bom_spec_id"] = option.BomSpecID
 				specRow["bom_variant_id"] = option.BomVariantID
-				if query.UsageCode == "product_order" && option.PurchaseProcessing != nil {
+				if (query.UsageCode == "product_order" || query.editOnDemand && query.FulfillmentMode == "on_demand") && option.PurchaseProcessing != nil {
 					specRow["purchase_processing"] = option.PurchaseProcessing
 				}
 				specRow["spec_code"] = option.SpecCode

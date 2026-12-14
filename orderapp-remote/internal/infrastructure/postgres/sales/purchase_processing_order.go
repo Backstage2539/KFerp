@@ -180,7 +180,7 @@ func (r Repository) recordPurchaseWholeAllocationTx(ctx context.Context, tx pgx.
 }
 
 // Commercial value stays on the purchased line. The linked line has zero sale value.
-func (r Repository) savePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, order, source, customer, purchased, processed int64, sequence int, sourceName, actor string, q app.PurchaseProcessingQuote) error {
+func (r Repository) SavePurchaseProcessingTx(ctx context.Context, tx pgx.Tx, order, source, customer, purchased, processed int64, sequence int, sourceName, actor string, q app.PurchaseProcessingQuote) error {
 	_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET purchased_units=$3,qty=$4,price_source_json=jsonb_set(coalesce(price_source_json,'{}'),'{purchase_processing}',$5::jsonb) WHERE id=$1 AND order_id=$2`, r.schema), source, order, purchased, q.WholeUnits, q)
 	if err != nil {
 		return err

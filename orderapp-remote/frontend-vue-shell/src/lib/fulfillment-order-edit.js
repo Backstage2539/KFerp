@@ -103,6 +103,8 @@ export function fulfillmentEditCommand(context, form, rows, adjustment = {}) {
     bom_variant_id: id(row.bom_variant_id), qty: number(row.qty),
     spec_g: id(row.bom_spec_id) > 0 ? 0 : number(row.spec_g),
     ...(row.unit || row.sales_unit ? { sales_unit: String(row.unit || row.sales_unit) } : {}),
+    ...(context.fulfillment_mode === 'on_demand' && (row.purchase_processing || row.processing_cancelled)
+      ? { purchase_processing: row.purchase_processing ? { ...row.purchase_processing } : { cancel: true } } : {}),
     publication_id: id(row.bean_list_publication_id),
     price_selection_mode: 'auto', selected_price_row_key: '',
   }))

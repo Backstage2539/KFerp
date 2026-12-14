@@ -136,6 +136,23 @@ func TestStaffFulfillmentEditRoutesStrictCommandsAndDispatch(t *testing.T) {
 		t.Fatalf("conflict=%d %s", w.Code, w.Body.String())
 	}
 }
+func TestFulfillmentProcessingSelectionReachesOriginalOrderPreviewAndSave(t *testing.T) {
+	f := &fulfillmentEditAPIFake{}
+	e := fulfillmentEditAPIForTest(f)
+	body := `{"edit_revision":"rev","preview_token":"preview","items":[{"item_id":310,"product_id":7,"bom_spec_id":19,"bom_variant_id":1185,"qty":10,"purchase_processing":{"processed_units":2,"target_variant_id":55,"quote_token":"frozen"}}]}`
+	for _, r := range []struct{ method, path string }{{"POST", "/api/orders/117/fulfillment/preview"}, {"PATCH", "/api/orders/117/fulfillment"}} {
+		w := sendFulfillmentEditTest(e, r.method, r.path, body)
+		if w.Code != 200 || f.command.OrderID != 117 || len(f.command.Items) != 1 {
+			t.Fatalf("原单编辑 %d %s", w.Code, w.Body.String())
+		}
+		i := f.command.Items[0]
+		s := i.PurchaseProcessing
+		if i.ItemID != 310 || i.Qty != 10 || s == nil || s.Processed != 2 || s.TargetVariantID != 55 || s.QuoteToken != "frozen" {
+			t.Fatalf("加工要求丢失 %+v", i)
+		}
+	}
+}
+
 func TestStaffRecipientUsesFullFulfillmentTransaction(t *testing.T) {
 	f := &fulfillmentEditAPIFake{}
 	e := fulfillmentEditAPIForTest(f)
