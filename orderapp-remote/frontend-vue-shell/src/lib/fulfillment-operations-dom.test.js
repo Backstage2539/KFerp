@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -508,5 +508,37 @@ test('商品创建器的客户选择可搜索首批列表以外的客户并保�
     option.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}))
     assert.deepEqual(selected,[314])
     assert.equal(new URL(paths[0]).searchParams.get('q'),'孝金')
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('仅购豆加工的客户可以在工单、订单和费用核对同一销售行',async()=>{
+  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original=globalThis.fetch
+  const rows=[['酒心巧克力',59],['松饼',57]].map(([name,price],i)=>({
+    source_item_id:31+i,order_id:117,order_no:'SO-TEST-TRACE',product_name:name,jobs:[],purchased:2,processed:2,
+    input_grams:908,expected:90,whole:0,grams:10,qualified:0,estimate:108,goods:price*2,unit_price:price,billed:0,paid:0
+  }))
+  globalThis.fetch=async url=>{
+    const path=new URL(String(url),window.location.origin).pathname
+    if(path.endsWith('/overview')) return response({customer_id:8,capabilities:['product_order','settlement'],has_purchase_processing:true})
+    if(path.endsWith('/customers'))return response({customers:[{id:8,name:'测试客户'}]})
+    if(path.endsWith('/purchase-processing'))return response({rows})
+    if(path.endsWith('/detail'))return response({edit_data:{total_amount:'888',items:rows.map(r=>({product_name:r.product_name,purchase_processing_status:r}))}})
+    return response({rows:[]})
+  }
+  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}});app.config.warnHandler=()=>{}
+  try{
+    app.mount(document.querySelector('#app'));await flush()
+    assert.equal(button('我的商品'),undefined)
+    button('工单').click();await flush()
+    assert.equal(document.querySelectorAll('.history article').length,2)
+    assert.match(document.querySelector('.history').textContent,/待排产/)
+    document.querySelector('.history button').click();await flush()
+    assert.match(document.querySelector('.order-detail-drawer').textContent,/预计合计 ¥1104.00/)
+    assert.match(document.querySelector('.order-detail-drawer').textContent,/本行预计合计 ¥222.00/)
+    document.querySelector('.order-detail-drawer .drawer-head button').click();await flush()
+    button('费用').click();await flush()
+    assert.equal(document.querySelectorAll('.history article').length,2)
+    assert.match(document.querySelector('.history').textContent,/预计加工费 ¥108.00 · 预计，待完工/)
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })

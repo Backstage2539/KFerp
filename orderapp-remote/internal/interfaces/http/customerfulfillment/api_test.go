@@ -1117,6 +1117,8 @@ func TestCreateSettlementAPICapabilityUnavailableMapsToBadRequest(t *testing.T) 
 }
 
 type fakeCustomerFulfillmentService struct {
+	purchaseCustomer                int64
+	purchaseHistory                 []salesapp.PurchaseProcessingHistoryLine
 	parseCmd                        app.ParseImportCommand
 	parseFile                       string
 	parseResult                     app.ImportBatch
@@ -1477,4 +1479,9 @@ func TestCustomerBillingPDFSettingsAPIUsesCustomerAndBillScope(t *testing.T) {
 	if svc.billingPDFSettings.CustomerID != 149 || svc.billingPDFSettings.SettlementID != 88 || svc.billingPDFSettings.SealAssetID != 12 || len(svc.billingPDFSettings.Placements) != 1 || !svc.billingPDFSettings.Placements[0].Resizable {
 		t.Fatalf("PDF settings=%+v", svc.billingPDFSettings)
 	}
+}
+
+func (r *fakeCustomerFulfillmentService) CustomerPurchaseProcessing(_ context.Context, customer, _ int64, _ int, _ bool) ([]salesapp.PurchaseProcessingHistoryLine, error) {
+	r.purchaseCustomer = customer
+	return append([]salesapp.PurchaseProcessingHistoryLine{}, r.purchaseHistory...), nil
 }

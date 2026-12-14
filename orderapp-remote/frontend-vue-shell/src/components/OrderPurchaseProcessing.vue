@@ -6,16 +6,21 @@
       <label>挂耳规格<select v-model.number="row.purchase_processing.target_variant_id"><option v-for="s in options.options" :value="s.target_variant_id" :key="s.target_variant_id">{{ s.grams }}g / 袋</option></select></label>
       <span v-if="options.label">标签要求　{{ options.label }}</span>
       <span v-if="error" role="alert">{{ error }}</span>
-      <span v-else-if="quote">整豆 {{ quote.whole_units }} 袋，挂耳预计 {{ quote.bags }} 袋。预计加工费 ¥{{ quote.fee.toFixed(2) }}，按实际合格袋数结算。</span>
+      <template v-else-if="line"><PurchaseProcessingLine :line="line" /><small>加工费按实际合格袋数结算</small></template>
       <span v-else>正在试算加工数量和费用…</span>
     </template>
   </div>
 </template>
 <script setup>
-import {ref,watch} from 'vue'
+import PurchaseProcessingLine from './PurchaseProcessingLine.vue'
+import { draftProcessingLine } from '../lib/purchase-processing-display'
+import {computed,ref,watch} from 'vue'
 import {apiSend} from '../api/client'
-const props=defineProps({ row:{type:Object,required:true},customerId:{type:Number,required:true},options:{type:Object,required:true} })
+const props=defineProps({ goods:{type:Number,required:true},row:{type:Object,required:true},customerId:{type:Number,required:true},options:{type:Object,required:true} })
 const quote=ref(null),error=ref('')
+const emit = defineEmits(['quote'])
+const line = computed(() => draftProcessingLine(props.row, props.goods, quote.value))
+watch(quote, value => emit('quote', value), { flush: 'sync' })
 function toggle(on){
   const s=props.options.options.find(o=>o.grams===props.options.default_grams)||props.options.options[0]
   props.row.processing_cancelled=!on
