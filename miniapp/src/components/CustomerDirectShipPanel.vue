@@ -566,6 +566,11 @@ onShow(() => { if (!initialized) return; if (props.showCreate) consumeReturnedRe
 watch(() => [props.token, props.customerId, props.readOnly, props.recipientAccess], (identity, previous) => {
   const sameCustomer = identity[0] === previous[0] && identity[1] === previous[1] && identity[2] === previous[2]
   if (props.inventorySelection && sameCustomer) {
+    loadVersion++; identityRevision++
+    quoteFlow.suspend()
+    recipientAddresses.value = []; selectedRecipient.value = null; recipientQuery.value = ''
+    recipientSelectorOpen.value = false; preview.value = null; errorMessage.value = ''
+    submitting.value = false
     if (initialized) void load()
     return
   }

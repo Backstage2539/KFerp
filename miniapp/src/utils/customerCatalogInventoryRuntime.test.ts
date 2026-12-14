@@ -12,10 +12,11 @@ import ProductPicker from '../components/ProductFamilyPickerSheet.vue'
 import { useCustomerOrderDraftStore } from '../stores/customerOrderDraft'
 import { createDirectShipDraftLine, selectDirectShipDraftProduct } from './directShipDraft'
 
-const api = vi.hoisted(() => ({ requests: vi.fn(), assets: vi.fn(), stock: vi.fn(), directCatalog: vi.fn(), productCatalog: vi.fn(), recipients: vi.fn(), previewProductOrder: vi.fn(), createProductOrder: vi.fn(), previewDirectShip: vi.fn(), createDirectShip: vi.fn() }))
+const api = vi.hoisted(() => ({ requests: vi.fn(), assets: vi.fn(), stock: vi.fn(), availability: vi.fn(), directCatalog: vi.fn(), productCatalog: vi.fn(), recipients: vi.fn(), previewProductOrder: vi.fn(), createProductOrder: vi.fn(), previewDirectShip: vi.fn(), createDirectShip: vi.fn() }))
 vi.mock('../api/customerPortal', () => ({
   fetchCustomerAssetInventory: api.assets, fetchCustomerInventory: api.stock,
   fetchDirectShipCatalog: api.directCatalog, fetchProductOrderCatalog: api.productCatalog,
+  fetchInventoryDispatchAvailability: api.availability,
   fetchRecipientAddresses: api.recipients, fetchDirectShipRequests: api.requests,
   cancelDirectShipRequest: vi.fn(), createDirectShipRequest: api.createDirectShip, createProductOrder: api.createProductOrder,
   previewDirectShipRequest: api.previewDirectShip, previewProductOrder: api.previewProductOrder,
@@ -59,6 +60,7 @@ beforeEach(() => {
   api.assets.mockResolvedValue({ rows: [], inventory_types: ['finished_product'], warehouses: [{ warehouse_code: 'CUSTOMER-901-FINISHED', warehouse_name: '当前客户成品仓', kind: 'finished' }] })
   api.stock.mockResolvedValue({ rows: [], total_pages: 1 })
   api.recipients.mockResolvedValue({ rows: [] })
+  api.availability.mockResolvedValue({ available_qty: 24 })
 })
 
 it('real inventory page shows only the authorized finished category and own warehouse when stock is empty', async () => {
@@ -194,6 +196,47 @@ it('opens shipping drafts and fetches the address book only after consent, and d
     expect(api.previewDirectShip).not.toHaveBeenCalled()
     expect(api.createDirectShip).not.toHaveBeenCalled()
   } finally { app.unmount() }
+})
+
+it('clears recipient and invalidates in-flight quotes on inventory dispatch consent withdrawal while keeping quantity', async () => {
+  const allowed = Vue.ref(true)
+  const selection = { product_id: 7, bom_spec_id: 20, bom_variant_id: 559, product_name: '测试成品', spec_label: '454g袋', inventory_unit: '袋', available_qty: 24 }
+  api.recipients.mockResolvedValueOnce({ rows: [{ recipient_name: '旧收件人', phone: '123', detail_address: '旧地址', is_default: true }] })
+    .mockResolvedValueOnce({ rows: [{ recipient_name: '新收件人', phone: '456', detail_address: '新地址', is_default: true }] })
+  let resolveOldQuote!: (value: unknown) => void
+  api.previewDirectShip.mockImplementationOnce(() => new Promise(resolve => { resolveOldQuote = resolve }))
+    .mockResolvedValue({ can_submit: true, price_quote_token: 'fresh-quote', fees: { service_fee_cents: 100 } })
+  vi.useFakeTimers()
+  const root: Node = { type: 'root', children: [], props: {} }, pinia = createPinia()
+  const app = renderer.createApp({ setup: () => () => h(DirectShip, { token: 'isolated', customerId: 901, entryMode: 'stock', inventorySelection: selection, recipientAccess: allowed.value }) })
+  app.use(pinia); app.provide(ssrContextKey, { modules: new Set() }); app.mount(root)
+  try {
+    await settle()
+    expect(text(root)).toContain('旧收件人')
+    const quantity = find(root, node => node.type === 'input' && node.props.type === 'number')[0]
+    await quantity.props.onInput({ detail: { value: '12' } })
+    await vi.advanceTimersByTimeAsync(350)
+    await settle()
+    expect(api.previewDirectShip).toHaveBeenCalledTimes(1)
+    allowed.value = false
+    await settle()
+    expect(text(root)).not.toContain('旧收件人')
+    expect(api.createDirectShip).not.toHaveBeenCalled()
+    allowed.value = true
+    await settle()
+    expect(text(root)).toContain('新收件人')
+    expect(text(root)).not.toContain('旧收件人')
+    expect(find(root, node => node.type === 'input' && node.props.type === 'number')[0].props.value).toBe(12)
+    expect(api.previewDirectShip).toHaveBeenCalledTimes(2)
+    expect(text(root)).toContain('1.00')
+    resolveOldQuote({ can_submit: true, price_quote_token: 'stale-quote', fees: { service_fee_cents: 99900 } })
+    await settle()
+    expect(text(root)).toContain('1.00')
+    expect(text(root)).not.toContain('999.00')
+  } finally {
+    app.unmount()
+    vi.useRealTimers()
+  }
 })
 
 it('real ordinary shipping still refuses preview and submit when the recipient is missing', async () => {
