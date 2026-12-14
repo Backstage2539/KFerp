@@ -8,27 +8,37 @@ import (
 
 // The binding IDs identify the published recipes actually selected for this sale.
 type PurchaseProcessingRoute struct {
-	SourceProductID  int64   `json:"source_product_id"`
-	SourceSpecID     int64   `json:"source_spec_id"`
-	SourceVariantID  int64   `json:"source_variant_id"`
-	SourceVersionID  int64   `json:"source_version_id"`
-	SourceGrams      int64   `json:"source_grams"`
-	BeanMaterialID   int64   `json:"bean_material_id"`
-	GrindVersionID   int64   `json:"grind_version_id"`
-	PowderMaterialID int64   `json:"powder_material_id"`
-	GroundPerBean    float64 `json:"ground_per_bean"`
-	ProductID        int64   `json:"product_id"`
-	ProductName      string  `json:"product_name"`
-	VersionID        int64   `json:"version_id"`
-	SpecID           int64   `json:"bom_spec_id"`
-	VariantID        int64   `json:"bom_variant_id"`
-	DripGrams        int64   `json:"drip_grams"`
-	PowderPerBag     float64 `json:"powder_per_bag"`
-	DripRouteID      int64   `json:"process_route_id"`
-	DripOperationID  int64   `json:"operation_id"`
-	DripStepID int64 `json:"step_id"`
-	DripOperationName string `json:"operation_name"`
-	Ambiguous        bool    `json:"ambiguous"`
+	SourceProductID   int64   `json:"source_product_id"`
+	SourceSpecID      int64   `json:"source_spec_id"`
+	SourceVariantID   int64   `json:"source_variant_id"`
+	SourceVersionID   int64   `json:"source_version_id"`
+	SourceGrams       int64   `json:"source_grams"`
+	BeanMaterialID    int64   `json:"bean_material_id"`
+	GrindVersionID    int64   `json:"grind_version_id"`
+	PowderMaterialID  int64   `json:"powder_material_id"`
+	GroundPerBean     float64 `json:"ground_per_bean"`
+	ProductID         int64   `json:"product_id"`
+	ProductName       string  `json:"product_name"`
+	VersionID         int64   `json:"version_id"`
+	SpecID            int64   `json:"bom_spec_id"`
+	VariantID         int64   `json:"bom_variant_id"`
+	DripGrams         int64   `json:"drip_grams"`
+	PowderPerBag      float64 `json:"powder_per_bag"`
+	DripRouteID       int64   `json:"process_route_id"`
+	DripOperationID   int64   `json:"operation_id"`
+	DripStepID        int64   `json:"step_id"`
+	DripOperationName string  `json:"operation_name"`
+	Ambiguous         bool    `json:"ambiguous"`
+}
+
+type PurchaseProcessingStatus struct {
+	Estimate   float64 `json:"estimate"`
+	Expected   int64   `json:"expected"`
+	InputGrams int64   `json:"input_grams"`
+	Whole      int64   `json:"whole"`
+	Qualified  int64   `json:"qualified"`
+	Billed     float64 `json:"billed"`
+	Paid       float64 `json:"paid"`
 }
 
 type PurchaseProcessingEstimate struct {
@@ -95,7 +105,7 @@ type PurchaseProcessingRepository interface {
 }
 
 type PurchaseProcessingSelection struct {
-	Cancel bool `json:"cancel,omitempty"`
+	Cancel          bool   `json:"cancel,omitempty"`
 	Processed       int64  `json:"processed_units"`
 	TargetVariantID int64  `json:"target_variant_id"`
 	QuoteToken      string `json:"quote_token,omitempty"`

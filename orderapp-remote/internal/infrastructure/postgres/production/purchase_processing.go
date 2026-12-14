@@ -3,15 +3,16 @@ package production
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"math"
-	sales "orderapp/internal/application/sales"
 	app "orderapp/internal/application/production"
- domain "orderapp/internal/domain/production"
-	"errors"
+	sales "orderapp/internal/application/sales"
+	domain "orderapp/internal/domain/production"
 	infra "orderapp/internal/infrastructure/postgres"
- "orderapp/internal/infrastructure/postgres/orderweight"
+	"orderapp/internal/infrastructure/postgres/orderweight"
+	"slices"
 )
 
 func bindPurchaseProcessingJobTx(ctx context.Context, tx pgx.Tx, schema string, workID, product, version, variant int64, units float64, raw []byte) error {
@@ -46,83 +47,159 @@ func bindPurchaseProcessingJobTx(ctx context.Context, tx pgx.Tx, schema string, 
 	return err
 }
 
-
 // Each purchase has its own grinding run. The purchased roasted bean is the starting
 // material, even when the factory can also manufacture that bean from green stock.
-func scopePurchasedGrindingTx(ctx context.Context,tx pgx.Tx,schema string,exp *manufacturingExpansion,boms []domain.ManufacturingBOM,available map[string]float64)([]domain.ManufacturingBOM,error){
- for i:=range boms {
-  root,ok:=exp.Roots[boms[i].Output.Key()]
-  if !ok{continue}
-  var identity productionQuantitySnapshot
-  if err:=json.Unmarshal([]byte(defaultJSONObject(root.SalesSpecSnapshotJSON)),&identity);err!=nil{return nil,err}
-  if identity.PurchaseSourceItemID==0{continue}
-  var q sales.PurchaseProcessingQuote
-  err:=tx.QueryRow(ctx,fmt.Sprintf(`SELECT quote FROM %s.order_purchase_processing WHERE source_item_id=$1`,schema),identity.PurchaseSourceItemID).Scan(&q)
-  if err!=nil{return nil,err}
-  if root.BomVersionID!=q.Route.VersionID||root.BomVariantID!=q.Route.VariantID{return nil,fmt.Errorf("挂耳规格与已确认的加工订单不符")}
-  scope:=fmt.Sprintf("purchase:%d",identity.PurchaseSourceItemID)
-  found:=false
-  for k,component:=range boms[i].Components{
-   if component.Item.Type!="material"||component.Item.ID!=q.Route.PowderMaterialID{continue}
-   powder:=component.Item
-   key:=powder.Key()
-   powder.Scope=scope
-   basis,ok:=exp.Bases[key];if !ok||basis.VersionID!=q.Route.GrindVersionID{return nil,fmt.Errorf("购豆加工的研磨配方已变更，请核对已确认订单")}
-   exp.Bases[powder.Key()]=basis
-   target:=math.Floor(float64(q.InputGrams)*q.Route.GroundPerBean+1e-9)
-   factor:=productionWeightUnitGrams(powder.Unit)
-   if factor<=0||target<1||q.Bags!=int64(root.PlannedInventoryQty){return nil,fmt.Errorf("研磨投入量与本单挂耳需求不一致")}
-   for _,recipe:=range boms{
-    if recipe.Output.Key()!=key{continue}
-    if len(recipe.Components)!=1||recipe.Components[0].Item.ID!=q.Route.BeanMaterialID{return nil,fmt.Errorf("研磨主料与购豆加工订单不符")}
-    bean:=recipe.Components[0].Item
-    baseBeanKey:=bean.Key()
-    bean.Scope="purchase:factory-roasted"
-    beanFactor:=productionWeightUnitGrams(bean.Unit)
-    if beanFactor<=0{return nil,fmt.Errorf("熟豆物料缺少重量单位")}
-    // All purchase roots share available factory bean stock, while finished powder
-    // and its downstream batch are dedicated to this sale.
-    available[bean.Key()]=available[baseBeanKey]
-    scoped:=domain.ManufacturingBOM{Output:powder,VersionID:basis.VersionID,OutputQty:target/factor,Components:[]domain.ManufacturingBOMComponent{{Item:bean,Qty:float64(q.InputGrams)/beanFactor}}}
-    replaced:=false
-    for j:=range boms{if boms[j].Output.Key()==powder.Key(){boms[j]=scoped;replaced=true;break}}
-    if !replaced{boms=append(boms,scoped)}
-    boms[i].Components[k].Item=powder
-    boms[i].Components[k].Qty=scoped.OutputQty
-    found=true
-    break
-   }
-  }
-  if !found{return nil,fmt.Errorf("工厂挂耳配方缺少本单的研磨主料")}
- }
- return boms,nil
+func scopePurchasedGrindingTx(ctx context.Context, tx pgx.Tx, schema string, exp *manufacturingExpansion, boms []domain.ManufacturingBOM, available, physicalAvailable map[string]float64) ([]domain.ManufacturingBOM, error) {
+	for i := range boms {
+		root, ok := exp.Roots[boms[i].Output.Key()]
+		if !ok {
+			continue
+		}
+		var identity productionQuantitySnapshot
+		if err := json.Unmarshal([]byte(defaultJSONObject(root.SalesSpecSnapshotJSON)), &identity); err != nil {
+			return nil, err
+		}
+		if identity.PurchaseSourceItemID == 0 {
+			continue
+		}
+		var q sales.PurchaseProcessingQuote
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT quote FROM %s.order_purchase_processing WHERE source_item_id=$1`, schema), identity.PurchaseSourceItemID).Scan(&q)
+		if err != nil {
+			return nil, err
+		}
+		if root.BomVersionID != q.Route.VersionID || root.BomVariantID != q.Route.VariantID {
+			return nil, fmt.Errorf("挂耳规格与已确认的加工订单不符")
+		}
+		scope := fmt.Sprintf("purchase:%d", identity.PurchaseSourceItemID)
+		found := false
+		for k, component := range boms[i].Components {
+			if component.Item.Type != "material" || component.Item.ID != q.Route.PowderMaterialID {
+				continue
+			}
+			powder := component.Item
+			key := powder.Key()
+			powder.Scope = scope
+			basis, bean, err := purchaseGrindingBasisTx(ctx, tx, schema, q.Route, exp.Bases[key], boms, key)
+			if err != nil {
+				return nil, err
+			}
+			exp.Bases[powder.Key()] = basis
+			factor := productionWeightUnitGrams(powder.Unit)
+			beanFactor := productionWeightUnitGrams(bean.Unit)
+			target := math.Floor(float64(q.InputGrams)*q.Route.GroundPerBean + 1e-9)
+			if factor <= 0 || beanFactor <= 0 || target < 1 || q.Bags != int64(root.PlannedInventoryQty) {
+				return nil, fmt.Errorf("研磨投入量与本单挂耳需求不一致")
+			}
+			baseKey := bean.Key()
+			if _, ok := physicalAvailable[baseKey]; !ok {
+				options, err := componentSourceOptionsTx(ctx, tx, schema, app.ProductionPlanComponentSource{ComponentType: "material", ComponentID: bean.ID}, 0)
+				if err != nil {
+					return nil, err
+				}
+				for _, o := range options {
+					if o.OwnerCustomerID == 0 {
+						physicalAvailable[baseKey] += float64(o.AvailableG) / beanFactor
+					}
+				}
+			}
+			bean.Scope = "purchase:factory-roasted"
+			reserved := min(physicalAvailable[baseKey], float64(q.InputGrams)/beanFactor)
+			physicalAvailable[baseKey] -= reserved
+			available[bean.Key()] += reserved
+			available[baseKey] = min(available[baseKey], physicalAvailable[baseKey])
+			scoped := domain.ManufacturingBOM{Output: powder, VersionID: basis.VersionID, OutputQty: target / factor, Components: []domain.ManufacturingBOMComponent{{Item: bean, Qty: float64(q.InputGrams) / beanFactor}}}
+			existing := slices.IndexFunc(boms, func(b domain.ManufacturingBOM) bool { return b.Output.Key() == powder.Key() })
+			if existing >= 0 {
+				boms[existing] = scoped
+			} else {
+				boms = append(boms, scoped)
+			}
+			boms[i].Components[k].Item = powder
+			boms[i].Components[k].Qty = scoped.OutputQty
+			found = true
+
+		}
+		if !found {
+			return nil, fmt.Errorf("工厂挂耳配方缺少本单的研磨主料")
+		}
+	}
+	return boms, nil
+}
+
+// A purchase keeps the grinding version confirmed on the sale even after a new default is published.
+func purchaseGrindingBasisTx(ctx context.Context, tx pgx.Tx, schema string, route sales.PurchaseProcessingRoute, basis manufacturingOutputBOMPlanBasis, boms []domain.ManufacturingBOM, key string) (manufacturingOutputBOMPlanBasis, domain.ManufacturingItemRef, error) {
+	var bean domain.ManufacturingItemRef
+	if basis.VersionID == route.GrindVersionID {
+		for _, recipe := range boms {
+			if recipe.Output.Key() == key && len(recipe.Components) == 1 && recipe.Components[0].Item.ID == route.BeanMaterialID {
+				return basis, recipe.Components[0].Item, nil
+			}
+		}
+	}
+	basis = manufacturingOutputBOMPlanBasis{OutputID: route.PowderMaterialID, VersionID: route.GrindVersionID, OutputType: "material"}
+	bean.Type, bean.ID = "material", route.BeanMaterialID
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT b.id,v.version_no,powder.name,powder.unit,v.output_qty,v.output_unit,r.id,r.name,m.name,m.unit
+          FROM %[1]s.production_bom_versions v JOIN %[1]s.production_boms b ON b.id=v.bom_id AND b.output_type='material' AND b.output_material_id=$2
+          JOIN %[1]s.materials powder ON powder.id=b.output_material_id AND COALESCE(powder.owner_customer_id,0)=0
+          JOIN %[1]s.production_bom_version_items i ON i.version_id=v.id AND i.variant_id=0 AND i.material_id=$3
+          JOIN %[1]s.materials m ON m.id=i.material_id AND COALESCE(m.owner_customer_id,0)=0
+          JOIN %[1]s.process_routes r ON r.id=v.process_route_id AND r.status='active'
+          WHERE v.id=$1 AND v.status IN ('published','archived') AND NOT EXISTS(SELECT 1 FROM %[1]s.production_bom_version_items extra WHERE extra.version_id=v.id AND extra.id<>i.id)`, schema), basis.VersionID, basis.OutputID, bean.ID).Scan(&basis.BOMID, &basis.VersionNo, &basis.OutputName, &basis.InventoryUnit, &basis.OutputQty, &basis.OutputUnit, &basis.ProcessRouteID, &basis.ProcessRouteName, &bean.Name, &bean.Unit)
+	if err != nil {
+		return basis, bean, fmt.Errorf("无法读取订单确认的研磨配方: %w", err)
+	}
+	snapshot, err := buildMaterialSnapshotForBomVersionVariantTx(ctx, tx, schema, ProduceRunRow{Product: basis.OutputName}, basis.VersionID, 0, false)
+	basis.Snapshot = string(snapshot)
+	return basis, bean, err
 }
 
 // The receipt posts inventory and reserves the exact physical batch in the same transaction.
-func reservePurchasedDripReceiptTx(ctx context.Context,tx pgx.Tx,schema string,cmd app.StockEntryCommand) error {
- if cmd.WorkOrderID<=0||cmd.EntryType!="finished_receipt"{return nil}
- var source int64
- err:=tx.QueryRow(ctx,fmt.Sprintf(`SELECT COALESCE((to_jsonb(w)->'sales_spec_snapshot_json'->>'purchase_source_item_id')::bigint,0) FROM %s.work_orders w WHERE w.id=$1`,schema),cmd.WorkOrderID).Scan(&source)
- if errors.Is(err,pgx.ErrNoRows){return nil}
- if err!=nil||source==0{return err}
- var order,line int64
- var q sales.PurchaseProcessingQuote
- err=tx.QueryRow(ctx,fmt.Sprintf(`SELECT a.order_id,a.delivery_item_id,a.quote FROM %[1]s.order_purchase_processing a JOIN %[1]s.order_purchase_processing_jobs j USING(source_item_id) WHERE a.source_item_id=$1 AND j.work_order_id=$2 FOR UPDATE OF a`,schema),source,cmd.WorkOrderID).Scan(&order,&line,&q)
- if errors.Is(err,pgx.ErrNoRows){return nil}
- if err!=nil{return err}
- for _,item:=range cmd.Items{
-  if item.ItemType!="finished_product" {continue}
-  if item.OwnerCustomerID!=0||item.ProductID!=q.Route.ProductID||item.BomVariantID!=q.Route.VariantID||item.BomSpecID!=q.Route.SpecID||item.QtyUnits<=0{return fmt.Errorf("挂耳产出与订单约定的工厂商品和规格不符")}
-  if cmd.IsReturn{return fmt.Errorf("已预留给销售订单的批次须先解除发货占用后更正")}
-  var batch int64
-  var quality string
-  err=tx.QueryRow(ctx,fmt.Sprintf(`SELECT id,quality_status FROM %s.stock_batches WHERE item_type='finished_product' AND item_id=$1 AND bom_spec_id=$2 AND bom_variant_id=$3 AND batch_code=$4 AND owner_customer_id=0 FOR UPDATE`,schema),item.ProductID,item.BomSpecID,item.BomVariantID,item.BatchCode).Scan(&batch,&quality)
-  if err!=nil{return fmt.Errorf("无法关联订单挂耳入库批次: %w",err)}
-  if quality=="hold"||quality=="reject"{return fmt.Errorf("挂耳入库批次未通过放行")}
-  _,err=tx.Exec(ctx,fmt.Sprintf(`INSERT INTO %s.order_stock_batch_allocations(order_id,order_item_id,product_id,bom_spec_id,bom_variant_id,need_units,batch_id,batch_code,allocated_units,warehouse,operator)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6,$9,$10)`,schema),order,line,item.ProductID,item.BomSpecID,item.BomVariantID,item.QtyUnits,batch,item.BatchCode,item.ToWarehouse,cmd.Operator)
-  if err!=nil{return err}
- }
- return nil
+func reservePurchasedDripReceiptTx(ctx context.Context, tx pgx.Tx, schema string, cmd app.StockEntryCommand) error {
+	if cmd.WorkOrderID <= 0 || cmd.EntryType != "finished_receipt" {
+		return nil
+	}
+	var source int64
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE((to_jsonb(w)->'sales_spec_snapshot_json'->>'purchase_source_item_id')::bigint,0) FROM %s.work_orders w WHERE w.id=$1`, schema), cmd.WorkOrderID).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || source == 0 {
+		return err
+	}
+	var order, line int64
+	var q sales.PurchaseProcessingQuote
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT a.order_id,a.delivery_item_id,a.quote FROM %[1]s.order_purchase_processing a JOIN %[1]s.order_purchase_processing_jobs j USING(source_item_id) WHERE a.source_item_id=$1 AND j.work_order_id=$2 FOR UPDATE OF a`, schema), source, cmd.WorkOrderID).Scan(&order, &line, &q)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, item := range cmd.Items {
+		if item.ItemType != "finished_product" {
+			continue
+		}
+		if item.OwnerCustomerID != 0 || item.ProductID != q.Route.ProductID || item.BomVariantID != q.Route.VariantID || item.BomSpecID != q.Route.SpecID || item.QtyUnits <= 0 {
+			return fmt.Errorf("挂耳产出与订单约定的工厂商品和规格不符")
+		}
+		if cmd.IsReturn {
+			return fmt.Errorf("已预留给销售订单的批次须先解除发货占用后更正")
+		}
+		var batch int64
+		var quality string
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,quality_status FROM %s.stock_batches WHERE item_type='finished_product' AND item_id=$1 AND bom_spec_id=$2 AND bom_variant_id=$3 AND batch_code=$4 AND owner_customer_id=0 FOR UPDATE`, schema), item.ProductID, item.BomSpecID, item.BomVariantID, item.BatchCode).Scan(&batch, &quality)
+		if err != nil {
+			return fmt.Errorf("无法关联订单挂耳入库批次: %w", err)
+		}
+		if quality == "hold" || quality == "reject" {
+			return fmt.Errorf("挂耳入库批次未通过放行")
+		}
+		_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.order_stock_batch_allocations(order_id,order_item_id,product_id,bom_spec_id,bom_variant_id,need_units,batch_id,batch_code,allocated_units,warehouse,operator)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6,$9,$10)`, schema), order, line, item.ProductID, item.BomSpecID, item.BomVariantID, item.QtyUnits, batch, item.BatchCode, item.ToWarehouse, cmd.Operator)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Actual delivery is derived from the exact work order's posted finished receipts.
@@ -136,7 +213,9 @@ func reconcilePurchaseProcessingJobTx(ctx context.Context, tx pgx.Tx, schema str
 	var order, delivery int64
 	var q sales.PurchaseProcessingQuote
 	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT a.order_id,a.delivery_item_id,a.quote FROM %[1]s.order_purchase_processing a JOIN %[1]s.order_purchase_processing_jobs j ON j.source_item_id=a.source_item_id WHERE a.source_item_id=$1 AND j.work_order_id=$2 FOR UPDATE OF a,j`, schema), source, workID).Scan(&order, &delivery, &q)
-	if errors.Is(err,pgx.ErrNoRows){return nil} // Upstream grinding has no finished-product delivery.
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} // Upstream grinding has no finished-product delivery.
 	if err != nil {
 		return err
 	}
@@ -162,6 +241,8 @@ func reconcilePurchaseProcessingJobTx(ctx context.Context, tx pgx.Tx, schema str
 	if err != nil {
 		return err
 	}
-	if err=orderweight.FreezeOrder(ctx,tx,schema,order);err!=nil{return err}
- return infra.AuditInsertTx(ctx, tx, schema, actor, "order", &order, "purchase_processing_receipt", nil, nil, nil, infra.AuditMeta{"work_order_id": workID, "source_item_id": source, "qualified_units": qualified, "delivery_units": produced})
+	if err = orderweight.FreezeOrder(ctx, tx, schema, order); err != nil {
+		return err
+	}
+	return infra.AuditInsertTx(ctx, tx, schema, actor, "order", &order, "purchase_processing_receipt", nil, nil, nil, infra.AuditMeta{"work_order_id": workID, "source_item_id": source, "qualified_units": qualified, "delivery_units": produced})
 }

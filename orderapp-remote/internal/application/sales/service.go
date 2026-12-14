@@ -507,6 +507,7 @@ type OrderFormData struct {
 }
 
 type OrderEditItem struct {
+	PurchaseProcessingStatus           *PurchaseProcessingStatus
 	OperationNotes                     []OrderOperationNote
 	ItemID                             int64
 	LineNo                             int

@@ -13,14 +13,15 @@ import (
 )
 
 type orderStockItem struct {
-	ProductID    int64
-	BomSpecID    int64
-	BomVariantID int64
-	ProductName  string
-	SpecG        int64
-	Units        int64
-	NeedG        int64
-	IdentityMode string
+	RequireFactoryVariant bool
+	ProductID             int64
+	BomSpecID             int64
+	BomVariantID          int64
+	ProductName           string
+	SpecG                 int64
+	Units                 int64
+	NeedG                 int64
+	IdentityMode          string
 }
 
 type orderStockBatchRow struct {
@@ -369,9 +370,10 @@ func (r Repository) loadOrderStockBatchAvailability(ctx context.Context, q stock
 			  AND COALESCE(b.remaining_units,0) > 0
 			  AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
 			  AND COALESCE(last_ledger.warehouse,'finished_goods') = $4
+              AND (NOT $5 OR (COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=0 AND b.bom_variant_id=$6))
 			ORDER BY b.created_at, b.id%s
 		`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause)
-		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse)
+		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse, item.RequireFactoryVariant, item.BomVariantID)
 		if err != nil {
 			return nil, err
 		}

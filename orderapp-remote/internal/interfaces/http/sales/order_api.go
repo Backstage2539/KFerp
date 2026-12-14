@@ -1152,51 +1152,52 @@ func orderTraceBool(value any) bool {
 
 func editDataForAPI(ed *OrderEditData) map[string]any {
 	type editItem struct {
-		SpecConversion                     *salesapp.SpecConversionSelection `json:"spec_conversion,omitempty"`
-		ItemID                             int64                             `json:"item_id"`
-		LineNo                             int                               `json:"line_no"`
-		CustomerProductReferenceID         int64                             `json:"customer_product_reference_id"`
-		ProductID                          int64                             `json:"product_id"`
-		ParentProductID                    int64                             `json:"parent_product_id,omitempty"`
-		BomSpecID                          int64                             `json:"bom_spec_id,omitempty"`
-		BomVariantID                       int64                             `json:"bom_variant_id,omitempty"`
-		BomSpecKey                         string                            `json:"bom_spec_key,omitempty"`
-		BomSpecName                        string                            `json:"bom_spec_name,omitempty"`
-		ProductName                        string                            `json:"product_name"`
-		CustomerProductAliasID             int64                             `json:"customer_product_alias_id"`
-		CustomerProductDisplayNameSnapshot string                            `json:"customer_product_display_name_snapshot"`
-		CustomerItemCodeSnapshot           string                            `json:"customer_item_code_snapshot"`
-		BrandNameSnapshot                  string                            `json:"brand_name_snapshot"`
-		ProductCodeSnapshot                string                            `json:"product_code_snapshot"`
-		ProductNameSnapshot                string                            `json:"product_name_snapshot"`
-		Note                               string                            `json:"note"`
-		OperationNotes                     []salesapp.OrderOperationNote     `json:"operation_notes"`
-		TierID                             string                            `json:"tier_id"`
-		PriceOverride                      bool                              `json:"price_override"`
-		PriceSelectionMode                 string                            `json:"price_selection_mode"`
-		SelectedPriceRowKey                string                            `json:"selected_price_row_key"`
-		UnitPrice                          string                            `json:"unit_price"`
-		Qty                                string                            `json:"qty"`
-		LineTotal                          string                            `json:"line_total"`
-		Unit                               string                            `json:"unit"`
-		Spec                               string                            `json:"spec"`
-		BeanListPublicationID              int64                             `json:"bean_list_publication_id"`
-		BeanListVersionNo                  string                            `json:"bean_list_version_no"`
-		DiscountType                       string                            `json:"discount_type"`
-		DiscountValue                      string                            `json:"discount_value"`
-		DiscountAmount                     string                            `json:"discount_amount"`
-		ProductKind                        string                            `json:"product_kind"`
-		SalesUnit                          string                            `json:"sales_unit"`
-		UnitBagCount                       int64                             `json:"unit_bag_count"`
-		UnitBeanG                          string                            `json:"unit_bean_g"`
-		MatchedPriceQty                    string                            `json:"matched_price_qty"`
-		UnitConversionLabel                string                            `json:"unit_conversion_label"`
-		PriceSourceJSON                    string                            `json:"price_source_json"`
-		MaterialUnitWeightG                *string                           `json:"material_unit_weight_g"`
-		MaterialItemWeightG                *string                           `json:"material_item_weight_g"`
-		LogisticsUnitWeightG               *string                           `json:"logistics_unit_weight_g"`
-		LogisticsItemWeightG               *string                           `json:"logistics_item_weight_g"`
-		WeightSnapshotJSON                 string                            `json:"weight_snapshot_json"`
+		SpecConversion                     *salesapp.SpecConversionSelection  `json:"spec_conversion,omitempty"`
+		ItemID                             int64                              `json:"item_id"`
+		LineNo                             int                                `json:"line_no"`
+		CustomerProductReferenceID         int64                              `json:"customer_product_reference_id"`
+		ProductID                          int64                              `json:"product_id"`
+		ParentProductID                    int64                              `json:"parent_product_id,omitempty"`
+		BomSpecID                          int64                              `json:"bom_spec_id,omitempty"`
+		BomVariantID                       int64                              `json:"bom_variant_id,omitempty"`
+		BomSpecKey                         string                             `json:"bom_spec_key,omitempty"`
+		BomSpecName                        string                             `json:"bom_spec_name,omitempty"`
+		ProductName                        string                             `json:"product_name"`
+		CustomerProductAliasID             int64                              `json:"customer_product_alias_id"`
+		CustomerProductDisplayNameSnapshot string                             `json:"customer_product_display_name_snapshot"`
+		CustomerItemCodeSnapshot           string                             `json:"customer_item_code_snapshot"`
+		BrandNameSnapshot                  string                             `json:"brand_name_snapshot"`
+		ProductCodeSnapshot                string                             `json:"product_code_snapshot"`
+		ProductNameSnapshot                string                             `json:"product_name_snapshot"`
+		Note                               string                             `json:"note"`
+		OperationNotes                     []salesapp.OrderOperationNote      `json:"operation_notes"`
+		TierID                             string                             `json:"tier_id"`
+		PriceOverride                      bool                               `json:"price_override"`
+		PriceSelectionMode                 string                             `json:"price_selection_mode"`
+		SelectedPriceRowKey                string                             `json:"selected_price_row_key"`
+		UnitPrice                          string                             `json:"unit_price"`
+		Qty                                string                             `json:"qty"`
+		LineTotal                          string                             `json:"line_total"`
+		Unit                               string                             `json:"unit"`
+		Spec                               string                             `json:"spec"`
+		BeanListPublicationID              int64                              `json:"bean_list_publication_id"`
+		BeanListVersionNo                  string                             `json:"bean_list_version_no"`
+		DiscountType                       string                             `json:"discount_type"`
+		DiscountValue                      string                             `json:"discount_value"`
+		DiscountAmount                     string                             `json:"discount_amount"`
+		ProductKind                        string                             `json:"product_kind"`
+		SalesUnit                          string                             `json:"sales_unit"`
+		UnitBagCount                       int64                              `json:"unit_bag_count"`
+		UnitBeanG                          string                             `json:"unit_bean_g"`
+		MatchedPriceQty                    string                             `json:"matched_price_qty"`
+		UnitConversionLabel                string                             `json:"unit_conversion_label"`
+		PurchaseProcessingStatus           *salesapp.PurchaseProcessingStatus `json:"purchase_processing_status,omitempty"`
+		PriceSourceJSON                    string                             `json:"price_source_json"`
+		MaterialUnitWeightG                *string                            `json:"material_unit_weight_g"`
+		MaterialItemWeightG                *string                            `json:"material_item_weight_g"`
+		LogisticsUnitWeightG               *string                            `json:"logistics_unit_weight_g"`
+		LogisticsItemWeightG               *string                            `json:"logistics_item_weight_g"`
+		WeightSnapshotJSON                 string                             `json:"weight_snapshot_json"`
 	}
 	items := make([]editItem, 0, len(ed.Items))
 	for _, it := range ed.Items {
@@ -1258,6 +1259,7 @@ func editDataForAPI(ed *OrderEditData) map[string]any {
 			UnitBeanG:                          it.UnitBeanG,
 			MatchedPriceQty:                    it.MatchedPriceQty,
 			UnitConversionLabel:                it.UnitConversionLabel,
+			PurchaseProcessingStatus:           it.PurchaseProcessingStatus,
 			PriceSourceJSON:                    it.PriceSourceJSON,
 			PriceSelectionMode:                 selectionMode,
 			SelectedPriceRowKey:                selectedRowKey,

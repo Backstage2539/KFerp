@@ -1565,9 +1565,9 @@ func normalizeMiniDirectShipItems(items []MiniDirectShipItemCommand) ([]MiniDire
 			if canonicalBOMSpec && out[idx].BomVariantID == 0 {
 				out[idx].BomVariantID = item.BomVariantID
 			}
-			if out[idx].PurchaseProcessing!=nil || item.PurchaseProcessing!=nil {
-                return nil,fmt.Errorf("同一豆款规格请合并为一行，填写购买总数及其中的加工数量")
-            }
+			if out[idx].PurchaseProcessing != nil || item.PurchaseProcessing != nil {
+				return nil, fmt.Errorf("同一豆款规格请合并为一行，填写购买总数及其中的加工数量")
+			}
 			out[idx].Qty += item.Qty
 			continue
 		}
@@ -1590,7 +1590,7 @@ func miniFulfillmentFeeCommand(cmd MiniDirectShipCommand) FulfillmentFeeQuoteCom
 		out.FulfillmentMode = "sale"
 	}
 	for _, i := range cmd.Items {
-		out.Items = append(out.Items, FulfillmentFeeItem{PurchaseProcessing:i.PurchaseProcessing, ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty})
+		out.Items = append(out.Items, FulfillmentFeeItem{PurchaseProcessing: i.PurchaseProcessing, ProductID: i.ProductID, BomSpecID: i.BomSpecID, BomVariantID: i.BomVariantID, SpecG: i.SpecG, Qty: i.Qty})
 	}
 	return out
 }

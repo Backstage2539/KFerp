@@ -65,11 +65,11 @@ type SaveShippingFeeTemplateCommand struct {
 }
 type FulfillmentFeeItem struct {
 	PurchaseProcessing *salesapp.PurchaseProcessingSelection `json:"purchase_processing,omitempty"`
-	ProductID    int64 `json:"product_id"`
-	BomSpecID    int64 `json:"bom_spec_id,omitempty"`
-	BomVariantID int64 `json:"bom_variant_id,omitempty"`
-	SpecG        int64 `json:"spec_g,omitempty"`
-	Qty          int64 `json:"qty"`
+	ProductID          int64                                 `json:"product_id"`
+	BomSpecID          int64                                 `json:"bom_spec_id,omitempty"`
+	BomVariantID       int64                                 `json:"bom_variant_id,omitempty"`
+	SpecG              int64                                 `json:"spec_g,omitempty"`
+	Qty                int64                                 `json:"qty"`
 }
 type FulfillmentFeeQuoteCommand struct {
 	FreightProtocol       string               `json:"freight_protocol,omitempty"`

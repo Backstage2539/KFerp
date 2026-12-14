@@ -56,7 +56,7 @@ func (r Repository) LoadOrderShippingExportData(ctx context.Context, orderID int
 	itemsQ := fmt.Sprintf(`
 		SELECT
 			COALESCE(oi.line_no, 0),
-			COALESCE(NULLIF(oi.item_name,''), p.name, ''),
+			COALESCE(NULLIF(oi.item_name,''), p.name, '') || CASE WHEN to_jsonb(oi)->>'processing_source_item_id' IS NOT NULL AND COALESCE(oi.item_note,'')<>'' THEN '（标签：'||oi.item_note||'）' ELSE '' END,
 			COALESCE(oi.spec,''),
 			(GREATEST(0,COALESCE(oi.qty,0)-COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)))::text,
 			COALESCE(oi.unit,'件'),

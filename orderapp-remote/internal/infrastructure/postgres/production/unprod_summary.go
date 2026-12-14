@@ -1127,6 +1127,7 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 		availabilityKey := productionDemandSelectionKey(row.ProductID, row.BomSpecID, row.SpecG) + "\x1f" + warehouse
 		current := availability[availabilityKey]
 		if frozen.PurchaseSourceItemID > 0 {
+			availabilityKey += fmt.Sprintf(":purchase:%d", frozen.PurchaseSourceItemID)
 			current = nil
 		}
 		if current == nil {

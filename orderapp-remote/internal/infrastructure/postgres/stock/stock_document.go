@@ -943,7 +943,9 @@ func (r Repository) submitStockDocumentGuardedTx(ctx context.Context, tx pgx.Tx,
 			transferLines = append(transferLines, map[string]any{"item_type": item.ItemType, "material_id": item.MaterialID, "product_id": item.ProductID, "bom_spec_id": item.BomSpecID, "spec_g": item.SpecG, "owner_customer_id": item.OwnerCustomerID, "target_owner_customer_id": effectiveTransferOwner(item), "from_warehouse": item.FromWarehouse, "to_warehouse": item.ToWarehouse, "source_batch_code": sourceBatch, "target_batch_code": item.BatchCode, "qty_g": item.QtyG, "qty_units": item.QtyUnits})
 		}
 	}
-	if err:=r.validatePurchaseConsumptionTx(ctx,tx,detail);err!=nil{return stockapp.StockDocumentDetail{},err}
+	if err := r.validatePurchaseConsumptionTx(ctx, tx, detail); err != nil {
+		return stockapp.StockDocumentDetail{}, err
+	}
 	if err := r.updateWorkOrderStockStatsTx(ctx, tx, detail, 1); err != nil {
 		return stockapp.StockDocumentDetail{}, err
 	}

@@ -21,6 +21,7 @@ import (
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
 	productionpg "orderapp/internal/infrastructure/postgres/production"
+	salespg "orderapp/internal/infrastructure/postgres/sales"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -2189,11 +2190,11 @@ func (r Repository) listCustomerOrderItems(ctx context.Context, orderIDs []int64
 	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT oi.order_id,
-		       oi.id,
+		       oi.id, to_jsonb(oi)->>'purchased_units' IS NOT NULL,
 		       COALESCE(oi.item_name,''),
 		       COALESCE(NULLIF(oi.product_kind,''), NULLIF(p.product_kind,''), 'roasted'),
 		       COALESCE(oi.spec,''),
-		       to_char(COALESCE(oi.qty,0), 'FM999999990.##'),
+		       to_char(COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty,0), 'FM999999990.##'),
 		       COALESCE(oi.unit,''),
 		       to_char(COALESCE(oi.unit_price,0), 'FM999999990.00'),
 		       to_char(COALESCE(oi.line_total,0), 'FM999999990.00'),
@@ -2206,7 +2207,7 @@ func (r Repository) listCustomerOrderItems(ctx context.Context, orderIDs []int64
 				COALESCE(to_jsonb(oi)->>'weight_snapshot_json','{}')
 		FROM %s.order_items oi
 		LEFT JOIN %s.products p ON p.id=oi.product_id
-		WHERE oi.order_id IN (`+strings.Join(placeholders, ",")+`) AND oi.qty>0
+		WHERE oi.order_id IN (`+strings.Join(placeholders, ",")+`) AND COALESCE((to_jsonb(oi)->>'purchased_units')::numeric,oi.qty)>0 AND to_jsonb(oi)->>'processing_source_item_id' IS NULL
 		ORDER BY oi.order_id, oi.line_no, oi.id
 	`, r.schema, r.schema), args...)
 	if err != nil {
@@ -2215,13 +2216,38 @@ func (r Repository) listCustomerOrderItems(ctx context.Context, orderIDs []int64
 	defer rows.Close()
 	for rows.Next() {
 		var orderID int64
+		var purchased bool
 		var row customerportalapp.CustomerOrderItemSummary
-		if err := rows.Scan(&orderID, &row.ID, &row.ItemName, &row.ProductKind, &row.Spec, &row.Qty, &row.Unit, &row.UnitPrice, &row.LineTotal, &row.BeanListPublicationID, &row.BeanListVersionNo, &row.MaterialUnitWeightG, &row.MaterialItemWeightG, &row.LogisticsUnitWeightG, &row.LogisticsItemWeightG, &row.WeightSnapshotJSON); err != nil {
+		if err := rows.Scan(&orderID, &row.ID, &purchased, &row.ItemName, &row.ProductKind, &row.Spec, &row.Qty, &row.Unit, &row.UnitPrice, &row.LineTotal, &row.BeanListPublicationID, &row.BeanListVersionNo, &row.MaterialUnitWeightG, &row.MaterialItemWeightG, &row.LogisticsUnitWeightG, &row.LogisticsItemWeightG, &row.WeightSnapshotJSON); err != nil {
 			return nil, err
+		}
+		if purchased {
+			row.PurchaseProcessingStatus = &salesapp.PurchaseProcessingStatus{}
 		}
 		out[orderID] = append(out[orderID], row)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	var sourceIDs []int64
+	for _, items := range out {
+		for _, it := range items {
+			if it.PurchaseProcessingStatus != nil {
+				sourceIDs = append(sourceIDs, it.ID)
+			}
+		}
+	}
+	statuses, err := salespg.NewRepository(r.pool, r.schema).PurchaseProcessingStatuses(ctx, sourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, items := range out {
+		for i := range items {
+			items[i].PurchaseProcessingStatus = statuses[items[i].ID]
+		}
+	}
+	return out, nil
 }
 
 func (r Repository) listDirectShipBatches(ctx context.Context, customerID int64, limit int) ([]customerportalapp.DirectShipBatch, error) {
