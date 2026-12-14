@@ -48,7 +48,7 @@ type parcelAllocation struct {
 func (r Repository) ProcessingParcelOptions(ctx context.Context, customer, order int64) ([]app.ProcessingParcelOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
  SELECT COALESCE(o.logistics_company_id,0),i.id,COALESCE(NULLIF(p.name,''),i.item_name),i.spec,i.unit,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0))::bigint,COALESCE(sent.qty,0)::bigint,
- CASE WHEN rq.status='cancelled' OR o.confirmation_status<>'accepted' OR EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=o.id) THEN 0 ELSE LEAST(GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE(sent.qty,0)),COALESCE(held.qty,0)) END::bigint
+ CASE WHEN (to_jsonb(o)->>'fulfillment_mode'='on_demand' AND EXISTS(SELECT 1 FROM %[1]s.order_items mixed WHERE mixed.order_id=o.id AND to_jsonb(mixed)->>'processing_source_item_id' IS NOT NULL)) OR rq.status='cancelled' OR o.confirmation_status<>'accepted' OR EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=o.id) THEN 0 ELSE LEAST(GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE(sent.qty,0)),COALESCE(held.qty,0)) END::bigint
  FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
  LEFT JOIN %[1]s.products p ON p.id=i.product_id
  JOIN %[1]s.customer_direct_ship_request_orders ro ON ro.order_id=o.id JOIN %[1]s.customer_direct_ship_requests rq ON rq.id=ro.request_id AND rq.customer_id=o.customer_id
@@ -132,6 +132,13 @@ func (r Repository) ShipProcessingParcel(ctx context.Context, cmd app.Processing
 	switch ship {
 	case "已发货", "已出库", "已签收", "已收货", "已完成":
 		return out, fmt.Errorf("订单已全部发货")
+	}
+	var shipTogether bool
+	if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %[1]s.orders o WHERE o.id=$1 AND to_jsonb(o)->>'fulfillment_mode'='on_demand' AND EXISTS(SELECT 1 FROM %[1]s.order_items mixed WHERE mixed.order_id=o.id AND to_jsonb(mixed)->>'processing_source_item_id' IS NOT NULL))", r.schema), cmd.OrderID).Scan(&shipTogether); err != nil {
+		return out, err
+	}
+	if shipTogether {
+		return out, fmt.Errorf("本单整豆和挂耳须在加工完工后随原单一起发货")
 	}
 	var blocked bool
 	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions WHERE order_id=$1) OR EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings WHERE tracking_no=$2) OR EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings st WHERE st.order_id=$1 AND NOT EXISTS(SELECT 1 FROM %[1]s.customer_processing_parcels p WHERE p.order_id=st.order_id AND p.tracking_no=st.tracking_no))

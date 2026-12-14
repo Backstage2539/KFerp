@@ -390,7 +390,7 @@
             </div>
           </label>
 
-          <OrderPurchaseProcessing v-if="!customerPortal && !fulfillmentOrderEditing && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" />
+          <OrderPurchaseProcessing v-if="!customerPortal && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" />
           <label>
             <span>{{ quantityLabel(row) }}</span>
             <input v-model.number="row.qty" type="number" min="1" step="1" @input="syncPrice(row)" />
@@ -2063,6 +2063,7 @@ function productSpecCountForCurrentList(family) {
 }
 
 function clearProduct(row) {
+  if (fulfillmentOrderEditing.value) clearFulfillmentProcessing(row)
   row.spec_conversion = null
   row.price_selection_mode = "auto"
   row.selected_price_row_key = ""
@@ -2177,10 +2178,16 @@ function fulfillmentOriginalItem(row) {
   return fulfillmentEditContext.value?.items?.find(item => Number(item.item_id) > 0 && Number(item.item_id) === Number(row.item_id)) || null
 }
 
+function clearFulfillmentProcessing(row) {
+  row.processing_cancelled = !!(row.processing_cancelled || row.processing_quote || row.purchase_processing)
+  row.purchase_processing = undefined
+  row.processing_quote = undefined
+}
 function chooseProduct(row, product) {
   if (fulfillmentOrderEditing.value) {
     const spec = product.specs?.find(entry => entry.is_default || entry.is_default_sku) || product.specs?.[0]
     if (!spec) return
+    if (row.bom_variant_id !== spec.bom_variant_id) clearFulfillmentProcessing(row)
     Object.assign(row, fulfillmentSpecRowPatch(product, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty), { product_open: false })
     ensureTrailingBlankRow()
     return
@@ -2265,6 +2272,22 @@ function chooseProduct(row, product) {
 }
 
 function processingOptions(row) {
+  if (fulfillmentOrderEditing.value) {
+    if (fulfillmentEditContext.value?.fulfillment_mode !== 'on_demand') return null
+    const saved = fulfillmentOriginalItem(row)
+    const { spec } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
+    if (!saved?.processing_quote && spec?.bom_variant_id === row.bom_variant_id && spec.purchase_processing) return spec.purchase_processing
+    if (saved?.product_id === row.product_id && saved.bom_spec_id === row.bom_spec_id && saved.bom_variant_id === row.bom_variant_id) {
+      const frozen = saved.processing_quote
+      if (!frozen || saved.processing_options?.options?.some(option => option.target_variant_id === frozen.route.bom_variant_id)) return saved.processing_options
+      return {
+        default_grams: saved.processing_options?.default_grams || frozen.route.drip_grams,
+        label: frozen.label,
+        options: [...(saved.processing_options?.options || []), { target_variant_id: frozen.route.bom_variant_id, grams: frozen.route.drip_grams }],
+      }
+    }
+    return spec?.bom_variant_id === row.bom_variant_id ? spec.purchase_processing : null
+  }
   return productFamilyForRow(row)?.specs?.find(s=>Number(s.bom_variant_id)===Number(row.bom_variant_id))?.purchase_processing
 }
 
@@ -2288,6 +2311,7 @@ function onSpecChange(row) {
   if (fulfillmentOrderEditing.value) {
     const { family } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
     const spec = family?.specs?.find(spec => String(spec.bom_spec_id || spec.sku_id || spec.product_id) === String(row.spec_mode))
+    if (row.bom_variant_id !== spec?.bom_variant_id) clearFulfillmentProcessing(row)
     if (spec) Object.assign(row, fulfillmentSpecRowPatch(family, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty))
     else Object.assign(row, { bom_spec_id: 0, bom_variant_id: 0, spec_label: '', unit_price: '', price_missing: true, historical_spec_readonly: false, spec_invalid_message: '请重新选择商品规格' })
     return
@@ -2767,7 +2791,8 @@ function applyEditData(data) {
   if (fulfillmentOrderEditing.value) {
     rows.value = editItems.map(item => {
       const { family } = fulfillmentSpecForRow(fulfillmentFamilies.value, item)
-      return { ...newRow(), ...item, parent_product_id: Number(item.parent_product_id || item.product_id),
+      const quote = item.processing_quote
+      return { ...newRow(), ...item, purchase_processing: quote ? { processed_units: item.qty - quote.whole_units, target_variant_id: quote.route.bom_variant_id, quote_token: quote.token } : undefined, parent_product_id: Number(item.parent_product_id || item.product_id),
         product_query: family?.name || item.product_name || '', product_name: family?.name || item.product_name || '',
         spec_source: 'price_list_sku', spec_mode: String(item.bom_spec_id || item.product_id || ''),
         spec_label: item.spec_name || item.spec_label || item.bom_spec_name || item.spec || '',
@@ -3578,7 +3603,7 @@ watch(() => form.receiver_address, address => {
   form.shipping_district = original.district || destination.district || ''
 })
 watch(() => [form.receiver_name, form.receiver_phone, form.receiver_company, form.receiver_address, form.shipping_province, form.shipping_city, form.shipping_district, form.notes, form.order_date, fulfillmentReplacePending.value,
-  rows.value.map(row => [row.product_id, row.bom_spec_id, row.bom_variant_id, row.qty]), { ...fulfillmentServiceAdjustment }], () => {
+  rows.value.map(row => [row.product_id, row.bom_spec_id, row.bom_variant_id, row.qty, row.purchase_processing, row.processing_cancelled]), { ...fulfillmentServiceAdjustment }], () => {
   if (!fulfillmentOrderEditing.value) return
   fulfillmentPreviewVersion++
   fulfillmentPreview.value = null

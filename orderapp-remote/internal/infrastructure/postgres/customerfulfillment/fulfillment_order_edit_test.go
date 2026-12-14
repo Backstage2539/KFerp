@@ -628,6 +628,12 @@ func TestFulfillmentOrderEditDisabledOnDemandKeepsExistingOrderEditable(t *testi
 		t.Fatal("address changed but retained obsolete explicit destination")
 	}
 }
+func publishFulfillmentEditVariant(t *testing.T, ctx context.Context, f fulfillmentEditFixture) {
+	t.Helper()
+	if _, e := f.pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_versions SET status='archived' WHERE id=7030;INSERT INTO %[1]s.production_bom_versions(id,bom_id,version_no,status,output_qty,output_unit)VALUES(7145,7030,'EDIT-V2','published',1,'袋');INSERT INTO %[1]s.production_bom_version_variants(id,version_id,bom_spec_id,spec_name_snapshot,inventory_unit,logistics_weight_g,is_default)VALUES(7146,7145,7031,'454g新版','袋',500,true);UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=7145 WHERE output_id=910`, f.schema)); e != nil {
+		t.Fatal(e)
+	}
+}
 func TestFulfillmentOrderEditRetiredIdentityIndexMigration(t *testing.T) {
 	f := newFulfillmentEditFixture(t)
 	ctx := context.Background()
@@ -638,7 +644,8 @@ func TestFulfillmentOrderEditRetiredIdentityIndexMigration(t *testing.T) {
 	if _, e := f.pool.Exec(ctx, fmt.Sprintf(`DROP INDEX %[1]s.customer_direct_ship_request_items_bom_spec_identity_uq;CREATE UNIQUE INDEX customer_direct_ship_request_items_bom_spec_identity_uq ON %[1]s.customer_direct_ship_request_items(request_id,product_id,bom_spec_id)WHERE bom_spec_id>0;UPDATE %[1]s.customer_direct_ship_request_items SET qty=0 WHERE id=%[2]d`, f.schema, item)); e != nil {
 		t.Fatal(e)
 	}
-	insert := fmt.Sprintf(`INSERT INTO %s.customer_direct_ship_request_items(request_id,line_no,product_id,bom_spec_id,bom_variant_id,qty)VALUES($1,2,910,7031,9999,1)`, f.schema)
+	publishFulfillmentEditVariant(t, ctx, f)
+	insert := fmt.Sprintf(`INSERT INTO %s.customer_direct_ship_request_items(request_id,line_no,product_id,bom_spec_id,bom_variant_id,qty)VALUES($1,2,910,7031,7146,1)`, f.schema)
 	if _, e := f.pool.Exec(ctx, insert, f.request.ID); e == nil {
 		t.Fatal("old index unexpectedly allowed a same-spec retired identity")
 	}
@@ -650,7 +657,7 @@ func TestFulfillmentOrderEditRetiredIdentityIndexMigration(t *testing.T) {
 	if _, e := f.pool.Exec(ctx, insert, f.request.ID); e != nil {
 		t.Fatalf("new active variant cannot retain old row: %v", e)
 	}
-	if _, e := f.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_direct_ship_request_items(request_id,line_no,product_id,bom_spec_id,bom_variant_id,qty)VALUES($1,3,910,7031,8888,1)`, f.schema), f.request.ID); e == nil {
+	if _, e := f.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_direct_ship_request_items(request_id,line_no,product_id,bom_spec_id,bom_variant_id,qty)VALUES($1,3,910,7031,7146,1)`, f.schema), f.request.ID); e == nil {
 		t.Fatal("migration allowed duplicate active stable spec")
 	}
 	var variant int64
@@ -668,9 +675,7 @@ func TestFulfillmentOrderEditNewPublishedVariantNeverRepurposesHistoricalLine(t 
 	old := v.Items[0]
 	// A newer publication of the same stable specification is a distinct frozen
 	// manufacturing identity for newly added merchandise.
-	if _, e = f.pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.production_bom_versions SET status='archived' WHERE id=7030;INSERT INTO %[1]s.production_bom_versions(id,bom_id,version_no,status,output_qty,output_unit)VALUES(7145,7030,'EDIT-V2','published',1,'袋');INSERT INTO %[1]s.production_bom_version_variants(id,version_id,bom_spec_id,spec_name_snapshot,inventory_unit,logistics_weight_g,is_default)VALUES(7146,7145,7031,'454g新版','袋',500,true);UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=7145 WHERE output_id=910`, f.schema)); e != nil {
-		t.Fatal(e)
-	}
+	publishFulfillmentEditVariant(t, ctx, f)
 	c := editCommand(v)
 	c.Items[0].BomVariantID = 7146
 	r := f.save(t, c)
@@ -988,6 +993,32 @@ func TestFulfillmentOrderEditNetGoodsContractPreservesOrderDiscountAndRounding(t
 			}
 			if int64(math.Round((due-shipping)*100)) != expected || discount != headerDiscount || rounding != -.2 {
 				t.Fatalf("saved finance differs from preview due%v shipping%v discount%v rounding%v expected%d", due, shipping, discount, rounding, expected)
+			}
+		})
+	}
+}
+
+func TestFulfillmentEditProcessingValidatesCustomerAndStockMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fixture func(*testing.T) fulfillmentEditFixture
+		want    string
+	}{
+		{"factory", newOnDemandFulfillmentEditFixture, "尚未开通"}, {"customerStock", newFulfillmentEditFixture, "现做现发"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.fixture(t)
+			ctx := context.Background()
+			v, err := f.svc.FulfillmentOrderEdit(ctx, f.request.OrderID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := editCommand(v)
+			if err = json.Unmarshal([]byte(`{"purchase_processing":{"processed_units":2,"target_variant_id":44}}`), &c.Items[0]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.svc.PreviewFulfillmentOrderEdit(ctx, c); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("processing selection silently lost or wrong validation: %v", err)
 			}
 		})
 	}

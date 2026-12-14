@@ -18,12 +18,16 @@ func (r Repository) PopulatePurchaseProcessingOptions(ctx context.Context, custo
 		return err
 	}
 	defer tx.Rollback(ctx)
+	return r.PopulatePurchaseProcessingOptionsTx(ctx, tx, customer, specs)
+}
+
+func (r Repository) PopulatePurchaseProcessingOptionsTx(ctx context.Context, tx pgx.Tx, customer int64, specs []app.ProductBOMSpecOption) error {
 	if !relationExistsTx(ctx, tx, r.schema+".customer_fulfillment_settings") {
 		return nil
 	}
 	var grams int64
 	var label string
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT (purchase_processing->>'default_grams')::bigint,purchase_processing->>'label'
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT (purchase_processing->>'default_grams')::bigint,purchase_processing->>'label'
  FROM %s.customer_fulfillment_settings WHERE customer_id=$1 AND purchase_processing->>'enabled'='true'`, r.schema), customer).Scan(&grams, &label)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
