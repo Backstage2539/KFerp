@@ -1,0 +1,144 @@
+package customerportal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/labstack/echo/v4"
+	portalapp "orderapp/internal/application/customerportal"
+	app "orderapp/internal/application/greenbatch"
+)
+
+type GreenBatchStore interface {
+	Config(context.Context) (app.Config, error)
+	Change(context.Context, string, app.Change) (app.Config, error)
+	List(context.Context, string, int) ([]app.Batch, error)
+	Get(context.Context, string) (app.Batch, error)
+	Save(context.Context, string, int64, string, app.Save) (app.Batch, error)
+	AddPhoto(context.Context, string, string, []byte) (string, error)
+	Photo(context.Context, string) (string, []byte, error)
+}
+
+func greenResult(c echo.Context, status int, v any, err error) error {
+	if err == nil {
+		return c.JSON(status, v)
+	}
+	switch {
+	case errors.Is(err, app.ErrInvalid):
+		status = 400
+	case errors.Is(err, app.ErrMissing):
+		status = 404
+	case errors.Is(err, app.ErrConflict):
+		status = 409
+	default:
+		return miniInternalError(c)
+	}
+	return c.JSON(status, map[string]string{"error": err.Error()})
+}
+
+func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
+	type handler func(echo.Context, portalapp.CurrentContext) error
+	route := func(permission string, h handler) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Response().Header().Set("Cache-Control", "private, no-store")
+			token := miniTokenFromHeader(c.Request().Header.Get("Authorization"))
+			if token == "" {
+				return miniEmployeeAuthError(c, errMiniEmployeeLoginRequired)
+			}
+			if portal == nil {
+				return miniInternalError(c)
+			}
+			employee, err := portal.Me(c.Request().Context(), token)
+			if err != nil {
+				return miniEmployeeAuthError(c, err)
+			}
+			if employee.AccountType != "employee" || employee.EmployeeID <= 0 || !containsMiniRole(employee.Permissions, app.Write) || !containsMiniRole(employee.Permissions, permission) {
+				return miniEmployeeAuthError(c, errMiniEmployeeForbidden)
+			}
+			if store == nil {
+				return miniInternalError(c)
+			}
+			return h(c, employee)
+		}
+	}
+	g := e.Group("/api/mini/employee/green")
+	config := func(c echo.Context, _ portalapp.CurrentContext) error {
+		v, err := store.Config(c.Request().Context())
+		return greenResult(c, 200, v, err)
+	}
+	g.GET("/config", route(app.Write, config))
+	g.GET("/settings", route(app.Configure, config))
+	g.PUT("/config", route(app.Configure, func(c echo.Context, employee portalapp.CurrentContext) error {
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
+		var cmd app.Change
+		if err := c.Bind(&cmd); err != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.Change(c.Request().Context(), miniEmployeeActor(employee), cmd)
+		return greenResult(c, 200, v, err)
+	}))
+	g.GET("/batches", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		page, _ := strconv.Atoi(c.QueryParam("page"))
+		if page < 1 {
+			page = 1
+		}
+		if page > 10000000 {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.List(c.Request().Context(), c.QueryParam("q"), page)
+		return greenResult(c, 200, v, err)
+	}))
+	g.GET("/batches/:no", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		v, err := store.Get(c.Request().Context(), c.Param("no"))
+		return greenResult(c, 200, v, err)
+	}))
+	save := route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+		var cmd app.Save
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
+		if err := c.Bind(&cmd); err != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.Save(c.Request().Context(), miniEmployeeActor(employee), employee.EmployeeID, c.Param("no"), cmd)
+		return greenResult(c, 200, v, err)
+	})
+	g.POST("/batches", save)
+	g.PUT("/batches/:no", save)
+	g.POST("/photos", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+		const limit = 8 << 20
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, limit+(64<<10))
+		file, err := c.FormFile("file")
+		if err != nil || file.Size <= 0 || file.Size > limit {
+			return c.JSON(400, map[string]string{"error": "请选择 8 MB 以内的图片"})
+		}
+		f, err := file.Open()
+		if err != nil {
+			return miniInternalError(c)
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, limit+1))
+		if err != nil || len(data) > limit {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || (format != "jpeg" && format != "png") || int64(cfg.Width)*int64(cfg.Height) > 50000000 {
+			return c.JSON(400, map[string]string{"error": "请选择有效的 JPG 或 PNG 照片"})
+		}
+		id, err := store.AddPhoto(c.Request().Context(), miniEmployeeActor(employee), "image/"+format, data)
+		return greenResult(c, 201, map[string]string{"id": id}, err)
+	}))
+	g.GET("/photos/:id", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		mime, data, err := store.Photo(c.Request().Context(), c.Param("id"))
+		if err != nil {
+			return greenResult(c, 200, nil, err)
+		}
+		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
+		return c.Blob(200, mime, data)
+	}))
+}
