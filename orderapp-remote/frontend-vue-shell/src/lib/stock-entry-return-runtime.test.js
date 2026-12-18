@@ -34,7 +34,7 @@ async function component(relative, mocks) {
   return View
 }
 
-async function harness({ returnSource = source, failSave = false, failSubmit = false } = {}) {
+async function harness({ returnSource = source, failSave = false, failSubmit = false, linkedDocument } = {}) {
   const writes = [], events = [], reads = []
   globalThis.window = { location: { origin: 'https://example.test' }, dispatchEvent: event => { events.push(event.detail); return true } }
   globalThis.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail } }
@@ -46,6 +46,7 @@ async function harness({ returnSource = source, failSave = false, failSubmit = f
       if (url.pathname === '/api/stock/warehouses') return { rows: [] }
       if (url.pathname === '/api/stock/material-balances') return { rows: [{ material_id: 85, book_qty: 100, available_qty: 100 }] }
       if (url.pathname === '/api/stock-documents') return { rows: [] }
+      if (linkedDocument && url.pathname === `/api/stock-documents/${linkedDocument.id}`) return linkedDocument
       throw new Error(`Unexpected read ${value}`)
     },
     apiSend: async (url, options) => {
@@ -53,6 +54,7 @@ async function harness({ returnSource = source, failSave = false, failSubmit = f
       if (url.includes('stock-document-preview')) return { document: document({ id: 0 }), availability: 'actionable', warnings: [] }
       if (url.endsWith('/submit')) {
         if (failSubmit) throw new Error('库存已变化，请核对')
+        if (linkedDocument) return { ...linkedDocument, status: 'submitted' }
         return document({ status: 'submitted', items: [{ ...document().items[0], qty_g: 60000, quantity: 60 }] })
       }
       if (failSave) throw new Error('保存暂时失败')
@@ -114,6 +116,22 @@ test('plan transfer draft is read-only and submits without rewriting its linked 
   assert.equal(writes.length, 1)
   assert.match(writes[0].url, /\/37\/submit$/)
   assert.notEqual(writes[0].method, 'PUT')
+})
+
+test('opening a plan transfer by id posts the existing document and returns to the originating plan', async () => {
+  const returnSource = { key: 'productionFlow', label: '返回生产计划 PP-25', params: { tab: 'plan', production_plan_id: 25 } }
+  const linkedDocument = document({ id: 352, work_order_id: 0, purpose: 'material_transfer', source_type: 'production_plan_material_transfer', source_id: 25 })
+  const { state, reads, writes, events } = await harness({ returnSource, linkedDocument })
+  await state.applyViewParams({ stock_entry_id: 352, tab: 'stockEntries' })
+  assert.ok(reads.includes('/api/stock-documents/352'))
+  assert.equal(state.form.id, 352)
+  assert.equal(writes.length, 0)
+  await state.submitDocument()
+  assert.equal(state.form.status, 'submitted')
+  assert.deepEqual(writes.map(write => write.url), ['/api/stock-documents/352/submit'])
+  assert.equal(events.length, 0)
+  state.requestReturnToSource()
+  assert.deepEqual(events, [{ key: returnSource.key, params: returnSource.params }])
 })
 
 test('plan transfer submit failure keeps the draft and reports the warehouse error', async () => {

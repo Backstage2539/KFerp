@@ -89,7 +89,24 @@
                           <div v-if="task.order_nos.length" class="trace-row"><span>订单</span><div><b v-for="orderNo in task.order_nos" :key="orderNo">{{ orderNo }}</b></div></div>
                           <div v-if="task.dependencies.length" class="dependency-row"><span>等待</span><div v-for="link in task.dependencies" :key="link.item.id">{{ link.item.output_name || link.item.product_name }} {{ link.quantity_label }}</div></div>
                           <div v-if="task.supplies.length" class="dependency-row supplies"><span>供应</span><div v-for="link in task.supplies" :key="link.item.id">{{ link.item.output_name || link.item.product_name }} {{ link.quantity_label }}</div></div>
-                          <ProductionPreparation v-if="detail.picking_version && task.component_sources.length" :grinding="isPurchasedGrindingTask(task.item)" :sources="task.component_sources" :documents="detail.material_transfer_documents || []" :items="detail.items || []" :supply-allocations="detail.supply_allocations || []" :work-orders="detail.related_work_orders || []" :editable="isDraft" :saving="saving" :show-note="false" :planning-draft="isDraft" @material-stock="source => $emit('material-stock', source)" @material-transfer="source => $emit('material-transfer', source)" @adjust="(source, allocations) => $emit('adjust-source', source, allocations)" @issue="issueWorkOrder" />
+                          <ProductionPreparation
+                            v-if="detail.picking_version && task.component_sources.length"
+                            :grinding="isPurchasedGrindingTask(task.item)"
+                            :sources="task.component_sources"
+                            :documents="detail.material_transfer_documents || []"
+                            :items="detail.items || []"
+                            :supply-allocations="detail.supply_allocations || []"
+                            :work-orders="detail.related_work_orders || []"
+                            :editable="isDraft"
+                            :saving="saving"
+                            :show-note="false"
+                            :planning-draft="isDraft"
+                            @material-stock="source => $emit('material-stock', source)"
+                            @material-transfer="source => $emit('material-transfer', source)"
+                            @adjust="(source, allocations) => $emit('adjust-source', source, allocations)"
+                            @issue="issueWorkOrder"
+                            @open-transfer="id => $emit('navigate', 'stockOperations', { tab: 'stockEntries', stock_entry_id: id })"
+                          />
                           <div v-else-if="task.component_sources.length" class="legacy-source-list">
                             <article v-for="source in task.component_sources" :id="`component-source-${source.id}`" :key="sourceIdentity(source)" class="legacy-source-row">
                               <div><strong>{{ source.component_name }}</strong><small>本项需求 {{ sourceRequired(source) }} · {{ source.source_warehouse || '待选择来源' }} · {{ source.source_owner_customer_id ? `客户 #${source.source_owner_customer_id}` : '工厂' }}</small></div>

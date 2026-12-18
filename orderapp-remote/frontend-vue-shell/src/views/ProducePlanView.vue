@@ -2295,7 +2295,11 @@ function navigateProductionView(key, params = {}) {
   const returnNavigation = {
     key: props.embedded ? 'productionFlow' : 'producePlan',
     label: productionPlanDetail.value?.plan_no ? `返回生产计划 ${productionPlanDetail.value.plan_no}` : '返回生产计划',
-    params: Object.fromEntries([...url.searchParams.entries()].filter(([name]) => name !== 'view')),
+    params: {
+      ...Object.fromEntries([...url.searchParams.entries()].filter(([name]) => name !== 'view')),
+      ...(productionPlanDetail.value?.id ? { production_plan_id: productionPlanDetail.value.id } : {}),
+      ...(props.embedded ? { tab: 'plan' } : {}),
+    },
   }
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail: { key, params, returnNavigation } }))
 }
