@@ -24,50 +24,77 @@ const offset = ref(0)
 const actionWidth = 144
 const removing = ref(false)
 type Point = { clientX: number; clientY: number }
-let start: Point | undefined
-let axis: 'horizontal' | 'vertical' | undefined
-let suppressTap = false
-function resetSwipe() {
-  openNo.value = ''
-  dragging.value = ''
-  start = undefined
+type Action = 'copy' | 'delete'
+type TargetEvent = { target: EventTarget | { dataset: { action?: string } } | null }
+type Press = { no: string; action?: Action }
+type Gesture = Press & { start: Point; axis?: 'horizontal' | 'vertical' }
+let gesture: Gesture | undefined
+let completedTap: Press | undefined
+
+function actionOn({ target }: TargetEvent): Action | undefined {
+  const action = target && 'dataset' in target && target.dataset.action
+  return action === 'copy' || action === 'delete' ? action : undefined
 }
-function touchStart(no: string, event: {touches: ArrayLike<Point>}) {
-  if (openNo.value !== no) openNo.value = ''
-  start = event.touches.length === 1 ? event.touches[0] : undefined
+function cancelTouch() {
+  gesture = undefined
+  completedTap = undefined
   dragging.value = ''
-  axis = undefined
-  suppressTap = false
+}
+function resetSwipe() {
+  cancelTouch()
+  openNo.value = ''
+}
+function touchStart(no: string, event: TargetEvent & { touches: ArrayLike<Point> }) {
+  cancelTouch()
+  if (openNo.value !== no) openNo.value = ''
+  if (event.touches.length !== 1) return
+  const action = actionOn(event)
+  if (action && openNo.value !== no) return
+  const { clientX, clientY } = event.touches[0]
+  gesture = { no, action, start: { clientX, clientY } }
 }
 function track(no: string, point?: Point) {
-  if (!start || !point) return 0
-  const dx = point.clientX - start.clientX
-  const dy = point.clientY - start.clientY
-  if (!axis && Math.max(Math.abs(dx), Math.abs(dy)) > 8) {
-    axis = Math.abs(dx) > Math.abs(dy) ? 'horizontal' : 'vertical'
+  if (gesture?.no !== no || !point) return 0
+  const dx = point.clientX - gesture.start.clientX
+  const dy = point.clientY - gesture.start.clientY
+  if (!gesture.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 8) {
+    gesture.axis = Math.abs(dx) > Math.abs(dy) ? 'horizontal' : 'vertical'
   }
-  if (axis === 'horizontal') {
+  if (gesture.axis === 'horizontal') {
     dragging.value = no
     offset.value = Math.max(-actionWidth, Math.min(0, dx - (openNo.value === no ? actionWidth : 0)))
   }
   return dx
 }
-function touchEnd(no: string, event: {changedTouches: ArrayLike<Point>}) {
+function touchEnd(no: string, event: TargetEvent & { changedTouches: ArrayLike<Point> }) {
+  if (gesture?.no !== no || !event.changedTouches.length) { cancelTouch(); return }
   const dx = track(no, event.changedTouches[0])
-  if (axis === 'horizontal' && dx < -30) openNo.value = no
-  if (axis === 'horizontal' && dx > 30) openNo.value = ''
-  suppressTap = !!axis
-  start = undefined
+  if (gesture.axis === 'horizontal') {
+    if (dx < -30) openNo.value = no
+    if (dx > 30) openNo.value = ''
+  } else if (!gesture.axis && gesture.action === actionOn(event)) {
+    completedTap = { no, action: gesture.action }
+  }
+  gesture = undefined
   dragging.value = ''
 }
-function openBatch(no: string) {
-  if (suppressTap) return
-  if (openNo.value) { resetSwipe(); return }
-  go(detailPath(no))
-}
-function copy(no: string) {
-  resetSwipe()
-  go('/green/batch?copy_from=' + encodeURIComponent(no))
+// Keep event bindings on the stationary row. Conditional button handlers can reuse
+// an in-flight touchmove binding in mp-weixin when the actions are first rendered.
+function tapRow(batch: Batch, event: TargetEvent) {
+  const press = completedTap
+  completedTap = undefined
+  const action = actionOn(event)
+  if (press?.no !== batch.no || press.action !== action) return
+  if (action && openNo.value !== batch.no) return
+  if (action === 'delete') return remove(batch)
+  if (action === 'copy') {
+    resetSwipe()
+    go('/green/batch?copy_from=' + encodeURIComponent(batch.no))
+  } else if (openNo.value) {
+    resetSwipe()
+  } else {
+    go(detailPath(batch.no))
+  }
 }
 async function remove(batch: Batch) {
   if (removing.value) return
@@ -109,15 +136,15 @@ onShow(() => { void refreshMiniappShareMenu() })
     <view class="toolbar"><input v-model="query" placeholder="搜索批次号" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
     <view v-if="error" class="error" @tap="load()">{{ error }} · 重试</view>
     <template v-if="config">
-      <view v-for="batch in rows" :key="batch.no" class="swipe-row">
+      <view v-for="batch in rows" :key="batch.no" class="swipe-row"
+        @touchstart="touchStart(batch.no,$event)" @touchmove="track(batch.no,$event.touches[0])"
+        @touchend="touchEnd(batch.no,$event)" @touchcancel="cancelTouch" @tap="tapRow(batch,$event)">
         <view v-if="openNo===batch.no || dragging===batch.no" class="swipe-actions" :style="{width: actionWidth+'px'}">
-          <button class="copy" :disabled="removing" @tap="copy(batch.no)">复制</button>
-          <button class="delete" :disabled="removing" @tap="remove(batch)">删除</button>
+          <button class="copy" data-action="copy" :disabled="removing">复制</button>
+          <button class="delete" data-action="delete" :disabled="removing">删除</button>
         </view>
         <view class="section swipe-card" :class="{dragging:dragging===batch.no}"
-          :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}"
-          @touchstart="touchStart(batch.no,$event)" @touchmove="track(batch.no,$event.touches[0])"
-          @touchend="touchEnd(batch.no,$event)" @touchcancel="resetSwipe" @tap="openBatch(batch.no)">
+          :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}">
           <text class="title">{{ batch.no }} ›</text>
           <view v-for="field in cardFields(config,batch)" :key="field.id" class="row"><text class="field-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
@@ -133,11 +160,11 @@ onShow(() => { void refreshMiniappShareMenu() })
 <style scoped>
 @import "./green.css";
 
-.swipe-row { position:relative; overflow:hidden; margin-bottom:20rpx; border-radius:16rpx; }
-.swipe-card { position:relative; margin:0; min-height:88rpx; box-sizing:border-box; transition:transform .18s ease-out; touch-action:pan-y; }
+.swipe-row { position:relative; overflow:hidden; margin-bottom:20rpx; border-radius:16rpx; touch-action:pan-y; }
+.swipe-card { position:relative; margin:0; min-height:88rpx; box-sizing:border-box; transition:transform .18s ease-out; }
 .swipe-card.dragging { transition:none; }
 .swipe-cover { position:absolute; inset:0; }
-.swipe-actions { position:absolute; inset:0 0 0 auto; display:flex; }
+.swipe-actions { position:absolute; top:0; right:0; bottom:0; display:flex; }
 .swipe-actions button { flex:1; margin:0; display:flex; align-items:center; justify-content:center; border:0; border-radius:0; color:white; }
 .swipe-actions .copy { background:#28624a; }
 .swipe-actions .delete { background:#a63631; }

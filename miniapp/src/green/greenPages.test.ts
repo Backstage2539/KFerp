@@ -7,7 +7,7 @@ import TagPicker from './TagPicker.vue'
 import NumberRule from './NumberRule.vue'
 import Selection from './FieldSelection.vue'
 import Value from './BatchValue.vue'
-import { clientRender, renderer, settle, find, text, type Node } from '../utils/pageRuntimeTestSupport'
+import { clientRender, renderer, settle, find, text, hasClass, type Node } from '../utils/pageRuntimeTestSupport'
 import { type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
@@ -62,32 +62,63 @@ it('swipes a single card and confirms the exact batch before deleting',async()=>
  api.getConfig.mockResolvedValue(config)
  api.findBatches.mockResolvedValue(rows)
  api.deleteBatch.mockReset()
- const {root,app,tap}=await mount(List)
- async function swipe(index:number,x:number,y:number) {
-  const row=find(root,n=>n.props.onTouchstart)[index]
-  row.props.onTouchstart({touches:[{clientX:150,clientY:100}]})
-  row.props.onTouchend({changedTouches:[{clientX:x,clientY:y}]})
+ const {root,app}=await mount(List)
+ const card=(index:number)=>find(root,n=>hasClass(n,'swipe-card'))[index]
+ const action=(label:string)=>find(root,n=>n.type==='button' && text(n)===label)[0]
+ async function event(target:Node,type:'Touchstart'|'Touchmove'|'Touchend'|'Touchcancel'|'Tap',x=315,y=100) {
+  const point={clientX:x,clientY:y}
+  const data={type:type.toLowerCase(),target:{dataset:{action:target.props['data-action']}},
+   touches:type==='Touchend'?[]:[point],changedTouches:[point]}
+  for(let node:Node|undefined=target;node;node=node.parent) {
+   if(node.props['on'+type]) { await node.props['on'+type](data); break }
+  }
   await settle()
  }
+ async function swipe(index:number,x:number,y:number) {
+  const target=card(index)
+  await event(target,'Touchstart',350,100)
+  await event(target,'Touchmove',x,y)
+  await event(target,'Touchend',x,y)
+ }
+ async function press(target:Node) {
+  await event(target,'Touchstart');await event(target,'Touchend');await event(target,'Tap')
+ }
  try {
-  await swipe(0,148,10)
+  await swipe(0,348,10)
   expect(text(root)).not.toContain('删除')
-  await swipe(0,20,101)
-  await tap('复制')
+  await swipe(0,305,101)
+  // WeChat may deliver the swipe's trailing tap to the newly exposed button.
+  vi.mocked(uni.showModal).mockResolvedValue({confirm:false,cancel:true} as any)
+  await event(action('删除'),'Tap')
+  expect(uni.showModal).not.toHaveBeenCalled()
+  await event(action('复制'),'Tap')
+  expect(uni.navigateTo).not.toHaveBeenCalled()
+  await event(action('删除'),'Touchstart')
+  await event(action('删除'),'Touchcancel')
+  await event(action('删除'),'Tap')
+  expect(uni.showModal).not.toHaveBeenCalled()
+  await event(action('复制'),'Touchstart')
+  await event(action('删除'),'Touchend')
+  await event(action('删除'),'Tap')
+  expect(uni.showModal).not.toHaveBeenCalled()
+  await press(action('复制'))
   expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/batch?copy_from=PW-01'})
-  await swipe(1,10,99)
-  await swipe(0,10,99)
+  await swipe(1,180,99)
+  await swipe(0,300,99)
   expect(find(root,n=>n.type==='button' && text(n)==='删除')).toHaveLength(1)
-  vi.mocked(uni.showModal).mockResolvedValueOnce({confirm:false,cancel:true} as any)
-  await tap('删除')
+  await press(action('删除'))
+  expect(uni.showModal).toHaveBeenCalledTimes(1)
   expect(api.deleteBatch).not.toHaveBeenCalled()
-  await swipe(1,10,99)
+  await swipe(1,210,99)
   vi.mocked(uni.showModal).mockResolvedValueOnce({confirm:true,cancel:false} as any)
   api.findBatches.mockResolvedValueOnce(rows.slice(0,1))
-  await tap('删除')
+  await press(action('删除'))
   expect(uni.showModal).toHaveBeenLastCalledWith(expect.objectContaining({content:expect.stringContaining('PW-02')}))
+  expect(api.deleteBatch).toHaveBeenCalledTimes(1)
   expect(api.deleteBatch).toHaveBeenCalledWith('PW-02',4)
   expect(text(root)).not.toContain('PW-02')
+  await press(card(0))
+  expect(uni.navigateTo).toHaveBeenLastCalledWith({url:'/green/batch?no=PW-01'})
  } finally {app.unmount()}
 })
 it('fills the new-batch form, selects a custom subset and saves zero quantity',async()=>{
