@@ -74,13 +74,25 @@ const employeeEntries = [
   { key: 'employeeOrders', label: '查看订单', url: '/pages/employee-orders/employee-orders' },
   { key: 'employeeCustomers', label: '客户维护', url: '/pages/employee-customers/employee-customers' },
   { key: 'customerPreview', label: '客户只读预览', url: '/pages/admin-customer-preview/admin-customer-preview' },
+  { key: 'greenBatches', label: '生豆管理', url: '/green/list' },
   { key: 'employeeProfile', label: '个人中心', url: '/pages/profile/profile' },
 ]
 const visibleEntries = computed(() => {
   if (session.accountType !== 'employee') return session.isCustomerPreview ? previewSafeEntries(entries.value) : entries.value
   const canMaintainCustomers = session.permissions.includes('customers.read')
     && session.permissions.includes('customers.write')
-  return employeeEntries.filter((entry) => (entry.key !== 'employeeCustomers' || canMaintainCustomers) && (entry.key !== 'customerPreview' || session.roles.includes('admin')) && (!['priceCenter','sampleRequests','staffNotifications'].includes(entry.key) || canUseEmployeePriceCenter(session)))
+  const sales = canUseEmployeePriceCenter(session)
+  return employeeEntries.filter(({ key }) => {
+    switch (key) {
+      case 'greenBatches': return session.permissions.includes('green_batches.write')
+      case 'employeeProfile': return true
+      case 'employeeCustomers': return sales && canMaintainCustomers
+      case 'employeeOrderEntry': return sales && session.permissions.includes('orders.write')
+      case 'employeeOrders': return sales && session.permissions.includes('orders.read')
+      case 'customerPreview': return session.roles.includes('admin')
+      default: return sales
+    }
+  })
 })
 const customerName = computed(() => session.accountType === 'employee' ? `${session.employeeName || '员工'} · 简易 ERP` : (session.currentCustomerName || '客户中心'))
 const themeClass = computed(() => miniappThemeClass(session.themeKey))
