@@ -6,9 +6,10 @@
       <article v-for="source in sources" :id="`component-source-${source.id}`" :key="source.id" class="plan-material-row">
         <button class="material-name" type="button" @click="$emit('material-stock', source)">{{ grinding ? '投料 · ' + roastedBeanName(source.component_name) : source.component_name }}</button>
         <div><span>需求</span><strong>{{ amount(source, 'demand') }}</strong></div>
-        <div><span>WIP库存</span><strong>{{ amount(source, 'wip_covered') }}</strong><b v-if="stockMissing(source)" class="missing">{{ grinding && !source.shortage_g && source.transfer_g ? '待调入' : '缺料' }} {{ stockMissingAmount(source) }}</b><b v-if="upstreamWaiting(source)" class="waiting">{{ grinding ? '等待前道烘焙' : '等待前道生产' }} {{ amount(source, 'upstream') }}<template v-for="order in upstreamOrders(source)" :key="order.supplier_work_order_id"> · {{ order.supplier_work_order_no }}</template></b><b v-if="!stockMissing(source) && !upstreamWaiting(source)">充足</b></div>
+        <div><span>WIP库存</span><strong>{{ amount(source, 'wip_covered') }}</strong><b v-if="stockMissing(source)" class="missing">{{ grinding && !source.shortage_g && source.transfer_g ? '待调入' : '缺料' }} {{ stockMissingAmount(source) }}</b><b v-if="upstreamWaiting(source)" class="waiting">{{ upstreamLabel(source) }} {{ upstreamAmount(source) }}<template v-for="order in upstreamOrders(source)" :key="order.supplier_work_order_id"> · {{ order.supplier_work_order_no }}</template></b><b v-if="!stockMissing(source) && !upstreamWaiting(source)">充足</b></div>
         <div v-if="grinding && stockMissing(source) && source.allocations?.some(a => a.warehouse !== 'wip')"><span>从现货仓调入</span><strong v-for="a in source.allocations.filter(a => a.warehouse !== 'wip')" :key="a.warehouse">{{ a.warehouse_name || a.warehouse }} · {{ quantity(a.qty_g,a.qty_units,source) }}</strong></div>
-        <button v-if="transferAvailable(source) && (!grinding || stockMissing(source))" type="button" :disabled="saving" @click="$emit('material-transfer', source)">生成调拨单</button>
+        <p v-if="source.missing_manufacturing_bom && (source.shortage_g || source.shortage_units)" class="missing">{{ source.component_name }}缺少已发布的生产配方</p>
+        <button v-if="transferAvailable(source) && ((!grinding && !upstreamWaiting(source)) || stockMissing(source))" type="button" :disabled="saving" @click="$emit('material-transfer', source)">生成调拨单</button>
         <p v-for="doc in documentsFor(source)" :key="`${doc.id}-${doc.source_id}`" class="plan-transfer-document">
           <span>{{ doc.entry_no || `#${doc.id}` }} · {{ documentStatus(doc.status) }} · {{ quantity(doc.qty_g, doc.qty_units, source) }}</span>
           <button v-if="doc.id > 0" type="button" class="document-link" :disabled="saving" :aria-label="`在库存作业中打开 ${doc.entry_no || '#' + doc.id}`" @click="$emit('open-transfer', doc.id)">去库存作业</button>
@@ -24,7 +25,7 @@
         <span class="expand-label">查看明细</span>
       </summary>
       <div class="preparation-detail">
-        <p v-if="source.upstream_g || source.upstream_units" class="upstream">待生产入库 {{ amount(source, 'upstream') }}<span v-for="workOrder in upstreamOrders(source)" :key="workOrder.supplier_work_order_id"> · {{ workOrder.supplier_work_order_no }}</span></p>
+        <p v-if="source.upstream_g || source.upstream_units" class="upstream">{{ upstreamFinished(source) ? '前道已完工，原计划供应' : '待生产入库' }} {{ amount(source, 'upstream') }}<span v-for="workOrder in upstreamOrders(source)" :key="workOrder.supplier_work_order_id"> · {{ workOrder.supplier_work_order_no }}</span></p>
         <p v-if="source.adjustment_message" role="status" class="warning">{{ source.adjustment_message }}</p>
         <ul class="allocations">
           <li v-for="(allocation, index) in source.allocations || []" :key="`${allocation.warehouse}-${allocation.owner_customer_id}-${index}`">
@@ -33,7 +34,7 @@
             <div v-if="allocation.batches?.length" class="batches"><span v-for="batch in allocation.batches" :key="batch.batch_id">{{ batch.batch_code }} · {{ quantity(batch.qty_g, batch.qty_units, source) }}</span></div>
           </li>
         </ul>
-        <p v-if="!(source.allocations || []).length" class="empty">暂无可领现货{{ source.upstream_g || source.upstream_units ? '，等待生产入库' : '，请补齐供给后刷新' }}</p>
+        <p v-if="!(source.allocations || []).length" class="empty">暂无可领现货{{ source.upstream_g || source.upstream_units ? (upstreamFinished(source) ? '，请核对实际供应' : '，等待生产入库') : '，请补齐供给后刷新' }}</p>
         <div v-if="editable" class="adjust-actions">
           <button v-if="editing !== source.id" type="button" :disabled="saving" @click="beginAdjustment(source)">调整来源与数量</button>
           <button v-if="source.allocation_mode === 'manual' && editing !== source.id" type="button" :disabled="saving" @click="$emit('adjust', source, null)">恢复自动建议</button>
@@ -56,7 +57,7 @@
 </template>
 <script setup>
 import { computed, ref } from 'vue'
-const props = defineProps({grinding:Boolean,sources:{type:Array,default:()=>[]},documents:{type:Array,default:()=>[]},items:{type:Array,default:()=>[]},supplyAllocations:{type:Array,default:()=>[]},workOrders:{type:Array,default:()=>[]},editable:{type:Boolean,default:false},saving:{type:Boolean,default:false},showNote:{type:Boolean,default:true},planningDraft:{type:Boolean,default:false}})
+const props = defineProps({grinding:Boolean,dependencies:{type:Array,default:()=>[]},sources:{type:Array,default:()=>[]},documents:{type:Array,default:()=>[]},items:{type:Array,default:()=>[]},supplyAllocations:{type:Array,default:()=>[]},workOrders:{type:Array,default:()=>[]},editable:{type:Boolean,default:false},saving:{type:Boolean,default:false},showNote:{type:Boolean,default:true},planningDraft:{type:Boolean,default:false}})
 const emit=defineEmits(['adjust','issue','material-stock','material-transfer','open-transfer'])
 const editing=ref(null), edits=ref([]), editError=ref('')
 function roastedBeanName(name = '') {
@@ -74,9 +75,47 @@ const stockRequired=(s,key)=>Math.max(0,Number(s[`required_${key}`]??Math.max(0,
 const stockMissing=(s)=>stockRequired(s,isWeight(s)?'g':'units')>0
 const stockMissingAmount=(s)=>quantity(stockRequired(s,'g'),stockRequired(s,'units'),s)
 const upstreamWaiting=(s)=>Number(s[isWeight(s)?'upstream_g':'upstream_units']||0)>0
-const transferAvailable=(s)=>{const key=isWeight(s)?'g':'units';return stockRequired(s,key)>0||documentsFor(s).some(doc=>doc.status==='draft')||!Array.isArray(s.options)||s.options.some(o=>o.warehouse!=='wip'&&Number(o[`available_${key}`]||0)>0)}
+function supplierOperation(source) {
+  const type = isProduct(source) ? 'product' : source.component_type
+  const names = new Set()
+  for (const {item} of props.dependencies) {
+    if (item.output_type !== type || Number(type === 'product' ? item.output_product_id : item.output_material_id) !== Number(source.component_id)) continue
+    if (type === 'product' && Number(source.component_bom_spec_id || 0) !== Number(item.bom_spec_id || 0)) continue
+    let route = item.process_snapshot_json
+    if (typeof route === 'string') {
+      try { route = JSON.parse(route) } catch { continue }
+    }
+    const op = route?.operations?.at(-1)
+    if (op?.operation || op?.name) names.add(op.operation || op.name)
+  }
+  return [...names].join('、')
+}
+function upstreamLabel(source) {
+  const name = supplierOperation(source)
+  if (name) return '等待前道' + name
+  return props.grinding ? '等待前道烘焙' : '等待前道生产'
+}
+function upstreamAmount(source) {
+  if (supplierOperation(source) && displayUnit(source) === 'kg') return (source.upstream_g / 1000).toFixed(3) + ' kg'
+  return amount(source, 'upstream')
+}
+function transferAvailable(source) {
+  const key = isWeight(source) ? 'g' : 'units'
+  if (documentsFor(source).some(doc => doc.status === 'draft') || !Array.isArray(source.options)) return true
+  const hasExternalStock = source.options.some(o => o.warehouse !== 'wip' && Number(o[`available_${key}`] || 0) > 0)
+  return hasExternalStock || (stockRequired(source,key) > 0 && !upstreamWaiting(source) && !source.missing_manufacturing_bom)
+}
 const itemName=(s)=>{const i=props.items.find(i=>Number(i.id)===Number(s.production_plan_item_id));return i?.output_name||i?.product_name||''}
-const stateLabel=(s)=>s.preparation_status==='shortage'?'缺料':s.preparation_status==='awaiting_production'?'待生产入库':s.preparation_status==='awaiting_transfer'?'供给已落实':'现场已齐套'
+function upstreamFinished(source) {
+  const product = isProduct(source)
+  const dependencies = props.workOrders.filter(order => Number(order.production_plan_item_id) === Number(source.production_plan_item_id))
+    .flatMap(order => order.upstream_dependencies || [])
+    .filter(dep => dep.output_type === (product ? 'product' : 'material') &&
+      Number(product ? dep.output_product_id : dep.output_material_id) === Number(source.component_id) &&
+      (!product || ['component_bom_spec_id','component_bom_variant_id','component_spec_g'].every(k => Number(dep[k] || 0) === Number(source[k] || 0))))
+  return dependencies.length > 0 && dependencies.every(dep => dep.status === 'completed')
+}
+const stateLabel=(s)=>s.preparation_status==='awaiting_production' && upstreamFinished(s)?'前道已完工':s.preparation_status==='shortage'?'缺料':s.preparation_status==='awaiting_production'?'待生产入库':s.preparation_status==='awaiting_transfer'?'供给已落实':'现场已齐套'
 const upstreamOrders=(s)=>props.supplyAllocations.filter(a=>Number(a.production_plan_item_id)===Number(s.production_plan_item_id)&&Number(a.material_id)===Number(s.component_id))
 const issueOrders=computed(()=>props.workOrders.filter(w=>['released','running','partially_completed'].includes(w.status)&&props.sources.some(s=>Number(s.production_plan_item_id)===Number(w.production_plan_item_id)&&(s.transfer_g>0||s.transfer_units>0))))
 function beginAdjustment(source){editing.value=source.id;editError.value='';edits.value=(source.options||[]).map(o=>{const a=(source.manual_allocations||[]).find(a=>a.warehouse===o.warehouse&&a.owner_customer_id===o.owner_customer_id);return {...o,quantity:a?Number(isWeight(source)?a.qty_g/(displayUnit(source)==='kg'?1000:1):a.qty_units):0}})}

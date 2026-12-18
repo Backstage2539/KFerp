@@ -1173,6 +1173,23 @@ func loadProductionPlanDetailTx(ctx context.Context, tx pgx.Tx, schema string, i
 	if err != nil {
 		return productionapp.ProductionPlanDetail{}, err
 	}
+	if len(relatedWorkOrders) > 0 {
+		ids := make([]int64, len(relatedWorkOrders))
+		for i, wo := range relatedWorkOrders {
+			ids[i] = wo.ID
+		}
+		dependencies, err := loadWorkOrderDependenciesForIDs(ctx, tx, schema, ids)
+		if err != nil {
+			return detail, err
+		}
+		byOrder := map[int64][]productionapp.WorkOrderDependencyRow{}
+		for _, dep := range dependencies {
+			byOrder[dep.WorkOrderID] = append(byOrder[dep.WorkOrderID], dep)
+		}
+		for i, wo := range relatedWorkOrders {
+			relatedWorkOrders[i].UpstreamDependencies = byOrder[wo.ID]
+		}
+	}
 	detail.RelatedWorkOrders = relatedWorkOrders
 	detail.JobCardCount = jobCardCount
 	detail.Readiness = productionPlanReadiness(detail)
@@ -2371,6 +2388,14 @@ func (r Repository) SubmitProductionPlan(ctx context.Context, cmd productionapp.
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	result, err := r.submitProductionPlanTx(ctx, tx, cmd)
+	if err != nil {
+		return result, err
+	}
+	return result, tx.Commit(ctx)
+}
+
+func (r Repository) submitProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd productionapp.SubmitProductionPlanCommand) (productionapp.ProductionPlanSubmitResult, error) {
 	var status string
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT status FROM %s.production_plans WHERE id=$1 FOR UPDATE`, r.schema), cmd.ID).Scan(&status); err != nil {
 		if err == pgx.ErrNoRows {
@@ -2525,9 +2550,6 @@ func (r Repository) SubmitProductionPlan(ctx context.Context, cmd productionapp.
 	}
 	plan, err := loadProductionPlanDetailTx(ctx, tx, r.schema, cmd.ID)
 	if err != nil {
-		return productionapp.ProductionPlanSubmitResult{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return productionapp.ProductionPlanSubmitResult{}, err
 	}
 	return productionapp.ProductionPlanSubmitResult{Plan: plan, WorkOrders: workOrders, JobCards: jobCards}, nil

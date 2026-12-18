@@ -2037,19 +2037,23 @@ type workOrderDependencyQuerier interface {
 }
 
 func loadWorkOrderDependencies(ctx context.Context, queryer workOrderDependencyQuerier, schema string, workOrderID int64) ([]productionapp.WorkOrderDependencyRow, error) {
+	return loadWorkOrderDependenciesForIDs(ctx, queryer, schema, []int64{workOrderID})
+}
+
+func loadWorkOrderDependenciesForIDs(ctx context.Context, queryer workOrderDependencyQuerier, schema string, ids []int64) ([]productionapp.WorkOrderDependencyRow, error) {
 	rows, err := queryer.Query(ctx, fmt.Sprintf(`
 		SELECT dependency.work_order_id,dependency.depends_on_work_order_id,upstream.work_order_no,
 		       COALESCE(NULLIF(upstream.output_type,''),'product'),upstream.output_product_id,upstream.output_material_id,
 		       COALESCE(NULLIF(upstream.output_name,''),upstream.product_name),upstream.output_qty::float8,upstream.output_unit,
-		       dependency.material_id,dependency.required_g,dependency.required_units,upstream.status,dependency.delivered_g,dependency.delivered_units,
+		       dependency.material_id,dependency.required_g,dependency.required_units,upstream.status,dependency.delivered_g,dependency.delivered_units,dependency.component_bom_spec_id,dependency.component_bom_variant_id,dependency.component_spec_g,
                EXISTS(SELECT 1 FROM %s.work_order_material_reservations r
-                  WHERE r.work_order_id=dependency.work_order_id AND r.material_id=dependency.material_id
+                  WHERE r.work_order_id=dependency.work_order_id AND r.component_type=dependency.component_type AND r.component_id=dependency.component_id AND r.component_bom_spec_id=dependency.component_bom_spec_id AND r.component_bom_variant_id=dependency.component_bom_variant_id AND r.component_spec_g=dependency.component_spec_g
                     AND r.status IN ('reserved','consumed') AND r.reserved_g>=r.required_g AND r.reserved_units>=r.required_units)
 		FROM %s.work_order_dependencies dependency
 		JOIN %s.work_orders upstream ON upstream.id=dependency.depends_on_work_order_id
-		WHERE dependency.work_order_id=$1
+		WHERE dependency.work_order_id=ANY($1::bigint[])
 		ORDER BY dependency.id
-	`, schema, schema, schema), workOrderID)
+	`, schema, schema, schema), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2062,13 +2066,13 @@ func loadWorkOrderDependencies(ctx context.Context, queryer workOrderDependencyQ
 			&row.WorkOrderID, &row.DependsOnWorkOrderID, &row.DependsOnWorkOrderNo,
 			&row.OutputType, &row.OutputProductID, &row.OutputMaterialID,
 			&row.OutputName, &row.OutputQty, &row.OutputUnit,
-			&row.MaterialID, &row.RequiredG, &row.RequiredUnits, &row.Status, &row.DeliveredG, &row.DeliveredUnits, &fullyReserved,
+			&row.MaterialID, &row.RequiredG, &row.RequiredUnits, &row.Status, &row.DeliveredG, &row.DeliveredUnits, &row.ComponentBOMSpecID, &row.ComponentBOMVariantID, &row.ComponentSpecG, &fullyReserved,
 		); err != nil {
 			return nil, err
 		}
 		row.Completed = row.Status == "completed"
 		row.SupplyReady = fullyReserved || (row.DeliveredG >= row.RequiredG && row.DeliveredUnits >= row.RequiredUnits)
-		if row.OutputType != "material" {
+		if row.OutputType != "material" && row.RequiredG == 0 && row.RequiredUnits == 0 {
 			row.SupplyReady = row.Completed
 		}
 		out = append(out, row)

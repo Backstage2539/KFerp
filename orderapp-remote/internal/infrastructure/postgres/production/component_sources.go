@@ -310,10 +310,11 @@ func loadProductionPlanComponentSourcesTx(ctx context.Context, tx pgx.Tx, schema
 		SELECT id,production_plan_id,production_plan_item_id,bom_version_id,component_type,component_id,
 		       component_bom_spec_id,component_bom_variant_id,component_spec_g,component_name,unit,
 		       required_g,required_units,source_warehouse,source_owner_customer_id,
-		       available_g_snapshot,available_units_snapshot,allocation_mode,allocations_json
-		FROM %s.production_plan_component_sources WHERE production_plan_id=$1
+		       available_g_snapshot,available_units_snapshot,allocation_mode,allocations_json,
+                EXISTS (SELECT 1 FROM %[1]s.materials m WHERE s.component_type='material' AND m.id=s.component_id AND m.is_semi_finished AND NOT %[2]s)
+		FROM %[1]s.production_plan_component_sources s WHERE production_plan_id=$1
 		ORDER BY production_plan_item_id,id
-	`, schema), planID)
+	`, schema, legacySemiFinishedManufacturableSQL(schema, "s.production_plan_id", "m.id")), planID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +324,7 @@ func loadProductionPlanComponentSourcesTx(ctx context.Context, tx pgx.Tx, schema
 		if err := rows.Scan(&row.ID, &row.ProductionPlanID, &row.ProductionPlanItemID, &row.BOMVersionID,
 			&row.ComponentType, &row.ComponentID, &row.ComponentBOMSpecID, &row.ComponentBOMVariantID,
 			&row.ComponentSpecG, &row.ComponentName, &row.Unit, &row.RequiredG, &row.RequiredUnits,
-			&row.SourceWarehouse, &row.SourceOwnerCustomerID, &row.AvailableGSnapshot, &row.AvailableUnitsSnapshot, &row.AllocationMode, &row.Allocations); err != nil {
+			&row.SourceWarehouse, &row.SourceOwnerCustomerID, &row.AvailableGSnapshot, &row.AvailableUnitsSnapshot, &row.AllocationMode, &row.Allocations, &row.MissingManufacturingBOM); err != nil {
 			rows.Close()
 			return nil, err
 		}

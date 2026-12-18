@@ -55,6 +55,10 @@ func productionPlanReadiness(detail productionapp.ProductionPlanDetail) producti
 		if source.PickingVersion > 0 {
 			sourceByGap[fmt.Sprintf("%d:%s:%d", source.ProductionPlanItemID, normalizedReadinessComponentType(source.ComponentType), source.ComponentID)] = true
 			if source.ShortageG > 0 || source.ShortageUnits > 0 {
+				if source.MissingManufacturingBOM {
+					addBlocking(productionapp.ProductionPlanReadinessIssue{Code: "missing_manufacturing_bom", Category: "source", ProductionPlanItemID: source.ProductionPlanItemID, ComponentSourceID: source.ID, Message: source.ComponentName + "缺少已发布的生产配方", Action: "发布配方后重算物料供应"})
+					continue
+				}
 				addBlocking(productionapp.ProductionPlanReadinessIssue{Code: "component_source_shortage", Category: "source", ProductionPlanItemID: source.ProductionPlanItemID, ComponentSourceID: source.ID, Message: fmt.Sprintf("%s 供给未落实，缺少 %dg / %d件", source.ComponentName, source.ShortageG, source.ShortageUnits), Action: "补齐供给并刷新"})
 			}
 			continue

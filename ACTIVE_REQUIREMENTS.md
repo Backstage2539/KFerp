@@ -1,3 +1,10 @@
+### PR-800-INTERMEDIATE-SUPPLY
+
+- 分支 `codex/pp37-intermediate-supply`，目标开发环境，验收人 Van。
+- DEV-PR800-01 自制中间产物数量、草稿前道供应复核。
+- DEV-PR800-02 前道实际少产后的计划内确认补产。
+- 验证通过：190 袋净重、历史草稿校正、补产并发重试、货权隔离、商品半成品和库存变化重核。桌面 1440 px、手机 390 px 已验证交互，待 Van 在开发环境验收。
+
 ## PR-797 客户工序图文备注
 
 分支 `codex/customer-operation-notes`，验收人 Van。DEV-PR797-01 客户档案图文原子保存与权限。DEV-PR797-02 工位、合并开工及工单历史。数据库与 HTTP 验证见 `TestCustomerOperationNotesAcrossArchiveAndWorkstation`，手册见 `orderapp-remote/docs/OP_MANUAL_PRODUCTION.md`。

@@ -22,6 +22,7 @@ type productionPlanCreateRequest struct {
 }
 
 type linkedReplenishmentRequest struct {
+	Release              bool    `json:"release,omitempty"`
 	SourceWorkOrderID    int64   `json:"source_work_order_id"`
 	ConsumerWorkOrderIDs []int64 `json:"consumer_work_order_ids"`
 	ExpectedVersion      string  `json:"expected_version"`
@@ -190,7 +191,7 @@ func registerProductionPlanAPI(e *echo.Echo, productionSvc *productionapp.Servic
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
-		plan, err := productionSvc.CreateLinkedReplenishment(c.Request().Context(), productionapp.LinkedReplenishmentCommand{SourceWorkOrderID: req.SourceWorkOrderID, ConsumerWorkOrderIDs: req.ConsumerWorkOrderIDs, ExpectedVersion: req.ExpectedVersion, RequestID: req.RequestID, Operator: support.ActorOf(c)})
+		plan, err := productionSvc.CreateLinkedReplenishment(c.Request().Context(), productionapp.LinkedReplenishmentCommand{SourceWorkOrderID: req.SourceWorkOrderID, ConsumerWorkOrderIDs: req.ConsumerWorkOrderIDs, ExpectedVersion: req.ExpectedVersion, RequestID: req.RequestID, Release: req.Release, Operator: support.ActorOf(c)})
 		if err != nil {
 			status := http.StatusBadRequest
 			if strings.Contains(err.Error(), "版本已过期") || strings.Contains(err.Error(), "已变化") {

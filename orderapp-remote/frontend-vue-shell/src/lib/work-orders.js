@@ -118,19 +118,19 @@ export function workOrderLinkedReplenishmentSources(row = {}) {
   const seen = new Set()
   return dependencies.filter((dependency) => {
     const sourceID = Number(dependency.depends_on_work_order_id || 0)
-    const materialID = Number(dependency.output_material_id || dependency.material_id || 0)
-    const isMaterial = String(dependency.output_type || '').trim().toLowerCase() === 'material'
+    const materialID = Number((dependency.output_type === 'product' ? dependency.output_product_id : dependency.output_material_id || dependency.material_id) || 0)
+    const isManufactured = ['material', 'product'].includes(dependency.output_type)
     const done = dependency.completed === true || String(dependency.status || '').toLowerCase() === 'completed'
     const shortG = Math.max(0, Number(dependency.required_g || 0) - Number(dependency.delivered_g || 0))
     const shortUnits = Math.max(0, Number(dependency.required_units || 0) - Number(dependency.delivered_units || 0))
     const key = `${sourceID}:${materialID}`
-    if (!done || !isMaterial || sourceID <= 0 || materialID <= 0 || (!shortG && !shortUnits) || seen.has(key)) return false
+    if (!done || !isManufactured || sourceID <= 0 || materialID <= 0 || (!shortG && !shortUnits) || seen.has(key)) return false
     seen.add(key)
     return true
   }).map((dependency) => ({
     source_work_order_id: Number(dependency.depends_on_work_order_id || 0),
     source_work_order_no: String(dependency.depends_on_work_order_no || '').trim(),
-    material_id: Number(dependency.output_material_id || dependency.material_id || 0),
+    material_id: Number((dependency.output_type === 'product' ? dependency.output_product_id : dependency.output_material_id || dependency.material_id) || 0),
     material_name: String(dependency.output_name || dependency.material_name || '').trim(),
     unit: String(dependency.output_unit || '').trim(),
     required_g: Number(dependency.required_g || 0),

@@ -1072,3 +1072,15 @@ func mustExecProductionSQL(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		t.Fatalf("exec sql: %v", err)
 	}
 }
+
+func TestIntermediatePowderCanonicalGrams(t *testing.T) {
+	for _, tc := range []struct {
+		perBag float64
+		want   int64
+	}{{0.01, 1900}, {0.010001, 1901}} {
+		_, _, grams, _ := componentMaterialConsumptionQuantitiesWithLoss("unit_per_bag", tc.perBag, 0, "kg", 1900, 1900, 190, 0, 1, "袋", 0)
+		if grams != tc.want {
+			t.Errorf("190 bags x %g kg: got %d g, want %d", tc.perBag, grams, tc.want)
+		}
+	}
+}

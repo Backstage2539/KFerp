@@ -61,7 +61,7 @@
             <button v-if="isDraft" class="secondary" type="button" :disabled="saving" @click="$emit('bulk-material-transfer')">生成所有缺料调拨单</button>
           </div>
 
-          <ProductionPlanSupplyReview v-if="isDraft && detail.items?.some(isPurchasedGrindingTask)" aria-label="重算物料供应"
+          <ProductionPlanSupplyReview v-if="isDraft && (detail.picking_version || detail.items?.some(isPurchasedGrindingTask))" aria-label="重算物料供应"
             :detail="detail" :disabled="saving || dirty" @updated="plan => $emit('supply-reviewed',plan)" />
           <div v-if="stages.length" id="plan-stages" class="stage-list">
             <article v-for="(stage, stageIndex) in stages" :key="stage.key" class="stage-card">
@@ -93,6 +93,7 @@
                             v-if="detail.picking_version && task.component_sources.length"
                             :grinding="isPurchasedGrindingTask(task.item)"
                             :sources="task.component_sources"
+                            :dependencies="task.dependencies"
                             :documents="detail.material_transfer_documents || []"
                             :items="detail.items || []"
                             :supply-allocations="detail.supply_allocations || []"
@@ -116,6 +117,9 @@
                           </div>
                           <p v-else-if="task.dependencies.length" class="muted">上游供给按阶段依赖显示；旧版计划没有对应库存领料行。</p>
                           <p v-else class="muted">本任务暂无可追溯的备料来源。</p>
+                          <ProductionPlanShortfall v-for="entry in shortfalls.get(task.id) || []"
+                            :key="entry.consumerID + '-' + entry.source.source_work_order_id" :entry="entry"
+                            @open-plan="id => $emit('navigate', 'productionFlow', { tab: 'plan', production_plan_id: id })" />
                           <div v-if="!isDraft && task.item.replan_status === 'withdrawn'" class="replan-state"><span>已撤回重排</span><button v-if="task.item.replaced_by_plan_id" type="button" @click="$emit('navigate', 'producePlan', { production_plan_id: task.item.replaced_by_plan_id })">查看新计划</button></div>
                           <button v-else-if="!isDraft && task.item.output_type !== 'material'" class="replan-button" type="button" @click="$emit('replan', task.item)">撤回并重新安排</button>
                   </article>
@@ -186,6 +190,8 @@
 
 <script setup>
 import { computed, nextTick } from 'vue'
+import ProductionPlanShortfall from './ProductionPlanShortfall.vue'
+import { workOrderLinkedReplenishmentSources } from '../lib/work-orders'
 import ProductionPlanSupplyReview from './ProductionPlanSupplyReview.vue'
 import { isPurchasedGrindingTask } from '../lib/produce-plan'
 import ProductionPreparation from './ProductionPreparation.vue'
@@ -213,6 +219,17 @@ const props = defineProps({
 })
 const emit = defineEmits(['supply-reviewed','back', 'reload', 'save', 'submit', 'edit-splits', 'refresh', 'cancel', 'replan', 'navigate', 'source-change', 'warehouse-change', 'adjust-source'])
 
+const shortfalls = computed(() => {
+  const byTask = new Map()
+  for (const order of props.detail.related_work_orders || []) {
+    if (!['released','running','paused','partially_completed'].includes(order.status)) continue
+    const taskID = Number(order.production_plan_item_id)
+    const entries = byTask.get(taskID) || []
+    for (const source of workOrderLinkedReplenishmentSources(order)) entries.push({ consumerID: order.id, source })
+    byTask.set(taskID, entries)
+  }
+  return byTask
+})
 const stages = computed(() => buildProductionPlanStages(props.detail).map((stage) => ({ ...stage, tasks: buildProductionPlanTaskGroups(stage, props.detail).flatMap((group) => group.tasks) })))
 const materialIssues = computed(() => (props.detail?.readiness?.issues || []).filter((issue) => issue.category !== 'operation'))
 const unlinkedSources = computed(() => findUnlinkedProductionPlanComponentSources(props.detail))
