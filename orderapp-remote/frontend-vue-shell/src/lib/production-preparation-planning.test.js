@@ -35,6 +35,7 @@ test('planning displays only the current material linked transfer number, amount
  const documents = [{id: 7, source_id: 1, entry_no:'SE-PLAN-7', status:'draft', qty_g:2000}, {id: 8, source_id: 2, entry_no:'SE-OTHER', status:'submitted', qty_g:3000}]
  const html = await renderToString(Vue.createSSRApp(Component, {sources, documents, editable: true, planningDraft: true}))
  assert.match(html, /SE-PLAN-7/)
+ assert.match(html, /<button[^>]*aria-label="在库存作业中打开 SE-PLAN-7"[^>]*>去库存作业<\/button>/)
  assert.match(html, /待仓库确认/)
  assert.match(html, /2 kg/)
  assert.doesNotMatch(html, /SE-OTHER/)

@@ -1,3 +1,9 @@
+### PR-795-PLAN-TRANSFER-RETURN
+
+- 分支 `codex/plan-transfer-return`，目标开发环境，验收人 Van。
+- DEV-PR795-01 从备料行打开对应库存单据，过账后返回原计划查看最新状态及 WIP。
+- 验证：备料入口、库存单据返回、调拨过账接口、桌面和手机往返。
+
 ### PR-794-WORKSTATION-REPORT-DRAWER
 
 - 分支 `codex/workstation-report-drawer`，目标开发环境，验收人 Van。

@@ -312,6 +312,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR782-RECEIPT", title: "库存单据客户来料入库入口", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-783-CUSTOMER-SPEC-TEMPLATE", title: "客户规格模板复制与建品选版", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
+		{table: "req_product", code: "PR-795-PLAN-TRANSFER-RETURN", title: "生产计划直接办理关联调拨并返回", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md"},
+		{table: "req_dev", code: "DEV-PR795-01", title: "备料调拨单定向跳转、过账及原计划返回", status: "testing", assignee: "Codex", evidence: "frontend-vue-shell/src/lib/production-preparation-planning.test.js"},
 		{table: "req_product", code: "PR-794-WORKSTATION-REPORT-DRAWER", title: "工位抽屉报工与选填说明", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md"},
 		{table: "req_dev", code: "DEV-PR794-01", title: "数量偏差与色选废料选填，整批零产出需说明", status: "testing", assignee: "Codex", evidence: "internal/interfaces/http/production/execution_batches_api_test.go"},
 		{table: "req_dev", code: "DEV-PR794-02", title: "工位完工抽屉、逐批报工和重复提交验证", status: "testing", assignee: "Codex", evidence: "frontend-vue-shell/src/lib/operation-completion-dom.test.js"},
