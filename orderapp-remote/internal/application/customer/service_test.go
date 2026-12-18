@@ -7,6 +7,7 @@ import (
 )
 
 type fakeRepo struct {
+	OperationNoteRepository
 	upsert             UpsertCommand
 	managedActor       MaintenancePrincipal
 	managedID          *int64

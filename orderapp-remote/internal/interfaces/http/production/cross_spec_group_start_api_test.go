@@ -102,6 +102,13 @@ func TestCrossSpecGroupStartRetainsIndependentInputs(t *testing.T) {
 		}
 		mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.job_cards SET sequence_no=1,operation='包装' WHERE work_order_id=%d`, schema, id))
 	}
+	// The first two cards use different customer labels at the same packaging station.
+	for i, wo := range workOrderIDs[:2] {
+		customer := int64(8000 + i)
+		mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %[1]s.job_cards SET operation_id=901 WHERE work_order_id=%[2]d;
+ UPDATE %[1]s.work_orders SET related_orders_snapshot_json='[{"order_item_id":%[3]d,"customer_id":%[3]d,"customer_name":"包装客户%[3]d"}]' WHERE id=%[2]d;
+ INSERT INTO %[1]s.customer_operation_note_versions(customer_id,operation_id,note) VALUES(%[3]d,901,'专属背标%[3]d');`, schema, wo, customer))
+	}
 	// Frozen 227 g and 454 g packages can start together but remain separate orders.
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.work_orders SET spec_g=454,sales_spec_snapshot_json='{"spec_label":"454g袋装"}' WHERE id=%d`, schema, workOrderIDs[1]))
 	for _, invalid := range [][]int64{{cardIDs[0]}, {cardIDs[0], cardIDs[0]}} {
@@ -141,6 +148,13 @@ func TestCrossSpecGroupStartRetainsIndependentInputs(t *testing.T) {
 	for _, task := range p.Tasks {
 		items = append(items, map[string]any{"id": task.JobCardID, "actual_input_qty": task.InputQty, "input_unit": task.InputUnit, "expected_version": task.Version, "materials": task.Materials})
 	}
+	for i, id := range cardIDs[:2] {
+		notes := p.CustomerNotes[id]
+		if len(notes) != 1 || notes[0].CustomerID != int64(8000+i) {
+			t.Fatalf("group preview leaked labels: %+v", p.CustomerNotes)
+		}
+		items[i]["seen_customer_note_revisions"] = []int64{notes[0].Revision}
+	}
 	items[1]["actual_input_qty"] = 0
 	request := map[string]any{"items": items, "request_id": "group-start-747", "expected_version": p.Version}
 	failed := serveMultilevelProductionJSON(t, app, "POST", "/api/production/workstation/start/submit", request)
@@ -152,12 +166,21 @@ func TestCrossSpecGroupStartRetainsIndependentInputs(t *testing.T) {
 	for i, task := range p.Tasks {
 		items[i]["actual_input_qty"] = task.InputQty
 	}
+	items[1]["seen_customer_note_revisions"] = []int64{p.CustomerNotes[cardIDs[0]][0].Revision}
+	mismatch := serveMultilevelProductionJSON(t, app, "POST", "/api/production/workstation/start/submit", request)
+	if mismatch.Code == 200 {
+		t.Fatal("different label was accepted")
+	}
+	assertProductionFlowCount(t, pool, schema, "job_card_customer_notes", "true", 0)
+	assertProductionFlowCount(t, pool, schema, "production_started_inputs", "true", 0)
+	items[1]["seen_customer_note_revisions"] = []int64{p.CustomerNotes[cardIDs[1]][0].Revision}
 	for n := 0; n < 2; n++ {
 		response = serveMultilevelProductionJSON(t, app, "POST", "/api/production/workstation/start/submit", request)
 		if response.Code != 200 {
 			t.Fatalf("start %d: %s", n, response.Body.String())
 		}
 	}
+	assertProductionFlowCount(t, pool, schema, "job_card_customer_notes", "true", 2)
 	assertProductionFlowCount(t, pool, schema, "production_started_inputs", "status='posted'", 3)
 	for _, task := range p.Tasks {
 		var qty float64

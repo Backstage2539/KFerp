@@ -7,7 +7,7 @@
  <small>刷新保留各单已填投入和备注；确认后按最新库存与版本开工。</small>
  <fieldset v-for="(p,index) in preview?.tasks||[]" :key="p.job_card_id" :class="{failed:taskHasError(p)}" :disabled="busy||retry.uncertain">
  <legend>{{sourceTask(p).work_order_no || `工单 ${p.work_order_id}`}} · {{p.product_name}} · {{sourceTask(p).spec_label || '规格未记录'}}</legend>
- <div class="source-orders" v-if="sourceTask(p).related_orders?.length"><div v-for="order in sourceTask(p).related_orders" :key="`${order.order_id}:${order.order_item_id}`"><strong>{{order.order_no}} · {{order.customer_name || '客户未记录'}}</strong><span v-if="order.late_association"> · 后关联</span><p v-if="order.original_order_note">原订单备注：{{order.original_order_note}}</p><p v-if="order.original_item_note">原商品备注：{{order.original_item_note}}</p><p v-for="(note,noteIndex) in order.operation_notes || []" :key="noteIndex">{{note.operation_name}}：{{note.note}}</p></div></div>
+ <div class="source-orders" v-if="sourceTask(p).related_orders?.length"><div v-for="order in sourceTask(p).related_orders" :key="`${order.order_id}:${order.order_item_id}`"><strong>{{order.order_no}} · {{order.customer_name || '客户未记录'}}</strong><span v-if="order.late_association"> · 后关联</span><p v-if="order.original_order_note">原订单备注：{{order.original_order_note}}</p><p v-if="order.original_item_note">原商品备注：{{order.original_item_note}}</p><p v-for="(note,noteIndex) in order.operation_notes || []" :key="noteIndex">{{note.operation_name}}：{{note.note}}</p><CustomerOperationNote :note="order.customer_operation_note" :card-id="p.job_card_id" /></div></div>
  <p>本批计划产出 {{p.planned_qty}} {{p.output_unit}}；可用批次在提交时再次核对。</p>
  <label>本批实际投入（{{p.input_unit}}）<input type="number" min="0" step="any" v-model.number="drafts[index].actual_input_qty" @change="recalculate(index)" /></label>
  <label v-for="m in drafts[index].materials" :key="m.key">{{m.name}}（{{m.unit}}） · {{m.warehouse_name||m.warehouse}} · 货主 {{m.owner_customer_id||'本公司'}}<input type="number" min="0" step="any" v-model.number="m.qty" /><small>可用批次：{{ (m.eligible_batches||[]).map(b=>`${b.batch_code}（${b.available_qty} ${m.unit}）`).join('、') || '暂无' }}</small><small v-if="materialShortage(m)>0" class="shortage">WIP 还缺 {{materialShortage(m)}} {{m.unit}}，请补齐物料后刷新核对。</small></label>
@@ -17,6 +17,8 @@
 </section>
 </template>
 <script setup>
+import { seenNoteRevisions } from '../lib/customer-operation-note.js'
+import CustomerOperationNote from '../components/CustomerOperationNote.vue'
 import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue'
 import {apiSend} from '../api/client'
 import {completionRetry} from '../lib/operation-completion.js'
@@ -28,7 +30,13 @@ const isCurrentPreview=computed(()=>previewChecked.value && Boolean(preview.valu
 let previewRequestVersion=0
 function idsKey(ids){return [...ids].map(Number).sort((a,b)=>a-b).join(',')}
 function taskHasError(p){return error.value.includes(`工序卡 ${p.job_card_id}：`) || Boolean(sourceTask(p).work_order_no && error.value.includes(sourceTask(p).work_order_no))}
-function sourceTask(p){return props.sourceTasks.find(task=>Number(task.job_card_id)===Number(p.job_card_id)) || {}}
+function sourceTask(p) {
+ const source=props.sourceTasks.find(task=>Number(task.job_card_id)===Number(p.job_card_id)) || {}
+ const current=preview.value?.customer_notes
+ if(!current) return source
+ const notes=new Map((current[p.job_card_id]||[]).map(note=>[note.customer_id,note]))
+ return {...source,related_orders:(source.related_orders||[]).map(order=>({...order,customer_operation_note:notes.get(order.customer_id)}))}
+}
 function recalculate(i){drafts.value[i].materials=startSuggestedMaterials(preview.value.tasks[i],drafts.value[i].actual_input_qty)}
 function materialShortage(m){return m.warehouse==='wip'?Math.max(0,Number((Number(m.qty||0)-Number(m.available_qty||0)).toFixed(6))):0}
 function materialIdentity(m){return [m.key,m.material_id||0,m.product_id||0,m.bom_spec_id||0,m.bom_variant_id||0,m.unit,m.warehouse,m.owner_customer_id||0].join(':')}
@@ -67,7 +75,7 @@ async function submit(){
  busy.value=true;submitting.value=true;error.value=''
  const submittedIDs=preview.value.tasks.map(task=>task.job_card_id)
  try{
-  const body=retry.begin({expected_version:preview.value.version,items:preview.value.tasks.map((p,i)=>({...startPayload(p,drafts.value[i],''),id:p.job_card_id}))},()=>crypto.randomUUID())
+  const body=retry.begin({expected_version:preview.value.version,items:preview.value.tasks.map((p,i)=>({...startPayload(p,drafts.value[i],''),id:p.job_card_id,seen_customer_note_revisions:seenNoteRevisions(sourceTask(p))}))},()=>crypto.randomUUID())
   const result=await apiSend('/api/production/workstation/start/submit',{body})
   retry.clear();emit('posted',result,submittedIDs)
  }catch(e){retry.fail(e);if(e.status&&!retry.uncertain)previewChecked.value=false;error.value=e.message}

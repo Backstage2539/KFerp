@@ -14,6 +14,7 @@ import (
 )
 
 type fakeCustomerRepo struct {
+	customerapp.OperationNoteRepository
 	upsert             customerapp.UpsertCommand
 	listQuery          customerapp.ListQuery
 	assetCmd           customerapp.SaveAssetCommand

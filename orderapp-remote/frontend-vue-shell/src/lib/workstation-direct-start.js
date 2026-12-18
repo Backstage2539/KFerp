@@ -32,7 +32,7 @@ function clearPendingStart(storage, value) {
 }
 
 // A replay always uses the originally saved body and operator, even after reload.
-export async function directStart({ jobCardId, employeeId, storage, get, post, makeID, issueOnly = false, requirePending = false, confirmRefresh = () => false }) {
+export async function directStart({ jobCardId, employeeId, storage, get, post, makeID, issueOnly = false, requirePending = false, seenNoteRevisions, confirmRefresh = () => false }) {
   let pending = readPendingStart(storage)
   if (requirePending && !pending) throw new Error('上次开工记录已变化，请重新进入工位核对。')
   if (pending && (pending.employeeId !== employeeId || pending.jobCardId !== jobCardId)) throw new Error('请由原操作人员先恢复尚未确认的开工。')
@@ -47,6 +47,7 @@ export async function directStart({ jobCardId, employeeId, storage, get, post, m
     if (preview.blocked_reason) throw new Error(preview.blocked_reason)
     if (preview.bom_refresh_pending && !await confirmRefresh(preview)) return {cancelled:true}
     const payload = startPayload(preview, draft, makeID())
+    if (seenNoteRevisions) payload.seen_customer_note_revisions = seenNoteRevisions
     pending = { version:1, jobCardId, employeeId, payload }
     savePendingStart(storage, pending)
   }

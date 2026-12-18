@@ -3,6 +3,7 @@ package customer
 import (
 	"context"
 	"fmt"
+	"orderapp/internal/infrastructure/postgres/operationnotes"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -25,5 +26,8 @@ CREATE INDEX IF NOT EXISTS customer_assets_customer_id_idx
 	ON %[1]s.customer_assets(customer_id);
 `, schema)
 	_, err := pool.Exec(ctx, q)
-	return err
+	if err != nil {
+		return err
+	}
+	return operationnotes.EnsureSchema(ctx, pool, schema)
 }

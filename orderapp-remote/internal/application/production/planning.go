@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"orderapp/internal/domain/operationnote"
 	productiondomain "orderapp/internal/domain/production"
 	"strings"
 )
@@ -150,18 +151,19 @@ func (s *Service) CreateLinkedReplenishment(ctx context.Context, cmd LinkedReple
 }
 
 type ProductionDemandOrder struct {
-	LateAssociation   bool                           `json:"late_association,omitempty"`
-	OperationNotes    []ProductionOrderOperationNote `json:"operation_notes,omitempty"`
-	OriginalOrderNote string                         `json:"original_order_note,omitempty"`
-	OriginalItemNote  string                         `json:"original_item_note,omitempty"`
-	OrderItemID       int64                          `json:"order_item_id"`
-	OrderID           int64                          `json:"order_id"`
-	OrderNo           string                         `json:"order_no"`
-	CustomerID        int64                          `json:"customer_id"`
-	CustomerName      string                         `json:"customer_name"`
-	Quantity          float64                        `json:"quantity"`
-	SalesUnit         string                         `json:"sales_unit"`
-	ForceProduce      bool                           `json:"force_produce"`
+	CustomerOperationNote *operationnote.Note            `json:"customer_operation_note,omitempty"`
+	LateAssociation       bool                           `json:"late_association,omitempty"`
+	OperationNotes        []ProductionOrderOperationNote `json:"operation_notes,omitempty"`
+	OriginalOrderNote     string                         `json:"original_order_note,omitempty"`
+	OriginalItemNote      string                         `json:"original_item_note,omitempty"`
+	OrderItemID           int64                          `json:"order_item_id"`
+	OrderID               int64                          `json:"order_id"`
+	OrderNo               string                         `json:"order_no"`
+	CustomerID            int64                          `json:"customer_id"`
+	CustomerName          string                         `json:"customer_name"`
+	Quantity              float64                        `json:"quantity"`
+	SalesUnit             string                         `json:"sales_unit"`
+	ForceProduce          bool                           `json:"force_produce"`
 }
 
 type ProductionOrderOperationNote struct {

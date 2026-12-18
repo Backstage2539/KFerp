@@ -94,7 +94,7 @@
               <small v-for="line in taskDisplayQuantityLines(task)" :key="line" class="task-quantity">{{ line }}</small>
               <small>工序要求：{{ task.process_requirement || '按冻结工艺路线执行' }}</small>
               <div v-if="task.related_orders?.length" class="task-related-orders" aria-label="关联订单与工序备注">
-                <div v-for="order in task.related_orders" :key="`${order.order_id}:${order.order_item_id}`"><strong>{{order.order_no}} · {{order.customer_name || '客户未记录'}}</strong><span v-if="order.late_association"> · 后关联</span><span v-if="order.quantity"> · {{quantityText(order.quantity)}} {{order.sales_unit}}</span><p v-if="order.original_order_note">原订单备注：{{order.original_order_note}}</p><p v-if="order.original_item_note">原商品备注：{{order.original_item_note}}</p><p v-for="(note,index) in order.operation_notes || []" :key="index">{{note.operation_name || task.operation}}：{{note.note}}</p></div>
+                <div v-for="order in task.related_orders" :key="`${order.order_id}:${order.order_item_id}`"><strong>{{order.order_no}} · {{order.customer_name || '客户未记录'}}</strong><span v-if="order.late_association"> · 后关联</span><span v-if="order.quantity"> · {{quantityText(order.quantity)}} {{order.sales_unit}}</span><p v-if="order.original_order_note">原订单备注：{{order.original_order_note}}</p><p v-if="order.original_item_note">原商品备注：{{order.original_item_note}}</p><p v-for="(note,index) in order.operation_notes || []" :key="index">{{note.operation_name || task.operation}}：{{note.note}}</p><CustomerOperationNote :note="order.customer_operation_note" :card-id="task.job_card_id" /></div>
               </div>
               <div v-if="task.material_readiness?.length" class="material-readiness" :class="`material-state-${materialReadinessState(task)}`">
                 <div v-if="hasIssuedMaterials(task)" class="issued-materials"><strong>物料已投入</strong><div v-for="material in task.material_readiness" :key="`issued-${material.reservation_id || material.material_id}`"><span>{{ material.material_name }}</span><span>{{ materialQuantity(material, 'issued') }}</span></div></div>
@@ -186,6 +186,8 @@
 </template>
 
 <script setup>
+import { seenNoteRevisions } from '../lib/customer-operation-note.js'
+import CustomerOperationNote from '../components/CustomerOperationNote.vue'
 import OperationCompletionForm from '../components/OperationCompletionForm.vue'
 import PackagingRemainderPanel from '../components/PackagingRemainderPanel.vue'
 import ExecutionBatchPreview from '../components/ExecutionBatchPreview.vue'
@@ -234,7 +236,7 @@ async function startTask(task, issueOnly=false){
  if (busyKey.value || batchIssue.open || isTaskUnattended(task)) return
  busyKey.value=`${task.job_card_id}:start`;error.value='';message.value='';updateTaskFeedback(task)
  try {
-  const result=await directStart({jobCardId:Number(task.job_card_id),employeeId:Number(props.actor?.employee_id || 0),storage:directStartStorage(),get:apiGet,post:apiSend,makeID:()=>crypto.randomUUID(),issueOnly,confirmRefresh:p=>window.confirm(`原配方不完整，本次开工将使用 ${p.effective_bom_version_no || '更新的 BOM'}：\n${(p.materials || []).map(m=>`${m.name} ${m.qty} ${m.unit}`).join('\n')}\n确认按以上用料开工？`)})
+  const result=await directStart({jobCardId:Number(task.job_card_id),seenNoteRevisions:seenNoteRevisions(task),employeeId:Number(props.actor?.employee_id || 0),storage:directStartStorage(),get:apiGet,post:apiSend,makeID:()=>crypto.randomUUID(),issueOnly,confirmRefresh:p=>window.confirm(`原配方不完整，本次开工将使用 ${p.effective_bom_version_no || '更新的 BOM'}：\n${(p.materials || []).map(m=>`${m.name} ${m.qty} ${m.unit}`).join('\n')}\n确认按以上用料开工？`)})
   if(result.shortages?.length){openStartIssue(task,result.shortages,result.input);updateTaskFeedback(task,{error:'开工用料不足，请先补齐物料。'})}
   else if(result.cancelled){updateTaskFeedback(task,{message:'已取消开工'})}
   else if(issueOnly){updateTaskFeedback(task,{message:'库存已更新，目前没有开工缺口。'});await load()}
@@ -660,7 +662,7 @@ async function handleTaskAction(task, action) {
   message.value = ''
   updateTaskFeedback(task)
   try {
-    await runProductionTaskAction(endpoint, {})
+    await runProductionTaskAction(endpoint, action === 'start' ? {seen_customer_note_revisions:seenNoteRevisions(task)} : {})
     const refreshed = await load()
     if (!refreshed) {
       const explanation = `${actionLabel(action)}已提交，但状态刷新失败，请手动刷新`

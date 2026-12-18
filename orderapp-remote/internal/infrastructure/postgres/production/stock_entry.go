@@ -472,6 +472,11 @@ func (r Repository) TransitionJobCard(ctx context.Context, cmd productionapp.Job
 	if err != nil {
 		return productionapp.JobCardActionResult{}, err
 	}
+	if cmd.Action == "start" {
+		if err = checkSeenCustomerNotes(ctx, tx, r.schema, cmd.ID, cmd.SeenCustomerNoteRevisions); err != nil {
+			return productionapp.JobCardActionResult{}, err
+		}
+	}
 	summary, err := operationSummaryJSONForWorkOrderTx(ctx, tx, r.schema, workOrderID)
 	if err != nil {
 		return productionapp.JobCardActionResult{}, err

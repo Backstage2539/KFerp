@@ -75,7 +75,12 @@ func (r Repository) startGroupContextTx(ctx context.Context, tx pgx.Tx, ids []in
 		out.Tasks = append(out.Tasks, p)
 		versionParts = append(versionParts, []any{id, p.Version, stationID, station})
 	}
-	raw, _ := json.Marshal(versionParts)
+	notes, err := loadTaskNotes(ctx, tx, r.schema, sortedIDs)
+	if err != nil {
+		return out, err
+	}
+	out.CustomerNotes = notes
+	raw, _ := json.Marshal(append(versionParts, notes))
 	out.Version = fmt.Sprintf("%x", sha256.Sum256(raw))
 	return out, nil
 }
