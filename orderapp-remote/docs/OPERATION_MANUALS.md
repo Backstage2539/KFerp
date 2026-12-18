@@ -1,3 +1,5 @@
+员工小程序鲜果加工建批、关联来源和列表字段见[生豆管理手册](OP_MANUAL_GREEN_BATCHES.md)。
+
 规格模板入口、规格计价组和从公共价格表生成客户多规格报价参见[成本核价手册](OP_MANUAL_COSTING.md#规格计价组和客户多规格价格表)；规格模板发布和下发仍遵循生产 BOM 的既有规则。
 
 PR-748：新工单首道工序按批确认并扣料、补退料和误开工撤销，参见[生产手册](OP_MANUAL_PRODUCTION.md#按批开工扣料新工单)、[库存作业手册](OP_MANUAL_STOCK.md#按批开工与领退料)和[商品创建器手册](OP_MANUAL_PRODUCT_CREATOR.md#创建商品后的生产准备)。

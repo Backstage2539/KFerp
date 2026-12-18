@@ -48,7 +48,7 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 	if err != nil {
 		return app.LoginResult{}, false, err
 	}
-	if (!containsString(roles, "admin") && !containsString(roles, "sales")) || !containsString(perms, "orders.read") || !containsString(perms, "orders.write") {
+	if !canEnterEmployeeMini(roles,perms) {
 		return app.LoginResult{}, false, app.ErrCustomerBindingNotFound
 	}
 	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.mini_phone_credentials(credential_hash) VALUES($1) ON CONFLICT DO NOTHING`, r.schema), cmd.CredentialHash)

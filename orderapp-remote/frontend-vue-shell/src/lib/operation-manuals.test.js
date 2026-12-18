@@ -13,6 +13,7 @@ test('operation manual view keys map to deployed OP_MANUAL docs', () => {
       specConversionManual: 'OP_MANUAL_SPEC_CONVERSION.md',
       bomOrderPricingManual: 'OP_MANUAL_BOM_ORDER_PRICING.md',
       sampleRequestsManual: 'OP_MANUAL_SAMPLES.md',
+      greenBatchManual: 'OP_MANUAL_GREEN_BATCHES.md',
       miniappEmployeeManual: 'OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md',
       orderSalesManual: 'OP_MANUAL_ORDER_SALES.md',
       orderResolutionManual: 'OP_MANUAL_ORDER_RESOLUTION.md',

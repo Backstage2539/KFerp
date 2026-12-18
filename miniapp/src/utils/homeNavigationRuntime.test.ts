@@ -1,10 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import * as Vue from 'vue'
-import { createRenderer, h, nextTick, ssrContextKey } from 'vue'
+import { h, nextTick, ssrContextKey } from 'vue'
+import { renderer, clientRender, text, find, hasClass, labels, settle, type Node } from './pageRuntimeTestSupport'
 import { createPinia } from 'pinia'
-import { readFileSync } from 'node:fs'
-import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
-import ts from 'typescript'
 import Home from '../pages/home/home.vue'
 import Index from '../pages/index/index.vue'
 import Profile from '../pages/profile/profile.vue'
@@ -52,38 +50,6 @@ vi.mock('../utils/miniappShare', () => ({
   defaultMiniappShare: vi.fn(), defaultMiniappTimelineShare: vi.fn(), refreshMiniappShareMenu: vi.fn(async () => {}),
 }))
 
-type Node = { type: string; children: Node[]; parent?: Node; props: Record<string, any>; text?: string; [key: string]: any }
-const renderer = createRenderer<Node, Node>({
-  createElement: type => ({ type, children: [], props: {}, tagName: type.toUpperCase(), addEventListener() {}, removeEventListener() {}, getRootNode() { return { activeElement: null } } }),
-  createText: text => ({ type: '#text', text, children: [], props: {} }),
-  createComment: text => ({ type: '#comment', text, children: [], props: {} }),
-  setText: (node, text) => { node.text = text }, setElementText: (node, text) => { node.text = text },
-  patchProp: (node, key, _old, value) => { node.props[key] = value },
-  insert: (node, parent, anchor) => {
-    if (node.parent) node.parent.children = node.parent.children.filter(child => child !== node)
-    node.parent = parent
-    const index = anchor ? parent.children.indexOf(anchor) : -1
-    if (index < 0) parent.children.push(node)
-    else parent.children.splice(index, 0, node)
-  },
-  remove: node => { if (node.parent) node.parent.children = node.parent.children.filter(child => child !== node) },
-  parentNode: node => node.parent || null,
-  nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1] || null,
-})
-function clientRender(component: any, relative: string) {
-  const filename = new URL(relative, import.meta.url)
-  const { descriptor } = parse(readFileSync(filename, 'utf8'))
-  const script = compileScript(descriptor, { id: relative })
-  const template = compileTemplate({ id: relative, filename: filename.pathname, source: descriptor.template!.content, compilerOptions: {
-    bindingMetadata: script.bindings,
-    hoistStatic: false,
-    isCustomElement: tag => ['view', 'text', 'image', 'picker', 'radio-group', 'radio', 'switch', 'scroll-view', 'page-container'].includes(tag),
-  } })
-  expect(template.errors).toEqual([])
-  const javascript = ts.transpileModule(template.code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = javascript.replace(/import \{([^}]+)\} from ["']vue["'];?/g, (_all, bindings: string) => `const {${bindings.replace(/ as /g, ':')}}=Vue`).replace('export function render', 'function render')
-  component.render = new Function('Vue', code + ';return render')(Vue)
-}
 for (const [component, path] of [
   [Home, '../pages/home/home.vue'], [Index, '../pages/index/index.vue'], [Profile, '../pages/profile/profile.vue'],
   [GuestHome, '../components/GuestHome.vue'], [MainTabBar, '../components/MainTabBar.vue'],
@@ -92,11 +58,6 @@ for (const [component, path] of [
   [RecipientConsent, '../components/RecipientConsent.vue'],
 ] as Array<[any, string]>) clientRender(component, path)
 
-function text(node: Node): string { return (node.type === '#comment' ? '' : node.text || '') + node.children.map(text).join('') }
-function find(node: Node, predicate: (node: Node) => boolean): Node[] { return [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => find(child, predicate))] }
-function hasClass(node: Node, name: string) { return String(node.props.class || '').split(/\s+/).includes(name) }
-function labels(root: Node, name: string) { return find(root, node => hasClass(node, name)).map(text) }
-async function settle() { for (let index = 0; index < 30; index++) await Promise.resolve(); await nextTick() }
 const allCapabilities = ['product_order', 'direct_ship', 'processing', 'inventory_custody', 'settlement'].map(code => ({ code, enabled: true }))
 function context(extra: Record<string, unknown> = {}) {
   return { mini_user_id: 91, current_customer_id: 901, current_customer_name: '测试客户', account_type: 'customer', theme_key: 'coffee_factory',
@@ -177,8 +138,9 @@ it('ordinary customer home keeps authorized order entry while hiding ungranted i
 })
 
 it.each([
-  { role: 'sales', permissions: ['customers.read', 'customers.write'], entries: ['价格表中心', '样品工单', '员工通知 (2)', '录单', '查看订单', '客户维护', '个人中心'] },
-  { role: 'warehouse', permissions: [], entries: ['录单', '查看订单', '个人中心'] },
+  { role: 'sales', permissions: ['orders.read', 'orders.write', 'customers.read', 'customers.write'], entries: ['价格表中心', '样品工单', '员工通知 (2)', '录单', '查看订单', '客户维护', '个人中心'] },
+  { role: 'warehouse', permissions: [], entries: ['个人中心'] },
+  { role: 'green_batch_operator', permissions: ['green_batches.write'], entries: ['生豆管理', '个人中心'] },
 ])('composed $role employee home preserves staff entries without customer overview or tabs', async ({ role, permissions, entries }) => {
   const view = mount(Home, context({ account_type: 'employee', current_customer_id: 0, employee_id: 92, employee_name: '测试员工', roles: [role], permissions, capabilities: [] }))
   try {
@@ -216,7 +178,7 @@ function pending<T>() {
   return { result, resolve }
 }
 async function staffOrderHome(granted = true, permissions = ['customers.read', 'customers.write']) {
-  const view = mount(Home, context({ mini_user_id: ++employeeID, account_type: 'employee', current_customer_id: 0, employee_id: employeeID, roles: [], permissions }))
+  const view = mount(Home, context({ mini_user_id: ++employeeID, account_type: 'employee', current_customer_id: 0, employee_id: employeeID, roles: ['sales'], permissions: ['orders.read', 'orders.write', ...permissions] }))
   await view.show()
   if (granted) acceptRecipientConsent(view.session)
   const elements = (cls: string) => find(view.root, n => hasClass(n, cls))

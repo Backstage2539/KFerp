@@ -63,6 +63,7 @@ type EmployeeWarehouseReader interface {
 	ListWarehouses(context.Context, stockapp.WarehouseListQuery) ([]stockapp.WarehouseRow, error)
 }
 type Dependencies struct {
+	GreenBatches              GreenBatchStore
 	EmployeeWarehouses        EmployeeWarehouseReader
 	CustomerPortal            Service
 	CustomerFulfillment       MiniCustomerFulfillment
@@ -129,6 +130,7 @@ type RecipientAddressService interface {
 }
 
 func RegisterRoutes(e *echo.Echo, deps Dependencies) {
+	registerGreenBatches(e, deps.CustomerPortal, deps.GreenBatches)
 	registerMiniLoginOptionsAPI(e, deps.EmployeeShareSettings, deps.DisableMiniPasswordLogin)
 	registerAdminPreviewAPI(e, deps.CustomerPortal, deps.CustomerMaintenance)
 	registerRegistrationAPI(e, deps.CustomerPortal, deps.Authz)

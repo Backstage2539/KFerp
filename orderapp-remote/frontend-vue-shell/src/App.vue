@@ -418,6 +418,7 @@ const internalViews = {
   sampleRequests: SampleRequestsView,
   sampleRequestsManual: OperationManualView,
   miniappEmployeeManual: OperationManualView,
+  greenBatchManual: OperationManualView,
   order: OrderEntryView,
   orders: OrdersView,
   contracts: ContractsView,

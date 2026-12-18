@@ -1,0 +1,31 @@
+import { buildAPIURL, miniRequest, miniUpload } from '../api/client'
+import { useSessionStore } from '../stores/session'
+import type { Batch, Config } from '../utils/greenBatch'
+
+const base = '/api/mini/employee/green'
+function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' = 'GET', data?: object) {
+  return miniRequest<T>(base + path, { method, token: useSessionStore().token, data })
+}
+export const getConfig = () => request<Config>('/config')
+export const getSettings = () => request<Config>('/settings')
+export const changeConfig = (data: object) => request<Config>('/config', 'PUT', data)
+export const findBatches = (q: string, page: number) => request<Batch[]>('/batches?q=' + encodeURIComponent(q) + '&page=' + page)
+export const getBatch = (no: string) => request<Batch>('/batches/' + encodeURIComponent(no))
+export const saveBatch = (no: string, data: object) => request<Batch>(no ? '/batches/' + encodeURIComponent(no) : '/batches', no ? 'PUT' : 'POST', data)
+export async function choosePhoto() {
+  const chosen = await uni.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
+  const path = chosen.tempFilePaths[0]
+  if (!path) throw new Error('未选择照片')
+  return miniUpload<{id: string}>(base + '/photos', path, useSessionStore().token)
+}
+export function downloadPhoto(id: string, token: string): Promise<string> {
+  return new Promise((resolve, reject) => uni.downloadFile({
+    url: buildAPIURL(base + '/photos/' + encodeURIComponent(id)),
+    header: { Authorization: 'Bearer ' + token },
+    success: r => r.statusCode === 200 ? resolve(r.tempFilePath) : reject(new Error('照片读取失败')),
+    fail: reject,
+  }))
+}
+export function errorText(error: unknown) {
+  return error instanceof Error ? error.message : '操作失败，请重试'
+}

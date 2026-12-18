@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"fmt"
+	app "orderapp/internal/application/greenbatch"
 	"sort"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -101,6 +102,8 @@ func removeMergedViewPermissions(ctx context.Context, pool *pgxpool.Pool, schema
 
 func defaultPermissions() []permissionSeed {
 	return []permissionSeed{
+		{Code: app.Write, Name: "生豆管理"},
+		{Code: app.Configure, Name: "生豆维度和默认展示设置"},
 		{Code: "auth.manage", Name: "用户角色管理"},
 		{Code: "orders.read", Name: "查看订单"},
 		{Code: "samples.read", Name: "样品申请与回访"},
@@ -141,11 +144,15 @@ func defaultPermissions() []permissionSeed {
 func defaultRoles() []roleSeed {
 	all := make([]string, 0, len(defaultPermissions()))
 	for _, permission := range defaultPermissions() {
-		all = append(all, permission.Code)
+		if permission.Code != app.Write && permission.Code != app.Configure {
+			all = append(all, permission.Code)
+		}
 	}
 	sort.Strings(all)
 	return []roleSeed{
 		{Code: "admin", Name: "管理员", Description: "系统全权限", Permissions: all},
+		{Code: "green_batch_operator", Name: "生豆管理", Description: "录入和查看鲜果加工批次", Permissions: []string{app.Write}},
+		{Code: "green_batch_manager", Name: "生豆维度设置", Description: "管理鲜果加工批次和共用维度", Permissions: []string{app.Write, app.Configure}},
 		{Code: "sales", Name: "销售", Description: "录单、订单、客户与商品查询", Permissions: []string{"orders.read", "orders.write", "orders.resolve", "samples.read", "customers.read", "customers.write", "products.read"}},
 		{Code: "production", Name: "生产", Description: "生产执行、库存/物料/BOM 查看", Permissions: []string{"production.read", "production.run", "production.resolve", "stock.read", "materials.read", "bom.read"}},
 		{Code: "warehouse", Name: "仓库", Description: "库存、采购收货和物料维护", Permissions: []string{"stock.read", "stock.write", "stock.resolve", "purchase.read", "purchase.write", "materials.read", "materials.write", "products.read"}},
@@ -163,6 +170,7 @@ func defaultViewPermissions() map[string]string {
 		"orders":                      "orders.read",
 		"sampleRequests":              "samples.read",
 		"sampleRequestsManual":        "samples.read",
+		"greenBatchManual":            app.Write,
 		"miniappEmployeeManual":       "orders.read",
 		"orderSalesManual":            "orders.read",
 		"orderResolutionManual":       "orders.read",

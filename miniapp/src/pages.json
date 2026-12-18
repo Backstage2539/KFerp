@@ -163,6 +163,16 @@
       }
     }
   ],
+  "subPackages": [
+    {
+      "root": "green",
+      "pages": [
+        {"path":"list","style":{"navigationBarTitleText":"生豆管理"}},
+        {"path":"batch","style":{"navigationBarTitleText":"批次详情"}},
+        {"path":"settings","style":{"navigationBarTitleText":"列表与维度设置"}}
+      ]
+    }
+  ],
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarBackgroundColor": "#ffffff",
