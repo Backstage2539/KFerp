@@ -17,6 +17,9 @@ import (
 )
 
 type GreenBatchStore interface {
+	Tags(context.Context, string, string, int) ([]app.Tag, error)
+	SetTag(context.Context, string, app.TagChange, bool) (app.Tag, error)
+	Preview(context.Context, app.Save) (string, error)
 	Config(context.Context) (app.Config, error)
 	Change(context.Context, string, app.Change) (app.Config, error)
 	List(context.Context, string, int) ([]app.Batch, error)
@@ -73,6 +76,39 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Config(c.Request().Context())
 		return greenResult(c, 200, v, err)
 	}
+	g.GET("/tags", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		page, _ := strconv.Atoi(c.QueryParam("page"))
+		if page < 1 {
+			page = 1
+		}
+		if page > 10000000 {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.Tags(c.Request().Context(), c.QueryParam("field"), c.QueryParam("q"), page)
+		return greenResult(c, 200, v, err)
+	}))
+	tagHandler := func(manage bool) handler {
+		return func(c echo.Context, employee portalapp.CurrentContext) error {
+			var cmd app.TagChange
+			c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 32768)
+			if err := c.Bind(&cmd); err != nil {
+				return greenResult(c, 400, nil, app.ErrInvalid)
+			}
+			v, err := store.SetTag(c.Request().Context(), miniEmployeeActor(employee), cmd, manage)
+			return greenResult(c, 200, v, err)
+		}
+	}
+	g.POST("/tags", route(app.Write, tagHandler(false)))
+	g.PUT("/tags", route(app.Configure, tagHandler(true)))
+	g.POST("/preview", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		var cmd app.Save
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
+		if err := c.Bind(&cmd); err != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		no, err := store.Preview(c.Request().Context(), cmd)
+		return greenResult(c, 200, map[string]string{"no": no}, err)
+	}))
 	g.GET("/config", route(app.Write, config))
 	g.GET("/settings", route(app.Configure, config))
 	g.PUT("/config", route(app.Configure, func(c echo.Context, employee portalapp.CurrentContext) error {

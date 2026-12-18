@@ -191,7 +191,11 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE action='create'").Scan(&audits); err != nil || audits != 8 {
 		t.Fatalf("expected eight distinct creation logs: %d %v", audits, err)
 	}
+	testGreenShortNumbers(t, pool, schema, store, call, link, target.No)
+	portal.me.Permissions = []string{app.Write}
+	call("PUT", "/tags", app.TagChange{Field: "process", Name: "水洗", Code: "X", Previous: "WS"}, 403, nil)
 	portal.me.Permissions = nil
+	call("GET", "/tags?field=process", nil, 403, nil)
 	call("GET", "/photos/"+asset.ID, nil, 403, nil)
 	call("GET", "/batches/"+target.No, nil, 403, nil)
 }

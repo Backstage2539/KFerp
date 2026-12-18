@@ -25,23 +25,29 @@ type Field struct {
 	Active bool   `json:"active"`
 }
 type Config struct {
-	Version  int      `json:"version"`
-	Fields   []Field  `json:"fields"`
-	Defaults []string `json:"defaults"`
+	TagFields []string   `json:"tag_fields"`
+	Rule      []RulePart `json:"rule,omitempty"`
+	Version   int        `json:"version"`
+	Fields    []Field    `json:"fields"`
+	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
-	Version int      `json:"version"`
-	Action  string   `json:"action"`
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Kind    string   `json:"kind"`
-	Fields  []string `json:"fields"`
+	Enabled bool       `json:"enabled"`
+	Rule    []RulePart `json:"rule"`
+	Version int        `json:"version"`
+	Action  string     `json:"action"`
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Kind    string     `json:"kind"`
+	Fields  []string   `json:"fields"`
 }
 type Batch struct {
-	No      string                     `json:"no"`
-	Version int                        `json:"version"`
-	Values  map[string]json.RawMessage `json:"values"`
-	Display []string                   `json:"display"` // nil inherits, an empty list explicitly shows only the number.
+	Issued      []IssuedPart               `json:"issued,omitempty"`
+	Corrections []Correction               `json:"corrections,omitempty"`
+	No          string                     `json:"no"`
+	Version     int                        `json:"version"`
+	Values      map[string]json.RawMessage `json:"values"`
+	Display     []string                   `json:"display"` // nil inherits, an empty list explicitly shows only the number.
 }
 type Save struct {
 	Batch
@@ -59,7 +65,9 @@ func Initial() Config {
 		{"rack", "晒架号", "text", "加工与干燥", true}, {"yard", "晒场号", "text", "加工与干燥", true},
 		{"location", "入库位置", "text", "入库记录", true}, {"photo", "入库照片", "image", "入库记录", true},
 	}
-	return Config{1, fields, []string{"farmer", "plot", "variety", "quantity", "process"}}
+	cfg := Config{Version: 1, Fields: fields, Defaults: []string{"farmer", "plot", "variety", "quantity", "process"}}
+	cfg.TagFields = cfg.DefaultTagFields()
+	return cfg
 }
 func invalid(s string) error { return fmt.Errorf("%w：%s", ErrInvalid, s) }
 func (c Config) Active(id string) (Field, bool) {
@@ -86,6 +94,16 @@ func (c *Config) Apply(change Change, newID string) error {
 		return ErrConflict
 	}
 	switch change.Action {
+	case "rule":
+		parts, err := c.validateRule(change.Rule)
+		if err != nil {
+			return err
+		}
+		c.Rule = parts
+	case "tagging":
+		if err := c.toggleTags(change.ID, change.Enabled); err != nil {
+			return err
+		}
 	case "defaults":
 		if err := c.Selection(change.Fields); err != nil {
 			return err
@@ -103,6 +121,10 @@ func (c *Config) Apply(change Change, newID string) error {
 		}
 		c.Fields = append(c.Fields, Field{newID, name, change.Kind, "自定义维度", true})
 	case "remove":
+		if c.Numbered(change.ID) {
+			return invalid("请先从批次号规则中移除此维度")
+		}
+		c.TagFields = slices.DeleteFunc(c.TagFields, func(id string) bool { return id == change.ID })
 		if _, ok := c.Active(change.ID); !ok {
 			return ErrMissing
 		}

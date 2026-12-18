@@ -2,13 +2,15 @@ import { it, expect, vi } from 'vitest'
 import { h, ssrContextKey } from 'vue'
 import Batch from './batch.vue'
 import Settings from './settings.vue'
+import TagPicker from './TagPicker.vue'
+import NumberRule from './NumberRule.vue'
 import Selection from './FieldSelection.vue'
 import Value from './BatchValue.vue'
 import { clientRender, renderer, settle, find, text, type Node } from '../utils/pageRuntimeTestSupport'
 import { type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
-const api = vi.hoisted(() => ({getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
+const api = vi.hoisted(() => ({findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
@@ -16,7 +18,7 @@ vi.mock('@dcloudio/uni-app', () => ({
  onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
  onShareAppMessage:vi.fn(),onShareTimeline:vi.fn(),
 }))
-for (const [component,path] of [[Batch,'batch'],[Settings,'settings'],[Selection,'FieldSelection'],[Value,'BatchValue']] as const) {
+for (const [component,path] of [[Batch,'batch'],[Settings,'settings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
  clientRender(component,'../green/'+path+'.vue')
 }
 const ids = ['farmer','plot','variety','quantity','process','yard']
@@ -48,6 +50,49 @@ it('fills the new-batch form, selects a custom subset and saves zero quantity',a
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({values:{quantity:0},display:['plot','variety','quantity','process','yard']}))
   expect(text(root)).toContain('GB-20261218-0001');expect(text(root)).toContain('0 kg')
+ } finally {app.unmount()}
+})
+it('adds a numbered tag during entry and saves the previewed combination',async()=>{
+ const rule = [{field:'process',code:'P'}]
+ api.getConfig.mockResolvedValue({...config,tag_fields:['process'],rule})
+ api.findTags.mockResolvedValue([])
+ api.saveTag.mockResolvedValue({id:1,name:'蜜处理',code:'H'})
+ api.previewNumber.mockResolvedValue({no:'PH-01'})
+ api.saveBatch.mockImplementation(async(_,cmd)=>({...cmd,no:'PH-01',version:1,issued:[{field:'process',field_name:'处理法',code:'P',tag:{id:1,name:'蜜处理',code:'H'}}]}))
+ const {root,app,tap}=await mount(Batch)
+ const input = async (placeholder:string,value:string) => {
+  const node=find(root,n=>n.props.placeholder===placeholder)[0]
+  node.props['onUpdate:modelValue'](value);await settle()
+ }
+ try {
+  expect(text(root)).toContain('编号必填：处理法')
+  await tap('选择标签');await input('搜索或输入新标签','蜜处理')
+  await vi.waitFor(()=>expect(text(root)).toContain('新增「蜜处理」'))
+  await tap('新增「蜜处理」');await input('标签代表值，如 W','H');await tap('保存并选用')
+  expect(api.saveTag).toHaveBeenCalledWith('process','蜜处理','H',false,'')
+  await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　PH-01'))
+  await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenLastCalledWith('',expect.objectContaining({values:{process:'蜜处理'},config_version:1}))
+  expect(text(root)).toContain('发号时的标签')
+ } finally {app.unmount()}
+})
+it('sets the default numbering rule and previews a selected tag in settings',async()=>{
+ api.getSettings.mockResolvedValue({...config,tag_fields:['process']})
+ api.findTags.mockResolvedValue([{id:1,name:'水洗',code:'W'}])
+ api.changeConfig.mockResolvedValue({...config,tag_fields:['process'],rule:[{field:'process',code:'P'}],version:2})
+ const {root,app,tap}=await mount(Settings)
+ try {
+  await tap('批次号管理')
+  const picker=find(root,n=>n.type==='picker')[0]
+  picker.props.onChange({detail:{value:'0'}});await settle()
+  const input=find(root,n=>n.props.placeholder==='维度代表值，如 P')[0]
+  input.props['onUpdate:modelValue']('P');await settle()
+  await tap('选择或维护标签')
+  await vi.waitFor(()=>expect(text(root)).toContain('水洗 W'))
+  await tap('水洗 W')
+  expect(text(root)).toContain('编号样例　PW-01')
+  await tap('保存默认规则')
+  expect(api.changeConfig).toHaveBeenLastCalledWith({action:'rule',rule:[{field:'process',code:'P'}],version:1})
  } finally {app.unmount()}
 })
 it('enforces five default fields and saves an explicit empty default',async()=>{

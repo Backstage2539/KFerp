@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	app "orderapp/internal/application/greenbatch"
 	pg "orderapp/internal/infrastructure/postgres"
-	"regexp"
-	"strings"
 )
 
 type Store struct {
@@ -33,7 +37,10 @@ func (s Store) Ensure(ctx context.Context) error {
 		return err
 	}
 	_, err = s.pool.Exec(ctx, s.sql("INSERT INTO @.green_batch_config VALUES(true,$1) ON CONFLICT DO NOTHING"), app.Initial())
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensureTags(ctx)
 }
 
 type queryRow interface {
@@ -58,6 +65,16 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 		if err = cfg.Apply(cmd, fmt.Sprintf("field_%d", cfg.Version)); err != nil {
 			return err
 		}
+		if cmd.Action == "tagging" && cmd.Enabled {
+			if err = s.importTags(ctx, tx, []string{cmd.ID}); err != nil {
+				return err
+			}
+		}
+		if cmd.Action == "rule" {
+			if err = s.checkPrefixes(ctx, tx, cfg); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_config SET config=$1 WHERE singleton"), cfg); err != nil {
 			return err
 		}
@@ -66,11 +83,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 	return cfg, err
 }
 
-const columns = "no,version,vals,display"
+const columns = "no,version,vals,display,issued,corrections"
 
 func scanBatch(row pgx.Row) (app.Batch, error) {
 	var b app.Batch
-	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display)
+	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = app.ErrMissing
 	}
@@ -143,7 +160,13 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				values[id] = value
 			}
 		}
-		for id, value := range cmd.Values {
+		ids := make([]string, 0, len(cmd.Values))
+		for id := range cmd.Values {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			value := cmd.Values[id]
 			field, ok := cfg.Active(id)
 			if !ok {
 				return fmt.Errorf("%w：维度已停用", app.ErrInvalid)
@@ -155,22 +178,56 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if err = s.checkRefs(ctx, tx, field.Kind, no, refs); err != nil {
 				return err
 			}
+			if slices.Contains(cfg.TagFields, id) {
+				name := strings.TrimSpace(rawText(value))
+				if name != "" {
+					if _, _, err := s.ensureTag(ctx, tx, id, name); err != nil {
+						return err
+					}
+					if no == "" || rawText(existing.Values[id]) != rawText(value) {
+						value, _ = json.Marshal(name)
+					}
+				}
+			}
 			values[id] = value
 		}
+		saved.Issued = existing.Issued
+		saved.Corrections = existing.Corrections
 		var id int64
 		action := "update"
 		if no == "" {
 			action = "create"
-			var day string
-			var n int64
-			err = tx.QueryRow(ctx, s.sql(`INSERT INTO @.green_batch_numbers AS counters VALUES(to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD'),1) ON CONFLICT(day) DO UPDATE SET last_no=counters.last_no+1 RETURNING day,last_no`)).Scan(&day, &n)
+			saved.Issued, err = s.issueParts(ctx, tx, cfg, values)
 			if err != nil {
 				return err
 			}
-			no = fmt.Sprintf("GB-%s-%04d", day, n)
-			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display) VALUES($1,$2,$3,$4,$5) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display).Scan(&id, &saved.Version)
+			no, err = s.nextNumber(ctx, tx, saved.Issued)
+			if err != nil {
+				return err
+			}
+
+			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued).Scan(&id, &saved.Version)
 		} else {
-			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display).Scan(&id, &saved.Version)
+			for _, part := range existing.Issued {
+				before, after := rawText(existing.Values[part.Field]), rawText(values[part.Field])
+				if before == after {
+					continue
+				}
+				if strings.TrimSpace(after) == "" {
+					return bad("请填写发号维度「" + part.FieldName + "」")
+				}
+				if cfg.Numbered(part.Field) {
+					tag, err := s.findTag(ctx, tx, part.Field, strings.TrimSpace(after))
+					if err != nil {
+						return err
+					}
+					if tag.Code == "" {
+						return bad("请为更正后的标签设置代表值")
+					}
+				}
+				saved.Corrections = append(saved.Corrections, app.Correction{Field: part.Field, Name: part.FieldName, Before: before, After: after, Actor: actor, At: time.Now().UTC()})
+			}
+			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections).Scan(&id, &saved.Version)
 		}
 		if err != nil {
 			return err
@@ -178,7 +235,11 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		saved.No = no
 		saved.Values = values
 		saved.Display = cmd.Display
-		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch", &id, action, nil, nil, nil, pg.AuditMeta{"batch_no": no, "version": saved.Version})
+		meta := pg.AuditMeta{"batch_no": no, "version": saved.Version}
+		if len(saved.Corrections) > len(existing.Corrections) {
+			meta["corrections"] = saved.Corrections[len(existing.Corrections):]
+		}
+		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch", &id, action, nil, nil, nil, meta)
 	})
 	return saved, err
 }

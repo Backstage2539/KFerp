@@ -1,0 +1,129 @@
+package greenbatch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	app "orderapp/internal/application/greenbatch"
+)
+
+// A prefix already printed on bags belongs to its original combination. Check
+// only prefixes that can actually be formed by the proposed ordered rule.
+func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) error {
+	rule := cfg.Rule
+	if len(rule) == 0 {
+		return nil
+	}
+	var conflict string
+	err := tx.QueryRow(ctx, s.sql(`WITH rule AS (
+  SELECT part->>'field' field_id,part->>'code' code,pos::int
+  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS r(part,pos)
+ ), segments AS (
+ SELECT r.pos,r.code||t.code segment,t.id FROM rule r JOIN @.green_batch_tags t USING(field_id) WHERE t.code<>''
+ )
+ SELECT p.prefix FROM @.green_batch_prefixes p
+ JOIN segments s ON split_part(p.prefix,'-',s.pos)=s.segment
+ WHERE cardinality(string_to_array(p.prefix,'-'))=$2
+ GROUP BY p.prefix,p.tag_ids HAVING count(*)=$2 AND array_agg(s.id ORDER BY s.id)<>p.tag_ids
+ UNION ALL
+ SELECT a.segment||'-'||b.segment FROM segments a JOIN segments b ON a.pos=1 AND b.pos=2
+ WHERE $2=2 AND a.segment='GB' AND b.segment ~ '^[0-9]{8}$' LIMIT 1`), rule, len(rule)).Scan(&conflict)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(rule))
+	for _, part := range rule {
+		field, _ := cfg.Active(part.Field)
+		names = append(names, field.Name)
+	}
+	return bad("「" + strings.Join(names, "、") + "」的编号前缀 " + conflict + " 已被其他组合或日期编号使用，请调整代表值")
+}
+
+func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, values map[string]json.RawMessage) ([]app.IssuedPart, error) {
+	parts := make([]app.IssuedPart, 0, len(cfg.Rule))
+	for _, p := range cfg.Rule {
+		f, _ := cfg.Active(p.Field)
+		name := strings.TrimSpace(rawText(values[p.Field]))
+		if name == "" {
+			return nil, bad("请填写编号必填维度「" + f.Name + "」")
+		}
+		tag, err := s.findTag(ctx, tx, p.Field, name)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+			return nil, bad("请为「" + f.Name + " · " + name + "」设置代表值")
+		}
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, app.IssuedPart{RulePart: p, FieldName: f.Name, Tag: tag})
+	}
+	return parts, nil
+}
+func (s Store) shortNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPart, issue bool) (string, error) {
+	ids := make([]int64, len(parts))
+	segments := make([]string, len(parts))
+	for i, p := range parts {
+		ids[i] = p.Tag.ID
+		segments[i] = p.Code + p.Tag.Code
+	}
+	slices.Sort(ids)
+	prefix := strings.Join(segments, "-")
+	var n int64
+	if issue {
+		used, err := tx.Exec(ctx, s.sql("INSERT INTO @.green_batch_prefixes AS p VALUES($1,$2) ON CONFLICT(prefix) DO UPDATE SET prefix=EXCLUDED.prefix WHERE p.tag_ids=EXCLUDED.tag_ids"), prefix, ids)
+		if err != nil {
+			return "", err
+		}
+		if used.RowsAffected() != 1 {
+			return "", bad("编号前缀冲突，请联系管理员")
+		}
+		err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batch_series AS s VALUES($1,1) ON CONFLICT(tag_ids) DO UPDATE SET last_no=s.last_no+1 RETURNING last_no"), ids).Scan(&n)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		err := tx.QueryRow(ctx, s.sql("SELECT 1+COALESCE((SELECT last_no FROM @.green_batch_series WHERE tag_ids=$1),0)"), ids).Scan(&n)
+		if err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%s-%02d", prefix, n), nil
+}
+func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
+	var no string
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		cfg, err := s.config(ctx, tx, "FOR SHARE")
+		if err != nil {
+			return err
+		}
+		if cmd.ConfigVersion != cfg.Version {
+			return app.ErrConflict
+		}
+		if len(cfg.Rule) == 0 {
+			return nil
+		}
+		parts, err := s.issueParts(ctx, tx, cfg, cmd.Values)
+		if err != nil {
+			return err
+		}
+		no, err = s.shortNumber(ctx, tx, parts, false)
+		return err
+	})
+	return no, err
+}
+func (s Store) nextNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPart) (string, error) {
+	if len(parts) > 0 {
+		return s.shortNumber(ctx, tx, parts, true)
+	}
+	var day string
+	var n int64
+	err := tx.QueryRow(ctx, s.sql(`INSERT INTO @.green_batch_numbers AS counters VALUES(to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD'),1) ON CONFLICT(day) DO UPDATE SET last_no=counters.last_no+1 RETURNING day,last_no`)).Scan(&day, &n)
+	return fmt.Sprintf("GB-%s-%04d", day, n), err
+}

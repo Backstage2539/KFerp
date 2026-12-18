@@ -1,3 +1,7 @@
+## PR-798 生豆标签与批次号管理
+
+启用标签后检查历史值按维度去首尾空格去重。两名员工同时新增同一标签只生成一个候选。配置地块 D、处理法 P，将水洗从 W 改为 WS，核对第 8 批袋号为 D2-PW-08，下一批为 D2-PWS-09。更正第 8 批为蜜处理后，原链接、发号快照、更正人与时间仍可查。覆盖缺码、冲突、权限、重复提交和独立组合。用例见 `green_numbering_postgres_test.go` 和 `greenPages.test.ts`。
+
 ## PR-797 客户工序图文备注
 
 覆盖多客户合并、同客户多规格、不同工序、图片放大、历史版本、清空、失败回滚及并发修改。数据库接口测试见 `TestCustomerOperationNotesAcrossArchiveAndWorkstation`。

@@ -1,8 +1,12 @@
 export type Kind = 'text' | 'number' | 'image' | 'link'
 export interface Field { id: string; name: string; kind: Kind; group: string; active: boolean }
-export interface Config { version: number; fields: Field[]; defaults: string[] }
+export interface Tag { id: number; name: string; code: string }
+export interface RulePart { field: string; code: string }
+export interface IssuedPart extends RulePart { field_name: string; tag: Tag }
+export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
+export interface Config { version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
-export interface Batch { no: string; version: number; values: Record<string, Value>; display: string[] | null }
+export interface Batch { no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
 
 export function hasValue(value: Value | undefined) {
   if (Array.isArray(value)) return value.length > 0

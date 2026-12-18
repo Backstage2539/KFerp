@@ -1,11 +1,17 @@
 import { buildAPIURL, miniRequest, miniUpload } from '../api/client'
 import { useSessionStore } from '../stores/session'
-import type { Batch, Config } from '../utils/greenBatch'
+import type { Batch, Config, Tag, Value } from '../utils/greenBatch'
 
 const base = '/api/mini/employee/green'
 function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' = 'GET', data?: object) {
   return miniRequest<T>(base + path, { method, token: useSessionStore().token, data })
 }
+export const findTags = (field: string, query: string, page: number) =>
+  request<Tag[]>('/tags?field=' + encodeURIComponent(field) + '&q=' + encodeURIComponent(query) + '&page=' + page)
+export const saveTag = (field: string, name: string, code: string, manage: boolean, previous: string) =>
+  request<Tag>('/tags', manage ? 'PUT' : 'POST', { field, name, code, previous })
+export const previewNumber = (config_version: number, values: Record<string, Value>) =>
+  request<{no: string}>('/preview', 'POST', { config_version, values })
 export const getConfig = () => request<Config>('/config')
 export const getSettings = () => request<Config>('/settings')
 export const changeConfig = (data: object) => request<Config>('/config', 'PUT', data)
