@@ -4,18 +4,14 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 )
 
 // IncomingOutputQuantity derives good output from processed input and waste.
 // Waste is expressed in the input unit; units must both denote weight.
-func IncomingOutputQuantity(input float64, inputUnit string, waste float64, outputUnit, reason string) (float64, error) {
+func IncomingOutputQuantity(input float64, inputUnit string, waste float64, outputUnit string) (float64, error) {
 	inFactor, outFactor := OperationUnitFactor(inputUnit), OperationUnitFactor(outputUnit)
 	if inFactor <= 0 || outFactor <= 0 || math.IsNaN(input) || math.IsInf(input, 0) || math.IsNaN(waste) || math.IsInf(waste, 0) || input < 0 || waste < 0 || waste > input {
 		return 0, fmt.Errorf("废料重量必须大于或等于 0 且不超过本次处理投入，投入和产出须使用重量单位")
-	}
-	if waste > 0 && strings.TrimSpace(reason) == "" {
-		return 0, fmt.Errorf("请填写废料原因")
 	}
 	return math.Round((input-waste)*inFactor/outFactor*1e8) / 1e8, nil
 }

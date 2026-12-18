@@ -95,6 +95,7 @@ func TestThreeStageRealFlowMaterialThenIndependentPacking(t *testing.T) {
 	if result.Code != 200 {
 		t.Fatalf("sort finish: %s", result.Body.String())
 	}
+	assertProductionFlowCount(t, pool, schema, "production_operation_events", "request_id='full-sort-finish' AND difference_reason='色选废料'", 1)
 	var produced int64
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(qty_g),0) FROM %s.material_batch_locations WHERE material_id=10 AND warehouse='wip'`, schema)).Scan(&produced); err != nil {
 		t.Fatal(err)

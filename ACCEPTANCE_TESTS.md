@@ -1,3 +1,7 @@
+## PR-794 工位抽屉报工
+
+核对少产与超产结单、36.6 kg 来料减去 0.1 kg 废料、零产出说明、批次草稿和重复提交。桌面及手机打开包装任务，从抽屉报工 1 袋并核对入库。[验收记录](orderapp-remote/docs/acceptance/2026-12-18-workstation-completion-drawer.md)。
+
 ## PR-791 购豆挂耳货款、工单与费用追溯
 
 按五个入口核对货款、加工投入、产量、费用及客户隔离。[验收记录](orderapp-remote/docs/acceptance/2026-12-14-purchase-drip-trace.md)。

@@ -81,9 +81,6 @@ func PlanOperationCompletion(in OperationCompletionInput) (OperationCompletionPl
 		return out, err
 	}
 	closeOperation := in.FinishOperation == nil || *in.FinishOperation
-	if (in.ActualQty > in.PlannedQty+1e-8 || (closeOperation && math.Abs(in.ActualQty-in.PlannedQty) > 1e-8)) && strings.TrimSpace(in.DifferenceReason) == "" {
-		return out, fmt.Errorf("请记录实际数量与计划不同的原因")
-	}
 	warehouse := strings.TrimSpace(in.CurrentWarehouse)
 	if warehouse == "" {
 		warehouse = "wip"

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/production"
@@ -98,7 +97,7 @@ func (r Repository) completeExecutionBatchesOnce(ctx context.Context, cmd app.Ex
 		if err != nil {
 			return out, err
 		}
-		child := app.JobCardActionCommand{ID: cmd.ID, EmployeeID: cmd.EmployeeID, Operator: cmd.Operator, AssignedEmployeeName: cmd.Operator, RequestID: batchChildRequestID(cmd.RequestID, b.ExecutionBatchID), ExpectedVersion: p.Version, ExecutionBatchID: b.ExecutionBatchID, ActualInputQty: *b.ActualInputQty, ActualOutputQty: *b.ActualOutputQty, ActualOutputPresent: true, ActualMinutes: *b.ActualMinutes, ActualMinutesExplicit: true, DifferenceReason: strings.TrimSpace(b.DifferenceReason), InputUnit: b.InputUnit, OutputUnit: b.OutputUnit, MetricsJSON: "{}"}
+		child := app.JobCardActionCommand{ID: cmd.ID, EmployeeID: cmd.EmployeeID, Operator: cmd.Operator, AssignedEmployeeName: cmd.Operator, RequestID: batchChildRequestID(cmd.RequestID, b.ExecutionBatchID), ExpectedVersion: p.Version, ExecutionBatchID: b.ExecutionBatchID, ActualInputQty: *b.ActualInputQty, ActualOutputQty: *b.ActualOutputQty, ActualOutputPresent: true, ActualMinutes: *b.ActualMinutes, ActualMinutesExplicit: true, DifferenceReason: b.DifferenceReason, InputUnit: b.InputUnit, OutputUnit: b.OutputUnit, MetricsJSON: "{}"}
 		// Reserve the same idempotency namespace used by a single completion
 		// before the shared completion code writes its receipt. Without this,
 		// its final UPDATE could overwrite an unrelated single-request receipt.

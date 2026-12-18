@@ -8,12 +8,25 @@ import (
 	"net/http"
 	productionapp "orderapp/internal/application/production"
 	stockapp "orderapp/internal/application/stock"
+	customerportalpg "orderapp/internal/infrastructure/postgres/customerportal"
+	orderresolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 	postgresproductspecmigration "orderapp/internal/infrastructure/postgres/productspecmigration"
 	stockrepo "orderapp/internal/infrastructure/postgres/stock"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// Historical completion cards predate the per-batch rows now created by the plan fixture.
+func useHistoricalCompletionCard(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string, workOrderID int64) {
+	t.Helper()
+	_, err := pool.Exec(ctx, fmt.Sprintf("DELETE FROM %[1]s.production_execution_batches WHERE job_card_id IN (SELECT id FROM %[1]s.job_cards WHERE work_order_id=$1)", schema), workOrderID)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestOperationCompletionAPIEarlyHandoffAndConcurrentReplay(t *testing.T) {
 	testOperationHandoffConcurrency(t, false)
@@ -26,6 +39,7 @@ func TestOperationCompletionUsesFrozenParentWhenLegacyOutputSKUWasRetired(t *tes
 	pool, schema := newProductionFlowTestDB(t)
 	ctx := context.Background()
 	e, woID, runID := startProductCompletionAtomicityFixture(t, ctx, pool, schema, 72800)
+	useHistoricalCompletionCard(t, ctx, pool, schema, woID)
 	snapshot := `{"operations":[{"seq":1,"execution_json":"{\"version\":1,\"node_key\":\"roast\",\"receipt_enabled\":true,\"receipt_warehouse\":\"wip\",\"output_unit\":\"kg\"}"}]}`
 
 	// Model an old production order whose output points at a retired child SKU,
@@ -44,6 +58,12 @@ func TestOperationCompletionUsesFrozenParentWhenLegacyOutputSKUWasRetired(t *tes
 		UPDATE %[1]s.produce_running_items SET product_id=1,bom_spec_id=900,bom_variant_id=901,spec_g=227 WHERE id=%[2]d;
 		UPDATE %[1]s.job_cards SET status='pending',sequence_no=1,actual_input_qty=0,actual_output_qty=0,completed_at=NULL WHERE work_order_id=%[3]d;
 	`, schema, runID, woID))
+	if err := customerportalpg.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := orderresolutionpg.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
 	if err := postgresproductspecmigration.EnsureAuthorityProjection(ctx, pool, schema); err != nil {
 		t.Fatalf("install product identity guards: %v", err)
 	}
@@ -92,6 +112,7 @@ func testOperationHandoffConcurrency(t *testing.T, competing bool) {
 	pool, schema := newProductionFlowTestDB(t)
 	ctx := context.Background()
 	e, woID, _ := startProductCompletionAtomicityFixture(t, ctx, pool, schema, 72811)
+	useHistoricalCompletionCard(t, ctx, pool, schema, woID)
 	execution := func(key, unit string, receipt bool) string {
 		raw, _ := json.Marshal(map[string]any{"version": 1, "node_key": key, "receipt_enabled": receipt, "receipt_warehouse": map[string]string{"roast": "raw_materials", "pack": "finished_goods"}[key], "output_unit": unit})
 		return string(raw)

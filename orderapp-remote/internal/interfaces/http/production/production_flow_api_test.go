@@ -2905,6 +2905,7 @@ func productionFlowTestBaseDDL(schema string) string {
 		);
 		CREATE TABLE %s.customer_processing_production_demands (
 			id BIGSERIAL PRIMARY KEY,
+			request_id BIGINT,
 			request_no TEXT NOT NULL DEFAULT '',
 			customer_id BIGINT NOT NULL DEFAULT 0,
 			product_id BIGINT NOT NULL DEFAULT 0,
