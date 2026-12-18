@@ -20,6 +20,7 @@ export const menuGroups = [
       { key: 'orders', label: '订单列表', title: '订单列表' },
       { key: 'sampleRequests', label: '样品申请与回访', title: '样品申请与回访' },
       { key: 'sampleRequestsManual', label: '样品申请手册', title: '样品申请与回访手册' },
+      { key: 'greenBatchManual', label: '鲜果加工批次手册', title: '生豆管理 · 鲜果加工批次' },
       { key: 'miniappEmployeeManual', label: '员工小程序手册', title: '员工小程序 ERP 手册' },
       { key: 'contracts', label: '合同盖章', title: '合同盖章' },
       { key: 'orderSalesManual', label: '订单销售手册', title: '订单销售手册' },

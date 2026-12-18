@@ -6998,3 +6998,7 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 ### PR-793-PURCHASE-ROAST-SUPPLY
 
 分支 `codex/drip-roast-supply`。DEV-PR793-01 购豆加工按熟豆净缺口排烘焙，DEV-PR793-02 原草稿预览、确认与物料准备。验收人 Van。
+
+### PR-796-GREEN-BATCHES
+
+分支 `codex/green-cherry-batches`。DEV-PR796-01 员工授权与加工台账，DEV-PR796-02 小程序录入和列表展示。后端接口与隔离数据库测试、小程序页面交互及构建见本次提交；业务验收人 Van。

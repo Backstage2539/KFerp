@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	greenapp "orderapp/internal/application/greenbatch"
 	"regexp"
 	"strconv"
 	"strings"
@@ -344,10 +345,7 @@ func (r Repository) CreatePasswordLoginSession(ctx context.Context, cmd customer
 		if err != nil {
 			return customerportalapp.LoginResult{}, err
 		}
-		if !containsString(roles, "admin") && !containsString(roles, "sales") {
-			return customerportalapp.LoginResult{}, customerportalapp.ErrCustomerBindingNotFound
-		}
-		if !containsString(permissions, "orders.read") || !containsString(permissions, "orders.write") {
+		if !canEnterEmployeeMini(roles, permissions) {
 			return customerportalapp.LoginResult{}, customerportalapp.ErrCustomerBindingNotFound
 		}
 		miniUserID, err := r.upsertEmployeeMiniUserTx(ctx, tx, employeeID, employeeName, employeePhone)
@@ -577,7 +575,7 @@ func (r Repository) CurrentContextByToken(ctx context.Context, token string) (cu
 		if err != nil {
 			return customerportalapp.CurrentContext{}, err
 		}
-		if (!containsString(roles, "admin") && !containsString(roles, "sales")) || !containsString(permissions, "orders.read") || !containsString(permissions, "orders.write") {
+		if !canEnterEmployeeMini(roles, permissions) {
 			if err := r.expireMiniSessionTx(ctx, tx, token); err != nil {
 				return customerportalapp.CurrentContext{}, err
 			}
@@ -931,6 +929,10 @@ func (r Repository) employeeMiniAccessTx(ctx context.Context, q txQuerier, emplo
 		}
 	}
 	return roles, permissions, rows.Err()
+}
+
+func canEnterEmployeeMini(roles, permissions []string) bool {
+	return containsString(permissions, greenapp.Write) || ((containsString(roles, "admin") || containsString(roles, "sales")) && containsString(permissions, "orders.read") && containsString(permissions, "orders.write"))
 }
 
 func containsString(values []string, target string) bool {

@@ -19,6 +19,7 @@ import (
 	postgrescustomerfulfillment "orderapp/internal/infrastructure/postgres/customerfulfillment"
 	postgrescustomerportal "orderapp/internal/infrastructure/postgres/customerportal"
 	postgresfinance "orderapp/internal/infrastructure/postgres/finance"
+	greenpg "orderapp/internal/infrastructure/postgres/greenbatch"
 	postgresinventory "orderapp/internal/infrastructure/postgres/inventory"
 	postgresmanufacturing "orderapp/internal/infrastructure/postgres/manufacturing"
 	postgresmaterials "orderapp/internal/infrastructure/postgres/materials"
@@ -48,6 +49,7 @@ func ensureAppSchema(ctx context.Context, pool *pgxpool.Pool, schema string) err
 		{Name: "product-bom-spec-authority-base", Run: func(ctx context.Context) error {
 			return postgresproductspecmigration.EnsureAuthorityView(ctx, pool, schema)
 		}},
+		{Name: "green_batches", Run: greenpg.New(pool, schema).Ensure},
 		{Name: "customerportal", Run: func(ctx context.Context) error { return postgrescustomerportal.EnsureSchema(ctx, pool, schema) }},
 		{Name: "customerfulfillment", Run: func(ctx context.Context) error { return postgrescustomerfulfillment.EnsureSchema(ctx, pool, schema) }},
 		{Name: "costing", Run: func(ctx context.Context) error { return postgrescosting.EnsureSchema(ctx, pool, schema) }},

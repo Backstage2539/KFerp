@@ -34,6 +34,7 @@ import (
 	postgrescustomerfulfillment "orderapp/internal/infrastructure/postgres/customerfulfillment"
 	postgrescustomerportal "orderapp/internal/infrastructure/postgres/customerportal"
 	postgresfinance "orderapp/internal/infrastructure/postgres/finance"
+	greenpg "orderapp/internal/infrastructure/postgres/greenbatch"
 	postgresinventory "orderapp/internal/infrastructure/postgres/inventory"
 	postgresmanufacturing "orderapp/internal/infrastructure/postgres/manufacturing"
 	postgresmaterials "orderapp/internal/infrastructure/postgres/materials"
@@ -123,7 +124,7 @@ func registerAppRoutes(e *echo.Echo, pool *pgxpool.Pool, cfg appConfig) func(con
 	notifications := notificationhttp.RegisterRoutes(e, pool, schema, customerPortalSvc, authzSvc, salesSvc, officialaccounthttp.ConfigFromEnv(cfg.WechatMiniAppID))
 
 	orderResolution := resolutionpg.NewRepository(pool, schema)
-	customerportalhttp.RegisterRoutes(e, customerportalhttp.Dependencies{CustomerPortal: customerPortalSvc, CustomerFulfillment: customerFulfillmentSvc, Authz: authzSvc, MessageCenter: messageCenterSvc, SalesDocuments: salesSvc, EmployeeSales: salesSvc, EmployeeOrderCancellation: orderResolution, EmployeeWarehouses: stockSvc, CustomerMaintenance: customerSvc, EmployeeShareSettings: supporthttp.NewAppConfigStore(pool, schema), AssetDir: assetDir, DisableMiniPasswordLogin: cfg.DisableMiniPasswordLogin})
+	customerportalhttp.RegisterRoutes(e, customerportalhttp.Dependencies{GreenBatches: greenpg.New(pool, schema), CustomerPortal: customerPortalSvc, CustomerFulfillment: customerFulfillmentSvc, Authz: authzSvc, MessageCenter: messageCenterSvc, SalesDocuments: salesSvc, EmployeeSales: salesSvc, EmployeeOrderCancellation: orderResolution, EmployeeWarehouses: stockSvc, CustomerMaintenance: customerSvc, EmployeeShareSettings: supporthttp.NewAppConfigStore(pool, schema), AssetDir: assetDir, DisableMiniPasswordLogin: cfg.DisableMiniPasswordLogin})
 	freighthttp.RegisterRoutes(e, pool, schema, customerFulfillmentSvc)
 	resolutionhttp.RegisterRoutes(e, orderResolution, authzSvc)
 	customerfulfillmenthttp.RegisterRoutes(e, customerfulfillmenthttp.Dependencies{Authz: authzSvc, CustomerFulfillment: customerFulfillmentSvc, Customers: customerSvc, MessageCenter: messageCenterSvc, Sales: salesSvc, SharedProcessing: customerPortalSvc, AssetDir: assetDir})
