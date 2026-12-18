@@ -3,8 +3,8 @@ package production
 import "testing"
 
 func TestOperationCompletionActualQuantityAndLocation(t *testing.T) {
-	for _, qty := range []float64{18, 28, 0} {
-		got, err := PlanOperationCompletion(OperationCompletionInput{PlannedQty: 20, ActualQty: qty, Unit: "袋", Final: true, ReceiptEnabled: true, TargetWarehouse: "finished_goods", CurrentWarehouse: "wip", DifferenceReason: "现场核实"})
+	for _, qty := range []float64{18, 28} {
+		got, err := PlanOperationCompletion(OperationCompletionInput{PlannedQty: 20, ActualQty: qty, Unit: "袋", Final: true, ReceiptEnabled: true, TargetWarehouse: "finished_goods", CurrentWarehouse: "wip"})
 		if err != nil || got.OutputQty != qty || !got.CloseOperation || got.Warehouse != "finished_goods" {
 			t.Fatalf("qty %v: %+v, %v", qty, got, err)
 		}
@@ -15,10 +15,9 @@ func TestOperationCompletionActualQuantityAndLocation(t *testing.T) {
 	}
 }
 
-func TestOperationCompletionRejectsFractionalBagsAndUnexplainedDifference(t *testing.T) {
+func TestOperationCompletionRejectsFractionalBagsAndNegativeOutput(t *testing.T) {
 	for _, in := range []OperationCompletionInput{
 		{PlannedQty: 2, ActualQty: 1.5, Unit: "袋", DifferenceReason: "核实"},
-		{PlannedQty: 20, ActualQty: 28, Unit: "袋"},
 		{ActualQty: -1, Unit: "kg"},
 	} {
 		if _, err := PlanOperationCompletion(in); err == nil {
@@ -34,8 +33,8 @@ func TestOperationCompletionCanPostPartialBatchWithoutClosingOperation(t *testin
 		t.Fatalf("partial batch must post output while leaving operation open: %+v %v", got, err)
 	}
 	finish = true
-	if _, err = PlanOperationCompletion(OperationCompletionInput{PlannedQty: 12, ActualQty: 1, Unit: "袋", Final: true, ReceiptEnabled: true, TargetWarehouse: "finished_goods", FinishOperation: &finish}); err == nil {
-		t.Fatal("closing below plan must require a difference reason")
+	if _, err = PlanOperationCompletion(OperationCompletionInput{PlannedQty: 12, ActualQty: 1, Unit: "袋", Final: true, ReceiptEnabled: true, TargetWarehouse: "finished_goods", FinishOperation: &finish}); err != nil {
+		t.Fatalf("closing below plan with an empty reason: %v", err)
 	}
 	got, err = PlanOperationCompletion(OperationCompletionInput{PlannedQty: 12, ActualQty: 1, Unit: "袋", Final: true, ReceiptEnabled: true, TargetWarehouse: "finished_goods", DifferenceReason: "现场决定只完成1袋", FinishOperation: &finish})
 	if err != nil || !got.CloseOperation {

@@ -88,6 +88,7 @@ func TestExecutionBatchesCompleteAllAtomicReplay(t *testing.T) {
 	for i, b := range list.Batches {
 		batches[i] = map[string]any{"execution_batch_id": b.ID, "actual_input_qty": b.PlannedInputQty, "actual_output_qty": 12.0, "actual_minutes": 0, "input_unit": p.InputUnit, "output_unit": p.OutputUnit, "difference_reason": "现场数量"}
 	}
+	batches[0]["difference_reason"] = "  第一次烘焙  "
 	batches[1]["actual_output_qty"] = 0.0
 	batches[1]["difference_reason"] = ""
 	request := map[string]any{"expected_version": p.Version, "request_id": "complete-all-atomic", "batches": batches}
@@ -122,6 +123,7 @@ func TestExecutionBatchesCompleteAllAtomicReplay(t *testing.T) {
 		}
 	}
 	assertProductionFlowCount(t, pool, schema, "production_operation_events", fmt.Sprintf("job_card_id=%d AND kind='complete'", card), 4)
+	assertProductionFlowCount(t, pool, schema, "production_operation_events", "difference_reason='  第一次烘焙  '", 1)
 	var seconds int
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT SUM((payload->>'actual_seconds')::int) FROM %s.production_operation_events WHERE job_card_id=$1 AND kind='complete'`, schema), card).Scan(&seconds); err != nil || seconds != 0 {
 		t.Fatalf("explicit zero seconds=%d err=%v", seconds, err)

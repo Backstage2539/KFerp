@@ -74,10 +74,10 @@ test('route configuration keeps explicit reporting type and legacy default',()=>
  assert.equal(routeExecution({},true).reporting_type,'legacy')
  assert.equal(routeExecution({execution_json:'{"reporting_type":"incoming"}'},false).reporting_type,'incoming')
 })
-test('incoming weight is converted between kg and g and requires a reason for waste',()=>{
+test('incoming weight is converted between kg and g and accepts an optional reason for waste',()=>{
  const p={...preview,execution:{reporting_type:'incoming'},material_consumption_policy:'bom_start_v1',input_qty:50.4,input_unit:'kg',output_unit:'g'}
  const d=completionDraft(p);d.waste_qty=1
- assert.throws(()=>completionPayload(p,d,'sort'),/原因/)
+ assert.equal(completionPayload(p,d,'sort').difference_reason,'')
  d.difference_reason='色选废料'
  assert.equal(completionPayload(p,d,'sort').actual_output_qty,49400)
 })

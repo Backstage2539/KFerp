@@ -123,10 +123,14 @@ test('single or multiple weight batches expand through the task title without st
   state.toggleFinishPanel(base);assert.equal(state.startPanel.open,false)
 })
 
-test('task header completes the expanded batch form',async()=>{
+test('batch task completion button opens its form without posting',async()=>{
  const {state,tree}=await harness()
  const task={job_card_id:222,work_order_id:333,work_order_no:'WO-TEST',product_name:'豆',operation:'烘焙',workstation:'包装台',status:'running',roster_employee_id:1,reporting_type:'batch',material_consumption_policy:'bom_start_v1',planned_batch_count:1}
- state.overview.value={tasks:[task]};state.openFinishPanel(task);let count=0;state.finishForm.value=[{completeAll(){count++}}]
- const button=findNode(await tree(),node=>node.type==='button'&&node.children==='完成所有批次')
- assert.ok(button);assert.equal(button.props.disabled,false);button.props.onClick();assert.equal(count,1)
+ state.overview.value={tasks:[task]}
+ const button=findNode(await tree(),node=>node.type==='button'&&node.children==='工序完成')
+ assert.ok(button);assert.equal(button.props.disabled,false);button.props.onClick()
+ assert.equal(state.finishPanel.task.job_card_id,222)
+ assert.equal(state.finishPanel.open,true)
+ state.closeFinishPanel()
+ assert.equal(state.finishPanel.open,false)
 })

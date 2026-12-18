@@ -36,12 +36,37 @@ test('all batch rows show independent planned defaults and submit together',asyn
   assert.ok(calls[0].path.endsWith('/execution-batches/complete-all'));assert.equal(calls[0].body.batches[1].actual_output_qty,0.9)
  }finally{view.close()}
 })
+test('reopening a roasting card posts only the third batch with an empty reason', async () => {
+ const calls = []
+ const p = {...preview, execution:{reporting_type:'batch'}, material_consumption_policy:'bom_start_v1', input_unit:'kg', output_unit:'kg'}
+ const batches = [1,2,3].map(id => ({
+   id, batch_no:id, status:id === 3 ? 'pending' : 'completed', input_unit:'kg', output_unit:'kg',
+   actual_input_qty:15, actual_output_qty:12.2, actual_minutes:18,
+   planned_input_qty:15, planned_output_qty:12, planned_minutes:18,
+ }))
+ const api = {
+   apiGet:async path => path.endsWith('/execution-batches') ? {version:'v3',batches} : p,
+   apiSend:async (path, {body}) => { calls.push(body);return {job_card:{status:'completed'}} },
+ }
+ const view = await mount('../components/OperationCompletionForm.vue', {jobCardId:794}, api)
+ try {
+   const rows = view.el.querySelectorAll('.batch-row')
+   assert.ok(rows[0].querySelector('input').disabled && rows[1].querySelector('input').disabled)
+   await input(rows[2].querySelectorAll('input')[2], 12.2)
+   button(rows[2],'批次完成').click()
+   await settle()
+   assert.equal(calls.length,1)
+   assert.equal(calls[0].execution_batch_id,3)
+   assert.equal(calls[0].difference_reason,'')
+   assert.equal(calls[0].actual_output_qty,12.2)
+ } finally {view.close()}
+})
 test('a single batch can be completed without losing other drafts and zero output requires a remark',async()=>{
  const calls=[];let completed=false
  const p={...structuredClone(preview),execution:{reporting_type:'batch'},material_consumption_policy:'bom_start_v1',input_unit:'kg',output_unit:'kg',input_qty:2.5,started_input_qty:2.5,planned_qty:2}
  const state=()=>({version:'v1',batches:[{id:11,batch_no:1,planned_input_qty:1.25,planned_output_qty:1,planned_minutes:18,status:completed?'completed':'pending',actual_input_qty:completed?1.25:null,actual_output_qty:completed?1:null},{id:12,batch_no:2,planned_input_qty:1.25,planned_output_qty:1,planned_minutes:18,status:'pending'}]})
  const view=await mount('../components/OperationCompletionForm.vue',{jobCardId:51},{apiGet:async path=>path.endsWith('/execution-batches')?state():p,apiSend:async(path,{body})=>{calls.push({path,body});completed=true;return {completion:{message:'完成'}}}})
- try{let rows=view.el.querySelectorAll('.batch-row');await input(rows[1].querySelectorAll('input[type=number]')[2],0.9);await input(rows[0].querySelectorAll('input[type=number]')[2],0);button(rows[0],'批次完成').click();await settle();assert.match(view.el.textContent,/备注/);assert.equal(calls.length,0);await input(rows[0].querySelectorAll('input[type=number]')[2],1);button(rows[0],'批次完成').click();await settle();rows=view.el.querySelectorAll('.batch-row');assert.equal(calls[0].body.execution_batch_id,11);assert.equal(calls[0].body.actual_minutes_explicit,true);assert.equal(rows[1].querySelectorAll('input[type=number]')[2].value,'0.9');assert.match(rows[0].textContent,/已完成/)}finally{view.close()}
+ try{let rows=view.el.querySelectorAll('.batch-row');await input(rows[1].querySelectorAll('input[type=number]')[2],0.9);await input(rows[0].querySelectorAll('input[type=number]')[2],0);button(rows[0],'批次完成').click();await settle();assert.match(rows[0].querySelector('label:last-of-type [role=alert]').textContent,/零.*备注/);assert.equal(calls.length,0);await input(rows[0].querySelectorAll('input[type=number]')[2],1);button(rows[0],'批次完成').click();await settle();rows=view.el.querySelectorAll('.batch-row');assert.equal(calls[0].body.execution_batch_id,11);assert.equal(calls[0].body.actual_minutes_explicit,true);assert.equal(rows[1].querySelectorAll('input[type=number]')[2].value,'0.9');assert.match(rows[0].textContent,/已完成/)}finally{view.close()}
 })
 test('legacy initialization and conflict refresh retain batch inputs',async()=>{
  const calls=[];let initialized=false,previewVersion='v1'
@@ -83,7 +108,7 @@ test('incoming completion shows waste and calculated output instead of editable 
   const inputs=view.el.querySelectorAll('fieldset input')
   await input(inputs[1],1);assert.match(view.el.textContent,/合格产出：83 kg/)
   await input(view.el.querySelector('textarea'),'色选废料');button(view.el,'确认工序完成').click();await settle()
-  assert.equal(calls[0].waste_qty,1);assert.equal(calls[0].actual_output_qty,83)
+  assert.equal(calls[0].waste_qty,1);assert.equal(calls[0].actual_output_qty,83);assert.equal(calls[0].difference_reason,'色选废料')
  }finally{view.close()}
 })
 test('piece completion omits remainder fields and keeps entered minutes',async()=>{

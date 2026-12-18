@@ -113,7 +113,7 @@
               <template v-if="isSimplifiedTask(task)">
                 <button v-if="task.status === 'paused'" type="button" class="primary" :disabled="Boolean(busyKey) || loading || isTaskUnattended(task)" @click="handleTaskAction(task, 'resume')">恢复</button>
                 <button v-else-if="needsConfirmedStart(task)" type="button" class="primary" :disabled="Boolean(busyKey) || loading || isTaskUnattended(task) || batchIssue.open" @click="startTask(task)">开工</button>
-                <button v-else-if="!isInlineBatchTask(task) || isHistoricalBatchTask(task)" type="button" class="primary" :disabled="Boolean(busyKey) || loading || isTaskUnattended(task)" @click="openFinishPanel(task)">工序完成</button><button v-else type="button" class="primary" :disabled="!isFinishPanelForTask(task) || !['running','paused'].includes(task.status) || Boolean(busyKey) || loading || isTaskUnattended(task)" @click="finishForm?.[0]?.completeAll()">完成所有批次</button>
+                <button v-else type="button" class="primary" aria-haspopup="dialog" :disabled="Boolean(busyKey) || loading || isTaskUnattended(task)" @click="openFinishPanel(task)">工序完成</button>
                 <small v-if="isTaskUnattended(task)" class="schedule-required">今日无人值班，请先完成排班</small>
                 <button type="button" class="secondary" @click="openExecutionHub(task, 'job_card')">查看工单</button>
               </template>
@@ -156,7 +156,7 @@
             </div>
 
             <ExecutionBatchPreview v-if="startPanel.open && sameTask(startPanel.task,task) && isInlineBatchTask(task)" :job-card-id="Number(task.job_card_id)" />
-            <OperationCompletionForm v-if="isFinishPanelForTask(task)" ref="finishForm" :external-bulk="isInlineBatchTask(task)" :can-complete="['running','paused'].includes(task.status) && !isTaskUnattended(task)" :key="task.job_card_id" :job-card-id="Number(task.job_card_id)" :return-params="completionReturnParams(task)" @close="closeFinishPanel" @posted="automaticPosted" @top-up-posted="load" @batch-state="state => setBatchState(task,state)" />
+
           </div>
         </div>
       </article>
@@ -165,6 +165,15 @@
         <span>{{ emptyState.hint }}</span>
       </div>
     </section>
+    <dialog ref="completionDialog" class="completion-drawer" aria-labelledby="completion-title"
+      @cancel.prevent="finishForm?.requestClose()" @click.self="closeOnBackdrop">
+      <OperationCompletionForm v-if="finishPanel.open && completionTask" ref="finishForm"
+        :key="completionTask.job_card_id + ':' + finishPanel.revision"
+        :job-card-id="Number(completionTask.job_card_id)" :task-title="taskTitle(completionTask)"
+        :work-order-no="completionTask.work_order_no" :return-params="completionReturnParams(completionTask)"
+        :can-complete="['running','paused'].includes(completionTask.status) && !isTaskUnattended(completionTask)"
+        @close="closeFinishPanel" @posted="automaticPosted" @top-up-posted="load" />
+    </dialog>
     <WorkstationBatchIssueDrawer v-if="batchIssue.open" :task-ids="batchIssue.ids" :workstation="selectedWorkstation" :return-params="{scope}" :replenishment="batchIssue.replenishment" :start-shortages="batchIssue.startShortages" :start-input="batchIssue.startInput" @close="batchIssue.open = false" @posted="batchIssuePosted" @cancelled="batchIssueCancelled" />
     <ProductionExecutionHubDrawer
       :open="executionHub.open"
@@ -326,19 +335,30 @@ const issue = reactive({ open: false, mode: '', title: '', task: null, note: '' 
 const executionHub = reactive({ open: false, workOrderId: 0, jobCardId: 0, focus: '' })
 const requestedJobCardID = computed(() => Number(props.viewParams?.job_card_id || 0))
 const taskFeedback = reactive({ taskKey: '', message: '', error: '' })
-const finishPanel = reactive({open:false,task:null})
+const finishPanel = reactive({open:false,task:null,revision:0})
+const completionDialog = ref(null)
+const completionTask = computed(() => tasks.value.find(row => sameTask(row, finishPanel.task)) || finishPanel.task)
+function closeOnBackdrop(event) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  if (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom)
+    finishForm.value?.requestClose()
+}
 const finishForm = ref(null)
-const batchStates = reactive({})
 function isInlineBatchTask(task) { return task?.material_consumption_policy === 'bom_start_v1' && task?.reporting_type === 'batch' }
-function isHistoricalBatchTask(task) { return Boolean(batchStates[task.job_card_id]?.reason?.includes('历史汇总')) }
-function setBatchState(task,state) { batchStates[task.job_card_id]=state }
 const requestedTaskNotice = ref(null)
 let overviewLoadRevision = 0
 
 const tasks = computed(() => overview.value.tasks || [])
 async function convertedOldOrder(){closeFinishPanel();message.value='核对已保存，后续工序可直接完成';await load()}
 const lastAutomaticResult=ref(null)
-async function automaticPosted(data){message.value=data.completion?.message || '完成记录已保存';lastAutomaticResult.value={...data.completion};if(!data.batchPartial)finishPanel.open=false;await load()}
+async function automaticPosted(data) {
+  const receipt = data.completion || data.items?.at(-1)?.completion
+  message.value = receipt?.message || '完成记录已保存'
+  lastAutomaticResult.value = {...receipt}
+  if (data.operationPartial) finishPanel.revision++
+  else if (!data.batchPartial) closeFinishPanel()
+  await load()
+}
 watch(selectedWorkstation, () => { selectedIssueTasks.value = []; if (!batchIssue.recovering) batchIssue.open = false })
 watch(tasks, rows => { const available = new Set(rows.filter(workstationCanOpenIssue).map(task => Number(task.job_card_id))); selectedIssueTasks.value = selectedIssueTasks.value.filter(id => available.has(id)) })
 const sections = computed(() => {
@@ -588,6 +608,7 @@ function closeIssue() {
 }
 
 function closeFinishPanel() {
+  completionDialog.value?.close()
   finishPanel.open = false
   finishPanel.task = null
 }
@@ -610,7 +631,7 @@ function openFinishPanel(task) {
   issue.task = null
   finishPanel.open = true
   finishPanel.task = task
-
+  nextTick(() => { if (finishPanel.open && !completionDialog.value?.open) completionDialog.value?.showModal() })
 }
 
 function openExecutionHub(task, focus = 'job_card') {
@@ -981,4 +1002,12 @@ textarea { resize: vertical; }
   .material-row:not(.material-head)>span{display:flex;justify-content:space-between;gap:12px}
   .material-row:not(.material-head)>span::before{content:attr(data-label);font-weight:400;color:#707a75}
 }
+.completion-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; border: 0;
+  width: min(52rem, 94vw); max-width: 100%; height: 100%; max-height: 100%;
+  box-sizing: border-box; color: inherit; background: #fff; overflow: auto; overscroll-behavior: contain;
+}
+.completion-drawer::backdrop { background: rgb(24 38 31 / 35%); }
+:global(body:has(dialog.completion-drawer[open])) { overflow: hidden; }
+@media (max-width: 700px) { .completion-drawer { width: 100%; } }
 </style>

@@ -54,23 +54,26 @@ export function completionDraft(preview) {
   if(preview.material_consumption_policy==='bom_start_v1')return {actual_output_qty:Number(preview.planned_qty||0),actual_input_qty:Number(preview.input_qty||0),waste_qty:0,actual_minutes:preview.planned_minutes == null ? 0 : suggestedCompletionMinutes(preview),difference_reason:'',finish_operation:true}
   return {actual_output_qty:Number(preview.planned_qty || 0)}
 }
-function quantity(value,unit) {
-  if (value === '' || value == null) throw new Error('请填写实际数量')
-  const n=Number(value);if(!Number.isFinite(n)||n<0) throw new Error('数量必须大于等于零')
-  if(!weightUnit(unit)&&!Number.isInteger(n)) throw new Error(`${unit}数必须是整数`)
+export function completionFieldError(field, message) {
+  return Object.assign(new Error(message), { field })
+}
+function quantity(value,unit,field='actual_output_qty') {
+  if (value === '' || value == null) throw completionFieldError(field,'请填写实际数量')
+  const n=Number(value);if(!Number.isFinite(n)||n<0) throw completionFieldError(field,'数量必须大于等于零')
+  if(!weightUnit(unit)&&!Number.isInteger(n)) throw completionFieldError(field,`${unit}数必须是整数`)
   return n
 }
 export function completionPayload(preview,draft,id) {
   if(preview.material_consumption_policy==='bom_start_v1'){
-   const minutes=Number(draft.actual_minutes);if(draft.actual_minutes==='' || draft.actual_minutes==null || !Number.isInteger(minutes)||minutes<0)throw new Error('请填写有效工时')
+   const minutes=Number(draft.actual_minutes);if(draft.actual_minutes==='' || draft.actual_minutes==null || !Number.isInteger(minutes)||minutes<0)throw completionFieldError('actual_minutes','请填写有效工时')
    if(preview.execution?.reporting_type==='piece') {
     const output=quantity(draft.actual_output_qty,preview.output_unit)
-    if(output<=0 || output>Number(preview.planned_qty))throw new Error('本次完成件数必须大于零且不能超过剩余目标')
+    if(output<=0 || output>Number(preview.planned_qty))throw completionFieldError('actual_output_qty','本次完成件数必须大于零且不能超过剩余目标')
     if(preview.plan_remainder_eligible===false){
-    if(!draft.remainder_confirmed)throw new Error('请称重并确认实际余料')
-    const remainder=quantity(draft.actual_remainder_g,'g')
-    if(!Number.isInteger(remainder)||remainder>Number(preview.packaging_available_g))throw new Error('余料重量必须为不超过可用量的整数克')
-    if(remainder!==packagingExpectedRemainder(preview,output)&&!String(draft.difference_reason||'').trim())throw new Error('实际余料与预计不一致，请填写差异原因')
+    if(!draft.remainder_confirmed)throw completionFieldError('remainder_confirmed','请称重并确认实际余料')
+    const remainder=quantity(draft.actual_remainder_g,'g','actual_remainder_g')
+    if(!Number.isInteger(remainder)||remainder>Number(preview.packaging_available_g))throw completionFieldError('actual_remainder_g','余料重量必须为不超过可用量的整数克')
+    if(remainder!==packagingExpectedRemainder(preview,output)&&!String(draft.difference_reason||'').trim())throw completionFieldError('difference_reason','实际余料与预计不一致，请填写差异原因')
     const seen=new Set()
     const selected=(draft.selected_unissued_remainders||[]).map(row=>{
       const key=`${row.batch_code}\u0000${row.warehouse}\u0000${Number(row.owner_customer_id||0)}`
@@ -83,16 +86,19 @@ export function completionPayload(preview,draft,id) {
     }
     return {request_id:id,expected_version:preview.version,input_unit:preview.input_unit,output_unit:preview.output_unit,actual_input_qty:output,actual_output_qty:output,finish_operation:output===Number(preview.planned_qty),actual_minutes:minutes,actual_minutes_explicit:true,difference_reason:draft.difference_reason||'',remainder_mode:'plan_transfer'}
    }
-   const input=quantity(draft.actual_input_qty,preview.input_unit)
+   const input=quantity(draft.actual_input_qty,preview.input_unit,'actual_input_qty')
    const incoming=preview.execution?.reporting_type==='incoming'
-   const waste=incoming ? quantity(draft.waste_qty,preview.input_unit) : 0
-   if(incoming && waste>input)throw new Error('废料不能超过实际投入')
-   if(incoming && waste>0 && !String(draft.difference_reason||'').trim())throw new Error('请填写废料原因')
+   const waste=incoming ? quantity(draft.waste_qty,preview.input_unit,'waste_qty') : 0
+   if(incoming && waste>input)throw completionFieldError('waste_qty','废料不能超过实际投入')
    const output=incoming ? incomingOutput(input,waste,preview.input_unit,preview.output_unit) : quantity(draft.actual_output_qty,preview.output_unit)
+   if (input > 0 && output === 0 && draft.finish_operation !== false && !String(draft.difference_reason || '').trim())
+     throw completionFieldError('difference_reason','零产出请填写原因')
    return {request_id:id,expected_version:preview.version,input_unit:preview.input_unit,output_unit:preview.output_unit,actual_input_qty:input,actual_output_qty:output,...(incoming?{waste_qty:waste}:{}),finish_operation:draft.finish_operation!==false,actual_minutes:minutes,actual_minutes_explicit:true,difference_reason:draft.difference_reason||''}
   }
   const output=quantity(draft.actual_output_qty,preview.output_unit)
-  return {request_id:id,expected_version:preview.version,output_unit:preview.output_unit,actual_output_qty:output,finish_operation:true}
+  if (output === 0 && Number(preview.input_qty) > 0 && !String(draft.difference_reason || '').trim())
+    throw completionFieldError('difference_reason','零产出请填写原因')
+  return {request_id:id,expected_version:preview.version,output_unit:preview.output_unit,actual_output_qty:output,finish_operation:true,...(draft.difference_reason ? {difference_reason:draft.difference_reason} : {})}
 }
 export function packagingExpectedRemainder(preview,output) {
  return Math.max(0,Number(preview?.packaging_available_g||0)-Math.round(Number(output||0)*Number(preview?.packaging_standard_g_per_piece||0)))

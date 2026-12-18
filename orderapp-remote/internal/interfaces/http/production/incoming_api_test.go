@@ -85,6 +85,7 @@ func TestIncomingModeMultiStationAndWasteAPI(t *testing.T) {
 		t.Fatal("excess waste accepted")
 	}
 	invalid["waste_qty"] = 1
+	delete(invalid, "difference_reason")
 	invalid["request_id"] = "valid-waste"
 	for i := 0; i < 2; i++ {
 		r = serveMultilevelProductionJSON(t, e, "POST", fmt.Sprintf("/api/job-cards/%d/complete", a), invalid)
@@ -92,6 +93,7 @@ func TestIncomingModeMultiStationAndWasteAPI(t *testing.T) {
 			t.Fatalf("complete %d: %s", i, r.Body.String())
 		}
 	}
+	assertProductionFlowCount(t, pool, schema, "production_operation_events", "request_id='valid-waste' AND difference_reason=''", 1)
 	var output, loss float64
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT actual_output_qty::float8,actual_loss_qty::float8 FROM %s.job_cards WHERE id=$1`, schema), a).Scan(&output, &loss); err != nil {
 		t.Fatal(err)

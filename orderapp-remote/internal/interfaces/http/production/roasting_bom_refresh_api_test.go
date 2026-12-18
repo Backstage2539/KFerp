@@ -34,6 +34,7 @@ func TestOperationCompletionRefreshesPublishedRoastingBOMAtomically(t *testing.T
 	pool, schema := newProductionFlowTestDB(t)
 	ctx := context.Background()
 	app, _, workOrderID := createSubmittedFullStockTypedPlan(t, ctx, pool, schema, 87301)
+	useHistoricalCompletionCard(t, ctx, pool, schema, workOrderID)
 	start := serveMultilevelProductionJSON(t, app, http.MethodPost, fmt.Sprintf("/api/produce/work-orders/%d/start", workOrderID), nil)
 	if start.Code != http.StatusOK {
 		t.Fatalf("start work order status=%d body=%s", start.Code, start.Body.String())
@@ -244,6 +245,7 @@ func TestOperationCompletionPreviewUsesFrozenRoastingBOMWithoutReservations(t *t
 	pool, schema := newProductionFlowTestDB(t)
 	ctx := context.Background()
 	app, _, workOrderID := createSubmittedFullStockTypedPlan(t, ctx, pool, schema, 87401)
+	useHistoricalCompletionCard(t, ctx, pool, schema, workOrderID)
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s.materials(id,code,name,kind,unit,cost_unit,onhand_g,onhand_units,purchase_price,sale_price) VALUES
 		 (40,'ROAST-SECOND','第二配料','bean','kg','kg',50000,0,1,0),
