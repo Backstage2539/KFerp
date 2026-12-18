@@ -48,8 +48,9 @@ function fieldName(id: string) { return props.config.fields.find(f => f.id === i
     <button class="primary" :disabled="busy || !parts.length" @tap="emit('save',parts)">保存默认规则</button>
   </view>
 </template>
-<style src="./green.css"></style>
 <style scoped>
+@import "./green.css";
+
 .rule-part { padding: 12rpx 0; border-bottom: 1rpx solid #dce5df; }
 .actions { display: flex; gap: 20rpx; }
 </style>

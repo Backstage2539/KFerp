@@ -104,8 +104,9 @@ async function persist() {
     </view>
   </view>
 </template>
-<style src="./green.css"></style>
 <style scoped>
+@import "./green.css";
+
 .choices { padding: 16rpx; border-radius: 12rpx; background: #f4f7f5; }
 .pick-label { flex: 1; padding: 12rpx 0; }
 </style>

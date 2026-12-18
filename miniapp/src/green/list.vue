@@ -130,8 +130,9 @@ onShow(() => { void refreshMiniappShareMenu() })
     <text v-if="loading" class="muted">正在读取批次…</text>
   </view>
 </template>
-<style src="./green.css"></style>
 <style scoped>
+@import "./green.css";
+
 .swipe-row { position:relative; overflow:hidden; margin-bottom:20rpx; border-radius:16rpx; }
 .swipe-card { position:relative; margin:0; min-height:88rpx; box-sizing:border-box; transition:transform .18s ease-out; touch-action:pan-y; }
 .swipe-card.dragging { transition:none; }

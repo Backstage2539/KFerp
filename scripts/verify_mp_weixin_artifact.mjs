@@ -102,6 +102,29 @@ if (pagesWithoutShareHooks.length > 0) {
   process.exit(1)
 }
 
+// The mp-weixin compiler can emit a nonempty WXSS with only the last style block.
+if (declaredPages.includes('green/list')) {
+  const expectedClasses = {
+    'green/list': ['green-page', 'toolbar', 'section', 'row', 'primary', 'swipe-card', 'swipe-actions'],
+    'green/TagPicker': ['row', 'action', 'choices'],
+    'green/NumberRule': ['section', 'label', 'rule-part'],
+  }
+  const missingStyles = []
+  for (const [component, classes] of Object.entries(expectedClasses)) {
+    const css = await readFile(path.join(absoluteRoot, component + '.wxss'), 'utf8')
+    const selectors = css.replace(/\{[^{}]*\}/g, '\n')
+    for (const name of classes) {
+      if (!new RegExp('\\.' + name + '(?![\\w-])').test(selectors)) {
+        missingStyles.push(component + '.wxss .' + name)
+      }
+    }
+  }
+  if (missingStyles.length) {
+    console.error('ERROR: missing compiled green batch styles:\n' + missingStyles.join('\n'))
+    process.exit(1)
+  }
+}
+
 if (manifestPath) {
   await writeFile(path.resolve(manifestPath), `${requiredFiles.join('\n')}\n`, 'utf8')
 }
