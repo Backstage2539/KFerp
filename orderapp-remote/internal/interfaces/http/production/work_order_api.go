@@ -17,6 +17,7 @@ import (
 )
 
 type jobCardActualsRequest struct {
+	SeenCustomerNoteRevisions  []int64                                    `json:"seen_customer_note_revisions"`
 	RemainderMode              string                                     `json:"remainder_mode"`
 	SelectedUnissuedRemainders []productionapp.PackagingUnissuedRemainder `json:"selected_unissued_remainders"`
 	ActualRemainderG           *float64                                   `json:"actual_remainder_g"`
@@ -481,7 +482,7 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 			RemainderMode:              req.RemainderMode,
 			RemainderWarehouse:         strings.TrimSpace(req.RemainderWarehouse),
 			WasteQty:                   req.WasteQty,
-			RequestID:                  req.RequestID, ExpectedVersion: req.ExpectedVersion, InputUnit: req.InputUnit, OutputUnit: req.OutputUnit, DifferenceReason: req.DifferenceReason, FinishOperation: req.FinishOperation, Materials: req.Materials,
+			SeenCustomerNoteRevisions:  req.SeenCustomerNoteRevisions, RequestID: req.RequestID, ExpectedVersion: req.ExpectedVersion, InputUnit: req.InputUnit, OutputUnit: req.OutputUnit, DifferenceReason: req.DifferenceReason, FinishOperation: req.FinishOperation, Materials: req.Materials,
 			ExecutionBatchID: req.ExecutionBatchID, ActualOutputPresent: req.ActualOutputQty != nil, ActualMinutesExplicit: req.ActualMinutesExplicit,
 			ID:              id,
 			EmployeeID:      support.CurrentEmployeeID(c),

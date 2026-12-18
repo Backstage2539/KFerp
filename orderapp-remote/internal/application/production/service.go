@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"orderapp/internal/domain/operationnote"
 	productiondomain "orderapp/internal/domain/production"
 	stockdomain "orderapp/internal/domain/stock"
 	"sort"
@@ -1058,16 +1059,17 @@ type JobCardQuery struct {
 }
 
 type JobCardRow struct {
-	SchedulingMode          string             `json:"scheduling_mode"`
-	ThroughputPerHour       float64            `json:"throughput_per_hour"`
-	PlannedSeconds          *float64           `json:"planned_seconds"`
-	StandardMinutes         int                `json:"standard_minutes"`
-	PlannedCostUnavailable  bool               `json:"planned_cost_unavailable"`
-	ActualCostUnavailable   bool               `json:"actual_cost_unavailable"`
-	AssignedEmployeeID      int64              `json:"assigned_employee_id"`
-	CollaboratorEmployeeIDs []int64            `json:"collaborator_employee_ids"`
-	Collaborators           []ScheduleEmployee `json:"collaborators"`
-	ScheduleVersion         int64              `json:"schedule_version"`
+	CustomerNotes           []operationnote.CustomerNote `json:"customer_notes,omitempty"`
+	SchedulingMode          string                       `json:"scheduling_mode"`
+	ThroughputPerHour       float64                      `json:"throughput_per_hour"`
+	PlannedSeconds          *float64                     `json:"planned_seconds"`
+	StandardMinutes         int                          `json:"standard_minutes"`
+	PlannedCostUnavailable  bool                         `json:"planned_cost_unavailable"`
+	ActualCostUnavailable   bool                         `json:"actual_cost_unavailable"`
+	AssignedEmployeeID      int64                        `json:"assigned_employee_id"`
+	CollaboratorEmployeeIDs []int64                      `json:"collaborator_employee_ids"`
+	Collaborators           []ScheduleEmployee           `json:"collaborators"`
+	ScheduleVersion         int64                        `json:"schedule_version"`
 
 	ID                           int64    `json:"id"`
 	WorkOrderID                  int64    `json:"work_order_id"`
@@ -1887,6 +1889,7 @@ type WorkOrderDetail struct {
 }
 
 type JobCardActionCommand struct {
+	SeenCustomerNoteRevisions  []int64                      `json:"seen_customer_note_revisions,omitempty"`
 	RemainderMode              string                       `json:"remainder_mode,omitempty"`
 	ExecutionBatchID           int64                        `json:"execution_batch_id,omitempty"`
 	ActualOutputPresent        bool                         `json:"actual_output_present,omitempty"`
@@ -3267,6 +3270,9 @@ func (s *Service) GetWorkOrderDetail(ctx context.Context, id int64) (WorkOrderDe
 	}); ok {
 		startedMaterialCost, _ = source.GetWorkOrderStartedMaterialCost(ctx, wo.ID)
 	}
+	if err = s.loadTaskCustomerNotes(ctx, jobCards); err != nil {
+		return WorkOrderDetail{}, err
+	}
 	return WorkOrderDetail{
 		StartedMaterialCost: startedMaterialCost,
 		FrozenBOM:           FrozenWorkOrderBOM{VersionID: wo.FrozenBomVersionID, MaterialSnapshot: wo.MaterialSnapshot},
@@ -3757,6 +3763,9 @@ func (s *Service) ProductionWorkstationOverview(ctx context.Context, query Produ
 	if err != nil {
 		return ProductionWorkstationOverview{}, err
 	}
+	if err = s.loadTaskCustomerNotes(ctx, jobCards); err != nil {
+		return ProductionWorkstationOverview{}, err
+	}
 	activeWorkOrderIDs := make([]int64, 0, len(workOrders))
 	for _, workOrder := range workOrders {
 		if isActiveProductionTaskStatus(workOrder.Status) {
@@ -4219,7 +4228,7 @@ func productionTaskFromJobCard(card JobCardRow, workOrder WorkOrderRow) Producti
 		BomSpecID:        workOrder.BomSpecID,
 		BomVariantID:     workOrder.BomVariantID,
 		SpecLabel:        frozenWorkstationSpecLabel(workOrder.SalesSpecSnapshotJSON),
-		RelatedOrders:    workstationOperationOrders(workOrder.RelatedOrders, card.OperationID, card.SequenceNo),
+		RelatedOrders:    workstationCustomerNotes(card, workOrder.RelatedOrders),
 		ReportingType:    frozenOperationReportingType(workOrder, card.SequenceNo),
 		ProductionPlanID: workOrder.ProductionPlanID, ProductionPlanItemID: workOrder.ProductionPlanItemID,
 		JobCardID: card.ID, OperationID: card.OperationID, WorkstationID: card.WorkstationID, AssignedEmployeeID: card.AssignedEmployeeID, CollaboratorEmployeeIDs: []int64{}, Collaborators: []ScheduleEmployee{}, ScheduleVersion: card.ScheduleVersion,

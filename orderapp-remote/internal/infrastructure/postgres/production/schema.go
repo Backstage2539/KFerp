@@ -60,6 +60,9 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 	if err := ensurePlanRemainderSchema(ctx, pool, schema); err != nil {
 		return err
 	}
+	if err := ensureTaskCustomerNotes(ctx, pool, schema); err != nil {
+		return err
+	}
 	return backfillQualityStatusesFromInspections(ctx, pool, schema)
 }
 

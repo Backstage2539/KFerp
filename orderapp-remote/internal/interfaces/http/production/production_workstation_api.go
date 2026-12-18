@@ -150,6 +150,19 @@ func registerProductionWorkstationAPI(e *echo.Echo, productionSvc *productionapp
 		}
 		return c.Redirect(http.StatusFound, support.PrefixRelativeLocation(c, target))
 	})
+	e.GET("/api/production/workstation/tasks/:id/note-images/:image", func(c echo.Context) error {
+		card, err := parseJobCardID(c.Param("id"))
+		image, imageErr := parseJobCardID(c.Param("image"))
+		if err != nil || imageErr != nil {
+			return echo.NewHTTPError(400, "任务或图片无效")
+		}
+		img, err := productionSvc.TaskCustomerNoteImage(c.Request().Context(), card, image, c.QueryParam("size") == "thumb")
+		if err != nil {
+			return echo.NewHTTPError(404, "图片不可用")
+		}
+		c.Response().Header().Set("Cache-Control", "private, no-store")
+		return c.Blob(200, img.ContentType, img.Data)
+	})
 	e.GET("/api/production/workstation-overview", func(c echo.Context) error {
 		rows, err := productionSvc.ProductionWorkstationOverview(c.Request().Context(), productionapp.ProductionWorkstationOverviewQuery{
 			Limit:      support.IntParam(c, "limit", 500),

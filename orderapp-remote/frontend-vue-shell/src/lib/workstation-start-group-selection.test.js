@@ -11,7 +11,8 @@ const file=new URL('../components/OperationStartGroupForm.vue',import.meta.url)
 const {descriptor}=parse(readFileSync(file,'utf8'))
 let code=compileScript(descriptor,{id:'group-selection-test',inlineTemplate:true}).content
 code=code.replace("import {apiSend} from '../api/client'","const apiSend=(...args)=>globalThis.__groupSelectionApi(...args)")
-code=code.replace(/from (['"])([^'"]+)\1/g,(_,quote,path)=>`from ${JSON.stringify(path.startsWith('.')?new URL(/\.[a-z]+$/.test(path)?path:`${path}.js`,file).href:import.meta.resolve(path))}`)
+code=code.replace("import CustomerOperationNote from '../components/CustomerOperationNote.vue'", "const CustomerOperationNote = { props:['note'], setup:props=>()=>props.note?.text || '' }")
+ code=code.replace(/from (['"])([^'"]+)\1/g,(_,quote,path)=>`from ${JSON.stringify(path.startsWith('.')?new URL(/\.[a-z]+$/.test(path)?path:`${path}.js`,file).href:import.meta.resolve(path))}`)
 const View=(await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default
 const tick=async()=>{for(let i=0;i<3;i++){await nextTick();await new Promise(r=>setImmediate(r))}}
 const preview=ids=>({version:`group-${ids.join('-')}`,tasks:ids.map(id=>({job_card_id:id,work_order_id:id,product_name:`商品${id}`,input_qty:1,planned_qty:1,input_unit:'袋',output_unit:'袋',version:`v${id}`,materials:[]}))})

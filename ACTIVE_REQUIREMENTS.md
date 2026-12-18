@@ -1,3 +1,7 @@
+## PR-797 客户工序图文备注
+
+分支 `codex/customer-operation-notes`，验收人 Van。DEV-PR797-01 客户档案图文原子保存与权限。DEV-PR797-02 工位、合并开工及工单历史。数据库与 HTTP 验证见 `TestCustomerOperationNotesAcrossArchiveAndWorkstation`，手册见 `orderapp-remote/docs/OP_MANUAL_PRODUCTION.md`。
+
 ### PR-795-PLAN-TRANSFER-RETURN
 
 - 分支 `codex/plan-transfer-return`，目标开发环境，验收人 Van。

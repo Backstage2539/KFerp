@@ -75,6 +75,7 @@
               <article v-for="row in operations" :key="row.job_card_id" class="operation-card" :class="statusTone(row.status)">
                 <div class="operation-sequence">{{ row.sequence_no || '-' }}</div>
                 <div class="operation-main">
+                  <CustomerOperationNote v-for="note in cardNotes.get(row.job_card_id)" :key="note.customer_id" :note="note" :card-id="row.job_card_id" :customer-name="note.customer_name" />
                   <div class="operation-title"><strong>{{ row.operation || '工序' }}</strong><span>{{ batchLabel(row) }}</span><em>{{ operationExecutionStatus(row) }}</em></div>
                   <p>{{ row.workstation || '未分配工位' }} · 负责人：{{ row.assigned_to || '按当天工位排班自动确定' }}</p>
                   <details v-if="isOperationRecorded(row)" class="record-details">
@@ -120,6 +121,7 @@
 </template>
 
 <script setup>
+import CustomerOperationNote from './CustomerOperationNote.vue'
 import { optionalProcessingRequest, processingRequestDestination } from '../lib/customer-processing-workflow'
 import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
@@ -147,6 +149,7 @@ const frozenSpecLabel = computed(() => {
   try { const snapshot = JSON.parse(detail.value.work_order?.sales_spec_snapshot_json || '{}'); return snapshot.spec_label || snapshot.name || '未记录' } catch { return '未记录' }
 })
 const header = computed(() => hub.value.header || detail.value.work_order || {})
+const cardNotes = computed(() => new Map((detail.value.job_cards || []).map(card => [card.id,card.customer_notes || []])))
 const operations = computed(() => (hub.value.operation_progress || []).map((row, index, rows) => ({ ...row, batch_index: rows.filter((item, itemIndex) => item.sequence_no === row.sequence_no && itemIndex <= index).length, batch_count: rows.filter((item) => item.sequence_no === row.sequence_no).length })))
 const workOrderHasNoPendingOperations = computed(() => operations.value.length > 0 && operations.value.every((row) => ['completed', 'cancelled'].includes(String(row.status || '').toLowerCase())))
 const qualityStatus = computed(() => hub.value.quality_status || {})

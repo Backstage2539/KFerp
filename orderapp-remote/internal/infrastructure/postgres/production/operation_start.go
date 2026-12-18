@@ -243,6 +243,9 @@ func (r Repository) startOperationLockedTx(ctx context.Context, tx pgx.Tx, cmd a
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.job_cards SET status='running',started_at=now(),resumed_at=now(),paused_at=NULL,metrics_json=metrics_json-'timer_elapsed_seconds',operator=$2,assigned_employee_id=$3,assigned_to=$2,assigned_employee_name=$2 WHERE id=$1`, r.schema), cmd.ID, cmd.Operator, cmd.EmployeeID); err != nil {
 		return out, err
 	}
+	if err = checkSeenCustomerNotes(ctx, tx, r.schema, cmd.ID, cmd.SeenCustomerNoteRevisions); err != nil {
+		return out, err
+	}
 	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "job_card", &cmd.ID, "start_consumption", nil, nil, nil, infra.AuditMeta{"event_id": eventID, "stock_entry_id": doc.ID, "materials": cmd.Materials, "input_qty": cmd.ActualInputQty}); err != nil {
 		return out, err
 	}

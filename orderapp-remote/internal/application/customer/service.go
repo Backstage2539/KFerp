@@ -227,6 +227,7 @@ type AssetObject struct {
 }
 
 type Repository interface {
+	OperationNoteRepository
 	Upsert(ctx context.Context, actor string, id *int64, cmd UpsertCommand) (int64, error)
 	List(ctx context.Context, query ListQuery) (ListResult, error)
 	Editor(ctx context.Context, id int64) (*EditorData, error)

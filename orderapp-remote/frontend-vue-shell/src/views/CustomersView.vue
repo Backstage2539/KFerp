@@ -113,6 +113,7 @@
       </form>
 
       <div v-if="editingId" class="customer-extra">
+        <CustomerOperationNotesEditor :key="editingId" :customer-id="editingId" />
         <CustomerShippingPolicies :key="editingId" :customer-id="Number(editingId)" />
         <section class="recipient-address-book">
           <div class="section-head">
@@ -253,6 +254,7 @@
 </template>
 
 <script setup>
+import CustomerOperationNotesEditor from '../components/CustomerOperationNotesEditor.vue'
 import CustomerShippingPolicies from '../components/CustomerShippingPolicies.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
