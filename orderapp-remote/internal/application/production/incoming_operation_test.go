@@ -3,19 +3,19 @@ package production
 import "testing"
 
 func TestIncomingOutputUsesWasteAndCompatibleWeightUnits(t *testing.T) {
-	out, err := IncomingOutputQuantity(84, "kg", 1, "g", "清理废料")
+	out, err := IncomingOutputQuantity(84, "kg", 1, "g")
 	if err != nil || out != 83000 {
 		t.Fatalf("got %v, %v, want 83000g", out, err)
 	}
 	for _, waste := range []float64{-1, 85} {
-		if _, err := IncomingOutputQuantity(84, "kg", waste, "kg", "原因"); err == nil {
+		if _, err := IncomingOutputQuantity(84, "kg", waste, "kg"); err == nil {
 			t.Fatalf("waste %v should fail", waste)
 		}
 	}
-	if _, err := IncomingOutputQuantity(84, "kg", 1, "kg", ""); err == nil {
-		t.Fatal("loss without reason should fail")
+	if got, err := IncomingOutputQuantity(36.6, "kg", 0.1, "kg"); err != nil || got != 36.5 {
+		t.Fatalf("waste with an empty reason: got %v, %v", got, err)
 	}
-	if _, err := IncomingOutputQuantity(84, "kg", 1, "袋", "原因"); err == nil {
+	if _, err := IncomingOutputQuantity(84, "kg", 1, "袋"); err == nil {
 		t.Fatal("different dimensions should fail")
 	}
 }

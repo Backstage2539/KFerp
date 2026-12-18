@@ -1,3 +1,9 @@
+### PR-794-WORKSTATION-REPORT-DRAWER
+
+- 分支 `codex/workstation-report-drawer`，目标开发环境，验收人 Van。
+- DEV-PR794-01 工序数量差异和色选废料说明选填，零产出批次需备注。
+- DEV-PR794-02 工位完工抽屉、分批报工及桌面与手机验证。
+
 ### PR-790-BEAN-PURCHASE-PROCESSING
 
 - 分支 `codex/bean-purchase-processing`，目标 develop，负责人 Codex。

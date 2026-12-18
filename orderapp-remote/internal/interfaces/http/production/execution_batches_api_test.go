@@ -236,6 +236,7 @@ func TestExecutionBatchesCompleteUsesStartedInputOnce(t *testing.T) {
 		t.Fatal("last batch silently left input balance")
 	}
 	payload["actual_input_qty"] = 14.962
+	delete(payload, "difference_reason")
 	payload["request_id"] = "last-batch"
 	res = serveMultilevelProductionJSON(t, e, "POST", prefix+"/complete", payload)
 	if res.Code != 200 {

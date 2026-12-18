@@ -332,10 +332,10 @@ test('workstation view lets wide task rows scroll and single-station filters fil
   assert.match(source, /@media \(max-width:\s*760px\)\s*\{[\s\S]*\.task-row\s*\{[^}]*grid-template-columns:\s*1fr;[^}]*min-width:\s*0;/)
 })
 
-test('workstation action buttons reveal their forms inside the clicked task row', () => {
+test('workstation completion opens in a dialog while issue details stay in their task row', () => {
   const source = readFileSync(new URL('../views/WorkstationView.vue', import.meta.url), 'utf8')
 
-  assert.match(source, /<OperationCompletionForm v-if="isFinishPanelForTask\(task\)"/)
+  assert.match(source, /<dialog[^>]*ref="completionDialog"[\s\S]*?<OperationCompletionForm v-if="finishPanel\.open && completionTask"/)
   assert.match(source, /class="task-action-panel"/)
   assert.match(source, /function isIssuePanelForTask\(task\)/)
   assert.match(source, /function isFinishPanelForTask\(task\)/)
@@ -349,7 +349,7 @@ test('workstation action buttons reveal their forms inside the clicked task row'
 test('completion preserves legacy output-only and new processed-input reporting', () => {
  const source=readFileSync(new URL('../views/WorkstationView.vue',import.meta.url),'utf8')
  const form=readFileSync(new URL('../components/OperationCompletionForm.vue',import.meta.url),'utf8')
- assert.match(source, /OperationCompletionForm v-if="isFinishPanelForTask\(task\)"/)
+ assert.match(source, /OperationCompletionForm v-if="finishPanel\.open && completionTask"/)
  assert.equal(isSimplifiedWorkstationTask({operation:'烘焙+除石'}),true)
  assert.doesNotMatch(source, /submitFinishPanel|finishRunningProduction|partial_finish/)
  assert.match(form,/completionQuantityLabel\(preview\.output_unit\)/)

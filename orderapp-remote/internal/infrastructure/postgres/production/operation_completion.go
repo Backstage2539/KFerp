@@ -166,7 +166,7 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 		if cmd.ActualInputQty <= 0 {
 			return out, fmt.Errorf("请确认本次处理投入")
 		}
-		cmd.ActualOutputQty, err = app.IncomingOutputQuantity(cmd.ActualInputQty, cmd.InputUnit, *cmd.WasteQty, cmd.OutputUnit, cmd.DifferenceReason)
+		cmd.ActualOutputQty, err = app.IncomingOutputQuantity(cmd.ActualInputQty, cmd.InputUnit, *cmd.WasteQty, cmd.OutputUnit)
 		if err != nil {
 			return out, err
 		}
@@ -188,8 +188,8 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 			cmd.ActualInputQty = cmd.ActualOutputQty
 		}
 	}
-	if !startPolicy && strings.TrimSpace(cmd.DifferenceReason) == "" && (cmd.ActualOutputQty > p.PlannedQty+1e-8 || (cmd.FinishOperation == nil || *cmd.FinishOperation) && math.Abs(cmd.ActualOutputQty-p.PlannedQty) > 1e-8) {
-		cmd.DifferenceReason = "现场按实际产出数量完成"
+	if cmd.ActualInputQty > 0 && cmd.ActualOutputQty == 0 && (cmd.FinishOperation == nil || *cmd.FinishOperation) && strings.TrimSpace(cmd.DifferenceReason) == "" {
+		return out, fmt.Errorf("零产出请填写原因")
 	}
 	if err = app.ValidateOperationQuantity(cmd.ActualInputQty, cmd.InputUnit); err != nil {
 		return out, err
