@@ -17,6 +17,7 @@ type StockProductionTarget struct {
 }
 
 type LinkedReplenishmentCommand struct {
+	Release              bool    `json:"release,omitempty"`
 	SourceWorkOrderID    int64   `json:"source_work_order_id"`
 	ConsumerWorkOrderIDs []int64 `json:"consumer_work_order_ids"`
 	ExpectedVersion      string  `json:"expected_version"`
@@ -37,7 +38,14 @@ type LinkedReplenishmentConsumer struct {
 	ReplenishUnits int64  `json:"replenish_units"`
 }
 
+type LinkedReplenishmentPlan struct {
+	ID     int64  `json:"id"`
+	No     string `json:"plan_no"`
+	Status string `json:"status"`
+}
+
 type LinkedReplenishmentPreview struct {
+	LinkedPlans       []LinkedReplenishmentPlan     `json:"linked_plans,omitempty"`
 	Version           string                        `json:"version"`
 	SourceWorkOrderID int64                         `json:"source_work_order_id"`
 	SourceWorkOrderNo string                        `json:"source_work_order_no"`

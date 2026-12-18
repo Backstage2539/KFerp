@@ -626,14 +626,17 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	available := map[string]float64{}
 	physicalAvailable := map[string]float64{}
 	inflight := map[string]float64{}
+	manufacturedMaterials := map[int64]bool{}
 	for _, key := range keys {
 		ref := refs[key]
 		input, frozenInput := replenishmentInputs[key]
 		owner := input.OwnerID
 		if ref.Type == "material" {
-			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL`, schema), ref.ID).Scan(&owner); err != nil {
+			var selfMade bool
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0), COALESCE(is_semi_finished,false) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL`, schema), ref.ID).Scan(&owner, &selfMade); err != nil {
 				return result, err
 			}
+			manufacturedMaterials[ref.ID] = selfMade
 		}
 		result.Owners[key] = owner
 		opts, err := componentSourceOptionsTx(ctx, tx, schema, app.ProductionPlanComponentSource{ComponentType: ref.Type, ComponentID: ref.ID, ComponentBOMSpecID: ref.BomSpecID, ComponentBOMVariantID: input.VariantID, ComponentSpecG: specs[key]}, owner)
@@ -649,26 +652,24 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 			eligibleWarehouses[o.Warehouse] = true
 			if o.OwnerCustomerID == owner {
 				grams := o.AvailableG
-				if _, purchase := purchaseBeans[key]; purchase && grams > 0 {
-					unbound, _, e := unboundWorkOrderReservationQtyTx(ctx, tx, schema, 0, ref.ID, o.Warehouse, owner)
+				units := o.AvailableUnits
+				if _, purchase := purchaseBeans[key]; (purchase || manufacturedMaterials[ref.ID] && ref.Type == "material") && (grams > 0 || units > 0) {
+					unbound, unboundUnits, e := unboundWorkOrderReservationQtyTx(ctx, tx, schema, 0, ref.ID, o.Warehouse, owner)
 					if e != nil {
 						return result, e
 					}
 					grams = max(int64(0), grams-unbound)
+					units = max(int64(0), units-unboundUnits)
 				}
 				g += grams
-				n += o.AvailableUnits
+				n += units
 			}
 		}
 		available[key] = manufacturingQtyFromCanonical(g, n, ref.Unit)
 		physicalAvailable[key] = available[key]
 		if policy == "manual" && ref.Type == "material" {
 			if _, isManufactured := bases[key]; isManufactured {
-				var isSemi bool
-				if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(is_semi_finished,false) FROM %s.materials WHERE id=$1`, schema), ref.ID).Scan(&isSemi); err != nil {
-					return result, err
-				}
-				if isSemi {
+				if manufacturedMaterials[ref.ID] {
 					var selectedG, selectedUnits int64
 					if planID > 0 {
 						if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(qty_g),0),COALESCE(SUM(qty_units),0) FROM %s.production_plan_semi_finished_selections WHERE production_plan_id=$1 AND item_key=$2`, schema), planID, key).Scan(&selectedG, &selectedUnits); err != nil {
@@ -1335,8 +1336,10 @@ func (r Repository) syncProductionPlanSupply(ctx context.Context, id int64, oper
 	}
 	result.Plan, result.Changed = current, changed || corrected
 	orders := purchaseGrindingOrders(current.Items)
-	if review && len(orders) == 0 {
-		return result, fmt.Errorf("此计划没有购豆加工需求")
+	if review && !changed && !corrected {
+		// The supply graph can already be correct while an older draft still
+		// carries a spurious gram in the material picking projection.
+		return reviewFrozenComponentDemandTx(ctx, tx, r.schema, current, operator, previewToken, checkOnly)
 	}
 	if len(orders) > 0 && result.Changed && !review {
 		result.ReviewRequired = true
@@ -1433,6 +1436,7 @@ func (r Repository) syncProductionPlanSupply(ctx context.Context, id int64, oper
 			}
 		}
 		result.Changes = purchaseSupplyRows(old, expansion.Plan, orders)
+		result.Changes = append(result.Changes, manufacturingSupplyReviewRows(old, expansion.Plan, len(orders) == 0)...)
 		result.PreviewToken, err = purchaseSupplyPreviewToken(current, expansion)
 		if err != nil {
 			return result, err

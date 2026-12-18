@@ -120,3 +120,12 @@ test('ordinary material offers an extra transfer when demand is covered or pendi
  assert.match(renderedRow(html,63),/生成调拨单/)
  assert.match(renderedRow(html,64),/生成调拨单/)
 })
+
+test('190 drip bags wait for their allocated grinding operation without a transfer', async () => {
+ const Component = await component()
+ const sources = [{id:1746,component_type:'material',component_id:171,unit:'kg',demand_g:1900,upstream_g:1900,required_g:0,options:[{warehouse:'raw',available_g:100}]}]
+ const dependencies = [{item:{output_type:'material',output_material_id:171,process_snapshot_json:JSON.stringify({operations:[{operation:'磨粉'}]})}}]
+ const html = await renderToString(Vue.createSSRApp(Component,{planningDraft:true,sources,dependencies}))
+ assert.match(html,/等待前道磨粉 1.900 kg/)
+ assert.doesNotMatch(html,/缺料|生成调拨单/)
+})

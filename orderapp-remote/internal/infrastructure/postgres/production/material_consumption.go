@@ -155,6 +155,16 @@ func componentMaterialConsumptionQuantitiesWithLoss(consumeUnit string, qtyPerUn
 	return
 }
 
+// BOM decimals cross multiple float multiplications before conversion to whole
+// inventory units. Remove only machine rounding noise at a positive integer.
+func ceilInventoryRequirement(qty float64) int64 {
+	nearest := math.Round(qty)
+	if nearest > 0 && math.Abs(qty-nearest) <= math.Min(1e-8, 2*(math.Nextafter(qty, math.Inf(1))-qty)) {
+		return int64(nearest)
+	}
+	return int64(math.Ceil(qty))
+}
+
 func componentConsumptionWeightGramsWithMaterialLossMode(consumeUnit string, qtyPerUnit, ratioPct float64, materialUnit string, rawG, outputG, packedUnits, boxUnits int64, outputQty float64, outputUnit string, materialLossRate float64, lossCalculationMode string) int64 {
 	normalized := normalizeBomConsumeUnit(consumeUnit)
 	if normalized == "ratio_pct" {
@@ -163,7 +173,7 @@ func componentConsumptionWeightGramsWithMaterialLossMode(consumeUnit string, qty
 			return 0
 		}
 		factor := materialLossFactor(materialLossRate, lossCalculationMode)
-		return int64(math.Ceil(float64(rawG) * ratio / 100 * factor))
+		return ceilInventoryRequirement(float64(rawG) * ratio / 100 * factor)
 	}
 	outputFactor := bomOutputBasisFactor(outputG, packedUnits, outputQty, outputUnit)
 	var grams float64
@@ -182,7 +192,7 @@ func componentConsumptionWeightGramsWithMaterialLossMode(consumeUnit string, qty
 	if grams <= 0 {
 		return 0
 	}
-	return int64(math.Ceil(grams))
+	return ceilInventoryRequirement(grams)
 }
 
 func productionWeightUnitGrams(unit string) float64 {
@@ -235,9 +245,9 @@ func materialSnapshotUsesCurrentBomLoss(raw []byte) bool {
 func componentConsumptionQtyWithOutputBasis(consumeUnit string, qtyPerUnit float64, ratioPct float64, unit string, rawG int64, outputG int64, packedUnits int64, boxUnits int64, outputQty float64, outputUnit string) int64 {
 	switch normalizeBomConsumeUnit(consumeUnit) {
 	case "g_per_bag", "unit_per_bag":
-		return int64(math.Ceil(float64(packedUnits) * qtyPerUnit))
+		return ceilInventoryRequirement(float64(packedUnits) * qtyPerUnit)
 	case "unit_per_box":
-		return int64(math.Ceil(float64(boxUnits) * qtyPerUnit))
+		return ceilInventoryRequirement(float64(boxUnits) * qtyPerUnit)
 	case "g", "kg", "fixed_qty", "unit", "length", "area":
 		return fixedOutputBasisConsumptionQty(consumeUnit, qtyPerUnit, unit, outputG, packedUnits, outputQty, outputUnit)
 	case "ratio_pct":
@@ -246,9 +256,9 @@ func componentConsumptionQtyWithOutputBasis(consumeUnit string, qtyPerUnit float
 			return 0
 		}
 		if isWeightMaterialUnit(unit) {
-			return int64(math.Ceil((float64(rawG) * ratio / 100.0) / productionWeightUnitGrams(unit)))
+			return ceilInventoryRequirement((float64(rawG) * ratio / 100.0) / productionWeightUnitGrams(unit))
 		}
-		return int64(math.Ceil(float64(packedUnits) * ratio / 100.0))
+		return ceilInventoryRequirement(float64(packedUnits) * ratio / 100.0)
 	default:
 		return fixedOutputBasisConsumptionQty(consumeUnit, qtyPerUnit, unit, outputG, packedUnits, outputQty, outputUnit)
 	}
@@ -265,7 +275,7 @@ func fixedOutputBasisConsumptionQty(consumeUnit string, qtyPerUnit float64, unit
 			qty = qty * consumeFactor / materialFactor
 		}
 	}
-	return int64(math.Ceil(qty))
+	return ceilInventoryRequirement(qty)
 }
 
 func bomOutputBasisFactor(outputG int64, packedUnits int64, outputQty float64, outputUnit string) float64 {

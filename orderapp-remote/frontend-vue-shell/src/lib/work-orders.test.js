@@ -70,6 +70,10 @@ test('completed upstream material shortages expose a linked replenishment source
   }])
   assert.equal(workOrders.workOrderHasLinkedReplenishmentSource(row, 62), true)
   assert.equal(workOrders.workOrderHasLinkedReplenishmentSource(row, 63), false)
+  const packaged = { ...row.upstream_dependencies[2], output_product_id: 23 }
+  const [product] = workOrders.workOrderLinkedReplenishmentSources({ upstream_dependencies: [packaged] })
+  assert.equal(product.material_id, 23)
+  assert.equal(product.source_work_order_id, 64)
 })
 
 test('work orders and job cards surface frozen workstation capacity time and operation cost', () => {

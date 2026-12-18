@@ -677,6 +677,7 @@ type ProductionPlanSourceBatch struct {
 	QtyUnits  int64  `json:"qty_units"`
 }
 type ProductionPlanComponentSource struct {
+	MissingManufacturingBOM   bool                             `json:"missing_manufacturing_bom,omitempty"`
 	ProcessingRequestItemID   int64                            `json:"-"`
 	ProcessingCustomerID      int64                            `json:"-"`
 	ProcessingReservedSources bool                             `json:"-"`
@@ -787,29 +788,30 @@ type UpdateProductionPlanItemTargetWarehouseCommand struct {
 }
 
 type ProductionPlanRelatedWorkOrder struct {
-	ID                   int64   `json:"id"`
-	WorkOrderNo          string  `json:"work_order_no"`
-	RunningItemID        int64   `json:"running_item_id"`
-	ProductionPlanID     int64   `json:"production_plan_id"`
-	ProductionPlanItemID int64   `json:"production_plan_item_id"`
-	OutputType           string  `json:"output_type"`
-	OutputProductID      int64   `json:"output_product_id"`
-	OutputMaterialID     int64   `json:"output_material_id"`
-	OutputName           string  `json:"output_name"`
-	OutputQty            float64 `json:"output_qty"`
-	OutputUnit           string  `json:"output_unit"`
-	TargetWarehouse      string  `json:"target_warehouse"`
-	ProductName          string  `json:"product_name"`
-	SpecG                int64   `json:"spec_g"`
-	PlannedG             int64   `json:"planned_g"`
-	PlannedOutputG       int64   `json:"planned_output_g"`
-	Status               string  `json:"status"`
-	CreatedAt            string  `json:"created_at"`
-	CompletedAt          string  `json:"completed_at"`
-	JobCardCount         int64   `json:"job_card_count"`
-	ReplanStatus         string  `json:"replan_status,omitempty"`
-	ReplacedByPlanID     int64   `json:"replaced_by_plan_id,omitempty"`
-	ReplanReason         string  `json:"replan_reason,omitempty"`
+	UpstreamDependencies []WorkOrderDependencyRow `json:"upstream_dependencies,omitempty"`
+	ID                   int64                    `json:"id"`
+	WorkOrderNo          string                   `json:"work_order_no"`
+	RunningItemID        int64                    `json:"running_item_id"`
+	ProductionPlanID     int64                    `json:"production_plan_id"`
+	ProductionPlanItemID int64                    `json:"production_plan_item_id"`
+	OutputType           string                   `json:"output_type"`
+	OutputProductID      int64                    `json:"output_product_id"`
+	OutputMaterialID     int64                    `json:"output_material_id"`
+	OutputName           string                   `json:"output_name"`
+	OutputQty            float64                  `json:"output_qty"`
+	OutputUnit           string                   `json:"output_unit"`
+	TargetWarehouse      string                   `json:"target_warehouse"`
+	ProductName          string                   `json:"product_name"`
+	SpecG                int64                    `json:"spec_g"`
+	PlannedG             int64                    `json:"planned_g"`
+	PlannedOutputG       int64                    `json:"planned_output_g"`
+	Status               string                   `json:"status"`
+	CreatedAt            string                   `json:"created_at"`
+	CompletedAt          string                   `json:"completed_at"`
+	JobCardCount         int64                    `json:"job_card_count"`
+	ReplanStatus         string                   `json:"replan_status,omitempty"`
+	ReplacedByPlanID     int64                    `json:"replaced_by_plan_id,omitempty"`
+	ReplanReason         string                   `json:"replan_reason,omitempty"`
 }
 
 type SubmitProductionPlanCommand struct {
@@ -953,23 +955,26 @@ type WorkOrderQuery struct {
 }
 
 type WorkOrderDependencyRow struct {
-	SupplyReady          bool    `json:"supply_ready"`
-	DeliveredG           int64   `json:"delivered_g"`
-	DeliveredUnits       int64   `json:"delivered_units"`
-	WorkOrderID          int64   `json:"work_order_id"`
-	DependsOnWorkOrderID int64   `json:"depends_on_work_order_id"`
-	DependsOnWorkOrderNo string  `json:"depends_on_work_order_no"`
-	OutputType           string  `json:"output_type"`
-	OutputProductID      int64   `json:"output_product_id"`
-	OutputMaterialID     int64   `json:"output_material_id"`
-	OutputName           string  `json:"output_name"`
-	OutputQty            float64 `json:"output_qty"`
-	OutputUnit           string  `json:"output_unit"`
-	MaterialID           int64   `json:"material_id"`
-	RequiredG            int64   `json:"required_g"`
-	RequiredUnits        int64   `json:"required_units"`
-	Status               string  `json:"status"`
-	Completed            bool    `json:"completed"`
+	ComponentBOMSpecID    int64   `json:"component_bom_spec_id,omitempty"`
+	ComponentBOMVariantID int64   `json:"component_bom_variant_id,omitempty"`
+	ComponentSpecG        int64   `json:"component_spec_g,omitempty"`
+	SupplyReady           bool    `json:"supply_ready"`
+	DeliveredG            int64   `json:"delivered_g"`
+	DeliveredUnits        int64   `json:"delivered_units"`
+	WorkOrderID           int64   `json:"work_order_id"`
+	DependsOnWorkOrderID  int64   `json:"depends_on_work_order_id"`
+	DependsOnWorkOrderNo  string  `json:"depends_on_work_order_no"`
+	OutputType            string  `json:"output_type"`
+	OutputProductID       int64   `json:"output_product_id"`
+	OutputMaterialID      int64   `json:"output_material_id"`
+	OutputName            string  `json:"output_name"`
+	OutputQty             float64 `json:"output_qty"`
+	OutputUnit            string  `json:"output_unit"`
+	MaterialID            int64   `json:"material_id"`
+	RequiredG             int64   `json:"required_g"`
+	RequiredUnits         int64   `json:"required_units"`
+	Status                string  `json:"status"`
+	Completed             bool    `json:"completed"`
 }
 
 type WorkOrderRow struct {

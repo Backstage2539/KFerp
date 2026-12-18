@@ -313,9 +313,9 @@ func canonicalFromManufacturingQty(qty float64, unit string) (int64, int64) {
 		return 0, 0
 	}
 	if factor := productionWeightUnitGrams(unit); factor > 0 {
-		return int64(math.Ceil(qty * factor)), 0
+		return ceilInventoryRequirement(qty * factor), 0
 	}
-	return 0, int64(math.Ceil(qty))
+	return 0, ceilInventoryRequirement(qty)
 }
 
 func loadDefaultManufacturingOutputBOMsForPlanningTx(ctx context.Context, tx pgx.Tx, schema string, rootComponents []materialConsumptionNeed) (map[string]manufacturingOutputBOMPlanBasis, []productiondomain.ManufacturingBOM, map[string]int64, error) {
@@ -478,9 +478,9 @@ func loadDefaultManufacturingOutputBOMsForPlanningTx(ctx context.Context, tx pgx
 
 func canonicalOutputBasis(qty float64, unit string) (int64, int64) {
 	if factor := productionWeightUnitGrams(unit); factor > 0 {
-		return int64(math.Ceil(qty * factor)), 0
+		return ceilInventoryRequirement(qty * factor), 0
 	}
-	return 0, int64(math.Ceil(qty))
+	return 0, ceilInventoryRequirement(qty)
 }
 
 func insertManufacturingOutputProductionPlanItemTx(ctx context.Context, tx pgx.Tx, schema string, planID int64, basis manufacturingOutputBOMPlanBasis, outputQty float64, roots []productionapp.ProductionPlanItem) (productionapp.ProductionPlanItem, error) {
