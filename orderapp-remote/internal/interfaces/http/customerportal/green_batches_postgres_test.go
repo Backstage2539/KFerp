@@ -14,6 +14,7 @@ import (
 	app "orderapp/internal/application/greenbatch"
 	pg "orderapp/internal/infrastructure/postgres/greenbatch"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,7 +195,54 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	testGreenShortNumbers(t, pool, schema, store, call, link, target.No)
 	portal.me.Permissions = []string{app.Write}
 	call("PUT", "/tags", app.TagChange{Field: "process", Name: "水洗", Code: "X", Previous: "WS"}, 403, nil)
+	// The retired link dimension still protects both sources of the existing batch.
+	var blocked map[string]string
+	remove := func(b app.Batch, version, status int, out any) {
+		call("DELETE", fmt.Sprintf("/batches/%s?version=%d", b.No, version), nil, status, out)
+	}
+	remove(source1, source1.Version, 409, &blocked)
+	if !strings.Contains(blocked["error"], target.No) {
+		t.Fatalf("missing referring batch: %v", blocked)
+	}
+	var currentCfg app.Config
+	call("GET", "/config", nil, 200, &currentCfg)
+	remove(target, target.Version-1, 409, nil)
+	remove(target, target.Version, 200, nil)
+	remove(target, target.Version, 200, nil)
+	call("GET", "/batches/"+target.No, nil, 404, nil)
+	call("PUT", "/batches/"+target.No, app.Save{ConfigVersion: currentCfg.Version, Batch: target}, 404, nil)
+	call("GET", "/batches?q="+target.No, nil, 200, &list)
+	if len(list) != 0 {
+		t.Fatal("deleted batch still visible", list)
+	}
+	call("POST", "/batches", app.Save{ConfigVersion: saved.Version, RequestID: "target-001"}, 404, nil)
+	// A copy is a new issue. Its audit source is independent of material links.
+	copyCmd := app.Save{CopyFrom: source2.No, RequestID: "copied-from-02", ConfigVersion: currentCfg.Version, Batch: app.Batch{Values: map[string]json.RawMessage{"process": json.RawMessage(`"水洗"`), "plot": json.RawMessage(`"南坡"`)}}}
+	var copied app.Batch
+	call("POST", "/batches", copyCmd, 200, &copied)
+	if copied.No != "PWS-D2-12" || copied.Version != 1 || len(copied.Corrections) != 0 {
+		t.Fatal(copied)
+	}
+	call("POST", "/batches", copyCmd, 200, &copied)
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE meta->>'copied_from'=$1 AND meta->>'batch_no'=$2", source2.No, copied.No).Scan(&audits); err != nil || audits != 1 {
+		t.Fatal("copy audit", audits, err)
+	}
+	remove(copied, copied.Version, 200, nil)
+	copyCmd.RequestID = "copied-from-03"
+	linkID := currentCfg.Fields[len(currentCfg.Fields)-1].ID
+	copyCmd.Values[linkID], _ = json.Marshal([]string{target.No})
+	call("POST", "/batches", copyCmd, 400, nil)
+	delete(copyCmd.Values, linkID)
+	call("POST", "/batches", copyCmd, 200, &copied)
+	if copied.No != "PWS-D2-13" {
+		t.Fatalf("deleted serial was reused: %v", copied)
+	}
+	remove(source1, source1.Version, 200, nil)
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE action='delete' AND meta->>'batch_no'=$1", target.No).Scan(&audits); err != nil || audits != 1 {
+		t.Fatal("delete audit", audits, err)
+	}
 	portal.me.Permissions = nil
+	remove(source2, source2.Version, 403, nil)
 	call("GET", "/tags?field=process", nil, 403, nil)
 	call("GET", "/photos/"+asset.ID, nil, 403, nil)
 	call("GET", "/batches/"+target.No, nil, 403, nil)

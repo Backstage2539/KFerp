@@ -7012,3 +7012,7 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 分支 `codex/green-batch-tags`。DEV-PR798-01 标签、短号与发号追溯。DEV-PR798-02 小程序选标签、预览和编号设置。验收人 Van。
 
 验证入口为 Go 全量测试、隔离库 `TestGreenBatchLedgerPostgresHTTP`、小程序 `greenPages.test.ts`、类型检查和微信包构建。交付目标为远端 `develop` 与 `main`。
+
+### PR-799-GREEN-BATCH-SWIPE
+
+分支 `codex/green-batch-swipe`。DEV-PR799-01 生豆批次左滑复制、删除与来源保护。验证入口为 greenPages.test.ts、隔离库 TestGreenBatchLedgerPostgresHTTP 和微信包构建。验收人 Van。

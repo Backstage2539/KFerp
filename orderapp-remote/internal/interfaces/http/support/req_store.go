@@ -312,6 +312,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR782-RECEIPT", title: "库存单据客户来料入库入口", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-783-CUSTOMER-SPEC-TEMPLATE", title: "客户规格模板复制与建品选版", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
+		{table: "req_product", code: "PR-799-GREEN-BATCH-SWIPE", title: "生豆批次左滑复制与删除", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR799-01", title: "批次复制录入、删除确认及来源保护", status: "testing", assignee: "Codex", evidence: "internal/interfaces/http/customerportal/green_batches_postgres_test.go"},
 		{table: "req_product", code: "PR-798-GREEN-BATCH-TAGS", title: "生豆标签、短批次号与更正追溯", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
 		{table: "req_dev", code: "DEV-PR798-01", title: "历史标签导入、并发发号与更正记录", status: "testing", assignee: "Codex", evidence: "internal/interfaces/http/customerportal/green_numbering_postgres_test.go"},
 		{table: "req_dev", code: "DEV-PR798-02", title: "选标签、短号预览与编号设置", status: "testing", assignee: "Codex", evidence: "miniapp/src/green/greenPages.test.ts"},

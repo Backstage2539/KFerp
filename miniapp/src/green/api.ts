@@ -3,7 +3,7 @@ import { useSessionStore } from '../stores/session'
 import type { Batch, Config, Tag, Value } from '../utils/greenBatch'
 
 const base = '/api/mini/employee/green'
-function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' = 'GET', data?: object) {
+function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) {
   return miniRequest<T>(base + path, { method, token: useSessionStore().token, data })
 }
 export const findTags = (field: string, query: string, page: number) =>
@@ -17,6 +17,7 @@ export const getSettings = () => request<Config>('/settings')
 export const changeConfig = (data: object) => request<Config>('/config', 'PUT', data)
 export const findBatches = (q: string, page: number) => request<Batch[]>('/batches?q=' + encodeURIComponent(q) + '&page=' + page)
 export const getBatch = (no: string) => request<Batch>('/batches/' + encodeURIComponent(no))
+export const deleteBatch = (no: string, version: number) => request<{deleted: boolean}>('/batches/' + encodeURIComponent(no) + '?version=' + version, 'DELETE')
 export const saveBatch = (no: string, data: object) => request<Batch>(no ? '/batches/' + encodeURIComponent(no) : '/batches', no ? 'PUT' : 'POST', data)
 export async function choosePhoto() {
   const chosen = await uni.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] })

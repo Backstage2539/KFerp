@@ -56,7 +56,7 @@ func (s Store) importTags(ctx context.Context, tx pgx.Tx, ids []string) error {
 	_, err := tx.Exec(ctx, s.sql(`INSERT INTO @.green_batch_tags(field_id,name)
  SELECT DISTINCT kv.key,btrim(kv.value #>> '{}',$2)
  FROM @.green_batches b CROSS JOIN LATERAL jsonb_each(b.vals) kv
- WHERE kv.key=ANY($1) AND jsonb_typeof(kv.value)='string' AND btrim(kv.value #>> '{}',$2)<>''
+ WHERE b.deleted_at IS NULL AND kv.key=ANY($1) AND jsonb_typeof(kv.value)='string' AND btrim(kv.value #>> '{}',$2)<>''
  ON CONFLICT DO NOTHING`), ids, whitespace)
 	return err
 }

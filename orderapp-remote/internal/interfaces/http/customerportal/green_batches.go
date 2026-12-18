@@ -24,6 +24,7 @@ type GreenBatchStore interface {
 	Change(context.Context, string, app.Change) (app.Config, error)
 	List(context.Context, string, int) ([]app.Batch, error)
 	Get(context.Context, string) (app.Batch, error)
+	Delete(context.Context, string, string, int) error
 	Save(context.Context, string, int64, string, app.Save) (app.Batch, error)
 	AddPhoto(context.Context, string, string, []byte) (string, error)
 	Photo(context.Context, string) (string, []byte, error)
@@ -38,7 +39,7 @@ func greenResult(c echo.Context, status int, v any, err error) error {
 		status = 400
 	case errors.Is(err, app.ErrMissing):
 		status = 404
-	case errors.Is(err, app.ErrConflict):
+	case errors.Is(err, app.ErrConflict), errors.Is(err, app.ErrReferenced):
 		status = 409
 	default:
 		return miniInternalError(c)
@@ -144,6 +145,14 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Save(c.Request().Context(), miniEmployeeActor(employee), employee.EmployeeID, c.Param("no"), cmd)
 		return greenResult(c, 200, v, err)
 	})
+	g.DELETE("/batches/:no", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+		version, err := strconv.Atoi(c.QueryParam("version"))
+		if err != nil || version < 1 {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		err = store.Delete(c.Request().Context(), miniEmployeeActor(employee), c.Param("no"), version)
+		return greenResult(c, 200, map[string]bool{"deleted": true}, err)
+	}))
 	g.POST("/batches", save)
 	g.PUT("/batches/:no", save)
 	g.POST("/photos", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {

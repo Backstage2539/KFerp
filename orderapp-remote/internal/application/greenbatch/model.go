@@ -15,6 +15,7 @@ const Configure = "green_batches.configure"
 
 var ErrInvalid = errors.New("批次数据无效")
 var ErrConflict = errors.New("记录已更新，请刷新后重试")
+var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
@@ -51,6 +52,7 @@ type Batch struct {
 }
 type Save struct {
 	Batch
+	CopyFrom      string `json:"copy_from,omitempty"`
 	RequestID     string `json:"request_id"`
 	ConfigVersion int    `json:"config_version"`
 }

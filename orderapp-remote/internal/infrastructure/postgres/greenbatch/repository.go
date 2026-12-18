@@ -31,6 +31,7 @@ func (s Store) Ensure(ctx context.Context) error {
  CREATE TABLE IF NOT EXISTS @.green_batch_config(singleton boolean PRIMARY KEY CHECK(singleton), config jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batch_numbers(day text PRIMARY KEY, last_no bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batches(id bigserial PRIMARY KEY, no text UNIQUE NOT NULL, employee_id bigint NOT NULL, request_id text NOT NULL, version integer NOT NULL DEFAULT 1, vals jsonb NOT NULL, display text[], UNIQUE(employee_id,request_id));
+ ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
  CREATE TABLE IF NOT EXISTS @.green_batch_photos(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mime text NOT NULL, content bytea NOT NULL);
  `))
 	if err != nil {
@@ -94,10 +95,13 @@ func scanBatch(row pgx.Row) (app.Batch, error) {
 	return b, err
 }
 func (s Store) Get(ctx context.Context, no string) (app.Batch, error) {
-	return scanBatch(s.pool.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1"), no))
+	return s.get(ctx, s.pool, no)
+}
+func (s Store) get(ctx context.Context, q queryRow, no string) (app.Batch, error) {
+	return scanBatch(q.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL"), no))
 }
 func (s Store) List(ctx context.Context, search string, page int) ([]app.Batch, error) {
-	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE strpos(no,upper($1))>0 ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
+	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE deleted_at IS NULL AND strpos(no,upper($1))>0 ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
 	if err != nil {
 		return nil, err
 	}
@@ -126,12 +130,13 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", fmt.Sprintf("green:%d:%s", employee, cmd.RequestID)); err != nil {
 				return err
 			}
-			previous, err := scanBatch(tx.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE employee_id=$1 AND request_id=$2"), employee, cmd.RequestID))
+			var previousNo string
+			err := tx.QueryRow(ctx, s.sql("SELECT no FROM @.green_batches WHERE employee_id=$1 AND request_id=$2"), employee, cmd.RequestID).Scan(&previousNo)
 			if err == nil {
-				saved = previous
-				return nil
+				saved, err = s.get(ctx, tx, previousNo)
+				return err
 			}
-			if !errors.Is(err, app.ErrMissing) {
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
@@ -142,11 +147,21 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		if cmd.ConfigVersion != cfg.Version {
 			return app.ErrConflict
 		}
+		if no == "" && cmd.CopyFrom != "" {
+			var active bool
+			err = tx.QueryRow(ctx, s.sql("SELECT EXISTS(SELECT 1 FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL)"), cmd.CopyFrom).Scan(&active)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return bad("被复制的原批次已不存在")
+			}
+		}
 		if err = cfg.Selection(cmd.Display); err != nil {
 			return err
 		}
 		if no != "" {
-			existing, err = scanBatch(tx.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1 FOR UPDATE"), no))
+			existing, err = scanBatch(tx.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL FOR UPDATE"), no))
 			if err != nil {
 				return err
 			}
@@ -236,6 +251,9 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		saved.Values = values
 		saved.Display = cmd.Display
 		meta := pg.AuditMeta{"batch_no": no, "version": saved.Version}
+		if action == "create" && cmd.CopyFrom != "" {
+			meta["copied_from"] = cmd.CopyFrom
+		}
 		if len(saved.Corrections) > len(existing.Corrections) {
 			meta["corrections"] = saved.Corrections[len(existing.Corrections):]
 		}
@@ -243,12 +261,52 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 	})
 	return saved, err
 }
+func (s Store) Delete(ctx context.Context, actor, no string, version int) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Saves hold a shared config lock while checking and writing source links.
+		// Taking it exclusively keeps a new reference from racing this deletion.
+		if _, err := s.config(ctx, tx, "FOR UPDATE"); err != nil {
+			return err
+		}
+		var id int64
+		var current int
+		var deleted bool
+		err := tx.QueryRow(ctx, s.sql("SELECT id,version,deleted_at IS NOT NULL FROM @.green_batches WHERE no=$1"), no).Scan(&id, &current, &deleted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return app.ErrMissing
+		}
+		if err != nil || deleted {
+			return err
+		}
+		if version != current {
+			return app.ErrConflict
+		}
+
+		// Batch links are the only array-valued fields, including retired dimensions.
+		var referrer string
+		err = tx.QueryRow(ctx, s.sql(`SELECT b.no FROM @.green_batches b
+			WHERE b.deleted_at IS NULL AND EXISTS (
+				SELECT 1 FROM jsonb_each(b.vals) v WHERE jsonb_typeof(v.value)='array' AND v.value ? $1
+			) ORDER BY b.id LIMIT 1`), no).Scan(&referrer)
+		if err == nil {
+			return fmt.Errorf("%w：%s", app.ErrReferenced, referrer)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_batches SET deleted_at=now(), version=version+1 WHERE id=$1"), id); err != nil {
+			return err
+		}
+		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch", &id, "delete", nil, nil, nil, pg.AuditMeta{"batch_no": no, "version": current + 1})
+	})
+}
+
 func (s Store) checkRefs(ctx context.Context, tx pgx.Tx, kind, no string, refs []string) error {
 	if len(refs) == 0 {
 		return nil
 	}
 	var count int
-	query := "SELECT count(*) FROM @.green_batches WHERE no=ANY($1) AND no<>$2"
+	query := "SELECT count(*) FROM @.green_batches WHERE deleted_at IS NULL AND no=ANY($1) AND no<>$2"
 	args := []any{refs, no}
 	if kind == "image" {
 		query = "SELECT count(*) FROM @.green_batch_photos WHERE id::text=$1"
