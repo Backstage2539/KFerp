@@ -30,26 +30,46 @@
             </template>
           </template>
           <template v-else-if="mode === 'bulk'">
-            <div class="summary"><div><span>本次可生成</span><strong>{{ previewItems.length }} 项</strong></div><div><span>暂不生成</span><strong>{{ unavailable.length }} 项</strong></div></div>
+            <div class="summary"><div><span>本次可生成</span><strong>{{ bulkGroups.filter(group => group.checked).length }} 项</strong></div><div><span>暂不生成</span><strong>{{ unavailable.length }} 项</strong></div></div>
             <p class="muted">沿用已保存的备料来源；已有待处理单据不重复生成。</p>
             <h4>本次生成</h4>
             <p v-if="loading" class="empty">正在核对库存…</p>
+            <button v-else-if="error && !bulkGroups.length" type="button" @click="loadBulkPreview">重新加载库存</button>
             <p v-else-if="!previewItems.length" class="empty">当前没有可生成的调拨单。</p>
-            <div v-else class="table-scroll"><p class="scroll-hint">左右滑动查看完整信息</p><table><thead><tr><th>物料</th><th>WIP缺料</th><th>来源仓库</th><th>货主</th><th>来源批次及数量</th><th>操作</th></tr></thead><tbody><tr v-for="(item, i) in previewItems" :key="`${item.source_id}-${i}`"><td><label><input type="checkbox" :checked="!excludedItems.includes(itemKey(item))" :aria-label="`选择${sourceName(item.source_id)}`" @change="toggleBulkItem(item, $event.target.checked)" />{{ item.component_name || sourceName(item.source_id) }}</label></td><td>{{ sourceShortage(item.source_id) }}</td><td>{{ item.warehouse_name || item.warehouse }}</td><td>{{ item.owner_name || (item.owner_customer_id ? `客户 #${item.owner_customer_id}` : '工厂') }}</td><td><div v-for="(batch, j) in item.batches || []" :key="`${batch.batch_code}-${j}`">{{ batch.batch_code }} · {{ sourceBatchAmount(item.source_id, batch) }}</div></td><td><button type="button" :disabled="busy" @click="beginBulkEdit(i)">调整来源</button></td></tr></tbody></table></div>
-            <section v-if="bulkEditIndex !== null" class="bulk-edit">
-              <h4>调整 {{ bulkSource?.component_name || '物料' }} 来源</h4>
-              <label class="field"><span>来源仓库</span><select v-model="bulkWarehouse" :disabled="busy" @change="loadBulkOptions"><option value="">请选择来源仓库</option><option v-for="item in warehouseOptions" :key="item.code" :value="item.code">{{ item.name }}（{{ item.code }}）</option></select></label>
-              <p v-if="bulkPendingDocuments.length" class="muted">该物料已有待处理单据，建议数量已扣除该部分；可按批次可用库存调整。</p>
-              <p v-if="!bulkRows.length" class="empty">没有匹配的可用批次，请选择其他仓库。</p>
-              <div v-else class="table-scroll"><p class="scroll-hint">左右滑动查看完整信息</p><table><thead><tr><th>批次</th><th>货主</th><th>本计划待确认</th><th>可调</th><th>本次调拨</th></tr></thead><tbody><tr v-for="row in bulkRows" :key="`${row.batch_id}-${row.owner_customer_id}`"><td>{{ row.batch_code }}<small v-if="transferRowIssue(bulkSource, row)" class="missing">{{ transferRowIssue(bulkSource, row) }}</small></td><td>{{ row.owner_name || (row.owner_customer_id ? `客户 #${row.owner_customer_id}` : '工厂') }}</td><td>{{ transferUnitAmount(bulkSource, row.pending_plan_g, row.pending_plan_units) }} {{ transferDisplayUnit(bulkSource) }}</td><td>{{ transferUnitAmount(bulkSource, row.transferable_g ?? row.available_g, row.transferable_units ?? row.available_units) }} {{ transferDisplayUnit(bulkSource) }}</td><td><input v-model.number="row.quantity" :disabled="busy || !!transferRowIssue(bulkSource, row)" type="number" min="0" :step="isTransferWeight(bulkSource) ? '0.001' : '1'" :aria-label="`${row.batch_code}调拨数量`" /></td></tr></tbody></table></div>
-              <div class="actions"><button type="button" :disabled="busy" @click="applyBulkAdjustment">重新核对</button><button type="button" :disabled="busy" @click="bulkEditIndex = null">取消调整</button></div>
-            </section>
-            <section v-if="bulkPendingDocuments.length && bulkEditIndex === null" class="pending"><strong>已有关联调拨单</strong><p v-for="doc in bulkPendingDocuments" :key="`${doc.id}-${doc.source_id}`">{{ doc.entry_no || doc.id }} · {{ doc.status_label || transferDocumentStatus(doc.status) }} · {{ sourceName(doc.source_id) }} {{ sourceBatchAmount(doc.source_id, doc) }}</p></section>
+            <div v-else class="table-scroll">
+              <p class="scroll-hint">左右滑动查看完整信息</p>
+              <table class="bulk-table">
+                <thead><tr><th>物料</th><th>WIP缺料</th><th>来源仓库</th><th>来源批次</th><th>货主</th><th>批次可调</th><th>本次调拨</th></tr></thead>
+                <tbody v-for="group in bulkGroups" :key="group.source.id">
+                  <tr v-for="(row, index) in group.rows" :key="row.id">
+                    <td v-if="index === 0" :rowspan="group.rows.length">
+                      <label><input type="checkbox" v-model="group.checked" :disabled="busy" :aria-label="'选择'+group.source.component_name" />{{ group.source.component_name }}</label>
+                      <button v-if="group.lots.length > 1" type="button" class="lot-action" :disabled="busy || !group.checked" @click="addBulkLot(group)">＋ 添加批次</button>
+                    </td>
+                    <td v-if="index === 0" :rowspan="group.rows.length">{{ sourceShortage(group.source.id) }}</td>
+                    <td><select v-model="row.warehouse" aria-label="来源仓库" :disabled="busy || !group.checked" @change="selectBulkWarehouse(group, row)">
+                      <option v-for="location in group.warehouses" :key="location.code" :value="location.code">{{ location.name }}</option>
+                    </select></td>
+                    <td><select v-model="row.lot" aria-label="来源批次" :disabled="busy || !group.checked">
+                      <option :value="null" disabled>请选择批次</option>
+                      <option v-for="lot in group.lots.filter(l => l.warehouse === row.warehouse)" :key="lotKey(lot)" :value="lot" :disabled="!!transferRowIssue(group.source, lot) || transferableQuantity(group.source, lot) <= 0">{{ lot.batch_code }} · {{ ownerLabel(lot) }}</option>
+                    </select></td>
+                    <td>{{ row.lot ? ownerLabel(row.lot) : '—' }}</td>
+                    <td>{{ draft.limits.get(row.id) }} {{ transferDisplayUnit(group.source) }}</td>
+                    <td><input v-model.number="row.quantity" type="number" min="0" :max="draft.limits.get(row.id)" :step="isTransferWeight(group.source) ? '0.001' : '1'" :aria-label="(row.lot?.batch_code || '本次')+'调拨数量'" :disabled="busy || !group.checked" /> {{ transferDisplayUnit(group.source) }}
+                      <button v-if="group.rows.length > 1" class="lot-action" type="button" :disabled="busy || !group.checked" @click="group.rows.splice(index, 1)">移除批次</button>
+                      <small v-if="draft.errors.has(row.id)" class="missing">{{ draft.errors.get(row.id) }}</small>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <section v-if="bulkPendingDocuments.length" class="pending"><strong>已有关联调拨单</strong><p v-for="doc in bulkPendingDocuments" :key="`${doc.id}-${doc.source_id}`">{{ doc.entry_no || doc.id }} · {{ doc.status_label || transferDocumentStatus(doc.status) }} · {{ sourceName(doc.source_id) }} {{ sourceBatchAmount(doc.source_id, doc) }}</p></section>
             <h4>暂不生成的物料</h4><div v-if="unavailable.length" class="table-scroll"><p class="scroll-hint">左右滑动查看完整信息</p><table><thead><tr><th>物料</th><th>WIP缺料</th><th>原因与处理</th></tr></thead><tbody><tr v-for="(item, index) in unavailable" :key="`${item.source_id}-${index}`"><td>{{ item.component_name || sourceName(item.source_id) }}</td><td>{{ sourceShortage(item.source_id) }}</td><td>{{ item.reason || item.message || '暂无可用来源' }}</td></tr></tbody></table></div><p v-else class="muted">暂无。</p>
           </template>
           <div v-if="mode !== 'stock'" class="hint"><strong>生成后由仓库确认</strong><p>本次只生成待处理调拨单，不立即移动库存。仓库核对并确认后，WIP库存自动更新；超出本计划需求的部分留作 WIP 可用库存。</p></div>
         </main>
-        <footer><span v-if="mode === 'single'">{{ total }} {{ unit }}</span><span v-else-if="mode === 'bulk'">{{ documentCount ? `将生成 ${documentCount} 张调拨单` : '尚无可生成单据' }}</span><span v-else></span><div class="actions"><button type="button" :disabled="busy" @click="close">取消</button><button v-if="mode === 'single'" class="primary" type="button" :disabled="busy || !rows.length" @click="submitSingle">生成调拨单</button><button v-if="mode === 'bulk'" class="primary" type="button" :disabled="busy || bulkEditIndex !== null || !documentCount || !previewItems.length" @click="submitBulk">生成 {{ documentCount }} 张调拨单</button></div></footer>
+        <footer><span v-if="mode === 'single'">{{ total }} {{ unit }}</span><span v-else-if="mode === 'bulk'">{{ documentCount ? `将生成 ${documentCount} 张调拨单` : '尚无可生成单据' }}</span><span v-else></span><div class="actions"><button type="button" :disabled="busy" @click="close">取消</button><button v-if="mode === 'single'" class="primary" type="button" :disabled="busy || !rows.length" @click="submitSingle">生成调拨单</button><button v-if="mode === 'bulk'" class="primary" type="button" :disabled="busy || draft.errors.size > 0 || !documentCount" @click="submitBulk">生成 {{ documentCount }} 张调拨单</button></div></footer>
       </section>
     </div>
   </Teleport>
@@ -57,7 +77,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client.js'
-import { remainingTransfer, transferSelections, validateTransferSelections, transferUnitAmount, transferGrams, replaceTransferSelection, pendingTransferAmount, reservedAmount, transferQualityLabel, transferDocumentStatus, isTransferWeight, transferDisplayUnit, transferRowIssue, suggestedTransferRows } from '../lib/production-plan-transfer.js'
+import { remainingTransfer, transferSelections, validateTransferSelections, transferUnitAmount, transferGrams, bulkTransferDraft, transferableQuantity, pendingTransferAmount, reservedAmount, transferQualityLabel, transferDocumentStatus, isTransferWeight, transferDisplayUnit, transferRowIssue, suggestedTransferRows } from '../lib/production-plan-transfer.js'
 const props = defineProps({ detail: { type: Object, required: true }, source: { type: Object, default: null }, mode: { type: String, default: 'stock' }, warehouses: { type: Array, default: () => [] }, editable: { type: Boolean, default: true } })
 const emit = defineEmits(['close', 'updated', 'adjust'])
 const title = computed(() => ({stock: '物料库存', single: '生成调拨单', bulk: '生成所有缺料调拨单'})[props.mode] || '物料库存')
@@ -71,24 +91,35 @@ const shortage = computed(() => remainingTransfer(currentSource.value, pending.v
 const amount = (g, n) => transferUnitAmount(currentSource.value, g, n)
 const total = computed(() => Number(rows.value.reduce((n, row) => n + (Number(row.quantity) || 0), 0).toFixed(6)))
 const warehouseOptions = computed(() => {
-  const list = props.mode === 'bulk' && bulkSource.value ? (bulkSource.value.options || []) : (serverWarehouses.value ?? props.warehouses)
+  const list = serverWarehouses.value ?? props.warehouses
   const distinct = new Map()
   for (const item of list) { const code = item.code || item.warehouse; if (code && (props.mode === 'stock' || code !== 'wip')) distinct.set(code, { code, name: item.name || item.warehouse_name || code }) }
   return [...distinct.values()]
 })
 const previewItems = computed(() => (preview.value?.items || preview.value?.groups?.flatMap((group) => group.items || []) || []))
 const unavailable = computed(() => preview.value?.unavailable || [])
-const excludedItems = ref([])
-const itemKey = (item) => `${Number(item.source_id || 0)}:${item.warehouse}:${Number(item.owner_customer_id || 0)}`
-const chosenPreviewItems = computed(() => previewItems.value.filter((item) => !excludedItems.value.includes(itemKey(item))))
-const documentCount = computed(() => new Set(chosenPreviewItems.value.map((item) => `${item.warehouse}:${Number(item.owner_customer_id || 0)}`)).size)
+const bulkGroups = ref([])
+const bulkPendingDocuments = computed(() => preview.value?.pending_documents || [])
+const draft = computed(() => bulkTransferDraft(bulkGroups.value))
+const documentCount = computed(() => draft.value.documentCount)
 const sourceFor = (id) => props.detail.component_sources?.find((row) => Number(row.id) === Number(id))
 const sourceName = (id) => sourceFor(id)?.component_name || `物料 #${id}`
 const sourceShortage = (id) => { const source = sourceFor(id); return source ? `${remainingTransfer(source).missing} ${transferDisplayUnit(source)}` : '—' }
 const sourceBatchAmount = (id, batch) => { const source = sourceFor(id); return source ? `${transferUnitAmount(source, batch.qty_g, batch.qty_units)} ${transferDisplayUnit(source)}` : (batch.qty_g ? `${batch.qty_g} g` : `${batch.qty_units} 件`) }
-function toggleBulkItem(item, checked) { const key = itemKey(item); excludedItems.value = checked ? excludedItems.value.filter((id) => id !== key) : [...new Set([...excludedItems.value, key])] }
-const bulkEditIndex = ref(null), bulkWarehouse = ref(''), bulkRows = ref([]), bulkSource = ref(null), bulkPendingDocuments = ref([])
-let requestKey = '', requestFingerprint = '', submittedSingleKey = '', optionsRequestSequence = 0
+const ownerLabel = lot => lot.owner_name || (lot.owner_customer_id ? '客户 #' + lot.owner_customer_id : '工厂')
+const lotKey = lot => JSON.stringify([lot.warehouse, Number(lot.owner_customer_id || 0), lot.batch_code])
+let nextLotID = 0
+function usableLot(group, lot) {
+  return !transferRowIssue(group.source, lot) && transferableQuantity(group.source, lot) > 0
+}
+function selectBulkWarehouse(group, row) {
+  row.lot = group.lots.find(lot => lot.warehouse === row.warehouse && usableLot(group, lot)) || null
+}
+function addBulkLot(group) {
+  const lot = group.lots.find(lot => usableLot(group, lot) && !group.rows.some(row => row.lot === lot))
+  group.rows.push({ id: ++nextLotID, warehouse: lot?.warehouse || group.rows[0].warehouse, lot: lot || null, quantity: '' })
+}
+let requestKey = '', requestFingerprint = '', submittedKey = '', optionsRequestSequence = 0
 function keyFor(items) { const fingerprint = JSON.stringify([props.detail.draft_token || '', items]); if (!requestKey || fingerprint !== requestFingerprint) { requestKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`; requestFingerprint = fingerprint } return requestKey }
 function bodyFor(items) { return { draft_token: String(props.detail.draft_token || ''), idempotency_key: keyFor(items), items } }
 function close() { if (!busy.value) emit('close') }
@@ -132,47 +163,37 @@ async function loadOptions() {
 }
 async function loadBulkPreview() {
   loading.value = true; error.value = ''
-  try { preview.value = await apiSend(`/api/production-plans/${props.detail.id}/material-transfers/preview`, { body: bodyFor([]) }); bulkPendingDocuments.value = preview.value?.pending_documents || [] }
-  catch (err) { error.value = err.message || '调拨预览失败，请重试。' } finally { loading.value = false }
-}
-async function beginBulkEdit(index) {
-  const item = previewItems.value[index]
-  const source = (props.detail.component_sources || []).find((row) => Number(row.id) === Number(item.source_id))
-  if (!source) { error.value = '计划物料已变化，请重新核对。'; return }
-  bulkEditIndex.value = index; bulkSource.value = source; bulkWarehouse.value = item.warehouse || ''; bulkRows.value = []
-  await loadBulkOptions()
-}
-async function loadBulkOptions() {
-  bulkRows.value = []
-  if (!bulkWarehouse.value || !bulkSource.value?.id) return
-  loading.value = true; error.value = ''
   try {
-    const query = new URLSearchParams({ source_id: String(bulkSource.value.id), warehouse: bulkWarehouse.value })
-    const result = await apiGet(`/api/production-plans/${props.detail.id}/material-transfer-options?${query}`)
-    bulkSource.value = result.source || bulkSource.value
-    bulkPendingDocuments.value = result.pending_documents || []
-    const existing = previewItems.value[bulkEditIndex.value]
-    bulkRows.value = (result.options || []).map((row) => {
-      const batch = existing?.warehouse === bulkWarehouse.value && Number(existing.owner_customer_id || 0) === Number(row.owner_customer_id || 0) ? (existing.batches || []).find((b) => b.batch_code === row.batch_code) : null
-      return { ...row, quantity: batch ? transferUnitAmount(bulkSource.value, batch.qty_g, batch.qty_units) : 0 }
-    })
-  } catch (err) { error.value = err.message || '库存查询失败，请重试。' } finally { loading.value = false }
-}
-async function applyBulkAdjustment() {
-  const selected = transferSelections(bulkSource.value, bulkWarehouse.value, bulkRows.value)
-  const invalid = validateTransferSelections(bulkSource.value, selected, pendingTransferAmount(bulkPendingDocuments.value, bulkSource.value))
-  if (invalid) { error.value = invalid; return }
-  const items = replaceTransferSelection(previewItems.value, bulkEditIndex.value, selected)
-  loading.value = true; error.value = ''
-  try {
-    const checked = await apiSend(`/api/production-plans/${props.detail.id}/material-transfers/preview`, { body: bodyFor(items) })
-    const rejected = (checked.unavailable || []).find((row) => Number(row.source_id) === Number(selected.source_id))
-    if (rejected) throw new Error(rejected.reason || rejected.message || '本次物料无法生成调拨单，请重新核对。')
-    if (!(checked.groups || []).some((group) => (group.items || []).some((row) => Number(row.source_id) === Number(selected.source_id)))) throw new Error('本次物料未通过调拨预览，请重新核对。')
-    preview.value = checked
-    bulkPendingDocuments.value = preview.value?.pending_documents || []
-    bulkEditIndex.value = null
-  } catch (err) { error.value = err.message || '调拨预览失败，请重新核对。' } finally { loading.value = false }
+    preview.value = await apiSend('/api/production-plans/' + props.detail.id + '/material-transfers/preview', { body: bodyFor([]) })
+    const bySource = new Map()
+    for (const item of previewItems.value) {
+      if (!bySource.has(item.source_id)) bySource.set(item.source_id, [])
+      bySource.get(item.source_id).push(item)
+    }
+    const entries = [...bySource.entries()]
+    const groups = []
+    // Bound the number of simultaneous stock reads for large mixed plans.
+    for (let i = 0; i < entries.length; i += 4) {
+      groups.push(...await Promise.all(entries.slice(i, i+4).map(async ([id, items]) => {
+        const data = await apiGet('/api/production-plans/' + props.detail.id + '/material-transfer-options?source_id=' + id)
+        const source = data.source || sourceFor(id)
+        const lots = (data.options || []).filter(lot => lot.warehouse && lot.warehouse !== 'wip')
+        const locations = new Map()
+        for (const location of data.warehouses || props.warehouses) {
+          const code = location.warehouse || location.code
+          if (code && code !== 'wip') locations.set(code, location.warehouse_name || location.name || code)
+        }
+        for (const { warehouse } of [...lots, ...items]) if (!locations.has(warehouse)) locations.set(warehouse, warehouse)
+        const rows = items.flatMap(item => item.batches.map(batch => ({
+          id: ++nextLotID, warehouse: item.warehouse,
+          lot: lots.find(lot => lot.warehouse === item.warehouse && Number(lot.owner_customer_id || 0) === Number(item.owner_customer_id || 0) && lot.batch_code === batch.batch_code) || null,
+          quantity: transferUnitAmount(source, batch.qty_g, batch.qty_units),
+        })))
+        return { source, lots, rows, checked: true, warehouses: [...locations].map(([code, name]) => ({ code, name })) }
+      })))
+    }
+    bulkGroups.value = groups
+  } catch (err) { error.value = err.message || '调拨预览失败，请重试。' } finally { loading.value = false }
 }
 async function submitSingle() {
   const selected = transferSelections(currentSource.value, warehouse.value, rows.value)
@@ -182,7 +203,7 @@ async function submitSingle() {
   saving.value = true; error.value = ''
   try {
     const body = bodyFor([item])
-    if (submittedSingleKey !== body.idempotency_key) {
+    if (submittedKey !== body.idempotency_key) {
       const checked = await apiSend(`/api/production-plans/${props.detail.id}/material-transfers/preview`, { body })
       const rejected = (checked.unavailable || []).find((row) => !row.source_id || Number(row.source_id) === Number(item.source_id))
       if (rejected) throw new Error(rejected.reason || rejected.message || '本次物料无法生成调拨单，请重新核对。')
@@ -190,21 +211,34 @@ async function submitSingle() {
     }
     // A response can be lost after creation. Reuse the validated request and
     // its key on retry so the server can return the existing document.
-    submittedSingleKey = body.idempotency_key
+    submittedKey = body.idempotency_key
     await apiSend(`/api/production-plans/${props.detail.id}/material-transfers`, { body })
     emit('updated'); emit('close')
   } catch (err) { error.value = err.message || '生成调拨单失败，请重新核对。' } finally { saving.value = false }
 }
 async function submitBulk() {
-  if (!chosenPreviewItems.value.length) return
+  if (busy.value || draft.value.errors.size || !draft.value.items.length) return
   saving.value = true; error.value = ''
-  try { await apiSend(`/api/production-plans/${props.detail.id}/material-transfers`, { body: bodyFor(chosenPreviewItems.value) }); emit('updated'); emit('close') }
-  catch (err) { error.value = err.message || '生成调拨单失败，请重新核对。' } finally { saving.value = false }
+  try {
+    const body = bodyFor(draft.value.items)
+    if (submittedKey !== body.idempotency_key) {
+      const checked = await apiSend('/api/production-plans/' + props.detail.id + '/material-transfers/preview', { body })
+      const rejected = checked.unavailable?.[0]
+      if (rejected) throw new Error(rejected.reason || rejected.message || '批次可调数量已变化，请重新核对')
+      const count = (checked.groups || []).reduce((total, group) => total + group.items.length, 0)
+      if (count !== body.items.length) throw new Error('部分调拨明细未通过库存核对')
+    }
+    submittedKey = body.idempotency_key
+    await apiSend('/api/production-plans/' + props.detail.id + '/material-transfers', { body })
+    emit('updated'); emit('close')
+  } catch (err) { error.value = err.message || '生成调拨单失败，请重新核对。' } finally { saving.value = false }
 }
 watch(() => props.source, (source) => { serverSource.value = null; serverWarehouses.value = null; initialiseAdjustments(source) })
 onMounted(() => { initialiseAdjustments(props.source); if (props.mode === 'bulk') void loadBulkPreview(); else void loadOptions() })
 </script>
 <style scoped>
+.bulk-table td{vertical-align:top}.bulk-table select{min-width:100px}.bulk-table tbody:nth-child(even){background:#fafcfb}.bulk-table button.lot-action{display:block;border:0;padding:4px 0;background:none;font-size:12px}
+
 .scroll-hint{display:none}@media(max-width:1000px){.scroll-hint{display:block;position:sticky;left:0;color:#657771;font-size:12px;margin:5px 0}}
 .table-scroll input[type="checkbox"]{width:auto;max-width:none;margin-right:6px}
 .table-scroll{min-width:0;max-width:100%;overflow-x:auto}.table-scroll table{min-width:940px}.table-scroll th,.table-scroll td,.table-scroll button{white-space:nowrap}

@@ -7034,3 +7034,8 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 ### PR-802-COUNTED-BOX-COMPLETION
 - 分支 `codex/counted-box-completion`。装盒报工按完成盒数和冻结配比结转已领商品、包材及成本。
 - 验证 `TestCountedBoxCompletionFromStartedLots`，10 盒分两次报工、6 盒一次报工、重试及逐批成本守恒，保留称重包装流程。
+
+### PR-803-PLAN-TRANSFER-STATION-CAPACITY
+- 分支 `codex/plan-transfer-station-capacity`。批量调拨行内选择仓库、批次和数量；产能拆分按实际工序依赖排序，自动推荐单工位单档整批。
+- 验证批次共享库存、调拨幂等、重复工序、超排与手动安排。交付目标为开发环境，业务验收人 Van。
+- 验证记录：行内调拨和单档排产回归先失败后通过，隔离 PostgreSQL API 覆盖并发、重试和过账。Chrome 1440px、390px 验证同批余额、横向编辑、工序排序及手动保存后重开。手册入口为生产操作手册。

@@ -751,12 +751,11 @@ test('operation capacity auto split only uses capacities applicable to the curre
     planned_qty: row.planned_qty,
     planned_qty_g: plannedCapacitySplitMetrics(row).planned_qty_g,
   })), [
-    { capacity_id: 10, planned_qty: 20, planned_qty_g: 20000 },
-    { capacity_id: 3, planned_qty: 3, planned_qty_g: 3000 },
+    { capacity_id: 3, planned_qty: 24, planned_qty_g: 24000 },
   ])
 })
 
-test('operation capacity auto split uses closest capacity for the last underfilled batch', () => {
+test('operation capacity auto split uses one profile that covers the task exactly', () => {
   const rows = buildOperationCapacityAutoSplits(
     { id: 51, planned_g: 21000, spec_g: 1000 },
     { seq: 1, operation_id: 7, operation: '烘焙' },
@@ -766,8 +765,8 @@ test('operation capacity auto split uses closest capacity for the last underfill
     ],
   )
 
-  assert.deepEqual(rows.map((row) => [row.workstation_capacity_id, row.planned_qty]), [[10, 20], [3, 1]])
-  assert.equal(productionPlanSplitBatchCards(rows[1])[0].underfilled, true)
+  assert.deepEqual(rows.map((row) => [row.workstation_capacity_id, row.planned_qty]), [[3, 21]])
+  assert.equal(productionPlanSplitBatchCards(rows[0])[0].underfilled, false)
 })
 
 test('operation capacity auto split falls back to planned output or demand gap when planned grams are absent', () => {
@@ -780,13 +779,13 @@ test('operation capacity auto split falls back to planned output or demand gap w
   assert.deepEqual(
     buildOperationCapacityAutoSplits({ id: 51, planned_output_g: 23000, spec_g: 1000 }, operation, capacities)
       .map((row) => [row.workstation_capacity_id, row.planned_qty]),
-    [[10, 20], [3, 3]],
+    [[3, 24]],
   )
 
   assert.deepEqual(
     buildOperationCapacityAutoSplits({ id: 51, gap_g: 21000, spec_g: 1000 }, operation, capacities)
       .map((row) => [row.workstation_capacity_id, row.planned_qty]),
-    [[10, 20], [3, 1]],
+    [[3, 21]],
   )
 })
 
@@ -818,8 +817,7 @@ test('operation capacity auto split supports count-based packaging capacity thro
   )
 
   assert.deepEqual(rows.map((row) => [row.workstation_capacity_id, row.planned_qty, plannedCapacitySplitMetrics(row).planned_qty_g]), [
-    [100, 20, 9080],
-    [30, 3, 1362],
+    [30, 24, 10896],
   ])
   assert.equal(qtyFromGForCapacityUnit(10442, '袋', 454), 23)
 })
@@ -924,8 +922,8 @@ test('count capacity projects finished output while weight capacity keeps loss-a
     hourly_rate: 24,
     applicable_operation_ids: [7],
   }])
-  assert.deepEqual(roastRows.map((row) => row.planned_qty), [25.795])
-  assert.equal(roastRows.reduce((sum, row) => sum + plannedCapacitySplitMetrics(row).planned_qty_g, 0), 25795)
+  assert.deepEqual(roastRows.map((row) => row.planned_qty), [30])
+  assert.equal(roastRows.reduce((sum, row) => sum + plannedCapacitySplitMetrics(row).planned_qty_g, 0), 30000)
 })
 
 test('production material quantities keep non-weight purchase suggestions in material units', () => {

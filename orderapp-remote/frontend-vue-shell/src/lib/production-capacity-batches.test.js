@@ -47,9 +47,9 @@ test('take all rounds up in weight/count units and replaces only the same task a
   }
 })
 
-test('automatic integer splitting uses whole smallest capacity for the remainder', () => {
+test('automatic integer splitting chooses a single profile with the smallest excess', () => {
   const rows = plan.buildOperationCapacityAutoSplits(item, op, [cap, { ...cap, id: 8, batch_size_qty: 3 }, { ...cap, id: 9, batch_size_qty: 2 }], { wholeBatches: true })
-  assert.deepEqual(rows.map(r => [r.workstation_capacity_id, r.planned_qty, r.planned_batch_count]), [[7,100,5],[8,3,1],[9,2,1]])
+  assert.deepEqual(rows.map(r => [r.workstation_capacity_id, r.planned_qty, r.planned_batch_count]), [[9,104,52]])
 })
 
 test('legacy partial rows stay unchanged until edited; capacity changes preserve batch count', () => {
@@ -83,4 +83,41 @@ test('saved rows without operation id validate against the frozen task sequence'
  const target = { ...item, process_snapshot_json: JSON.stringify({ operations: [op] }) }
  const saved = { ...row, operation_id: 0, operation: op.operation }
  assert.equal(plan.capacitySplitAvailabilityError(saved, target, { ...saved, seq: 1 }, [cap]), '')
+})
+
+test('24 and 20 kg use four full 6 kg batches, exact ties prefer fewer batches', () => {
+  const capacities = [15, 6, 3].map((size, i) => ({ ...cap, id: 70+i, workstation_id: i+2, batch_size_qty: size }))
+  for (const [kg, choices] of [[24, capacities], [20, capacities.slice(0, 2)]]) {
+    const rows = plan.buildOperationCapacityAutoSplits({ id: 1, planned_g: kg*1000 }, op, choices, { wholeBatches: true })
+    assert.deepEqual(rows.map(r => [r.workstation_capacity_id, r.planned_qty, r.planned_batch_count]), [[71,24,4]])
+  }
+})
+
+test('capacity navigation waits for supplier routes and preserves repeated operations', () => {
+  const item = (id, names) => ({ id, process_snapshot_json: JSON.stringify({ operations: names.map((operation, i) => ({ seq: i+1, operation })) }) })
+  const detail = { items: [item(1,['包装']),item(2,['包装']),item(3,['烘焙','色选'])], manufacturing_plan: {edges:[{ supplier_plan_item_id:3, consumer_plan_item_id:2 }]}}
+  const groups = plan.buildProductionPlanCapacityGroups(detail)
+  assert.deepEqual(groups.map(g => g.operation),['烘焙','色选','包装'])
+  assert.equal(groups[2].tasks.length, 2)
+  const repeated = plan.buildProductionPlanCapacityGroups({ items: [item(4,['色选','研磨','色选'])] })
+  assert.deepEqual(repeated.map(g => g.operation), ['色选','研磨','色选'])
+  assert.equal(new Set(repeated.map(g => g.key)).size, 3)
+})
+
+test('quantity-mode split keeps the exact incoming weight and deterministic tied choices', () => {
+  const quantity = { ...cap, scheduling_mode:'quantity', batch_size_qty:1, throughput_per_hour:80 }
+  const rows = plan.buildOperationCapacityAutoSplits({ id:1, planned_g:20375 }, op, [
+    { ...quantity, workstation_id:8, id:4 }, { ...quantity, workstation_id:2, id:6 },
+  ])
+  assert.deepEqual(rows.map(row => [row.workstation_capacity_id,row.planned_qty,row.throughput_per_hour]), [[6,20.375,80]])
+  assert.equal(rows[0].batch_input,undefined)
+})
+
+test('repeated operations use their own sequence coverage and saved route positions', () => {
+  const item = { id:5, process_snapshot_json:JSON.stringify({ operations:[
+    {seq:3,operation_id:1,operation:'分选'}, {seq:1,operation_id:1,operation:'分选'}, {seq:2,operation_id:3,operation:'研磨'},
+  ]}) }
+  const coverage = [1,3].map(seq => ({ production_plan_item_id:5, operation_id:1, operation_seq:seq, required_qty:seq*2 }))
+  const groups = plan.buildProductionPlanCapacityGroups({items:[item]}, {operation_coverage:coverage})
+  assert.deepEqual(groups.map(group=>[group.operation,group.tasks[0].required_qty]), [['分选',2],['研磨',0],['分选',6]])
 })
