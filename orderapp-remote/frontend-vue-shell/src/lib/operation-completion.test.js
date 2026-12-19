@@ -137,3 +137,17 @@ test('drip bag completion records issued lots separately and confirms the final 
  draft.component_rows[0].used=2.01
  assert.throws(()=>completionPayload(p,draft,'a'),/补料/)
 })
+
+test('already issued counted packaging uses reported boxes without a weight settlement', () => {
+  const p = {...preview, planned_qty:10, planned_minutes:5, input_unit:'盒', output_unit:'盒',
+    material_consumption_policy:'bom_start_v1', execution:{reporting_type:'piece'},
+    counted_packaging:true, plan_remainder_eligible:false}
+  const draft = completionDraft(p)
+  draft.actual_output_qty = 4
+  const body = completionPayload(p, draft, 'box-4')
+  assert.equal(body.actual_output_qty, 4)
+  assert.equal(body.actual_input_qty, 4)
+  assert.equal(body.finish_operation, false)
+  assert.equal(body.actual_remainder_g, undefined)
+  assert.equal(body.remainder_mode, undefined)
+})

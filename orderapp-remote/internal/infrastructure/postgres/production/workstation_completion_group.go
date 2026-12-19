@@ -89,11 +89,12 @@ func (r Repository) operationCompletionGroupContextTx(ctx context.Context, tx pg
 	out.GroupKey = fmt.Sprintf("packaging:%x", sha256.Sum256([]byte(groupIdentity)))
 	out.MaterialConsumptionPolicy = sources[0].p.MaterialConsumptionPolicy
 	out.ReportingType = sources[0].p.Execution.ReportingType
+	out.CountedPackaging = sources[0].p.CountedPackaging
 	out.OutputUnit = sources[0].p.OutputUnit
 	out.WarehouseName = sources[0].p.WarehouseName
 	out.MaxOutputQty = 0
 	for _, src := range sources {
-		if completionGroupIdentity(src) != groupIdentity {
+		if completionGroupIdentity(src) != groupIdentity || src.p.CountedPackaging != out.CountedPackaging {
 			return out, nil, fmt.Errorf("所选工序的商品、规格、物料货主或目标仓不同，不能合并")
 		}
 		versionParts = append(versionParts, []any{src.cardID, src.p.Version, src.p.PlannedQty, src.p.CompletedOutputQty})
@@ -251,6 +252,9 @@ func (r Repository) completeOperationGroupOnce(ctx context.Context, cmd app.Oper
 	if err != nil {
 		return out, err
 	}
+	if preview.CountedPackaging && (len(cmd.ActualRemaindersG) > 0 || len(cmd.SelectedUnissuedRemainders) > 0 || cmd.RemainderWarehouse != "") {
+		return out, fmt.Errorf("按件装盒仅按完成数量结转已领组件")
+	}
 	if preview.ReportingType == "piece" {
 		for card, rows := range cmd.SelectedUnissuedRemainders {
 			if len(rows) == 0 {
@@ -319,7 +323,7 @@ func (r Repository) completeOperationGroupOnce(ctx context.Context, cmd app.Oper
 		minutes := minutesByOrder[i]
 		finishFlag := finish
 		child := app.JobCardActionCommand{ID: src.cardID, EmployeeID: cmd.EmployeeID, AssignedEmployeeName: cmd.AssignedEmployeeName, Operator: cmd.Operator, Action: "complete", RequestID: fmt.Sprintf("%s:%d", cmd.RequestID, src.cardID), ExpectedVersion: src.p.Version, InputUnit: src.p.InputUnit, OutputUnit: src.p.OutputUnit, ActualInputQty: actualInput, ActualOutputQty: quantity, ActualMinutes: minutes, DifferenceReason: cmd.DifferenceReason, FinishOperation: &finishFlag, Materials: childMaterials, MetricsJSON: "{}"}
-		if preview.ReportingType == "piece" {
+		if preview.ReportingType == "piece" && !preview.CountedPackaging {
 			remainder, ok := cmd.ActualRemaindersG[src.cardID]
 			if !ok {
 				return out, fmt.Errorf("请逐张工单称重确认余料")

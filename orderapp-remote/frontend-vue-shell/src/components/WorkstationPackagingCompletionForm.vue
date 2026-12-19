@@ -4,12 +4,13 @@
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="busy && !preview" class="muted">正在核对同组任务、用料和目标仓库…</p>
     <template v-if="preview">
-      <div class="summary">{{ preview.items?.[0]?.product_name }} · {{ preview.items?.[0]?.spec_g }}g袋装 · 剩余 {{ qty(preview.remaining_qty) }} {{ preview.output_unit }} · 目标仓：{{ preview.warehouse_name }}</div>
+      <div class="summary">{{ preview.items?.[0]?.product_name }} <template v-if="!preview.counted_packaging">· {{ preview.items?.[0]?.spec_g }}g袋装 </template>· 剩余 {{ qty(preview.remaining_qty) }} {{ preview.output_unit }} · 目标仓：{{ preview.warehouse_name }}</div>
       <div class="source-list"><span v-for="item in preview.items" :key="item.job_card_id">{{ item.work_order_no }}：已完成 {{ qty(item.completed_qty) }} / {{ qty(item.planned_qty) }} {{ item.unit }}</span></div>
       <fieldset :disabled="busy || retry.uncertain">
-      <label class="quantity-field"><span>本次实际完成袋数</span><input v-model.number="actualOutputQty" type="number" min="1" step="1" inputmode="numeric" /><small>参考剩余量 {{ qty(preview.remaining_qty) }} 袋；实际数量按现场填写。</small></label>
+      <label class="quantity-field"><span>{{ preview.output_unit === '袋' ? '本次实际完成袋数' : '本次实际完成数量（' + preview.output_unit + '）' }}</span><input v-model.number="actualOutputQty" type="number" min="1" step="1" inputmode="numeric" /><small>参考剩余量 {{ qty(preview.remaining_qty) }} {{ preview.output_unit }}；实际数量按现场填写。</small></label>
       <label class="quantity-field"><span>本次实际工时（分钟，可选）</span><input v-model.number="actualMinutes" type="number" min="0" step="1" /></label>
-      <div v-if="preview.reporting_type==='piece'" class="source-inputs">
+      <p v-if="preview.counted_packaging">按完成数量逐单结转已领挂耳和包材。</p>
+      <div v-else-if="preview.reporting_type==='piece'" class="source-inputs">
         <h4>逐张工单称重余料</h4>
         <template v-for="item in preview.items" :key="item.job_card_id">
           <div v-if="allocationQty(item.job_card_id) > 0">
@@ -45,7 +46,7 @@
       </fieldset>
       <button type="button" class="primary submit" :disabled="busy || !canSubmit" @click="submit">{{ busy ? '正在提交…' : retry.uncertain ? '重试本次完成' : '确认完成并入库' }}</button>
       <p class="muted">提交失败时保留本次填写内容；未改变内容重试会复用同一请求编号。</p>
-      <div v-if="result" class="result"><strong>已入库 {{ qty(result.completed_qty) }} {{ result.output_unit }}</strong><div v-for="item in result.items" :key="item.job_card.id">{{ item.work_order.work_order_no }}：{{ qty(item.completion?.output_qty || 0) }} {{ item.completion?.output_unit }} · 单据 {{ item.completion?.stock_entry_ids?.join('、') || '无' }}</div><p>{{ result.remaining_qty > 0 ? `剩余 ${qty(result.remaining_qty)} 袋待继续` : '本组任务已完成' }}</p></div>
+      <div v-if="result" class="result"><strong>已入库 {{ qty(result.completed_qty) }} {{ result.output_unit }}</strong><div v-for="item in result.items" :key="item.job_card.id">{{ item.work_order.work_order_no }}：{{ qty(item.completion?.output_qty || 0) }} {{ item.completion?.output_unit }} · 单据 {{ item.completion?.stock_entry_ids?.join('、') || '无' }}</div><p>{{ result.remaining_qty > 0 ? `剩余 ${qty(result.remaining_qty)} ${result.output_unit}待继续` : '本组任务已完成' }}</p></div>
     </template>
   </section>
 </template>
@@ -76,7 +77,7 @@ const unitFactor = (unit) => ({ g: 1, 克: 1, kg: 1000, 千克: 1000, 公斤: 10
 const isCountUnit = (unit) => unitFactor(unit) === 0
 const qty = (value) => Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
 const validationMessage = computed(() => preview.value?.reporting_type === 'piece' ? (
-  !Number.isInteger(Number(actualOutputQty.value)) || Number(actualOutputQty.value) <= 0 || Number(actualOutputQty.value) > Number(preview.value.remaining_qty) ? '完成件数必须为不超过剩余目标的正整数' : (validateGroupRemainders(preview.value.items || [], allocationPreview.value, remainders.value, confirmedRemainders.value, differenceReason.value) || validateSelectedUnissued())
+  !Number.isInteger(Number(actualOutputQty.value)) || Number(actualOutputQty.value) <= 0 || Number(actualOutputQty.value) > Number(preview.value.remaining_qty) ? '完成件数必须为不超过剩余目标的正整数' : preview.value.counted_packaging ? '' : (validateGroupRemainders(preview.value.items || [], allocationPreview.value, remainders.value, confirmedRemainders.value, differenceReason.value) || validateSelectedUnissued())
 ) : workstationGroupCompletionValidation({
   outputQty: actualOutputQty.value,
   maxOutputQty: preview.value?.max_output_qty,
@@ -94,7 +95,7 @@ function selectedCandidate(id,c){return (selectedUnissued.value[id]||[]).find(ro
 function toggleCandidate(id,c,checked){const rows=(selectedUnissued.value[id]||[]).filter(row=>candidateKey(row)!==candidateKey(c));if(checked)rows.push({batch_code:c.batch_code,warehouse:c.warehouse,owner_customer_id:Number(c.owner_customer_id||0),quantity_g:0});selectedUnissued.value[id]=rows}
 function validateSelectedUnissued(){for(const item of preview.value?.items||[]){for(const row of selectedUnissued.value[item.job_card_id]||[]){const c=(item.packaging_unissued_candidates||[]).find(value=>candidateKey(value)===candidateKey(row));if(!c||!Number.isInteger(Number(row.quantity_g))||Number(row.quantity_g)<=0||Number(row.quantity_g)>Number(c.available_g))return '请为选定共享批次填写不超过可用量的整数克数'}}return ''}
 function updateRemainders() {
-  if (preview.value?.reporting_type !== 'piece') return
+  if (preview.value?.counted_packaging || preview.value?.reporting_type !== 'piece') return
   for (const item of preview.value.items || []) {
     if (!touchedRemainders.value[item.job_card_id]) remainders.value[item.job_card_id]=groupRemainderSuggestion(item,allocationQty(item.job_card_id))
     confirmedRemainders.value[item.job_card_id]=false
@@ -176,9 +177,9 @@ async function submit() {
     actual_minutes: Number(actualMinutes.value || 0),
     materials: preview.value.material_consumption_policy==='bom_start_v1'?null:materialRowsForSubmit(),
     processed_inputs:preview.value.material_consumption_policy==='bom_start_v1'&&preview.value.reporting_type!=='piece'?processedInputs.value:undefined,
-    actual_remainders_g:preview.value.reporting_type==='piece'?remainders.value:undefined,
-    selected_unissued_remainders:preview.value.reporting_type==='piece'?selectedUnissued.value:undefined,
-    remainder_warehouse:preview.value.reporting_type==='piece'?remainderWarehouse.value:undefined,
+    actual_remainders_g:preview.value.reporting_type==='piece'&&!preview.value.counted_packaging?remainders.value:undefined,
+    selected_unissued_remainders:preview.value.reporting_type==='piece'&&!preview.value.counted_packaging?selectedUnissued.value:undefined,
+    remainder_warehouse:preview.value.reporting_type==='piece'&&!preview.value.counted_packaging?remainderWarehouse.value:undefined,
     difference_reason: differenceReason.value.trim(),
     finish_group: preview.value.reporting_type==='piece' ? Number(actualOutputQty.value)===Number(preview.value.remaining_qty) : Boolean(finishGroup.value),
     expected_version: preview.value.version,

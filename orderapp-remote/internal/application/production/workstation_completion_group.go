@@ -63,6 +63,7 @@ type OperationCompletionGroupMaterial struct {
 }
 
 type OperationCompletionGroupPreview struct {
+	CountedPackaging          bool                               `json:"counted_packaging,omitempty"`
 	ReportingType             string                             `json:"reporting_type,omitempty"`
 	MaterialConsumptionPolicy string                             `json:"material_consumption_policy"`
 	GroupKey                  string                             `json:"group_key"`

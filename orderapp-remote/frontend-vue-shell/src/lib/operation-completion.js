@@ -127,6 +127,10 @@ export function completionPayload(preview,draft,id) {
    if(preview.execution?.reporting_type==='piece') {
     const output=quantity(draft.actual_output_qty,preview.output_unit)
     if(output<=0 || output>Number(preview.planned_qty))throw completionFieldError('actual_output_qty','本次完成件数必须大于零且不能超过剩余目标')
+    const result = {request_id:id, expected_version:preview.version, input_unit:preview.input_unit, output_unit:preview.output_unit,
+      actual_input_qty:output, actual_output_qty:output, finish_operation:output===Number(preview.planned_qty),
+      actual_minutes:minutes, actual_minutes_explicit:true, difference_reason:draft.difference_reason||''}
+    if (preview.counted_packaging) return result
     if(preview.plan_remainder_eligible===false){
     if(!draft.remainder_confirmed)throw completionFieldError('remainder_confirmed','请称重并确认实际余料')
     const remainder=quantity(draft.actual_remainder_g,'g','actual_remainder_g')
@@ -140,9 +144,9 @@ export function completionPayload(preview,draft,id) {
       if(seen.has(key)||!candidate||!Number.isInteger(n)||n<=0||n>Number(candidate.available_g))throw new Error('所选批次转移数量必须为正整数且不超过可用数量')
       seen.add(key);return {batch_code:row.batch_code,warehouse:row.warehouse,owner_customer_id:Number(row.owner_customer_id||0),quantity_g:n}
     })
-    return {request_id:id,expected_version:preview.version,input_unit:preview.input_unit,output_unit:preview.output_unit,actual_input_qty:output,actual_output_qty:output,finish_operation:output===Number(preview.planned_qty),actual_minutes:minutes,actual_minutes_explicit:true,difference_reason:draft.difference_reason||'',actual_remainder_g:remainder,remainder_warehouse:draft.remainder_warehouse||'wip',selected_unissued_remainders:selected}
+    return {...result,actual_remainder_g:remainder,remainder_warehouse:draft.remainder_warehouse||'wip',selected_unissued_remainders:selected}
     }
-    return {request_id:id,expected_version:preview.version,input_unit:preview.input_unit,output_unit:preview.output_unit,actual_input_qty:output,actual_output_qty:output,finish_operation:output===Number(preview.planned_qty),actual_minutes:minutes,actual_minutes_explicit:true,difference_reason:draft.difference_reason||'',remainder_mode:'plan_transfer'}
+    return {...result,remainder_mode:'plan_transfer'}
    }
    const input=quantity(draft.actual_input_qty,preview.input_unit,'actual_input_qty')
    const incoming=preview.execution?.reporting_type==='incoming'

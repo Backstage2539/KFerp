@@ -78,6 +78,11 @@ const planRemainderTasksSQL = `SELECT w.production_plan_id,COALESCE(NULLIF(w.par
  CROSS JOIN LATERAL jsonb_array_elements(COALESCE(w.process_snapshot_json->'operations','[]'::jsonb)) op
  WHERE w.production_plan_id>0 AND COALESCE(NULLIF(w.parent_product_id,0),w.product_id)>0
  AND (op->>'seq')::int=j.sequence_no AND COALESCE(NULLIF(op->>'execution_json','')::jsonb->>'reporting_type','')='piece'
+ AND NOT EXISTS (
+   SELECT 1 FROM %[1]s.work_order_material_reservations r
+   WHERE r.work_order_id=w.id AND r.status IN ('reserved','consumed')
+   HAVING bool_or(r.component_type IN ('product','finished_product')) AND bool_and(r.required_g=0 AND r.required_units>0)
+ )
  AND (j.status<>'cancelled' OR EXISTS (SELECT 1 FROM %[1]s.production_started_inputs si JOIN %[1]s.production_started_input_components sc ON sc.input_id=si.id WHERE si.job_card_id=j.id AND si.status='posted' AND sc.remaining_qty>0) OR EXISTS (SELECT 1 FROM %[1]s.work_order_material_reservations wr WHERE wr.work_order_id=w.id AND (wr.reserved_g>wr.consumed_g OR wr.reserved_units>wr.consumed_units)))
  AND NOT EXISTS (SELECT 1 FROM %[1]s.production_packaging_remainder_members done WHERE done.plan_id=w.production_plan_id AND done.product_id=COALESCE(NULLIF(w.parent_product_id,0),w.product_id) AND done.job_card_id=j.id)
  AND (j.status<>'completed' OR EXISTS (SELECT 1 FROM %[1]s.production_operation_events event WHERE event.job_card_id=j.id AND event.kind='complete' AND event.status='posted' AND event.payload->>'remainder_mode'='plan_transfer'))
