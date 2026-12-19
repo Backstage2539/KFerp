@@ -28,7 +28,7 @@ test('bulk editing loads warehouse batches and preserves changed input after pre
   const calls = []
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url); calls.push({ path, options })
-    if (path.includes('material-transfer-options')) return new Response(JSON.stringify({ source, pending_documents: [], options: [{ batch_id: 1, batch_code: 'B1', owner_customer_id: 0, qty_g: 10000, available_g: 10000 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    if (path.includes('material-transfer-options')) return new Response(JSON.stringify({ source, pending_documents: [], options: [{ batch_id: 1, batch_code: 'B1', owner_customer_id: 0, warehouse:'raw', qty_g: 10000, available_g: 10000 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
     if (path.includes('/preview')) {
       const body = JSON.parse(options.body)
       if (body.items.length) return new Response(JSON.stringify({ error: '库存已变化，请重新核对' }), { status: 409, headers: { 'content-type': 'application/json' } })
@@ -41,24 +41,22 @@ test('bulk editing loads warehouse batches and preserves changed input after pre
   app.mount('#app')
   try {
     await settle()
-    assert.ok(button('调整来源'))
+    assert.equal(button('调整来源'), undefined)
     const toggle = document.querySelector('input[aria-label="选择生豆"]')
     assert.ok(toggle)
     toggle.checked = false; toggle.dispatchEvent(new Event('change', { bubbles: true })); await Vue.nextTick()
     assert.equal(button('生成 0 张调拨单').disabled, true)
     toggle.checked = true; toggle.dispatchEvent(new Event('change', { bubbles: true })); await Vue.nextTick()
-    button('调整来源').click()
-    await settle()
     const input = document.querySelector('input[aria-label="B1调拨数量"]')
     assert.equal(input.value, '3')
     input.value = '6'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await Vue.nextTick()
-    button('重新核对').click()
+    button('生成 1 张调拨单').click()
     await settle()
     assert.match(document.body.textContent, /库存已变化，请重新核对/)
     assert.equal(document.querySelector('input[aria-label="B1调拨数量"]').value, '6')
-    assert.equal(button('生成 1 张调拨单').disabled, true)
+    assert.equal(button('生成 1 张调拨单').disabled, false)
     const check = calls.findLast((row) => row.path.includes('/preview'))
     assert.equal(JSON.parse(check.options.body).items[0].batches[0].qty_g, 6000)
     assert.equal(calls.filter((row) => row.path.endsWith('/material-transfers')).length, 0)
@@ -255,6 +253,12 @@ test('bulk shows real preview groups and pending rows; choosing a subset submits
   let created
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url)
+    if (path.includes('material-transfer-options')) {
+      const index = path.includes('source_id=5') ? 0 : 1
+      const item = items[index]
+      return Response.json({ source: sources[index], options: [{ ...item.batches[0], warehouse: item.warehouse, available_g: 6000, available_units: 10 }] })
+    }
+    if (path.includes('/preview') && JSON.parse(options.body).items.length) return Response.json({groups:[{items:JSON.parse(options.body).items}]})
     if (path.includes('/preview')) return new Response(JSON.stringify({ groups: [{ warehouse: 'raw', owner_customer_id: 0, items: [items[0]] }, { warehouse: 'packaging', owner_customer_id: 0, items: [items[1]] }], unavailable: [{ source_id: 7, reason: '没有可用库存' }], pending_documents: [{ id: 9, entry_no: 'SE-9', status: 'draft', source_id: 5, qty_g: 1000 }], document_count: 2 }), { status: 200, headers: { 'content-type': 'application/json' } })
     if (path.endsWith('/material-transfers')) { created = JSON.parse(options.body); return new Response(JSON.stringify({ documents: [{ id: 11 }] }), { status: 200, headers: { 'content-type': 'application/json' } }) }
     throw new Error(`unexpected request ${path}`)
@@ -367,7 +371,7 @@ test('bulk transfer accepts a larger manually adjusted batch and uses the change
  const item={source_id:5,warehouse:'raw',owner_customer_id:0,batches:[{batch_code:'B1',qty_g:65384,qty_units:0}]};let created
  globalThis.fetch=async(url,options={})=>{
   const path=String(url)
-  if(path.includes('material-transfer-options')) return new Response(JSON.stringify({source,pending_documents:[],options:[{batch_id:1,batch_code:'B1',owner_customer_id:0,qty_g:200000,available_g:180000}]}),{status:200,headers:{'content-type':'application/json'}})
+  if(path.includes('material-transfer-options')) return new Response(JSON.stringify({source,pending_documents:[],options:[{batch_id:1,batch_code:'B1',warehouse:'raw',owner_customer_id:0,qty_g:200000,available_g:180000}]}),{status:200,headers:{'content-type':'application/json'}})
   const body=JSON.parse(options.body)
   if(path.includes('/preview'))return new Response(JSON.stringify({groups:[{warehouse:'raw',owner_customer_id:0,items:body.items.length?body.items:[item]}],unavailable:[]}),{status:200,headers:{'content-type':'application/json'}})
   if(path.endsWith('/material-transfers')){created=body;return new Response(JSON.stringify({documents:[]}),{status:200,headers:{'content-type':'application/json'}})}
@@ -375,8 +379,8 @@ test('bulk transfer accepts a larger manually adjusted batch and uses the change
  }
  const Component=await component();const app=Vue.createApp(Component,{mode:'bulk',detail:{id:26,draft_token:'draft',component_sources:[source]},warehouses:[{code:'raw',name:'原料仓'}]});app.mount('#app')
  try{
-  await settle();button('调整来源').click();await settle();const input=document.querySelector('input[aria-label="B1调拨数量"]')
-  input.value='120';input.dispatchEvent(new Event('input',{bubbles:true}));await Vue.nextTick();button('重新核对').click();await settle()
+  await settle();const input=document.querySelector('input[aria-label="B1调拨数量"]')
+  input.value='120';input.dispatchEvent(new Event('input',{bubbles:true}));await Vue.nextTick()
   button('生成 1 张调拨单').click();await settle();assert.equal(created.items[0].batches[0].qty_g,120000)
  }finally{app.unmount();document.body.innerHTML='<div id="app"></div>'}
 })
@@ -404,4 +408,64 @@ test('drawer shows and enforces transferable balance after existing pending docu
   input.value='121';input.dispatchEvent(new Event('input',{bubbles:true}));await Vue.nextTick();button('生成调拨单').click();await settle()
   assert.match(document.body.textContent,/超过批次可用库存/);assert.equal(input.value,'121');assert.equal(previews,0)
  }finally{app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('shared stock follows inline lot, warehouse, owner, selection and idempotent retry', async () => {
+  const sources = [5,6].map(id => ({id, component_type:'material', component_id:17, component_name:'卡蒂姆', unit:'kg', required_g:120000}))
+  const items = sources.map((s,i) => ({source_id:s.id, warehouse:'raw', owner_customer_id:0, batches:[{batch_code:'A',qty_g:i ? 20000 : 120000,qty_units:0}]}))
+  const lots = [
+    {warehouse:'raw', batch_code:'A', owner_customer_id:0, transferable_g:240000},
+    {warehouse:'raw', batch_code:'B', owner_customer_id:0, transferable_g:120000},
+    {warehouse:'other', batch_code:'A', owner_customer_id:9, owner_name:'客户九', transferable_g:30000},
+  ]
+  const attempts = []
+  let checks = 0
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url)
+    if (path.includes('material-transfer-options')) return Response.json({source:sources[path.endsWith('=6') ? 1 : 0],options:lots})
+    const body = JSON.parse(options.body)
+    if (path.endsWith('/preview')) {
+      if (body.items.length) checks++
+      return Response.json({groups:[{items:body.items.length ? body.items : items}]})
+    }
+    attempts.push(body)
+    if (attempts.length === 1) throw Error('响应中断')
+    return Response.json({documents:[]})
+  }
+  const app = Vue.createApp(await component(), {mode:'bulk',detail:{id:37,draft_token:'token',component_sources:sources}})
+  app.mount('#app')
+  try {
+    await settle()
+    const groups = document.querySelectorAll('.bulk-table tbody')
+    const qty = row => row.querySelector('input[type=number]')
+    const edit = async (field, value) => {
+      field.value = value
+      field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input',{bubbles:true}))
+      await Vue.nextTick()
+    }
+    await edit(qty(groups[0]), '220')
+    assert.equal(qty(groups[1]).max, '20')
+    await edit(qty(groups[1]), '21')
+    assert.match(groups[1].textContent,/超过批次可调/)
+    assert.ok(document.querySelector('footer button.primary').disabled)
+    await edit(qty(groups[1]), '20')
+    const selectLot = groups[1].querySelector('[aria-label=来源批次]')
+    selectLot.selectedIndex = 2
+    selectLot.dispatchEvent(new Event('change',{bubbles:true})); await Vue.nextTick()
+    assert.equal(qty(groups[1]).max, '120')
+    assert.equal(qty(groups[0]).max, '240')
+    await edit(groups[1].querySelector('[aria-label=来源仓库]'), 'other')
+    assert.equal(qty(groups[1]).max, '30')
+    assert.match(groups[1].textContent,/客户九/)
+    groups[0].querySelector('button').click(); await Vue.nextTick()
+    await edit(groups[0].querySelectorAll('input[type=number]')[1], '5')
+    button('生成 2 张调拨单').click(); await settle()
+    button('生成 2 张调拨单').click(); await settle()
+    assert.equal(checks,1)
+    assert.equal(attempts.length,2)
+    assert.deepEqual(attempts[0],attempts[1])
+    assert.deepEqual(attempts[0].items.map(i => [i.source_id,i.warehouse,i.owner_customer_id,i.batches.map(b => [b.batch_code,b.qty_g])]), [
+      [5,'raw',0,[['A',220000],['B',5000]]],[6,'other',9,[['A',20000]]],
+    ])
+  } finally { app.unmount(); document.body.innerHTML='<div id="app"></div>' }
 })

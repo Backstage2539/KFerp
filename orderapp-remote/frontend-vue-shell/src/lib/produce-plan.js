@@ -780,12 +780,12 @@ function capacityQuantityLabel(value, unit = '') {
 
 function capacityCoverageMatches(coverage = {}, item = {}, operation = {}) {
   if (Number(coverage.production_plan_item_id || 0) !== Number(item.id || 0)) return false
-  const operationID = Number(operation.operation_id || operation.id || 0)
-  const coverageOperationID = Number(coverage.operation_id || 0)
-  if (operationID > 0 && coverageOperationID > 0) return operationID === coverageOperationID
-  const seq = Number(operation.seq || operation.sequence_no || 0)
+  const seq = operationSeqOf(operation)
   const coverageSeq = Number(coverage.operation_seq || 0)
   if (seq > 0 && coverageSeq > 0) return seq === coverageSeq
+  const operationID = operationIDOf(operation)
+  const coverageOperationID = Number(coverage.operation_id || 0)
+  if (operationID > 0 && coverageOperationID > 0) return operationID === coverageOperationID
   return String(coverage.operation || '').trim() === String(operation.operation || operation.name || '').trim()
 }
 
@@ -808,7 +808,7 @@ export function buildProductionPlanCapacityGroups(detail = {}, preview = {}) {
     for (const task of stage.tasks || []) stageByItemID.set(Number(task.item?.id || 0), stageIndex)
   })
   for (const item of detail?.items || []) {
-    for (const operation of productionPlanItemOperations(item)) {
+    for (const [routeIndex, operation] of productionPlanItemOperations(item).entries()) {
       const operationName = String(operation.operation || operation.name || '').trim() || '未命名工序'
       const operationID = Number(operation.operation_id || operation.id || 0)
       const operationSeq = Number(operation.seq || operation.sequence_no || 0)
@@ -831,7 +831,8 @@ export function buildProductionPlanCapacityGroups(detail = {}, preview = {}) {
         quantity_label: capacityQuantityLabel(source.quantity, source.sales_unit || productionPlanSalesUnit(item)),
       }))
       groups.get(key).tasks.push({
-        key: `${Number(item.id || 0)}:${operationSeq || operationID || operationName}`,
+        key: `${Number(item.id || 0)}:${operationSeq || routeIndex + 1}`,
+        route_index: routeIndex,
         item,
         operation,
         coverage,
@@ -850,7 +851,49 @@ export function buildProductionPlanCapacityGroups(detail = {}, preview = {}) {
       })
     }
   }
-  return [...groups.values()].sort((left, right) => left.first_stage - right.first_stage || left.first_seq - right.first_seq || left.operation.localeCompare(right.operation, 'zh-CN'))
+  const stableGroups = [...groups.values()].sort((a, b) => a.first_stage - b.first_stage || a.first_seq - b.first_seq || a.operation.localeCompare(b.operation, 'zh-CN'))
+  return orderCapacityGroups(stableGroups, detail.manufacturing_plan?.edges || [])
+}
+
+function orderCapacityGroups(groups, supplyEdges) {
+  const routes = new Map()
+  const predecessors = new Map()
+  for (const group of groups) {
+    for (const task of group.tasks) {
+      const id = Number(task.item.id)
+      if (!routes.has(id)) routes.set(id, [])
+      routes.get(id).push(task)
+      predecessors.set(task, [])
+    }
+  }
+  for (const route of routes.values()) {
+    route.sort((a, b) => (operationSeqOf(a.operation) || a.route_index + 1) - (operationSeqOf(b.operation) || b.route_index + 1))
+    for (let i = 1; i < route.length; i++) predecessors.get(route[i]).push(route[i - 1])
+  }
+  for (const edge of supplyEdges) {
+    const supplier = routes.get(Number(edge.supplier_plan_item_id))
+    const consumer = routes.get(Number(edge.consumer_plan_item_id))
+    if (consumer && supplier) predecessors.get(consumer[0]).push(supplier.at(-1))
+  }
+
+  const ordered = []
+  const done = new Set()
+  const pending = groups.map(group => ({ ...group }))
+  while (pending.length) {
+    const ready = pending.map(group => group.tasks.filter(task => predecessors.get(task).every(previous => done.has(previous))))
+    // Delay an independent packaging task until its dependent peers can join it.
+    let index = ready.findIndex((tasks, i) => tasks.length === pending[i].tasks.length)
+    if (index < 0) index = ready.findIndex(tasks => tasks.length > 0)
+    if (index < 0) return [...ordered, ...pending] // Keep malformed historical supply cycles visible.
+    const group = pending[index]
+    const tasks = ready[index]
+    ordered.push({ ...group, tasks })
+    for (const task of tasks) done.add(task)
+    group.tasks = group.tasks.filter(task => !done.has(task))
+    if (group.tasks.length) group.key = JSON.stringify([group.operation, group.tasks[0].key])
+    else pending.splice(index, 1)
+  }
+  return ordered
 }
 
 export function productionPlanCapacityReadiness(preview = {}, overAcknowledged = false) {
@@ -1146,7 +1189,7 @@ function operationIDOf(operation = {}) {
 }
 
 function operationSeqOf(operation = {}) {
-  return Math.max(0, Math.round(Number(operation.seq || operation.operation_seq || 0)))
+  return Math.max(0, Math.round(Number(operation.seq || operation.operation_seq || operation.sequence_no || 0)))
 }
 
 function operationNameOf(operation = {}) {
@@ -1256,70 +1299,49 @@ export function maxAssignableQtyForCapacitySplit(split = {}, rows = [], target =
   return qtyFromGForCapacityUnit(remainingG, split.batch_size_unit, specG)
 }
 
-export function buildOperationCapacityAutoSplits(item = {}, operation = {}, capacities = [], { wholeBatches = false } = {}) {
+export function buildOperationCapacityAutoSplits(item = {}, operation = {}, capacities = [], { wholeBatches = true } = {}) {
   const inputTargetG = productionPlanItemTargetG(item)
   const outputTargetG = productionPlanItemOutputTargetG(item)
   if (inputTargetG <= 0 && Number(item.sales_spec_count || 0) <= 0) return []
-  const candidates = applicableOperationCapacities(operation, capacities)
-    .map((capacity) => {
-      const base = capacityBaseQty(capacity, item)
-      return { capacity, ...base }
-    })
-    .filter((row) => row.kind && row.batchBaseQty > 0 && row.targetBaseQty > 0)
+  const candidates = []
+  for (const capacity of applicableOperationCapacities(operation, capacities)) {
+    const { batchBaseQty, targetBaseQty } = capacityBaseQty(capacity, item)
+    if (!(batchBaseQty > 0 && targetBaseQty > 0)) continue
+    const byQuantity = capacity.scheduling_mode === 'quantity'
+    const batches = byQuantity ? 1 : Math.ceil(targetBaseQty / batchBaseQty)
+    const fullAmount = byQuantity ? targetBaseQty : batches * batchBaseQty
+    // A relative excess is comparable even when candidates use pieces and grams.
+    candidates.push({ capacity, batches, excess: (fullAmount - targetBaseQty) / targetBaseQty,
+      amount: wholeBatches ? fullAmount : targetBaseQty })
+  }
+  candidates.sort((a, b) => a.excess - b.excess || a.batches - b.batches ||
+    Number(a.capacity.workstation_id) - Number(b.capacity.workstation_id) || Number(a.capacity.id) - Number(b.capacity.id))
   if (!candidates.length) return []
-
-  const groups = new Map()
-  for (const row of candidates) {
-    if (!groups.has(row.kind)) groups.set(row.kind, [])
-    groups.get(row.kind).push(row)
-  }
-  let selected = []
-  for (const rows of groups.values()) {
-    if (rows.length > selected.length) selected = rows
-  }
-  selected.sort((a, b) => b.batchBaseQty - a.batchBaseQty || String(a.capacity.name || '').localeCompare(String(b.capacity.name || '')))
-
-  let remaining = selected[0]?.targetBaseQty || 0
-  const assigned = new Map()
-  while (remaining > 0.000001) {
-    const full = selected.find((row) => row.batchBaseQty <= remaining + 0.000001)
-    const row = full || [...selected].sort((a, b) => a.batchBaseQty - b.batchBaseQty)[0]
-    if (!row) break
-    const amount = row.capacity.scheduling_mode === 'quantity' ? remaining : full || wholeBatches ? row.batchBaseQty : remaining
-    assigned.set(row.capacity.id, {
-      row,
-      amount: (assigned.get(row.capacity.id)?.amount || 0) + amount,
-    })
-    remaining = Number((remaining - amount).toFixed(6))
-  }
-
-  return Array.from(assigned.values()).map(({ row, amount }) => {
-    const capacity = row.capacity
-    return {
-      production_plan_item_id: Number(item.id || item.production_plan_item_id || 0),
-      operation_seq: operationSeqOf(operation),
-      operation_id: operationIDOf(operation),
-      operation: operationNameOf(operation),
-      workstation_id: Number(capacity.workstation_id || 0),
-      workstation: String(capacity.workstation || ''),
-      workstation_capacity_id: Number(capacity.id || 0),
-      workstation_capacity_name: String(capacity.name || ''),
-      scheduling_mode: capacity.scheduling_mode || 'batch',
-      throughput_per_hour: Number(capacity.throughput_per_hour || 0),
-      batch_size_qty: Number(capacity.batch_size_qty || 0),
-      batch_size_unit: String(capacity.batch_size_unit || ''),
-      standard_minutes: Math.max(0, Math.round(Number(capacity.standard_minutes || 0))),
-      hourly_rate: Math.max(0, Number(capacity.hourly_rate || 0)),
-      cost_method: normalizeCapacityCostMethod(capacity),
-      piece_rate: Math.max(0, Number(capacity.piece_rate || 0)),
-      spec_g: Number(item.spec_g || 0),
-      sales_spec_count: Number(item.sales_spec_count || 0),
-      item_target_g: outputTargetG,
-      planned_qty: qtyFromBaseForCapacity(amount, capacity.batch_size_unit, item.spec_g || 0),
-      ...(wholeBatches && capacity.scheduling_mode !== 'quantity' ? { batch_input: true, batch_count_source: 'auto', planned_batch_count: Math.ceil(amount / row.batchBaseQty - 1e-9) } : {}),
-      note: '',
-    }
-  })
+  const { capacity, amount, batches } = candidates[0]
+  return [{
+    production_plan_item_id: Number(item.id || item.production_plan_item_id || 0),
+    operation_seq: operationSeqOf(operation),
+    operation_id: operationIDOf(operation),
+    operation: operationNameOf(operation),
+    workstation_id: Number(capacity.workstation_id || 0),
+    workstation: String(capacity.workstation || ''),
+    workstation_capacity_id: Number(capacity.id || 0),
+    workstation_capacity_name: String(capacity.name || ''),
+    scheduling_mode: capacity.scheduling_mode || 'batch',
+    throughput_per_hour: Number(capacity.throughput_per_hour || 0),
+    batch_size_qty: Number(capacity.batch_size_qty || 0),
+    batch_size_unit: String(capacity.batch_size_unit || ''),
+    standard_minutes: Math.max(0, Math.round(Number(capacity.standard_minutes || 0))),
+    hourly_rate: Math.max(0, Number(capacity.hourly_rate || 0)),
+    cost_method: normalizeCapacityCostMethod(capacity),
+    piece_rate: Math.max(0, Number(capacity.piece_rate || 0)),
+    spec_g: Number(item.spec_g || 0),
+    sales_spec_count: Number(item.sales_spec_count || 0),
+    item_target_g: outputTargetG,
+    planned_qty: qtyFromBaseForCapacity(amount, capacity.batch_size_unit, item.spec_g || 0),
+    ...(wholeBatches && capacity.scheduling_mode !== 'quantity' ? { batch_input: true, batch_count_source: 'auto', planned_batch_count: batches } : {}),
+    note: '',
+  }]
 }
 
 export function buildProductionPlanOperationSplitPayload(rows = []) {

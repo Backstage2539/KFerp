@@ -93,6 +93,62 @@ export function transferUnitAmount(source, g, units) {
   return neat(weightUnit(source) ? Number(g || 0) / gramsPerUnit(source) : Number(units || 0))
 }
 
+// All rows using a physical lot share its stock, even across different demand lines.
+// Keep grams and pieces separate, as in the server-side transfer check.
+export function bulkTransferDraft(groups) {
+  const lines = []
+  const assigned = new Map()
+  for (const group of groups) {
+    const source = group.source
+    for (const row of group.rows) {
+      const lot = row.lot
+      const weight = isTransferWeight(source)
+      const raw = weight ? transferGrams(source, row.quantity) : Number(row.quantity)
+      const key = lot && JSON.stringify([lot.item_type || source.component_type, lot.item_id || source.component_id,
+        lot.bom_spec_id || 0, lot.bom_variant_id || 0, lot.spec_g || 0, lot.warehouse,
+        Number(lot.owner_customer_id || 0), lot.batch_code, weight])
+      const used = group.checked && key && Number.isFinite(raw) && raw > 0 ? raw : 0
+      if (used) assigned.set(key, (assigned.get(key) || 0) + used)
+      lines.push({ group, row, raw, key, used })
+    }
+  }
+
+  const limits = new Map()
+  const errors = new Map()
+  const items = new Map()
+  const documents = new Set()
+  for (const { group, row, raw, key, used } of lines) {
+    const { source } = group
+    const lot = row.lot
+    const available = Math.max(0, transferableQuantity(source, lot) - ((assigned.get(key) || 0) - used))
+    limits.set(row.id, transferUnitAmount(source, available, available))
+    if (!group.checked) continue
+    let issue = ''
+    if (!lot || !row.warehouse || lot.warehouse !== row.warehouse) issue = '请选择可调拨的仓库和批次'
+    else if (transferRowIssue(source, lot)) issue = transferRowIssue(source, lot)
+    else if (!Number.isSafeInteger(raw) || raw <= 0) issue = isTransferWeight(source) ? '请输入大于零且精确到克的数量' : '请输入正整数'
+    else if (raw > available) issue = '数量超过批次可调余额'
+    if (issue) {
+      errors.set(row.id, issue)
+      continue
+    }
+    const owner = Number(lot.owner_customer_id || 0)
+    const document = JSON.stringify([lot.warehouse, owner])
+    const itemKey = JSON.stringify([source.id, document])
+    documents.add(document)
+    if (!items.has(itemKey)) items.set(itemKey, { source_id: source.id, warehouse: lot.warehouse, owner_customer_id: owner, batches: [] })
+    const batches = items.get(itemKey).batches
+    let batch = batches.find(b => b.batch_code === lot.batch_code)
+    if (!batch) {
+      batch = { batch_code: lot.batch_code, qty_g: 0, qty_units: 0 }
+      batches.push(batch)
+    }
+    if (isTransferWeight(source)) batch.qty_g += raw
+    else batch.qty_units += raw
+  }
+  return { items: [...items.values()], errors, limits, documentCount: documents.size }
+}
+
 export function replaceTransferSelection(items, index, selection) {
   const { _rows, ...item } = selection
   return items.map((original, i) => i === index ? item : original)
