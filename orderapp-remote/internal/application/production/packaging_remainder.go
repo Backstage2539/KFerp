@@ -125,3 +125,17 @@ func ResolvePackagingWeightComponent(materials []OperationMaterialUse) (Operatio
 	}
 	return candidate, nil
 }
+
+// IsCountedPackaging identifies assembly from counted product stock and
+// counted components. Packaging materials alone cannot stand in for a product.
+func IsCountedPackaging(materials []OperationMaterialUse) bool {
+	hasProduct := false
+	for _, m := range materials {
+		if m.Key == "" || (m.ProductID > 0) == (m.MaterialID > 0) || m.TotalQty <= 0 ||
+			OperationUnitFactor(m.Unit) != 0 || ValidateOperationQuantity(m.TotalQty, m.Unit) != nil {
+			return false
+		}
+		hasProduct = hasProduct || m.ProductID > 0
+	}
+	return hasProduct
+}

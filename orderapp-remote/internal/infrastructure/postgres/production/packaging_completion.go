@@ -23,15 +23,11 @@ type packagingReturnedComponent struct {
 // completePackagingFinalInputTx handles each locked input and component batch independently.
 // All allocation, return, transfer and audit operations share the caller's tx.
 func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx, p app.OperationCompletionPreview, wo app.WorkOrderRow, cmd app.JobCardActionCommand, eventID int64) (float64, error) {
-	if (cmd.RemainderMode != "plan_transfer" && cmd.ActualRemainderG == nil) || cmd.FinishOperation == nil || cmd.ActualOutputQty > p.PlannedQty || math.Abs(cmd.ActualInputQty-cmd.ActualOutputQty) > 1e-8 || (*cmd.FinishOperation != (math.Abs(cmd.ActualOutputQty-p.PlannedQty) < 1e-8)) {
-		return 0, fmt.Errorf("请按实际完成件数报工并称重确认余料")
+	if cmd.FinishOperation == nil || cmd.ActualOutputQty > p.PlannedQty || math.Abs(cmd.ActualInputQty-cmd.ActualOutputQty) > 1e-8 || (*cmd.FinishOperation != (math.Abs(cmd.ActualOutputQty-p.PlannedQty) < 1e-8)) {
+		return 0, fmt.Errorf("请按本次实际完成件数报工")
 	}
 	if p.PredecessorRequired || p.MaterialConsumptionPolicy != "bom_start_v1" {
 		return 0, fmt.Errorf("请核对半成品工单及包装投入配置")
-	}
-	bean, err := app.ResolvePackagingWeightComponent(p.Materials)
-	if err != nil {
-		return 0, err
 	}
 	if p.TotalPlannedQty <= 0 {
 		return 0, fmt.Errorf("包装计划数量无效")
@@ -51,23 +47,21 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return 0, err
 	}
-	availableG := 0.0
-	for _, c := range components {
-		if c.key == bean.Key {
-			availableG += c.quantity
+	var weightComponent app.OperationMaterialUse
+	var usedGrams float64
+	if p.CountedPackaging {
+		if cmd.RemainderMode != "" || cmd.ActualRemainderG != nil || len(cmd.SelectedUnissuedRemainders) > 0 || cmd.RemainderWarehouse != "" {
+			return 0, fmt.Errorf("按件装盒仅按完成数量结转已领组件")
 		}
-	}
-	settlement := app.PackagingRemainderResult{}
-	if cmd.RemainderMode == "plan_transfer" {
-		if cmd.ActualRemainderG != nil || len(cmd.SelectedUnissuedRemainders) > 0 || cmd.RemainderWarehouse != "" {
-			return 0, fmt.Errorf("统一处理模式不能提交工单余料")
-		}
-		settlement.UsedG, err = app.DeferredPackagingUsage(bean.TotalQty*app.OperationUnitFactor(bean.Unit), p.CompletedOutputQty, cmd.ActualOutputQty, p.TotalPlannedQty, availableG)
 	} else {
-		settlement, err = app.CalculatePackagingRemainder(app.PackagingRemainderInput{AvailableG: availableG, CompletedQty: cmd.ActualOutputQty, RemainingTargetQty: p.PlannedQty, StandardGPerPiece: bean.TotalQty * app.OperationUnitFactor(bean.Unit) / p.TotalPlannedQty, ActualRemainderG: *cmd.ActualRemainderG, DifferenceReason: cmd.DifferenceReason})
-	}
-	if err != nil {
-		return 0, err
+		weightComponent, err = app.ResolvePackagingWeightComponent(p.Materials)
+		if err != nil {
+			return 0, err
+		}
+		usedGrams, err = packagingUsedGrams(p, cmd, weightComponent, components)
+		if err != nil {
+			return 0, err
+		}
 	}
 	expected := map[string]app.OperationMaterialUse{}
 	for _, m := range p.Materials {
@@ -99,8 +93,8 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 		return 0, fmt.Errorf("包装投入件数不足，请核对")
 	}
 	for key, m := range expected {
-		wanted := settlement.UsedG
-		if key != bean.Key {
+		wanted := usedGrams
+		if key != weightComponent.Key {
 			total := m.TotalQty * app.OperationUnitFactor(m.Unit)
 			if app.OperationUnitFactor(m.Unit) == 0 {
 				total = m.TotalQty
@@ -167,7 +161,7 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 		return 0, err
 	}
 	if len(leftovers) == 0 {
-		if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, bean); err != nil {
+		if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, weightComponent); err != nil {
 			return 0, err
 		}
 		return cost, nil
@@ -175,10 +169,33 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 	if err = r.returnCompletionRemaindersTx(ctx, tx, p, wo, cmd, eventID, components, leftovers); err != nil {
 		return 0, err
 	}
-	if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, bean); err != nil {
+	if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, weightComponent); err != nil {
 		return 0, err
 	}
 	return cost, nil
+}
+
+func packagingUsedGrams(p app.OperationCompletionPreview, cmd app.JobCardActionCommand, bean app.OperationMaterialUse, components []packagingReturnedComponent) (float64, error) {
+	availableG := 0.0
+	for _, c := range components {
+		if c.key == bean.Key {
+			availableG += c.quantity
+		}
+	}
+	var settlement app.PackagingRemainderResult
+	var err error
+	if cmd.RemainderMode == "plan_transfer" {
+		if cmd.ActualRemainderG != nil || len(cmd.SelectedUnissuedRemainders) > 0 || cmd.RemainderWarehouse != "" {
+			return 0, fmt.Errorf("统一处理模式不能提交工单余料")
+		}
+		settlement.UsedG, err = app.DeferredPackagingUsage(bean.TotalQty*app.OperationUnitFactor(bean.Unit), p.CompletedOutputQty, cmd.ActualOutputQty, p.TotalPlannedQty, availableG)
+	} else {
+		if cmd.ActualRemainderG == nil {
+			return 0, fmt.Errorf("请称重确认实际余料")
+		}
+		settlement, err = app.CalculatePackagingRemainder(app.PackagingRemainderInput{AvailableG: availableG, CompletedQty: cmd.ActualOutputQty, RemainingTargetQty: p.PlannedQty, StandardGPerPiece: bean.TotalQty * app.OperationUnitFactor(bean.Unit) / p.TotalPlannedQty, ActualRemainderG: *cmd.ActualRemainderG, DifferenceReason: cmd.DifferenceReason})
+	}
+	return settlement.UsedG, err
 }
 
 func (r Repository) lockIssuedComponentsTx(ctx context.Context, tx pgx.Tx, inputIDs []int64) ([]packagingReturnedComponent, error) {

@@ -7030,3 +7030,7 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - Verifier: 分次按实际用量结转、完工确认退料、源批次成本、重复提交、页面回归。
 - Acceptance: 1440px 与 390px 实测滚动、10 改 6 盒、粉耗与退料确认。隔离 PostgreSQL 接口覆盖分次报工、重试、逐批成本和历史 0.1 kg 场景。
 - Historical correction: 正式工序卡 184 按 SE-0000000455、SE-0000000456 核为 180 kg，操作日志 14466。
+
+### PR-802-COUNTED-BOX-COMPLETION
+- 分支 `codex/counted-box-completion`。装盒报工按完成盒数和冻结配比结转已领商品、包材及成本。
+- 验证 `TestCountedBoxCompletionFromStartedLots`，10 盒分两次报工、6 盒一次报工、重试及逐批成本守恒，保留称重包装流程。

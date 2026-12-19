@@ -305,3 +305,24 @@ test('explicitly ineligible historical packaging retains per-order remainder com
  const view=await mount('../components/OperationCompletionForm.vue',{jobCardId:110},api)
  try{assert.match(view.el.textContent,/历史工单未关联可识别生产计划/);assert.match(view.el.textContent,/实际余料/);assert.match(view.el.textContent,/已称重并确认余料/);view.el.querySelector('input[type=checkbox]').click();await nextTick();button(view.el,'确认工序完成').click();await settle();assert.equal(calls[0].actual_remainder_g,60);assert.equal(calls[0].remainder_warehouse,'wip');assert.equal('remainder_mode' in calls[0],false)}finally{view.close();clearWorkstationFormCache('completion',110)}
 })
+
+test('started box task submits actual boxes from the drawer without weighing', async () => {
+  const calls = []
+  const p = {...structuredClone(preview), execution:{reporting_type:'piece'}, material_consumption_policy:'bom_start_v1',
+    counted_packaging:true, plan_remainder_eligible:false, input_qty:10, planned_qty:10, total_planned_qty:10,
+    input_unit:'盒', output_unit:'盒', planned_minutes:5}
+  const view = await mount('../components/OperationCompletionForm.vue', {jobCardId:188}, {
+    apiGet:async () => p, apiSend:async (path,{body}) => {calls.push(body); return {completion:{message:'完成'}}}
+  })
+  try {
+    assert.match(view.el.textContent, /本次完成数量（盒）/)
+    assert.doesNotMatch(view.el.textContent, /实际余料|已称重|包装余料在本次计划/)
+    await input(view.el.querySelector('fieldset input'), 4)
+    button(view.el,'确认工序完成').click()
+    await settle()
+    assert.equal(calls.length,1)
+    assert.equal(calls[0].actual_output_qty,4)
+    assert.equal(calls[0].finish_operation,false)
+    assert.equal(calls[0].actual_remainder_g,undefined)
+  } finally {view.close(); clearWorkstationFormCache('completion',188)}
+})

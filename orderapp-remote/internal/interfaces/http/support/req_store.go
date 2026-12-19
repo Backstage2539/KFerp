@@ -312,6 +312,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR782-RECEIPT", title: "库存单据客户来料入库入口", status: "doing", assignee: "Codex"},
 		{table: "req_product", code: "PR-783-CUSTOMER-SPEC-TEMPLATE", title: "客户规格模板复制与建品选版", status: "doing", assignee: "Van"},
 		{table: "req_product", code: "PR-784-PRODUCT-SPEC-SELECTION", title: "商品按需选用规格模板中的规格", status: "doing", assignee: "Van"},
+		{table: "req_product", code: "PR-802-COUNTED-BOX-COMPLETION", title: "已领挂耳与盒子的装盒工单按实际盒数完工", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md"},
+		{table: "req_dev", code: "DEV-PR802-COUNTED-BOX", title: "按冻结配比和已领批次结转装盒用料、成本及成品", status: "done", assignee: "Codex", evidence: "TestCountedBoxCompletionFromStartedLots"},
 		{table: "req_product", code: "PR-801-WORKSTATION-ACTUAL-MATERIALS", title: "工位按批次确认实际用料与退料，装盒开工调整盒数", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md"},
 		{table: "req_dev", code: "DEV-PR801-01", title: "产能拆分滚动、逐项物料报工及历史投入核对", status: "testing", assignee: "Codex", evidence: "TestDripBagActualMaterialsPartialAndFinalAPI"},
 		{table: "req_product", code: "PR-800-INTERMEDIATE-SUPPLY", title: "自制中间产物按前道供应排产，完工少产可确认补产", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md"},

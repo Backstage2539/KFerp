@@ -1022,7 +1022,8 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 		raw, _ := json.Marshal([]any{p.Version, p.StartedInputs})
 		p.Version = fmt.Sprintf("%x", sha256.Sum256(raw))
 	}
-	if p.Execution.ReportingType == "piece" && startPolicy && (status == "running" || status == "paused") {
+	p.CountedPackaging = p.Execution.ReportingType == "piece" && startPolicy && app.IsCountedPackaging(p.Materials)
+	if !p.CountedPackaging && p.Execution.ReportingType == "piece" && startPolicy && (status == "running" || status == "paused") {
 		bean, e := app.ResolvePackagingWeightComponent(p.Materials)
 		if e != nil || p.TotalPlannedQty <= 0 {
 			p.BlockedCode = "packaging_material_invalid"
@@ -1050,7 +1051,7 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 		p.BlockedCode = "reporting_replan_required"
 		p.BlockedReason = "工序报工类型已更新，请先重新安排工位产能"
 	}
-	if p.Execution.ReportingType == "piece" && p.MaterialConsumptionPolicy == "bom_start_v1" && wo.ProductionPlanID > 0 && (wo.ParentProductID > 0 || wo.ProductID > 0) {
+	if !p.CountedPackaging && p.Execution.ReportingType == "piece" && p.MaterialConsumptionPolicy == "bom_start_v1" && wo.ProductionPlanID > 0 && (wo.ParentProductID > 0 || wo.ProductID > 0) {
 		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.work_orders w JOIN %[1]s.production_plans pp ON pp.id=w.production_plan_id JOIN %[1]s.job_cards j ON j.work_order_id=w.id CROSS JOIN LATERAL jsonb_array_elements(COALESCE(w.process_snapshot_json->'operations','[]'::jsonb)) op WHERE w.id=$1 AND j.id=$2 AND w.production_plan_id>0 AND COALESCE(NULLIF(w.parent_product_id,0),w.product_id)>0 AND (op->>'seq')::int=j.sequence_no AND COALESCE(NULLIF(op->>'execution_json','')::jsonb->>'reporting_type','')='piece')`, r.schema), wo.ID, id).Scan(&p.PlanRemainderEligible); err != nil {
 			return p, wo, err
 		}
