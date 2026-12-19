@@ -1365,7 +1365,8 @@ type WorkOrderExecutionHeader struct {
 }
 
 type ProductionOperationProgress struct {
-	OperationID int64 `json:"operation_id"`
+	MetricsJSON string `json:"metrics_json,omitempty"`
+	OperationID int64  `json:"operation_id"`
 
 	AssignedEmployeeID      int64              `json:"assigned_employee_id"`
 	CollaboratorEmployeeIDs []int64            `json:"collaborator_employee_ids"`
@@ -1894,6 +1895,8 @@ type WorkOrderDetail struct {
 }
 
 type JobCardActionCommand struct {
+	ComponentActuals           []ComponentActual            `json:"component_actuals,omitempty"`
+	ReturnUnused               bool                         `json:"return_unused,omitempty"`
 	SeenCustomerNoteRevisions  []int64                      `json:"seen_customer_note_revisions,omitempty"`
 	RemainderMode              string                       `json:"remainder_mode,omitempty"`
 	ExecutionBatchID           int64                        `json:"execution_batch_id,omitempty"`
@@ -5193,6 +5196,7 @@ func buildWorkOrderOperationProgress(cards []JobCardRow) []ProductionOperationPr
 			ActualMinutes:   card.ActualMinutes,
 			PlannedInputQty: card.PlannedInputQty,
 			ActualInputQty:  card.ActualInputQty,
+			MetricsJSON:     card.MetricsJSON,
 			ActualOutputQty: card.ActualOutputQty,
 			ActualLossQty:   card.ActualLossQty,
 			PlannedCost:     card.PlannedOperationCost,

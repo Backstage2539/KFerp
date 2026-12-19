@@ -258,13 +258,13 @@ func (r Repository) startedInputsTx(ctx context.Context, tx pgx.Tx, card int64) 
 		return nil, err
 	}
 	for index := range out {
-		rows, err = tx.Query(ctx, fmt.Sprintf(`SELECT c.id,i.item_name,COALESCE(m.batch_code,s.batch_code,''),c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,c.remaining_cost::float8 FROM %[1]s.production_started_input_components c JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id LEFT JOIN %[1]s.material_batches m ON m.id=c.material_batch_id LEFT JOIN %[1]s.stock_batches s ON s.id=c.stock_batch_id WHERE c.input_id=$1 ORDER BY c.id`, r.schema), out[index].ID)
+		rows, err = tx.Query(ctx, fmt.Sprintf(`SELECT c.id,c.component_key,i.item_name,COALESCE(m.batch_code,s.batch_code,''),c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,c.remaining_cost::float8 FROM %[1]s.production_started_input_components c JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id LEFT JOIN %[1]s.material_batches m ON m.id=c.material_batch_id LEFT JOIN %[1]s.stock_batches s ON s.id=c.stock_batch_id WHERE c.input_id=$1 ORDER BY c.id`, r.schema), out[index].ID)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var c app.StartedComponentBalance
-			if err = rows.Scan(&c.ID, &c.Name, &c.BatchCode, &c.Warehouse, &c.OwnerCustomerID, &c.Unit, &c.RemainingQty, &c.RemainingCost); err != nil {
+			if err = rows.Scan(&c.ID, &c.Key, &c.Name, &c.BatchCode, &c.Warehouse, &c.OwnerCustomerID, &c.Unit, &c.RemainingQty, &c.RemainingCost); err != nil {
 				rows.Close()
 				return nil, err
 			}

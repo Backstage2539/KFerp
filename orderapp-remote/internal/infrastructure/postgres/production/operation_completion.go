@@ -150,6 +150,33 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 	if qualityBlocked {
 		return out, fmt.Errorf("本任务被质检冻结，请先处理质检记录")
 	}
+	var actualPlan componentReportPlan
+	if p.ReportByMaterial {
+		if cmd.ComponentActuals != nil && cmd.InputUnit == "kg" {
+			p.InputUnit = "kg"
+		} else if cmd.ComponentActuals == nil && app.OperationUnitFactor(p.InputUnit) > 0 {
+			cmd.ComponentActuals, err = weightReportActuals(p, cmd.ActualInputQty)
+			if err != nil {
+				return out, err
+			}
+		}
+		if cmd.ComponentActuals == nil {
+			return out, fmt.Errorf("请刷新并逐项确认实际用料")
+		}
+		actualPlan, err = planComponentReport(p, cmd, cmd.FinishOperation == nil || *cmd.FinishOperation)
+		if err != nil {
+			return out, err
+		}
+		if app.OperationUnitFactor(p.InputUnit) == 0 {
+			p.InputUnit = "kg"
+		}
+		cmd.ActualInputQty = actualPlan.weightG / app.OperationUnitFactor(p.InputUnit)
+		if cmd.ActualOutputQty == 0 && (cmd.FinishOperation == nil || *cmd.FinishOperation) && strings.TrimSpace(cmd.DifferenceReason) == "" {
+			return out, fmt.Errorf("零产出请填写原因")
+		}
+	} else if cmd.ComponentActuals != nil || cmd.ReturnUnused {
+		return out, fmt.Errorf("当前工序不支持逐项用料报工")
+	}
 	if strings.TrimSpace(cmd.InputUnit) == "" {
 		cmd.InputUnit = p.InputUnit
 	}
@@ -250,10 +277,14 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 	if startPolicy {
 		materials = p.StartedMaterials
 		cmd.Materials = nil
+		if p.ReportByMaterial {
+			materials = actualPlan.materials
+			cmd.Materials = materials
+		}
 		if cmd.ActualOutputQty > 0 && cmd.ActualInputQty <= 0 {
 			return out, fmt.Errorf("请填写本次实际处理投入")
 		}
-		{
+		if !p.ReportByMaterial {
 			if cmd.ActualInputQty > p.StartedInputQty+1e-8 {
 				return out, fmt.Errorf("实际处理投入超过已确认投入余额")
 			}
@@ -397,7 +428,9 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 	}
 	carriedCost := 0.0
 	if startPolicy && !p.PredecessorRequired {
-		if p.Execution.ReportingType == "piece" {
+		if p.ReportByMaterial {
+			carriedCost, err = r.postComponentReportTx(ctx, tx, p, wo, cmd, receipt.EventID, actualPlan)
+		} else if p.Execution.ReportingType == "piece" {
 			carriedCost, err = r.completePackagingFinalInputTx(ctx, tx, p, wo, cmd, receipt.EventID)
 		} else {
 			carriedCost, err = r.allocateStartedInputTx(ctx, tx, cmd.ID, receipt.EventID, cmd.ActualInputQty)
@@ -499,6 +532,15 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT actual_input_qty::float8,actual_output_qty::float8,actual_loss_qty::float8,actual_minutes,actual_operation_cost::float8 FROM %s.job_cards WHERE id=$1`, r.schema), cmd.ID).Scan(&priorInput, &priorOutput, &priorLoss, &priorMinutes, &priorCost); err != nil {
 		return out, err
 	}
+	// A running card can have older reports in bags or scheduling units.
+	// Rebuild its prior weight from posted component allocations before adding this report.
+	if p.ReportByMaterial {
+		var priorG float64
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(sum(a.qty),0)::float8 FROM %[1]s.production_started_input_component_allocations a JOIN %[1]s.production_started_input_components c ON c.id=a.component_id JOIN %[1]s.production_operation_events e ON e.id=a.event_id WHERE e.job_card_id=$1 AND e.kind='complete' AND e.status='posted' AND c.unit='g'`, r.schema), cmd.ID).Scan(&priorG); err != nil {
+			return out, err
+		}
+		priorInput = priorG / app.OperationUnitFactor(cmd.InputUnit)
+	}
 	cardMinutes := priorMinutes + actualMinutes
 	cardCost := priorCost + opCost
 	if schedulingMode == "quantity" {
@@ -561,7 +603,7 @@ func (r Repository) completeOperationLockedTx(ctx context.Context, tx pgx.Tx, cm
 			return out, e
 		}
 	}
-	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "job_card", &cmd.ID, "complete", infra.StrPtr("status"), infra.StrPtr(status), infra.StrPtr("completed"), infra.AuditMeta{"event_id": receipt.EventID, "request_id": cmd.RequestID, "actual_input_qty": cmd.ActualInputQty, "input_unit": cmd.InputUnit, "actual_output_qty": cmd.ActualOutputQty, "output_unit": cmd.OutputUnit, "difference_reason": cmd.DifferenceReason, "materials": materials, "handoffs": handoffs, "stock_entry_ids": receipt.StockEntryIDs, "warehouse": plan.Warehouse, "cost_estimated": estimated, "cost_unavailable": costUnavailable, "actual_seconds": actualSeconds}); err != nil {
+	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "job_card", &cmd.ID, "complete", infra.StrPtr("status"), infra.StrPtr(status), infra.StrPtr("completed"), infra.AuditMeta{"event_id": receipt.EventID, "request_id": cmd.RequestID, "actual_input_qty": cmd.ActualInputQty, "input_unit": cmd.InputUnit, "actual_output_qty": cmd.ActualOutputQty, "output_unit": cmd.OutputUnit, "difference_reason": cmd.DifferenceReason, "materials": materials, "component_actuals": cmd.ComponentActuals, "component_returns": actualPlan.returns, "handoffs": handoffs, "stock_entry_ids": receipt.StockEntryIDs, "warehouse": plan.Warehouse, "cost_estimated": estimated, "cost_unavailable": costUnavailable, "actual_seconds": actualSeconds}); err != nil {
 		return out, err
 	}
 	out.JobCard, err = loadJobCardRowTx(ctx, tx, r.schema, cmd.ID)

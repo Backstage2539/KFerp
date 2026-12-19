@@ -80,6 +80,7 @@
                   <p>{{ row.workstation || '未分配工位' }} · 负责人：{{ row.assigned_to || '按当天工位排班自动确定' }}</p>
                   <details v-if="isOperationRecorded(row)" class="record-details">
                     <summary>工序记录</summary>
+                    <p v-if="inputCorrectionText(row.metrics_json)">{{ inputCorrectionText(row.metrics_json) }}</p>
                     <div class="record-grid"><span>实际投入 <strong>{{ quantity(row.actual_input_qty) }}</strong></span><span>实际产出 <strong>{{ quantity(row.actual_output_qty) }}</strong></span><span>耗时 <strong>{{ row.actual_minutes || 0 }} 分钟</strong></span><span>损耗 <strong>{{ quantity(row.actual_loss_qty) }}</strong></span></div>
                   </details>
                   <p v-if="batchProgress[row.job_card_id]">执行批次 {{ batchProgress[row.job_card_id].completed }} / {{ batchProgress[row.job_card_id].total }} 完成</p>
@@ -121,6 +122,7 @@
 </template>
 
 <script setup>
+import { inputCorrectionText } from '../lib/operation-completion.js'
 import CustomerOperationNote from './CustomerOperationNote.vue'
 import { optionalProcessingRequest, processingRequestDestination } from '../lib/customer-processing-workflow'
 import { computed, ref, watch } from 'vue'

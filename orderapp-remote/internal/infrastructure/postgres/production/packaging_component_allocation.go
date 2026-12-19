@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/production"
@@ -12,6 +13,7 @@ import (
 // packagingInputComponentRequest is constructed from frozen BOM and verified
 // actual weights, never from client-supplied batch or ownership identifiers.
 type packagingInputComponentRequest struct {
+	ByLot      bool
 	InputID    int64
 	InputQty   float64
 	Components map[string]float64
@@ -27,7 +29,7 @@ func (r Repository) allocatePackagingComponentsTx(ctx context.Context, tx pgx.Tx
 	seen := map[int64]bool{}
 	totalCost := 0.0
 	for _, request := range requests {
-		if request.InputID <= 0 || seen[request.InputID] || request.InputQty < 0 || math.IsNaN(request.InputQty) || math.IsInf(request.InputQty, 0) || math.Trunc(request.InputQty) != request.InputQty || (request.InputQty == 0 && len(request.Components) == 0) {
+		if request.InputID <= 0 || seen[request.InputID] || request.InputQty < 0 || math.IsNaN(request.InputQty) || math.IsInf(request.InputQty, 0) || (!request.ByLot && math.Trunc(request.InputQty) != request.InputQty) || (request.InputQty == 0 && len(request.Components) == 0) {
 			return 0, fmt.Errorf("包装投入明细无效")
 		}
 		seen[request.InputID] = true
@@ -50,6 +52,9 @@ func (r Repository) allocatePackagingComponentsTx(ctx context.Context, tx pgx.Tx
 				rows.Close()
 				return 0, err
 			}
+			if request.ByLot {
+				b.Key = strconv.FormatInt(b.ID, 10)
+			}
 			balances = append(balances, b)
 		}
 		err = rows.Err()
@@ -61,7 +66,7 @@ func (r Repository) allocatePackagingComponentsTx(ctx context.Context, tx pgx.Tx
 		if err != nil {
 			return 0, err
 		}
-		if len(allocations) == 0 && request.InputQty == 0 {
+		if len(allocations) == 0 && request.InputQty == 0 && !request.ByLot {
 			return 0, fmt.Errorf("包装组件用量不能为空")
 		}
 		inputCost := 0.0

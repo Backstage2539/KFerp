@@ -8,8 +8,12 @@
  <fieldset v-for="(p,index) in preview?.tasks||[]" :key="p.job_card_id" :class="{failed:taskHasError(p)}" :disabled="busy||retry.uncertain">
  <legend>{{sourceTask(p).work_order_no || `工单 ${p.work_order_id}`}} · {{p.product_name}} · {{sourceTask(p).spec_label || '规格未记录'}}</legend>
  <div class="source-orders" v-if="sourceTask(p).related_orders?.length"><div v-for="order in sourceTask(p).related_orders" :key="`${order.order_id}:${order.order_item_id}`"><strong>{{order.order_no}} · {{order.customer_name || '客户未记录'}}</strong><span v-if="order.late_association"> · 后关联</span><p v-if="order.original_order_note">原订单备注：{{order.original_order_note}}</p><p v-if="order.original_item_note">原商品备注：{{order.original_item_note}}</p><p v-for="(note,noteIndex) in order.operation_notes || []" :key="noteIndex">{{note.operation_name}}：{{note.note}}</p><CustomerOperationNote :note="order.customer_operation_note" :card-id="p.job_card_id" /></div></div>
- <p>本批计划产出 {{p.planned_qty}} {{p.output_unit}}；可用批次在提交时再次核对。</p>
- <label>本批实际投入（{{p.input_unit}}）<input type="number" min="0" step="any" v-model.number="drafts[index].actual_input_qty" @change="recalculate(index)" /></label>
+ <template v-if="p.output_unit==='盒' && p.input_unit==='盒'">
+   <p>本次安排装盒 <strong>{{drafts[index].actual_input_qty}} 盒</strong> <button type="button" @click="adjustBox[p.job_card_id]=!adjustBox[p.job_card_id]">{{adjustBox[p.job_card_id]?'收起':'调整盒数'}}</button></p>
+   <label v-if="adjustBox[p.job_card_id]">本次安排盒数<input type="number" min="1" step="1" v-model.number="drafts[index].actual_input_qty" @input="recalculate(index)" /></label>
+ </template>
+ <template v-else><p>本批计划产出 {{p.planned_qty}} {{p.output_unit}}；可用批次在提交时再次核对。</p>
+ <label>本批实际投入（{{p.input_unit}}）<input type="number" min="0" step="any" v-model.number="drafts[index].actual_input_qty" @change="recalculate(index)" /></label></template>
  <label v-for="m in drafts[index].materials" :key="m.key">{{m.name}}（{{m.unit}}） · {{m.warehouse_name||m.warehouse}} · 货主 {{m.owner_customer_id||'本公司'}}<input type="number" min="0" step="any" v-model.number="m.qty" /><small>可用批次：{{ (m.eligible_batches||[]).map(b=>`${b.batch_code}（${b.available_qty} ${m.unit}）`).join('、') || '暂无' }}</small><small v-if="materialShortage(m)>0" class="shortage">WIP 还缺 {{materialShortage(m)}} {{m.unit}}，请补齐物料后刷新核对。</small></label>
  <label>备注<input v-model.trim="drafts[index].difference_reason" /></label>
  </fieldset>
@@ -24,6 +28,7 @@ import {apiSend} from '../api/client'
 import {completionRetry} from '../lib/operation-completion.js'
 import {startDraft,startPayload,startSuggestedMaterials,refreshStartDraft} from '../lib/operation-start.js'
 const props=defineProps({taskIds:{type:Array,required:true},sourceTasks:{type:Array,default:()=>[]}}),emit=defineEmits(['close','posted','lock-change'])
+const adjustBox=reactive({})
 const preview=ref(null),previewChecked=ref(false),drafts=ref([]),busy=ref(false),submitting=ref(false),error=ref(''),retry=reactive(completionRetry())
 const selectionKey=computed(()=>idsKey(props.taskIds))
 const isCurrentPreview=computed(()=>previewChecked.value && Boolean(preview.value) && idsKey(preview.value.tasks.map(task=>task.job_card_id))===selectionKey.value)

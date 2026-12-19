@@ -5,7 +5,14 @@ import (
 	"fmt"
 )
 
+// ComponentActual identifies an issued lot; Qty is in its ledger unit (grams or whole pieces).
+type ComponentActual struct {
+	ID  int64   `json:"id"`
+	Qty float64 `json:"qty"`
+}
+
 type StartedComponentBalance struct {
+	Key             string  `json:"key"`
 	ID              int64   `json:"id"`
 	Name            string  `json:"name"`
 	BatchCode       string  `json:"batch_code"`

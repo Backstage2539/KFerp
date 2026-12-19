@@ -915,6 +915,13 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return p, wo, err
 	}
+	if componentReportingOperation(p) && app.OperationUnitFactor(p.InputUnit) > 0 && seq == first {
+		grams := 0.0
+		for _, m := range p.Materials {
+			grams += m.Qty * app.OperationUnitFactor(m.Unit)
+		}
+		p.InputQty = grams / app.OperationUnitFactor(p.InputUnit)
+	}
 	raw, _ := json.Marshal([]any{version, stockVersion, p.EffectiveBomVersionID, p.Materials, p.PredecessorBatches, p.Execution, p.IncomingAllocations, p.InputQty})
 	p.Version = fmt.Sprintf("%x", sha256.Sum256(raw))
 	if strings.TrimSpace(status) == "completed" {
@@ -998,6 +1005,22 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 		if err != nil {
 			return p, wo, err
 		}
+	}
+	if componentReportingOperation(p) && seq == first && (status == "running" || status == "paused") {
+		p.ReportByMaterial = true
+		grams := 0.0
+		for _, in := range p.StartedInputs {
+			for _, c := range in.Components {
+				if c.Unit == "g" {
+					grams += c.RemainingQty
+				}
+			}
+		}
+		if factor := app.OperationUnitFactor(p.InputUnit); factor > 0 {
+			p.InputQty = grams / factor
+		}
+		raw, _ := json.Marshal([]any{p.Version, p.StartedInputs})
+		p.Version = fmt.Sprintf("%x", sha256.Sum256(raw))
 	}
 	if p.Execution.ReportingType == "piece" && startPolicy && (status == "running" || status == "paused") {
 		bean, e := app.ResolvePackagingWeightComponent(p.Materials)

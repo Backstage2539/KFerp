@@ -47,27 +47,15 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 	for _, in := range inputs {
 		inputIDs = append(inputIDs, in.ID)
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT c.id,c.input_id,c.component_key,c.component_type,c.component_id,c.bom_spec_id,c.bom_variant_id,c.spec_g,c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,COALESCE(m.batch_code,s.batch_code,''),c.material_batch_id,c.stock_batch_id,i.item_name FROM %[1]s.production_started_input_components c JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id LEFT JOIN %[1]s.material_batches m ON m.id=c.material_batch_id LEFT JOIN %[1]s.stock_batches s ON s.id=c.stock_batch_id WHERE c.input_id=ANY($1::bigint[]) ORDER BY c.input_id,c.id FOR UPDATE OF c`, r.schema), inputIDs)
+	components, err := r.lockIssuedComponentsTx(ctx, tx, inputIDs)
 	if err != nil {
 		return 0, err
 	}
-	var components []packagingReturnedComponent
 	availableG := 0.0
-	for rows.Next() {
-		var c packagingReturnedComponent
-		if err = rows.Scan(&c.id, &c.inputID, &c.key, &c.kind, &c.itemID, &c.specID, &c.variantID, &c.specG, &c.warehouse, &c.owner, &c.unit, &c.quantity, &c.code, &c.materialBatch, &c.stockBatch, &c.name); err != nil {
-			rows.Close()
-			return 0, err
-		}
+	for _, c := range components {
 		if c.key == bean.Key {
 			availableG += c.quantity
 		}
-		components = append(components, c)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, err
 	}
 	settlement := app.PackagingRemainderResult{}
 	if cmd.RemainderMode == "plan_transfer" {
@@ -159,7 +147,7 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 		}
 		return cost, nil
 	}
-	rows, err = tx.Query(ctx, fmt.Sprintf(`SELECT id,remaining_qty::float8 FROM %s.production_started_input_components WHERE input_id=ANY($1::bigint[]) AND remaining_qty>0 ORDER BY id FOR UPDATE`, r.schema), inputIDs)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,remaining_qty::float8 FROM %s.production_started_input_components WHERE input_id=ANY($1::bigint[]) AND remaining_qty>0 ORDER BY id FOR UPDATE`, r.schema), inputIDs)
 	if err != nil {
 		return 0, err
 	}
@@ -184,14 +172,49 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 		}
 		return cost, nil
 	}
-	raw, _ := json.Marshal(cmd)
-	var returnEvent int64
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_operation_events(work_order_id,job_card_id,kind,request_id,expected_version,operator,input_unit,output_unit,warehouse,difference_reason,payload) VALUES($1,$2,'material_return',$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING id`, r.schema), wo.ID, cmd.ID, cmd.RequestID+":remainder", p.Version, cmd.Operator, p.InputUnit, p.OutputUnit, p.Warehouse, "包装未用余料退回", string(raw)).Scan(&returnEvent); err != nil {
+	if err = r.returnCompletionRemaindersTx(ctx, tx, p, wo, cmd, eventID, components, leftovers); err != nil {
 		return 0, err
 	}
+	if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, bean); err != nil {
+		return 0, err
+	}
+	return cost, nil
+}
+
+func (r Repository) lockIssuedComponentsTx(ctx context.Context, tx pgx.Tx, inputIDs []int64) ([]packagingReturnedComponent, error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT c.id,c.input_id,c.component_key,c.component_type,c.component_id,c.bom_spec_id,c.bom_variant_id,c.spec_g,c.warehouse,c.owner_customer_id,c.unit,c.remaining_qty::float8,COALESCE(m.batch_code,s.batch_code,''),c.material_batch_id,c.stock_batch_id,i.item_name FROM %[1]s.production_started_input_components c JOIN %[1]s.stock_entry_items i ON i.id=c.stock_entry_item_id LEFT JOIN %[1]s.material_batches m ON m.id=c.material_batch_id LEFT JOIN %[1]s.stock_batches s ON s.id=c.stock_batch_id WHERE c.input_id=ANY($1::bigint[]) ORDER BY c.input_id,c.id FOR UPDATE OF c`, r.schema), inputIDs)
+	if err != nil {
+		return nil, err
+	}
+	var components []packagingReturnedComponent
+
+	for rows.Next() {
+		var c packagingReturnedComponent
+		if err = rows.Scan(&c.id, &c.inputID, &c.key, &c.kind, &c.itemID, &c.specID, &c.variantID, &c.specG, &c.warehouse, &c.owner, &c.unit, &c.quantity, &c.code, &c.materialBatch, &c.stockBatch, &c.name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+
+		components = append(components, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	return components, nil
+}
+
+func (r Repository) returnCompletionRemaindersTx(ctx context.Context, tx pgx.Tx, p app.OperationCompletionPreview, wo app.WorkOrderRow, cmd app.JobCardActionCommand, eventID int64, components []packagingReturnedComponent, leftovers map[int64]float64) error {
+	var err error
+	raw, _ := json.Marshal(cmd)
 	target := strings.TrimSpace(cmd.RemainderWarehouse)
 	if target == "" {
 		target = "wip"
+	}
+	var returnEvent int64
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_operation_events(work_order_id,job_card_id,kind,request_id,expected_version,operator,input_unit,output_unit,warehouse,difference_reason,payload) VALUES($1,$2,'material_return',$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING id`, r.schema), wo.ID, cmd.ID, cmd.RequestID+":remainder", p.Version, cmd.Operator, p.InputUnit, p.OutputUnit, target, "完工未用余料退回", string(raw)).Scan(&returnEvent); err != nil {
+		return err
 	}
 	returnCost := 0.0
 	returnCostByInput := map[int64]float64{}
@@ -202,12 +225,19 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 		}
 		amount, e := stockrepo.NewRepository(r.pool, r.schema).ReturnStartedComponentTx(ctx, tx, c.id, returnEvent, q, cmd.Operator)
 		if e != nil {
-			return 0, e
+			return e
 		}
 		returnCost += amount
 		returnCostByInput[c.inputID] += amount
 		if c.warehouse != target {
-			item := stockapp.StockDocumentItemCommand{ItemType: c.kind, ItemName: c.name, BomSpecID: c.specID, BomVariantID: c.variantID, SpecG: c.specG, InventoryUnit: expected[c.key].Unit, FromWarehouse: c.warehouse, ToWarehouse: target, OwnerCustomerID: c.owner, BatchCode: c.code}
+			inventoryUnit := c.unit
+			for _, material := range p.Materials {
+				if material.Key == c.key {
+					inventoryUnit = material.Unit
+					break
+				}
+			}
+			item := stockapp.StockDocumentItemCommand{ItemType: c.kind, ItemName: c.name, BomSpecID: c.specID, BomVariantID: c.variantID, SpecG: c.specG, InventoryUnit: inventoryUnit, FromWarehouse: c.warehouse, ToWarehouse: target, OwnerCustomerID: c.owner, BatchCode: c.code}
 			if c.kind == "material" {
 				item.MaterialID = c.itemID
 			} else {
@@ -221,30 +251,27 @@ func (r Repository) completePackagingFinalInputTx(ctx context.Context, tx pgx.Tx
 			}
 			_, e = stockrepo.NewRepository(r.pool, r.schema).CreateAndSubmitStockDocumentTx(ctx, tx, stockapp.StockDocumentCommand{Purpose: stockapp.PurposeMaterialTransfer, SourceType: "packaging_remainder", SourceID: returnEvent, Operator: cmd.Operator, IdempotencyKey: fmt.Sprintf("packaging-return:%d:%d", returnEvent, c.id), Items: []stockapp.StockDocumentItemCommand{item}})
 			if e != nil {
-				return 0, e
+				return e
 			}
 		}
 	}
 	for inputID, amount := range returnCostByInput {
 		tag, e := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_started_inputs SET remaining_cost=remaining_cost-$2 WHERE id=$1 AND remaining_cost+0.000001>=$2`, r.schema), inputID, amount)
 		if e != nil {
-			return 0, e
+			return e
 		}
 		if tag.RowsAffected() != 1 {
-			return 0, fmt.Errorf("包装余料成本余额不一致")
+			return fmt.Errorf("包装余料成本余额不一致")
 		}
 	}
 	if err = r.recordStartedInputReturnLogsTx(ctx, tx, wo, returnEvent, cmd.Operator); err != nil {
-		return 0, err
+		return err
 	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_operation_events SET status='posted',material_cost=$2 WHERE id=$1`, r.schema), returnEvent, -returnCost); err != nil {
-		return 0, err
+		return err
 	}
-	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "job_card", &cmd.ID, "packaging_remainder", nil, nil, nil, infra.AuditMeta{"event_id": returnEvent, "remainder_g": *cmd.ActualRemainderG, "warehouse": target}); err != nil {
-		return 0, err
+	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "job_card", &cmd.ID, "packaging_remainder", nil, nil, nil, infra.AuditMeta{"event_id": returnEvent, "remainder_g": cmd.ActualRemainderG, "components": leftovers, "completion_event_id": eventID, "warehouse": target}); err != nil {
+		return err
 	}
-	if err = r.transferPackagingUnissuedTx(ctx, tx, p, cmd, eventID, bean); err != nil {
-		return 0, err
-	}
-	return cost, nil
+	return nil
 }
