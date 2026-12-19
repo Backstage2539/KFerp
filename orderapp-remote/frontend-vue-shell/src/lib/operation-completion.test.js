@@ -116,3 +116,24 @@ test('partial planned minutes preserve rounded total across final partial report
  assert.equal(suggestedCompletionMinutes({planned_minutes:20,total_planned_qty:3,completed_output_qty:1},1),6)
  assert.equal(suggestedCompletionMinutes({planned_minutes:20,total_planned_qty:3,completed_output_qty:2},1),7)
 })
+
+test('drip bag completion records issued lots separately and confirms the final return', () => {
+ const p = {report_by_material:true, version:'lots1', material_consumption_policy:'bom_start_v1',
+   planned_qty:190,total_planned_qty:190, input_unit:'袋', output_unit:'袋',
+   materials:[{key:'powder',unit:'kg',total_qty:1.9},{key:'filter',unit:'个',total_qty:190}],
+   started_inputs:[{id:8,components:[
+     {id:4,key:'powder',unit:'g',remaining_qty:2000},
+     {id:5,key:'filter',unit:'个',remaining_qty:190}
+   ]}]}
+ const draft=completionDraft(p)
+ assert.deepEqual(draft.component_rows.map(m=>m.used),[1.9,190])
+ draft.component_rows[0].used=1.92
+ assert.throws(()=>completionPayload(p,draft,'a'),/确认.*退回/)
+ draft.return_unused=true
+ const body=completionPayload(p,draft,'a')
+ assert.equal(body.actual_input_qty,1.92)
+ assert.equal(body.input_unit,'kg')
+ assert.deepEqual(body.component_actuals,[{id:4,qty:1920},{id:5,qty:190}])
+ draft.component_rows[0].used=2.01
+ assert.throws(()=>completionPayload(p,draft,'a'),/补料/)
+})

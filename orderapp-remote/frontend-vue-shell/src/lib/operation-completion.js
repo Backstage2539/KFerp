@@ -8,6 +8,12 @@ export function routeExecution(op = {}, last = false, fallbackKey = '') {
   let saved = {}; try { saved = JSON.parse(op.execution_json || '{}') } catch { /* API validates on save. */ }
   return { version: 1, node_key: fallbackKey, reporting_type: 'legacy', receipt_enabled: last, receipt_warehouse: '', source_warehouse: 'wip', output_unit: last ? '' : 'g', ...saved }
 }
+export function inputCorrectionText(metrics) {
+  let record
+  try { record = JSON.parse(metrics || '{}').input_correction } catch { return '' }
+  if (!record) return ''
+  return `投入更正：${record.old} → ${record.new} ${record.unit} · 领料 ${record.issue} · 入库 ${record.receipt} · ${record.actor} · ${new Date(record.time).toLocaleString()} · 日志 #${record.audit_id}`
+}
 export function completionQuantityLabel(unit) { return unit === '袋' ? '本次完成袋数' : `本次完成数量（${unit || '-'}）` }
 function ledgerWeight(qty,unit) {
   const factor={g:1,'克':1,kg:1000,'千克':1000,'公斤':1000,mg:.001,'毫克':.001}[String(unit).toLowerCase()]
@@ -49,8 +55,59 @@ export function suggestedCompletionMinutes(preview, output = preview.planned_qty
   if (!(total > 0)) return minutes
   return Math.max(0, Math.round(minutes * Math.min(total, done + next) / total) - Math.round(minutes * Math.min(total, done) / total))
 }
+// The API stores whole grams / units per issued lot. Keep the editable weight in kg.
+export function materialReportRows(preview, output, previous = []) {
+  const components = (preview.started_inputs || []).flatMap(input => input.components || []).filter(c => c.remaining_qty > 0)
+  const edited = new Map(previous.filter(row => row.edited).map(row => [row.id, row]))
+  const remaining = new Map()
+  const identity = row => JSON.stringify([row.key,row.owner_customer_id || 0,row.warehouse || 'wip'])
+  const last = new Map(components.map(c => [identity(c),c.id]))
+  for (const m of preview.materials || []) {
+    const factor = {kg:1000,'公斤':1000,'千克':1000,lb:453.59237,oz:28.349523125}[String(m.unit).toLowerCase()] || 1
+    if (m.total_qty > 0 && preview.total_planned_qty > 0)
+      remaining.set(identity(m), Math.round(m.total_qty * factor * Number(output) / preview.total_planned_qty))
+  }
+  return components.map(c => {
+    const factor = c.unit === 'g' ? 1000 : 1
+    const ratio = preview.planned_qty > 0 ? Number(output) / preview.planned_qty : 0
+    let suggested = Math.round(c.remaining_qty * ratio)
+    if (!weightUnit(preview.output_unit) && remaining.has(identity(c))) {
+      const needed = remaining.get(identity(c))
+      suggested = last.get(identity(c)) === c.id ? needed : Math.min(needed,c.remaining_qty)
+      remaining.set(identity(c),needed-suggested)
+    }
+    const old = edited.get(c.id)
+    return {...c, display_unit:factor === 1000 ? 'kg' : c.unit, factor,
+      used:old ? old.used : suggested/factor, edited:Boolean(old)}
+  })
+}
+
+function actualMaterialPayload(preview,draft,id,minutes) {
+  const output = quantity(draft.actual_output_qty,preview.output_unit)
+  let weightG = 0
+  let hasRemainder = false
+  const actuals = draft.component_rows.map(row => {
+    const ledgerQty = quantity(row.used,row.display_unit,'component_actuals') * row.factor
+    const qty = Math.round(ledgerQty)
+    if (Math.abs(ledgerQty-qty)>1e-7) throw completionFieldError('component_actuals',row.name+' 的重量最小为 1 g')
+    if (qty>row.remaining_qty) throw completionFieldError('component_actuals',row.name+' 超过已领余额，请先补料')
+    hasRemainder ||= qty<row.remaining_qty
+    if (row.unit==='g') weightG+=qty
+    return {id:row.id,qty}
+  })
+  if (output>0 && weightG===0) throw completionFieldError('component_actuals','请填写实际使用的原料重量')
+  const finish = draft.finish_operation !== false
+  if (finish && output===0 && !String(draft.difference_reason||'').trim())
+    throw completionFieldError('difference_reason','零产出请填写原因')
+  if (finish && hasRemainder && !draft.return_unused) throw completionFieldError('return_unused','请确认将未用余料退回在制仓')
+  return {request_id:id,expected_version:preview.version,input_unit:'kg',output_unit:preview.output_unit,
+    actual_input_qty:weightG/1000,actual_output_qty:output,component_actuals:actuals,
+    return_unused:finish && hasRemainder && draft.return_unused,finish_operation:finish,
+    actual_minutes:minutes,actual_minutes_explicit:true,difference_reason:draft.difference_reason || ''}
+}
 export function completionDraft(preview) {
   if(preview.material_consumption_policy==='bom_start_v1' && preview.execution?.reporting_type==='piece')return {actual_output_qty:Number(preview.planned_qty||0),actual_input_qty:Number(preview.planned_qty||0),actual_minutes:suggestedCompletionMinutes(preview),difference_reason:'',finish_operation:true,...(preview.plan_remainder_eligible===false?{actual_remainder_g:packagingExpectedRemainder(preview,preview.planned_qty),remainder_warehouse:'wip',remainder_confirmed:false,selected_unissued_remainders:[]}:{})}
+  if(preview.report_by_material) return {actual_output_qty:Number(preview.planned_qty||0),component_rows:materialReportRows(preview,preview.planned_qty),return_unused:false,actual_minutes:preview.planned_minutes==null ? 0 : suggestedCompletionMinutes(preview),difference_reason:'',finish_operation:true}
   if(preview.material_consumption_policy==='bom_start_v1')return {actual_output_qty:Number(preview.planned_qty||0),actual_input_qty:Number(preview.input_qty||0),waste_qty:0,actual_minutes:preview.planned_minutes == null ? 0 : suggestedCompletionMinutes(preview),difference_reason:'',finish_operation:true}
   return {actual_output_qty:Number(preview.planned_qty || 0)}
 }
@@ -66,6 +123,7 @@ function quantity(value,unit,field='actual_output_qty') {
 export function completionPayload(preview,draft,id) {
   if(preview.material_consumption_policy==='bom_start_v1'){
    const minutes=Number(draft.actual_minutes);if(draft.actual_minutes==='' || draft.actual_minutes==null || !Number.isInteger(minutes)||minutes<0)throw completionFieldError('actual_minutes','请填写有效工时')
+   if(preview.report_by_material)return actualMaterialPayload(preview,draft,id,minutes)
    if(preview.execution?.reporting_type==='piece') {
     const output=quantity(draft.actual_output_qty,preview.output_unit)
     if(output<=0 || output>Number(preview.planned_qty))throw completionFieldError('actual_output_qty','本次完成件数必须大于零且不能超过剩余目标')

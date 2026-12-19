@@ -59,7 +59,19 @@
           <small>{{ selectedBatch ? `第 ${selectedBatch.batch_no} 批请填写实际产出` : `本批参考 ${preview.planned_qty} ${preview.output_unit} · 已完成 ${preview.completed_output_qty || 0} ${preview.output_unit}` }}</small>
         <small v-if="fieldError.field === 'actual_output_qty' && !fieldError.batchId" class="field-error" role="alert">{{ error }}</small></label>
         <template v-if="preview.material_consumption_policy === 'bom_start_v1'">
-          <label v-if="preview.execution?.reporting_type !== 'piece'">本次实际处理投入（{{ preview.input_unit }}）<input v-model="draft.actual_input_qty" type="number" min="0" :step="weightUnit(preview.input_unit) ? 'any' : '1'" /><small>本批剩余可处理 {{ preview.input_qty }} {{ preview.input_unit }}</small><small v-if="fieldError.field === 'actual_input_qty' && !fieldError.batchId" class="field-error" role="alert">{{ error }}</small></label>
+          <section v-if="preview.report_by_material" aria-label="本次实际用料">
+            <h4>本次实际用料</h4>
+            <label v-for="row in draft.component_rows" :key="row.id">{{ row.name }}（{{ row.display_unit }}）
+              <small>{{ row.batch_code }} · {{ row.warehouse }} · {{ row.owner_customer_id ? '货主 #'+row.owner_customer_id : '本公司' }} · 可用 {{ row.remaining_qty/row.factor }} {{ row.display_unit }}</small>
+              <input v-model.number="row.used" type="number" min="0" :step="1/row.factor" @input="row.edited=true;draft.return_unused=false" />
+              <small v-if="row.used !== '' && row.used*row.factor < row.remaining_qty">{{ draft.finish_operation ? '退回在制仓' : '留待后续报工' }} {{ Math.round(row.remaining_qty-row.used*row.factor)/row.factor }} {{ row.display_unit }}</small>
+            </label>
+            <small v-if="fieldError.field==='component_actuals'" class="field-error" role="alert">{{ error }}</small>
+            <label v-if="draft.finish_operation && draft.component_rows?.some(row=>row.used*row.factor < row.remaining_qty)"><span><input type="checkbox" v-model="draft.return_unused" /> 确认将上述可用余料退回在制仓</span>
+              <small v-if="fieldError.field==='return_unused'" class="field-error" role="alert">{{ error }}</small>
+            </label>
+          </section>
+          <label v-else-if="preview.execution?.reporting_type !== 'piece'">本次实际处理投入（{{ preview.input_unit }}）<input v-model="draft.actual_input_qty" type="number" min="0" :step="weightUnit(preview.input_unit) ? 'any' : '1'" /><small>本批剩余可处理 {{ preview.input_qty }} {{ preview.input_unit }}</small><small v-if="fieldError.field === 'actual_input_qty' && !fieldError.batchId" class="field-error" role="alert">{{ error }}</small></label>
           <template v-if="preview.execution?.reporting_type === 'piece'">
             <p>目标 {{ preview.total_planned_qty }} {{ preview.output_unit }} · 已完成 {{ preview.completed_output_qty || 0 }} · 尚需 {{ preview.planned_qty }}</p>
             <div v-if="preview.plan_remainder_eligible === false"><p class="hint">该历史工单未关联可识别生产计划，沿用原余料流程。</p>
@@ -99,7 +111,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { workstationFormCache, clearWorkstationFormCache } from '../lib/workstation-form-cache.js'
-import { completionDraft, completionFieldError, completionPayload, suggestedCompletionMinutes, completionQuantityLabel, completionRetry, incomingOutput, packagingExpectedRemainder, weightUnit, executionBatchInputQty, executionBatchDraftCache, executionBatchRetryCache } from '../lib/operation-completion.js'
+import { materialReportRows, completionDraft, completionFieldError, completionPayload, suggestedCompletionMinutes, completionQuantityLabel, completionRetry, incomingOutput, packagingExpectedRemainder, weightUnit, executionBatchInputQty, executionBatchDraftCache, executionBatchRetryCache } from '../lib/operation-completion.js'
 const props=defineProps({jobCardId:{type:Number,required:true},returnParams:{type:Object,default:()=>({})},taskTitle:String,workOrderNo:String,canComplete:{type:Boolean,default:true}})
 const emit=defineEmits(['close','posted','top-up-posted'])
 const formCache=workstationFormCache('completion',props.jobCardId)
@@ -132,7 +144,12 @@ function candidateKey(c){return `${c.batch_code}\u0000${c.warehouse}\u0000${Numb
 function selectedCandidate(c){return (draft.selected_unissued_remainders||[]).find(row=>candidateKey(row)===candidateKey(c))}
 function toggleCandidate(c,checked){draft.selected_unissued_remainders=(draft.selected_unissued_remainders||[]).filter(row=>candidateKey(row)!==candidateKey(c));if(checked)draft.selected_unissued_remainders.push({batch_code:c.batch_code,warehouse:c.warehouse,owner_customer_id:Number(c.owner_customer_id||0),quantity_g:0})}
 const goodOutput=computed(()=>{try{const input=Number(draft.actual_input_qty),waste=Number(draft.waste_qty);return input>=0&&waste>=0&&waste<=input?incomingOutput(input,waste,preview.value?.input_unit,preview.value?.output_unit):'—'}catch{return '—'}})
-function updateSuggestedMinutes(){if(preview.value?.execution?.reporting_type==='piece'){if(!formCache.minutesTouched)draft.actual_minutes=suggestedCompletionMinutes(preview.value,draft.actual_output_qty);if(preview.value.plan_remainder_eligible===false){draft.remainder_confirmed=false;if(!remainderTouched.value)draft.actual_remainder_g=packagingExpectedRemainder(preview.value,draft.actual_output_qty)}}}
+function syncMaterialRows() {
+ if (!preview.value?.report_by_material) return
+ draft.component_rows=materialReportRows(preview.value,draft.actual_output_qty,draft.component_rows)
+ draft.return_unused=false
+}
+function updateSuggestedMinutes(){syncMaterialRows();if(preview.value?.execution?.reporting_type==='piece'){if(!formCache.minutesTouched)draft.actual_minutes=suggestedCompletionMinutes(preview.value,draft.actual_output_qty);if(preview.value.plan_remainder_eligible===false){draft.remainder_confirmed=false;if(!remainderTouched.value)draft.actual_remainder_g=packagingExpectedRemainder(preview.value,draft.actual_output_qty)}}}
 const retryState=reactive(executionBatchRetryCache(props.jobCardId))
 const retry=retryState.retry
 const initRetry=reactive(completionRetry())
@@ -151,8 +168,8 @@ async function submitTopUp(){if(busy.value||topUpBusy.value||topUpRefreshNeeded.
 function syncBatchDrafts(){for(const batch of batches.value){if(batch.status==='completed'){batchDrafts[batch.id]={actual_input_qty:batch.actual_input_qty,actual_output_qty:batch.actual_output_qty,actual_minutes:batch.actual_minutes,difference_reason:batch.remark || ''};continue}if(!batchDrafts[batch.id]){const qty=executionBatchInputQty(batch,preview.value.input_unit);batchDrafts[batch.id]={actual_input_qty:qty ?? '',actual_output_qty:batch.planned_output_qty ?? '',actual_minutes:batch.planned_minutes ?? '',difference_reason:''}}}}
 async function loadBatches(){batchState.value=await apiGet(`/api/job-cards/${props.jobCardId}/execution-batches`);syncBatchDrafts();}
 async function initializeBatches(){busy.value=true;error.value='';try{const body=initRetry.begin({expected_version:batchState.value.version},()=>crypto.randomUUID());batchState.value=await apiSend(`/api/job-cards/${props.jobCardId}/execution-batches`,{body});initRetry.clear();syncBatchDrafts()}catch(e){initRetry.fail(e);error.value=initRetry.uncertain?'未收到启用结果，请刷新后核对，避免重复操作。':e.message}finally{busy.value=false}}
-async function recheckKeepingDraft(){busy.value=true;error.value='';try{const [p,state]=await Promise.all([apiGet(`/api/job-cards/${props.jobCardId}/completion-preview`),(batches.value.length ? apiGet(`/api/job-cards/${props.jobCardId}/execution-batches`) : Promise.resolve(batchState.value))]);preview.value=p;batchState.value=state;syncBatchDrafts();refreshNeeded.value=false;retry.clear()}catch(e){error.value=`核对失败：${e.message}`}finally{busy.value=false}}
-async function refresh(){busy.value=true;error.value='';try{const p=await apiGet(`/api/job-cards/${props.jobCardId}/completion-preview`);preview.value=p;if(!formCache.initialized){Object.assign(draft,completionDraft(p));formCache.initialized=true}if(!retry.uncertain)retry.clear();if(p.execution?.reporting_type==='piece' && p.plan_remainder_eligible===false){try{const data=await apiGet('/api/stock/warehouses');warehouses.value=(data.rows||[]).filter(w=>w.active!==false&&w.code)}catch{warehouses.value=[]}}if(p.material_consumption_policy==='bom_start_v1'&&!['piece','incoming'].includes(p.execution?.reporting_type)){try{await loadBatches();batchLoadFailed.value=false}catch(e){batchLoadFailed.value=true;error.value=`读取批次失败：${e.message}`}}return true}catch(e){error.value=e.message;return false}finally{busy.value=false}}
+async function recheckKeepingDraft(){busy.value=true;error.value='';try{const [p,state]=await Promise.all([apiGet(`/api/job-cards/${props.jobCardId}/completion-preview`),(batches.value.length ? apiGet(`/api/job-cards/${props.jobCardId}/execution-batches`) : Promise.resolve(batchState.value))]);preview.value=p;syncMaterialRows();batchState.value=state;syncBatchDrafts();refreshNeeded.value=false;retry.clear()}catch(e){error.value=`核对失败：${e.message}`}finally{busy.value=false}}
+async function refresh(){busy.value=true;error.value='';try{const p=await apiGet(`/api/job-cards/${props.jobCardId}/completion-preview`);preview.value=p;if(!formCache.initialized){Object.assign(draft,completionDraft(p));formCache.initialized=true}else if(!retry.uncertain){syncMaterialRows()}if(!retry.uncertain)retry.clear();if(p.execution?.reporting_type==='piece' && p.plan_remainder_eligible===false){try{const data=await apiGet('/api/stock/warehouses');warehouses.value=(data.rows||[]).filter(w=>w.active!==false&&w.code)}catch{warehouses.value=[]}}if(p.material_consumption_policy==='bom_start_v1'&&!['piece','incoming'].includes(p.execution?.reporting_type)){try{await loadBatches();batchLoadFailed.value=false}catch(e){batchLoadFailed.value=true;error.value=`读取批次失败：${e.message}`}}return true}catch(e){error.value=e.message;return false}finally{busy.value=false}}
 function batchPayload(batch) {
   const row = batchDrafts[batch.id]
   function invalid(field, message) {

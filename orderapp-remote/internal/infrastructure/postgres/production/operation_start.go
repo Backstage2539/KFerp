@@ -193,6 +193,16 @@ func (r Repository) startOperationLockedTx(ctx context.Context, tx pgx.Tx, cmd a
 			return out, err
 		}
 	}
+	if factor := app.OperationUnitFactor(p.InputUnit); componentReportingOperation(p) && factor > 0 {
+		grams := 0.0
+		for _, material := range cmd.Materials {
+			grams += math.Round(material.Qty * app.OperationUnitFactor(material.Unit))
+		}
+		if grams <= 0 {
+			return out, fmt.Errorf("按重量包装开工须确认实际领料重量")
+		}
+		cmd.ActualInputQty = grams / factor
+	}
 	if !p.PredecessorRequired && len(cmd.Materials) == 0 {
 		return out, fmt.Errorf("冻结 BOM 没有投入物料")
 	}

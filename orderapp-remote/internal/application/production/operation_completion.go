@@ -231,6 +231,7 @@ type IncomingAllocation struct {
 }
 
 type OperationCompletionPreview struct {
+	ReportByMaterial            bool                         `json:"report_by_material,omitempty"`
 	PlanRemainderEligible       bool                         `json:"plan_remainder_eligible"`
 	PlannedMinutes              *int                         `json:"planned_minutes"`
 	PackagingUnissuedCandidates []PackagingUnissuedRemainder `json:"packaging_unissued_candidates,omitempty"`

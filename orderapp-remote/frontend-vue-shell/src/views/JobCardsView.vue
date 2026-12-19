@@ -38,7 +38,8 @@
             <td>
               <details class="record-details">
                 <summary>{{ row.completed_at || row.started_at ? '查看记录' : '尚未执行' }}</summary>
-                <div class="record-grid">
+                <p v-if="inputCorrectionText(row.metrics_json)">{{ inputCorrectionText(row.metrics_json) }}</p>
+                    <div class="record-grid">
                   <span>工序要求<strong>{{ row.process_requirement || '按冻结工艺路线执行' }}</strong></span>
                   <span>工位产能<strong>{{ row.workstation_capacity_name || '-' }}</strong></span>
                   <span>计划分钟<strong>{{ row.planned_minutes || 0 }}</strong></span>
@@ -74,6 +75,7 @@
 </template>
 
 <script setup>
+import { inputCorrectionText } from '../lib/operation-completion.js'
 import { onMounted, ref } from 'vue'
 import { apiGet } from '../api/client'
 import ProductionExecutionHubDrawer from '../components/ProductionExecutionHubDrawer.vue'

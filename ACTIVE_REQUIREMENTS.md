@@ -7023,3 +7023,10 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 ### PR-799-GREEN-BATCH-SWIPE
 
 分支 `codex/green-batch-swipe`。DEV-PR799-01 生豆批次左滑复制、删除与来源保护。验证入口为 greenPages.test.ts、隔离库 TestGreenBatchLedgerPostgresHTTP 和微信包构建。验收人 Van。
+
+### PR-801-WORKSTATION-ACTUAL-MATERIALS
+- Branch: codex/workstation-actual-materials
+- Scope: 产能拆分页随页滚动，挂耳逐项用料、称重包装、装盒开工，按两张库存单更正工序卡 184。
+- Verifier: 分次按实际用量结转、完工确认退料、源批次成本、重复提交、页面回归。
+- Acceptance: 1440px 与 390px 实测滚动、10 改 6 盒、粉耗与退料确认。隔离 PostgreSQL 接口覆盖分次报工、重试、逐批成本和历史 0.1 kg 场景。
+- Historical correction: 正式工序卡 184 按 SE-0000000455、SE-0000000456 核为 180 kg，操作日志 14466。
