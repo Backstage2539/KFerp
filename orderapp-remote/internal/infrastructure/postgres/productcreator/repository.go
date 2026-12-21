@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	bom "orderapp/internal/application/bom"
 	app "orderapp/internal/application/productcreator"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 
@@ -17,6 +18,7 @@ import (
 type ProcessingPublication func(context.Context, pgx.Tx, int64, string) ([]int64, error)
 
 type Repository struct {
+	recipeBOM             *bom.Service
 	processingPublication ProcessingPublication
 	pool                  *pgxpool.Pool
 	schema                string

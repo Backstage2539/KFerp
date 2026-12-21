@@ -28,14 +28,14 @@ func TestV8ReusedOutputPostgresNoWritesAndFreshSnapshot(t *testing.T) {
 	}
 	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
 	_, err = pool.Exec(ctx, fmt.Sprintf(`
- CREATE TABLE %[1]s.materials(id bigint,name text,unit text,owner_customer_id bigint,is_semi_finished bool,deprecated_at timestamptz);
+ CREATE TABLE %[1]s.materials(id bigint,name text,unit text,owner_customer_id bigint,is_semi_finished bool,deprecated_at timestamptz,is_customer_supplied boolean DEFAULT false);
  CREATE TABLE %[1]s.products(id bigint,name text,customer_id bigint,active bool);
  CREATE TABLE %[1]s.production_boms(id bigint,output_type text,output_material_id bigint,output_product_id bigint,status text);
  CREATE TABLE %[1]s.production_bom_versions(id bigint,bom_id bigint,status text,published_at timestamptz,created_at timestamptz);
  CREATE TABLE %[1]s.production_bom_output_bindings(output_type text,output_id bigint,bom_id bigint,bom_version_id bigint,is_default bool);
  CREATE TABLE %[1]s.production_bom_specs(id bigint,bom_id bigint,spec_key text,name text);
  CREATE TABLE %[1]s.production_bom_version_variants(id bigint,version_id bigint,bom_spec_id bigint,inventory_unit text,spec_name_snapshot text,sort_order int,logistics_weight_g numeric);
- INSERT INTO %[1]s.materials VALUES(42,'已有烘焙半成品','kg',0,true,NULL);
+ INSERT INTO %[1]s.materials VALUES(42,'已有烘焙半成品','kg',0,true,NULL,false);
  INSERT INTO %[1]s.products VALUES(52,'已有挂耳',0,true);
  INSERT INTO %[1]s.production_boms VALUES(1,'material',42,0,'active'),(3,'product',0,52,'active');
  INSERT INTO %[1]s.production_bom_versions VALUES(2,1,'published',now(),now()),(4,3,'published',now(),now());

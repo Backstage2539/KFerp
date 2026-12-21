@@ -3199,6 +3199,11 @@ func (r Repository) ValidateAndPublishProductionBomVersion(ctx context.Context, 
 }
 
 func lockProductionBomDefaultGraphTx(ctx context.Context, tx pgx.Tx, schema string) error {
+	return LockDefaultGraphTx(ctx, tx, schema)
+}
+
+// LockDefaultGraphTx serializes changes to published default recipes across their consumers.
+func LockDefaultGraphTx(ctx context.Context, tx pgx.Tx, schema string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, schema+":production-bom-default-graph")
 	return err
 }

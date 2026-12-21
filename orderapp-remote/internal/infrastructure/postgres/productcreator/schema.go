@@ -9,6 +9,26 @@ import (
 
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error {
 	statements := []string{
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.customer_recipe_publications (
+ product_id bigint NOT NULL, previous_material_id bigint NOT NULL, review_token text NOT NULL,
+ material_id bigint NOT NULL, version_id bigint NOT NULL, PRIMARY KEY(product_id,previous_material_id,review_token))`, schema),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.customer_recipe_outputs (
+ recipe_key text PRIMARY KEY, material_id bigint NOT NULL UNIQUE, source_material_id bigint NOT NULL,
+ derived_version_id bigint NOT NULL, source_snapshot jsonb NOT NULL)`, schema),
+		fmt.Sprintf(`CREATE OR REPLACE FUNCTION %[1]s.guard_customer_recipe_binding() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE target bigint;
+BEGIN
+ target:=OLD.output_id;
+ IF EXISTS(SELECT 1 FROM %[1]s.customer_recipe_outputs x WHERE x.material_id=target AND NOT EXISTS(
+ SELECT 1 FROM %[1]s.production_bom_output_bindings b WHERE b.output_type='material' AND b.output_id=target AND b.is_default AND b.bom_version_id=x.derived_version_id))
+ THEN RAISE EXCEPTION '此客户半成品已固定制造版本，请在客户商品配方中发布新版本'; END IF;
+ RETURN NULL;
+END $fn$;
+DO $do$ BEGIN
+ IF to_regclass('%[1]s.production_bom_output_bindings') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='guard_customer_recipe_binding' AND tgrelid=to_regclass('%[1]s.production_bom_output_bindings')) THEN
+ CREATE CONSTRAINT TRIGGER guard_customer_recipe_binding AFTER DELETE OR UPDATE ON %[1]s.production_bom_output_bindings DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.output_type='material' AND OLD.is_default) EXECUTE FUNCTION %[1]s.guard_customer_recipe_binding();
+ END IF;
+END $do$;`, schema),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.business_templates (
 			id BIGSERIAL PRIMARY KEY,
 			name TEXT NOT NULL,

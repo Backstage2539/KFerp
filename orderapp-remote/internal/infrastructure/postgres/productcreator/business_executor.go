@@ -15,6 +15,7 @@ import (
 	creatorapp "orderapp/internal/application/productcreator"
 	purchaseapp "orderapp/internal/application/purchase"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
+	pgbom "orderapp/internal/infrastructure/postgres/bom"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,6 +46,19 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 				details[id] = map[string]any{}
 			}
 			details[id]["reference_snapshot"] = snapshot
+			if raw, ok := snapshot["recipe"]; ok {
+				var n recipeNode
+				data, err := json.Marshal(raw)
+				if err == nil {
+					err = json.Unmarshal(data, &n)
+				}
+				if err == nil {
+					details[id]["recipe_stages"], err = recipePreviewStages(ctx, e.referenceReader(ctx), e.schema, positiveNumber(snapshot["owner_customer_id"]), &n)
+				}
+				if err != nil {
+					issues = append(issues, creatorapp.ValidationIssue{NodeID: id, Message: err.Error()})
+				}
+			}
 		}
 	}
 	if run.Workflow.Version < 4 || e.bom == nil {
@@ -439,6 +453,14 @@ func (e BusinessExecutor) ExecuteConfiguration(ctx context.Context, run creatora
 func (e BusinessExecutor) executeBOMCentricConfiguration(ctx context.Context, run creatorapp.Run, actor string) (map[string]any, error) {
 	run.Inputs = creatorapp.ResolveWorkflowInputDefaults(run.Workflow, run.Inputs)
 	plan := creatorapp.BuildExecutionPlan(run.Workflow, run.Inputs)
+	for _, values := range run.Inputs {
+		if values["action"] == "customer_recipe" {
+			if err := pgbom.LockDefaultGraphTx(ctx, queryWithTransaction(ctx), e.schema); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	if err := e.validateReusedSnapshots(ctx, run); err != nil {
 		return nil, err
 	}
@@ -502,6 +524,20 @@ func (e BusinessExecutor) executeBOMCentricConfiguration(ctx context.Context, ru
 		switch node.Kind {
 		case creatorapp.ModuleMaterial:
 			if stringValue(node.Config["data_role"]) == "output" {
+				if values["action"] == "customer_recipe" {
+					customer := positiveNumber(run.Inputs["__run_settings"]["default_customer_id"])
+					tree, err := recipeSnapshot(ctx, e, values, customer)
+					if err != nil {
+						return nil, err
+					}
+					ref, err := (Repository{schema: e.schema, pool: e.pool}).materializeRecipe(ctx, queryWithTransaction(ctx), tree, customer, actor)
+					if err != nil {
+						return nil, creatorapp.ExecutionError{Issues: []creatorapp.ValidationIssue{{NodeID: id, Field: "recipe_materials", Message: err.Error()}}}
+					}
+					refs[id]["output"], refs[id]["material"] = ref, ref
+					steps[id] = map[string]any{"status": "succeeded", "action": "customer_recipe", "materials": []createdReference{ref}}
+					continue
+				}
 				row := outputMaterialValues(run, node, values)
 				result, execErr := e.executeMaterials(stepCtx, node, map[string]any{"rows": []any{row}}, actor, refs)
 				if execErr != nil {
