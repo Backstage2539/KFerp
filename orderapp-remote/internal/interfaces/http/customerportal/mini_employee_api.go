@@ -2403,10 +2403,7 @@ func employeeEntryWarehouses(ctx context.Context, reader EmployeeWarehouseReader
 			if !row.Active || row.CustomerID != customerID {
 				continue
 			}
-			switch row.Kind {
-			case "finished", "customer_finished", "customer_processing", "customer":
-				warehouses = append(warehouses, map[string]string{"code": row.Code, "name": row.Name})
-			}
+			warehouses = append(warehouses, map[string]string{"code": row.Code, "name": row.Name, "kind": row.Kind})
 		}
 	}
 	return warehouses, nil

@@ -49,7 +49,7 @@ func TestCustomerOperationNotesAcrossArchiveAndWorkstation(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/api/customers/901/operation-notes"
-	save := func(customer int, rev int64, note string, keep []int64, files [][]byte, status int) operationnote.Note {
+	save := func(customer int, rev int64, note string, keep []int64, files [][]byte, status int, entries ...string) operationnote.Note {
 		t.Helper()
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
@@ -57,6 +57,9 @@ func TestCustomerOperationNotesAcrossArchiveAndWorkstation(t *testing.T) {
 		form.WriteField("keep", string(ids))
 		form.WriteField("revision", strconv.FormatInt(rev, 10))
 		form.WriteField("text", note)
+		if len(entries) > 0 {
+			form.WriteField("entries", entries[0])
+		}
 		for i, raw := range files {
 			p, err := form.CreateFormFile("images", fmt.Sprintf("label-%d.png", i))
 			if err != nil {
@@ -84,6 +87,8 @@ func TestCustomerOperationNotesAcrossArchiveAndWorkstation(t *testing.T) {
 	if len(a.ImageIDs) != 2 || a.ImageIDs[0] == a.ImageIDs[1] {
 		t.Fatal(a)
 	}
+	// Match an existing version created before the entries column was populated.
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.customer_operation_note_versions SET entries=NULL WHERE id=%d", schema, a.Revision))
 	b := save(902, 0, "乙的文字", nil, nil, 200)
 	save(901, a.Revision, "不应保存", nil, [][]byte{pngBytes.Bytes(), []byte("broken")}, 400)
 	if !bytes.Contains(get(base, 200), []byte(a.Text)) {
@@ -125,12 +130,34 @@ func TestCustomerOperationNotesAcrossArchiveAndWorkstation(t *testing.T) {
 	get(fmt.Sprintf("%s/901/images/%d?size=thumb", base, a.ImageIDs[0]), 200)
 	// Freeze in the same transaction as the status change (also used by batch start).
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.job_cards SET status='running' WHERE id=%d", schema, card))
-	c := save(901, a.Revision, "", nil, [][]byte{pngBytes.Bytes()}, 200)
+	groups := fmt.Sprintf(`[{"text":"贴正标","image_ids":[%d]},{"text":"贴背标","new_image_count":1}]`, a.ImageIDs[0])
+	c := save(901, a.Revision, "", nil, [][]byte{pngBytes.Bytes()}, 200, groups)
+	if len(c.Entries) != 2 || c.Entries[0].Text != "贴正标" || c.Entries[1].Text != "贴背标" ||
+		len(c.Entries[0].ImageIDs) != 1 || c.Entries[0].ImageIDs[0] != a.ImageIDs[0] || len(c.Entries[1].ImageIDs) != 1 {
+		t.Fatalf("missing ordered note groups: %+v", c.Entries)
+	}
+	var listed []operationnote.Option
+	if err := json.Unmarshal(get(base, 200), &listed); err != nil {
+		t.Fatal(err)
+	}
+	foundGroup := false
+	for _, op := range listed {
+		if op.ID == 901 && op.Revision == c.Revision && len(op.Entries) == 2 {
+			foundGroup = true
+		}
+	}
+	if !foundGroup {
+		t.Fatalf("missing grouped note in archive: %+v", listed)
+	}
+	groupedImage := c.Entries[1].ImageIDs[0]
+	save(901, c.Revision, "单条保存不能覆盖两条", nil, nil, 409)
+	save(901, c.Revision, "", nil, nil, 400, `[{"text":"上传未齐","new_image_count":1}]`)
+	save(901, c.Revision, "", nil, nil, 400, fmt.Sprintf(`[{"image_ids":[%d]},{"image_ids":[%d]}]`, groupedImage, groupedImage))
 	save(901, a.Revision, "stale", nil, nil, 409)
 	if n := notesFor(card); n[901].Revision != a.Revision {
 		t.Fatal(n)
 	}
-	get(imageURL(card, c.ImageIDs[0]), 404)
+	get(imageURL(card, groupedImage), 404)
 	get(imageURL(card, a.ImageIDs[1]), 200)
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.job_cards SET status='completed' WHERE id=%d", schema, card))
 	get(imageURL(card, a.ImageIDs[1]), 200)
@@ -152,13 +179,22 @@ func TestCustomerOperationNotesAcrossArchiveAndWorkstation(t *testing.T) {
 		t.Fatal("missing completed history")
 	}
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("INSERT INTO %s.job_cards(id,work_order_id,operation_id,status) VALUES(99993,%d,901,'pending')", schema, wo))
-	if n := notesFor(99993); n[901].Revision != c.Revision || n[901].Text != "" {
+	if n := notesFor(99993); n[901].Revision != c.Revision || len(n[901].ImageIDs) != 2 || len(n[901].Entries) != 2 {
 		t.Fatal(n)
 	}
-	save(901, c.Revision, "", nil, nil, 200)
-	if _, visible := notesFor(99993)[901]; visible {
+	get(imageURL(99993, groupedImage), 200)
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`
+ UPDATE %[1]s.job_cards SET status='running' WHERE id=99993;
+ INSERT INTO %[1]s.job_cards(id,work_order_id,operation_id,status) VALUES(99994,%[2]d,901,'pending');`, schema, wo))
+	save(901, c.Revision, "", nil, nil, 200, "[]")
+	if _, visible := notesFor(99994)[901]; visible {
 		t.Fatal("cleared note visible")
 	}
+	if n := notesFor(99993)[901]; n.Revision != c.Revision || len(n.Entries) != 2 || n.Entries[1].Text != "贴背标" {
+		t.Fatalf("grouped note missing on running card after archive edit: %+v", n)
+	}
 	get(imageURL(card, a.ImageIDs[0]), 200)
+	get(imageURL(99993, groupedImage), 200)
+	get(imageURL(99994, groupedImage), 404)
 	assertProductionFlowCount(t, pool, schema, "audit_logs", "field='customer_operation_note'", 4)
 }

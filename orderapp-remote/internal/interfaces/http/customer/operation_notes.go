@@ -88,7 +88,11 @@ func (h customerHandler) saveOperationNote(c echo.Context) error {
 		return echo.NewHTTPError(400, "版本无效")
 	}
 	cmd := operationnote.Save{CustomerID: customer, OperationID: op, Actor: support.ActorOf(c), Note: operationnote.Note{Revision: rev, Text: req.FormValue("text")}}
-	if err = json.Unmarshal([]byte(req.FormValue("keep")), &cmd.ImageIDs); err != nil {
+	if fields, grouped := form.Value["entries"]; grouped {
+		if len(fields) != 1 || json.Unmarshal([]byte(fields[0]), &cmd.NewEntries) != nil || cmd.NewEntries == nil {
+			return echo.NewHTTPError(400, "工序备注清单无效")
+		}
+	} else if err = json.Unmarshal([]byte(req.FormValue("keep")), &cmd.ImageIDs); err != nil {
 		return echo.NewHTTPError(400, "图片清单无效")
 	}
 	for _, file := range form.File["images"] {

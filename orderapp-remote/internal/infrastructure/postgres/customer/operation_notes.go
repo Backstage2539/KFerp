@@ -12,8 +12,8 @@ import (
 )
 
 func (r Repository) OperationNotes(ctx context.Context, customer int64) ([]operationnote.Option, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT op.id,op.name,op.status='active',coalesce(v.id,0),coalesce(v.note,''),coalesce(v.image_ids,'{}')
- FROM %[1]s.manufacturing_operations op LEFT JOIN LATERAL (SELECT id,note,image_ids FROM %[1]s.customer_operation_note_versions
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT op.id,op.name,op.status='active',coalesce(v.id,0),coalesce(v.note,''),coalesce(v.image_ids,'{}'),v.entries
+ FROM %[1]s.manufacturing_operations op LEFT JOIN LATERAL (SELECT id,note,image_ids,entries FROM %[1]s.customer_operation_note_versions
  WHERE customer_id=$1 AND operation_id=op.id ORDER BY id DESC LIMIT 1)v ON true
  WHERE op.status='active' OR v.note<>'' OR cardinality(v.image_ids)>0 ORDER BY op.name,op.id`, r.schema), customer)
 	if err != nil {
@@ -23,7 +23,7 @@ func (r Repository) OperationNotes(ctx context.Context, customer int64) ([]opera
 	items := []operationnote.Option{}
 	for rows.Next() {
 		var o operationnote.Option
-		if err = rows.Scan(&o.ID, &o.Name, &o.Active, &o.Revision, &o.Text, &o.ImageIDs); err != nil {
+		if err = rows.Scan(&o.ID, &o.Name, &o.Active, &o.Revision, &o.Text, &o.ImageIDs, &o.Entries); err != nil {
 			return nil, err
 		}
 		items = append(items, o)
@@ -48,44 +48,90 @@ func (r Repository) SaveOperationNote(ctx context.Context, c operationnote.Save)
 		return out, err
 	}
 	var previous operationnote.Note
-	err = tx.QueryRow(ctx, fmt.Sprintf("SELECT id,note,image_ids FROM %s.customer_operation_note_versions WHERE customer_id=$1 AND operation_id=$2 ORDER BY id DESC LIMIT 1", r.schema), c.CustomerID, c.OperationID).Scan(&previous.Revision, &previous.Text, &previous.ImageIDs)
+	err = tx.QueryRow(ctx, fmt.Sprintf("SELECT id,note,image_ids,entries FROM %s.customer_operation_note_versions WHERE customer_id=$1 AND operation_id=$2 ORDER BY id DESC LIMIT 1", r.schema), c.CustomerID, c.OperationID).Scan(&previous.Revision, &previous.Text, &previous.ImageIDs, &previous.Entries)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	if previous.Revision != c.Revision {
 		return out, operationnote.ErrChanged
 	}
-	if !active && (len(c.Images)+len(c.ImageIDs) > 0 || strings.TrimSpace(c.Text) != "") {
-		return out, fmt.Errorf("此工序已停用")
-	}
-	out.Text = strings.TrimSpace(c.Text)
-	out.ImageIDs = make([]int64, 0, len(c.ImageIDs)+len(c.Images))
-	for _, id := range c.ImageIDs {
-		if !slices.Contains(previous.ImageIDs, id) || slices.Contains(out.ImageIDs, id) {
-			return out, fmt.Errorf("参考图片已变更，请刷新")
+	entries := c.NewEntries
+	if entries == nil {
+		if len(previous.Entries) > 1 {
+			return out, operationnote.ErrChanged
 		}
-		out.ImageIDs = append(out.ImageIDs, id)
+		entries = []operationnote.EntryUpload{{
+			Entry:         operationnote.Entry{Text: c.Text, ImageIDs: c.ImageIDs},
+			NewImageCount: len(c.Images),
+		}}
 	}
-	for _, img := range c.Images {
-		var id int64
-		err = tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.customer_operation_note_images(customer_id,operation_id,content_type,original,thumbnail) VALUES($1,$2,$3,$4,$5) RETURNING id", r.schema), c.CustomerID, c.OperationID, img.ContentType, img.Data, img.Thumbnail).Scan(&id)
-		if err != nil {
-			return out, err
+	if err = validateOperationNoteEntries(entries, previous.ImageIDs, len(c.Images), active); err != nil {
+		return out, err
+	}
+	out.Entries = make([]operationnote.Entry, 0, len(entries))
+	out.ImageIDs = make([]int64, 0, len(c.Images)+len(previous.ImageIDs))
+	texts := make([]string, 0, len(entries))
+	nextImage := 0
+	for _, input := range entries {
+		entry := operationnote.Entry{Text: strings.TrimSpace(input.Text), ImageIDs: append([]int64{}, input.ImageIDs...)}
+		for _, img := range c.Images[nextImage : nextImage+input.NewImageCount] {
+			var id int64
+			err = tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.customer_operation_note_images(customer_id,operation_id,content_type,original,thumbnail) VALUES($1,$2,$3,$4,$5) RETURNING id", r.schema), c.CustomerID, c.OperationID, img.ContentType, img.Data, img.Thumbnail).Scan(&id)
+			if err != nil {
+				return out, err
+			}
+			entry.ImageIDs = append(entry.ImageIDs, id)
 		}
-		out.ImageIDs = append(out.ImageIDs, id)
+		nextImage += input.NewImageCount
+		if entry.Text == "" && len(entry.ImageIDs) == 0 {
+			continue
+		}
+		if entry.Text != "" {
+			texts = append(texts, entry.Text)
+		}
+		out.Entries = append(out.Entries, entry)
+		out.ImageIDs = append(out.ImageIDs, entry.ImageIDs...)
 	}
-	if out.Text == previous.Text && slices.Equal(out.ImageIDs, previous.ImageIDs) {
+	if slices.EqualFunc(out.Entries, previous.GroupedEntries(), func(a, b operationnote.Entry) bool {
+		return a.Text == b.Text && slices.Equal(a.ImageIDs, b.ImageIDs)
+	}) {
 		return previous, nil
 	}
-	err = tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.customer_operation_note_versions(customer_id,operation_id,note,image_ids) VALUES($1,$2,$3,$4) RETURNING id", r.schema), c.CustomerID, c.OperationID, out.Text, out.ImageIDs).Scan(&out.Revision)
+	// Keep legacy read fields and image authorization in sync with the grouped entries.
+	out.Text = strings.Join(texts, "\n\n")
+	err = tx.QueryRow(ctx, fmt.Sprintf("INSERT INTO %s.customer_operation_note_versions(customer_id,operation_id,note,image_ids,entries) VALUES($1,$2,$3,$4,$5) RETURNING id", r.schema), c.CustomerID, c.OperationID, out.Text, out.ImageIDs, out.Entries).Scan(&out.Revision)
 	if err != nil {
 		return out, err
 	}
-	err = db.AuditInsertTx(ctx, tx, r.schema, c.Actor, "customer", &c.CustomerID, "update", db.StrPtr("customer_operation_note"), &previous.Text, &out.Text, db.AuditMeta{"operation_id": c.OperationID, "previous_revision": previous.Revision, "revision": out.Revision, "image_ids": out.ImageIDs})
+	err = db.AuditInsertTx(ctx, tx, r.schema, c.Actor, "customer", &c.CustomerID, "update", db.StrPtr("customer_operation_note"), &previous.Text, &out.Text, db.AuditMeta{"operation_id": c.OperationID, "previous_revision": previous.Revision, "revision": out.Revision, "image_ids": out.ImageIDs, "entries": out.Entries})
 	if err != nil {
 		return out, err
 	}
 	return out, tx.Commit(ctx)
+}
+
+func validateOperationNoteEntries(entries []operationnote.EntryUpload, previousImageIDs []int64, uploads int, active bool) error {
+	remaining := uploads
+	used := make(map[int64]bool)
+	for _, entry := range entries {
+		if entry.NewImageCount < 0 || entry.NewImageCount > remaining {
+			return fmt.Errorf("参考图片数量与备注不匹配")
+		}
+		remaining -= entry.NewImageCount
+		if !active && (len(entry.ImageIDs) > 0 || entry.NewImageCount > 0 || strings.TrimSpace(entry.Text) != "") {
+			return fmt.Errorf("此工序已停用")
+		}
+		for _, id := range entry.ImageIDs {
+			if used[id] || !slices.Contains(previousImageIDs, id) {
+				return fmt.Errorf("参考图片已变更，请刷新")
+			}
+			used[id] = true
+		}
+	}
+	if remaining != 0 {
+		return fmt.Errorf("参考图片数量与备注不匹配")
+	}
+	return nil
 }
 
 func (r Repository) OperationNoteImage(ctx context.Context, customer, operation, id int64, thumb bool) (operationnote.Image, error) {

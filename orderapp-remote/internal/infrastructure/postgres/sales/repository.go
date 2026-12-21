@@ -1748,6 +1748,21 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		return salesapp.SaveOrderResult{}, err
 	}
 	applyOrderCustomerProfileDefaults(&cmd, customerProfile)
+	if strings.TrimSpace(cmd.DeliveryMode) == "customer_stock" {
+		var kind string
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT kind FROM %s.warehouses WHERE code=$1 AND customer_id=$2 AND active FOR SHARE`, r.schema),
+			strings.TrimSpace(cmd.DeliveryWarehouseCode), cmd.CustomerID).Scan(&kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("留厂交付必须选择当前客户的启用仓库")
+		}
+		if err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
+		// The self-service portal continues to use its existing stock warehouse policy.
+		if cmd.CustomerSubmission && kind != "finished" && kind != "customer_processing" && kind != "customer_finished" && kind != "customer" {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("留厂交付必须选择当前客户的有效成品仓")
+		}
+	}
 	if err := salesapp.ValidateNewRetainedPayment(cmd); err != nil {
 		return salesapp.SaveOrderResult{}, err
 	}
@@ -4036,6 +4051,8 @@ func loadOrderSaveAuditSummaryTx(ctx context.Context, tx pgx.Tx, schema string, 
             'portal_service_code', to_jsonb(o)->'portal_service_code',
             'order_type_id', to_jsonb(o)->'order_type_id',
             'ship_method', to_jsonb(o)->'ship_method',
+            'delivery_mode', to_jsonb(o)->'delivery_mode',
+            'delivery_warehouse_code', to_jsonb(o)->'delivery_warehouse_code',
             'ship_status_id', to_jsonb(o)->'ship_status_id',
             'ship_tracking_no', to_jsonb(o)->'ship_tracking_no',
 			'other_fee',COALESCE((to_jsonb(o)->>'other_fee')::numeric,0), 'other_fee_note',COALESCE(to_jsonb(o)->>'other_fee_note',''),

@@ -136,6 +136,27 @@ it.each([['edit_id', '编辑销售订单'], ['copy_id', '复制销售订单']])(
   expect(page.resumeVersion.value).toBe(1)
 })
 
+it('submits the selected retained warehouse from the current customer', async () => {
+  const options = { ...warehouses, delivery_warehouses: [
+    { code: 'RAW', name: '测试客户生豆仓' }, { code: 'ROASTED', name: '测试客户熟豆仓' },
+  ] }
+  api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
+    selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(options) } })
+  const { page } = setup(true, [], { options: { home_entry: 'embedded' }, embedded: true })
+  await settle()
+  Object.assign(page.form.value, { delivery_mode: 'customer_stock', delivery_warehouse_code: 'OTHER-CUSTOMER' })
+  Object.assign(page.form.value.items[0], { product_id: 7, product_name: '测试豆', spec_label: '1kg', qty: 1, unit_price: 80 })
+  await page.submit()
+  expect(api.createOrder).not.toHaveBeenCalled()
+  expect(uni.showToast).toHaveBeenCalledWith({ title: '请选择客户仓库', icon: 'none' })
+
+  page.form.value.delivery_warehouse_code = 'RAW'
+  api.createOrder.mockResolvedValueOnce({ order_no: 'TEST-RAW' })
+  await page.submit()
+  expect(api.createOrder).toHaveBeenCalledTimes(1)
+  expect(api.createOrder.mock.lastCall?.[1]).toMatchObject({ delivery_mode: 'customer_stock', delivery_warehouse_code: 'RAW' })
+})
+
 it('returns the inline host to the dashboard only after a saved order opens the order list', async () => {
   api.take.mockReturnValueOnce({ base, intent: { kind: 'customer', customerId: 42 },
     selection: { catalog: Promise.resolve(catalog), warehouses: Promise.resolve(warehouses) } })

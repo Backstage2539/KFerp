@@ -178,12 +178,15 @@ func TestRetainedOrderHTTPSavePreservesReceivedProgress(t *testing.T) {
 					for _, statement := range []string{
 						fmt.Sprintf(`UPDATE %s.order_items SET spec='other' WHERE id=$1`, schema),
 						fmt.Sprintf(`UPDATE %s.order_items SET unit='other' WHERE id=$1`, schema),
-						fmt.Sprintf(`UPDATE %s.order_items SET bom_variant_id=9999 WHERE id=$1`, schema),
 						fmt.Sprintf(`DELETE FROM %s.order_items WHERE id=$1`, schema),
 					} {
 						if _, err := pool.Exec(ctx, statement, itemID); err == nil || !strings.Contains(err.Error(), "留厂销售已有关联代发、生产或入库") {
 							t.Fatalf("protected identity/delete must fail: %s: %v", statement, err)
 						}
+					}
+					// The BOM identity guard rejects an unknown variant before retained-sale checks.
+					if _, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET bom_variant_id=9999 WHERE id=$1`, schema), itemID); err == nil || !strings.Contains(err.Error(), "bom_variant_not_current") {
+						t.Fatalf("unknown BOM variant must fail: %v", err)
 					}
 					var qty, receipt, stock, auditCount int64
 					if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT i.qty::bigint,e.received_qty,f.onhand_units,(SELECT count(*) FROM %s.audit_logs a WHERE a.entity_type='order' AND a.entity_id=o.id AND a.action='update') FROM %s.orders o JOIN %s.order_items i ON i.order_id=o.id JOIN %s.customer_stock_entitlements e ON e.source_order_item_id=i.id JOIN %s.finished_inventory f ON f.product_id=i.product_id AND f.bom_spec_id=i.bom_spec_id AND f.warehouse=e.warehouse_code WHERE o.id=$1`, schema, schema, schema, schema, schema), saved.OrderID).Scan(&qty, &receipt, &stock, &auditCount); err != nil || qty != 4 || receipt != 4 || stock != 4 || auditCount != int64(audits) {

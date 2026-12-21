@@ -81,6 +81,10 @@ func (s entrySelection) key(part string, employee portalapp.CurrentContext) stri
 	if part == "base" {
 		return fmt.Sprintf("base/%d/%t/%t/%t", employee.EmployeeID, containsMiniRole(employee.Roles, "admin"), containsMiniRole(employee.Permissions, "customers.read"), containsMiniRole(employee.Permissions, "customers.write"))
 	}
+	// Changing warehouse eligibility also invalidates options held by older clients.
+	if part == "warehouses" {
+		return fmt.Sprintf("warehouses/v2/%d", s.customer)
+	}
 	ids := slices.Clone(s.selected)
 	slices.Sort(ids)
 	return fmt.Sprintf("%s/%d/%v/%v", part, s.customer, ids, s.preferred)
