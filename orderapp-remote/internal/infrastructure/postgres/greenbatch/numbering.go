@@ -22,7 +22,7 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 	// A date or a free text segment is only known at entry. Protect its actual
 	// prefix at preview and again in the same transaction as issue.
 	for _, part := range rule {
-		if part.Kind == "text" || part.Kind == "date" {
+		if part.Kind != "" && part.Kind != "tag" {
 			return nil
 		}
 	}
@@ -56,44 +56,60 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 
 func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd app.Save) ([]app.IssuedPart, error) {
 	parts := make([]app.IssuedPart, 0, len(cfg.Rule))
-	textCount := 0
+	for key := range cmd.TextValues {
+		if !slices.ContainsFunc(cfg.Rule, func(p app.RulePart) bool { return p.Kind == "text" && p.Field == key }) {
+			return nil, bad("手填项不属于当前规则")
+		}
+	}
 	for _, p := range cfg.Rule {
 		part := app.IssuedPart{RulePart: p}
+		field, _ := cfg.Active(p.Field)
+		part.FieldName = field.Name
+		value := strings.TrimSpace(rawText(cmd.Values[p.Field]))
 		if p.Kind == "text" {
-			segment, err := p.InputSegment(cmd.TextValues[p.Field])
+			value = strings.TrimSpace(cmd.TextValues[p.Field])
+			part.FieldName = p.Name
+		}
+		if value == "" {
+			continue
+		}
+		part.Value = value
+		switch p.Kind {
+		case "text", "date":
+			segment, err := p.InputSegment(value)
 			if err != nil {
 				return nil, err
 			}
-			part.FieldName, part.Value, part.Segment = p.Name, segment, segment
-			textCount++
-		} else {
-			field, _ := cfg.Active(p.Field)
-			part.FieldName = field.Name
-			value := rawText(cmd.Values[p.Field])
-			if strings.TrimSpace(value) == "" {
-				return nil, bad("请填写编号必填维度「" + field.Name + "」")
+			part.Segment = p.Code + segment
+		case "number":
+			if _, err := field.Validate(cmd.Values[p.Field]); err != nil {
+				return nil, err
 			}
-			if p.Kind == "date" {
-				segment, err := p.InputSegment(value)
-				if err != nil {
-					return nil, err
-				}
-				part.Value, part.Segment = value, segment
-			} else {
-				tag, err := s.findTag(ctx, tx, p.Field, strings.TrimSpace(value))
-				if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
-					return nil, bad("请为「" + field.Name + " · " + strings.TrimSpace(value) + "」设置代表值")
-				}
-				if err != nil {
-					return nil, err
-				}
-				part.Tag, part.Segment = &tag, p.Code+tag.Code
+			// PostgreSQL stores batch numbers as JSONB numeric. Render the exact
+			// same decimal for exponent notation and trailing zeroes in a preview.
+			if err := tx.QueryRow(ctx, "SELECT trim_scale($1::numeric)::text", value).Scan(&part.Value); err != nil {
+				return nil, err
 			}
+			part.Segment = p.Code + part.Value
+		case "range":
+			tag, err := s.rangeTag(ctx, tx, field, value)
+			if err != nil {
+				return nil, err
+			}
+			part.Tag = &tag
+			part.Segment = p.Code + tag.Name
+		default:
+			tag, err := s.findTag(ctx, tx, p.Field, value)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+				return nil, bad("请为「" + field.Name + " · " + value + "」设置代表值")
+			}
+			if err != nil {
+				return nil, err
+			}
+			part.Tag = &tag
+			part.Segment = p.Code + tag.Code
 		}
 		parts = append(parts, part)
-	}
-	if len(cmd.TextValues) != textCount {
-		return nil, bad("编号中有不属于当前规则的手填项，请重新读取规则")
 	}
 	return parts, nil
 }
@@ -162,7 +178,14 @@ func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
 		if err != nil {
 			return err
 		}
-		no, err = s.shortNumber(ctx, tx, parts, false)
+		if len(parts) == 0 {
+			var day string
+			var n int64
+			err = tx.QueryRow(ctx, s.sql("SELECT d,1+COALESCE((SELECT last_no FROM @.green_batch_numbers WHERE day=d),0) FROM (SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD') AS d) today")).Scan(&day, &n)
+			no = fmt.Sprintf("GB-%s-%04d", day, n)
+		} else {
+			no, err = s.shortNumber(ctx, tx, parts, false)
+		}
 		return err
 	})
 	return no, err

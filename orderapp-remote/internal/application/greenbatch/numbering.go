@@ -54,7 +54,7 @@ func Code(value string) (string, error) {
 func (c Config) DefaultTagFields() []string {
 	ids := []string{}
 	for _, f := range c.Fields {
-		if f.Active && f.Group != "自定义维度" && f.Kind == "text" && f.ID != "fruit_date" {
+		if f.Active && builtinCodes[f.ID] != "" && f.ID != "rack" && f.Kind == "text" && f.ID != "fruit_date" {
 			ids = append(ids, f.ID)
 		}
 	}
@@ -98,10 +98,16 @@ func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
 		}
 		seenFields[p.Field] = true
 		switch p.Kind {
-		case "", "tag":
+		case "", "tag", "range", "number":
 			f, ok := c.Active(p.Field)
-			if !ok || !slices.Contains(c.TagFields, p.Field) {
+			if !ok || (f.Kind != "number" && f.Kind != "range" && !slices.Contains(c.TagFields, p.Field)) || ((p.Kind == "number" || p.Kind == "range") && p.Kind != f.Kind) {
 				return nil, invalid("请选择已启用标签的编号维度")
+			}
+			if f.Kind == "range" || f.Kind == "number" {
+				p.Kind = f.Kind
+			}
+			if p.Code == "" {
+				p.Code = f.Code
 			}
 			code, err := Code(p.Code)
 			if err != nil {
@@ -113,11 +119,15 @@ func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
 			seenCodes[code] = true
 			p = RulePart{Kind: p.Kind, Field: p.Field, Code: code}
 		case "date":
-			_, active := c.Active(p.Field)
+			f, active := c.Active(p.Field)
 			if p.Field != "fruit_date" || !active || dateLayouts[p.Format] == "" {
 				return nil, invalid("请选择鲜果日期和有效的年月日格式")
 			}
-			p = RulePart{Kind: "date", Field: p.Field, Format: p.Format}
+			p = RulePart{Kind: "date", Field: p.Field, Format: p.Format, Code: f.Code}
+			if seenCodes[p.Code] {
+				return nil, invalid("编号维度代表值重复：" + p.Code)
+			}
+			seenCodes[p.Code] = true
 		case "text":
 			name := strings.TrimSpace(p.Name)
 			if !textPartID.MatchString(p.Field) || name == "" || utf8.RuneCountInString(name) > 60 {
@@ -138,7 +148,7 @@ func (p RulePart) InputSegment(raw string) (string, error) {
 	case "text":
 		value := strings.TrimSpace(raw)
 		if value == "" || utf8.RuneCountInString(value) > 60 || !textPartValue.MatchString(value) {
-			return "", invalid("「" + p.Name + "」必填，请输入 1 至 60 个汉字、英文字母或数字")
+			return "", invalid("「" + p.Name + "」请输入 1 至 60 个汉字、英文字母或数字")
 		}
 		return value, nil
 	case "date":

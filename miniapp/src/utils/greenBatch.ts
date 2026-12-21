@@ -1,9 +1,9 @@
-export type Kind = 'text' | 'number' | 'image' | 'link'
-export interface Field { id: string; name: string; kind: Kind; group: string; active: boolean }
+export type Kind = 'text' | 'number' | 'image' | 'link' | 'range'
+export interface Field { id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string
-  kind?: '' | 'tag' | 'date' | 'text'
+  kind?: '' | 'tag' | 'date' | 'text' | 'range' | 'number'
   code?: string
   name?: string
   format?: string
@@ -15,7 +15,7 @@ export interface IssuedPart extends RulePart {
   segment?: string
 }
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
-export interface Config { version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
+export interface Config { groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
 export interface Batch { no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
 
@@ -34,5 +34,18 @@ export function toggleField(selected: string[], id: string) {
   return selected.length < 5 ? [...selected, id] : selected
 }
 
-export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接' }
+export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间' }
 export function detailPath(no: string) { return '/green/batch?no=' + encodeURIComponent(no) }
+
+export function regularChoice(field: Field, value: string) {
+  const n = Number(value)
+  return Number.isSafeInteger(n) && String(n) === value && n >= (field.min ?? 1) && n <= (field.max ?? 100)
+}
+
+export function cardStyle(field: Field) {
+  const color = /^#[0-9a-f]{6}$/i.test(field.color || '') ? field.color! : '#DAECDC'
+  const rgb = [1,3,5].map(start => parseInt(color.slice(start,start+2),16) / 255)
+    .map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4)
+  const luminance = .2126*rgb[0] + .7152*rgb[1] + .0722*rgb[2]
+  return {backgroundColor:color,color:luminance > .18 ? '#101610' : '#ffffff'}
+}

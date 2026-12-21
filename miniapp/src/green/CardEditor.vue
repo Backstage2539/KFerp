@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import {hasValue,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
+import {choosePhoto,errorText,findTags,saveTag} from './api'
+import BatchValue from './BatchValue.vue'
+import BatchLinks from './BatchLinks.vue'
+const props=defineProps<{field:Field;value?:Value;tagged:boolean;current:string;hint?:string}>()
+const emit=defineEmits<{commit:[value?:Value];cancel:[]}>()
+const draft=ref<Value>(props.value ?? '')
+const query=ref(String(props.value ?? props.hint ?? ''))
+const code=ref('')
+const tags=ref<Tag[]>([])
+const page=ref(0)
+const more=ref(false)
+const loading=ref(false)
+const busy=ref(false)
+const error=ref('')
+const isRange=props.field.kind==='range'
+const choices=isRange || props.tagged
+const exact=computed(()=>tags.value.find(t=>t.name===query.value.trim()))
+const limit=ref(100)
+const regulars=computed(()=>{
+ if (!isRange) return []
+ const matches:string[]=[]
+ for(let n=props.field.min ?? 1;n<=(props.field.max ?? 100);n++) {
+  if(String(n).includes(query.value.trim())) matches.push(String(n))
+ }
+ return matches
+})
+let generation=0
+async function search(next:number,token:number) {
+ try {
+  const result=await findTags(props.field.id,query.value.trim(),next)
+  if(token!==generation) return
+  tags.value=next===1 ? result : [...tags.value,...result]
+  page.value=next;more.value=result.length===50
+ } catch(e) {if(token===generation) error.value=errorText(e)}
+ finally {if(token===generation) loading.value=false}
+}
+watch(query,(_,__,cleanup)=>{
+ if(!choices) return
+ const token=++generation
+ tags.value=[];more.value=false;code.value='';loading.value=true;error.value='';limit.value=100
+ const timer=setTimeout(()=>void search(1,token),80)
+ cleanup(()=>clearTimeout(timer))
+},{immediate:true})
+async function moreTags() {if(!loading.value){loading.value=true;await search(page.value+1,generation)}}
+async function photo() {
+ busy.value=true
+ try {draft.value=(await choosePhoto()).id}
+ catch(e) {if(!String((e as {errMsg?:string})?.errMsg).includes('cancel')) error.value=errorText(e)}
+ finally {busy.value=false}
+}
+function input(event:unknown){draft.value=(event as {detail:{value:string}}).detail.value}
+async function commit(){
+ if(busy.value || (choices && loading.value)) return
+ busy.value=true;error.value=''
+ try {
+  if(choices) {
+   const name=query.value.trim()
+   if(!name){emit('commit');return}
+   if(isRange && !regularChoice(props.field,name) && !exact.value) {
+    await saveTag(props.field.id,name,'',false,'')
+   } else if(!isRange && !exact.value?.code) {
+    if(!/^[A-Za-z0-9]{1,16}$/.test(code.value.trim())) throw new Error('请填写 1 至 16 位字母或数字作为标签代号')
+    await saveTag(props.field.id,name,code.value.trim(),false,'')
+   }
+   emit('commit',name)
+  } else if(typeof draft.value==='string' && !draft.value.trim()) {
+   emit('commit')
+  } else if(props.field.kind==='number') {
+   const n=Number(draft.value)
+   if(!Number.isFinite(n) || (props.field.id==='quantity' && n<0)) throw new Error('请填写有效数字')
+   emit('commit',n)
+  } else {emit('commit',hasValue(draft.value) ? draft.value : undefined)}
+ } catch(e){error.value=errorText(e)}
+ finally{busy.value=false}
+}
+</script>
+<template>
+ <view class="card-editor">
+  <template v-if="choices">
+   <input v-model="query" :focus="true" :placeholder="isRange ? '搜索数字或输入特殊架位' : '搜索或输入新标签'" />
+   <scroll-view scroll-y class="candidate-scroll">
+    <view class="choice-grid">
+     <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:n===query}" @tap="query=n">{{ n }}</text>
+     <text v-for="tag in tags" :key="tag.id" class="candidate" :class="{chosen:tag.name===query}" @tap="query=tag.name">{{ tag.name }}</text>
+    </view>
+    <text v-if="limit<regulars.length" class="action" @tap="limit+=100">更多数字</text>
+    <text v-if="more" class="action" @tap="moreTags">更多候选</text>
+   </scroll-view>
+   <text v-if="loading" class="muted">读取候选…</text>
+   <input v-if="!isRange && !loading && query.trim() && !exact?.code" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
+   <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">保存后加入特殊架位</text>
+  </template>
+  <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
+  <template v-else-if="field.kind==='image'"><BatchValue v-if="draft" :field="field" :value="draft" /><button size="mini" :disabled="busy" @tap="photo">选择照片</button></template>
+  <BatchLinks v-else-if="field.kind==='link'" :current="current" :selected="Array.isArray(draft)?draft:[]" @change="draft=$event" />
+  <input v-else :focus="true" :value="String(draft)" :type="field.id==='quantity'?'digit':'text'" :placeholder="'填写'+field.name" maxlength="4000" @input="input" />
+  <text v-if="error" class="error">{{ error }}</text>
+  <view class="edit-actions">
+   <text v-if="hasValue(value)" class="action" @tap="!busy && emit('commit')">清除</text>
+   <button size="mini" :disabled="busy" @tap="emit('cancel')">取消</button>
+   <button size="mini" class="primary" :disabled="busy || loading" @tap="commit">保存卡片</button>
+  </view>
+ </view>
+</template>
+<style scoped>
+@import "./green.css";
+.card-editor {padding:16rpx;background:white;border-radius:12rpx;color:#20372a;margin-top:12rpx}
+.candidate-scroll {max-height:320rpx;margin:10rpx 0}
+.choice-grid,.edit-actions {display:flex;flex-wrap:wrap;gap:10rpx}
+.candidate {min-width:50rpx;text-align:center;padding:10rpx;border-radius:10rpx;background:#f1f5f2}
+.chosen {background:#28624a;color:white}
+.edit-actions {align-items:center;justify-content:flex-end}
+</style>

@@ -32,7 +32,8 @@ func (s Store) installTags(ctx context.Context, tx pgx.Tx) error {
  CREATE TABLE IF NOT EXISTS @.green_batch_series(tag_ids bigint[] PRIMARY KEY,last_no bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batch_prefixes(prefix text PRIMARY KEY,tag_ids bigint[] NOT NULL);
  ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS issued jsonb NOT NULL DEFAULT '[]',
- ADD COLUMN IF NOT EXISTS corrections jsonb NOT NULL DEFAULT '[]';
+ ADD COLUMN IF NOT EXISTS corrections jsonb NOT NULL DEFAULT '[]', ADD COLUMN IF NOT EXISTS number_fields text[];
+ ALTER TABLE @.green_batch_tags ADD COLUMN IF NOT EXISTS range_special boolean NOT NULL DEFAULT false;
  `))
 	if err != nil {
 		return err
@@ -41,14 +42,21 @@ func (s Store) installTags(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if cfg.TagFields != nil {
-		return nil
+	upgrade := cfg.Groups == nil || cfg.TagFields == nil
+	if cfg.TagFields == nil {
+		cfg.TagFields = cfg.DefaultTagFields()
+		if err = s.importTags(ctx, tx, cfg.TagFields); err != nil {
+			return err
+		}
 	}
-	cfg.TagFields = cfg.DefaultTagFields()
-	cfg.Version++
-	if err = s.importTags(ctx, tx, cfg.TagFields); err != nil {
+	cfg.UpgradeCards()
+	if err = s.seedRanges(ctx, tx, cfg); err != nil {
 		return err
 	}
+	if !upgrade {
+		return nil
+	}
+	cfg.Version++
 	_, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_config SET config=$1 WHERE singleton"), cfg)
 	return err
 }
@@ -62,7 +70,8 @@ func (s Store) importTags(ctx context.Context, tx pgx.Tx, ids []string) error {
 }
 func (s Store) Tags(ctx context.Context, field, query string, page int) ([]app.Tag, error) {
 	rows, err := s.pool.Query(ctx, s.sql(`SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1
- AND strpos(lower(name),lower($2))>0 ORDER BY name,id LIMIT 50 OFFSET $3`), field, strings.TrimSpace(query), (page-1)*50)
+ AND (range_special OR NOT EXISTS (SELECT 1 FROM @.green_batch_config c, jsonb_array_elements(c.config->'fields') f WHERE f->>'id'=$1 AND f->>'kind'='range'))
+ AND strpos(lower(name),lower($2))>0 ORDER BY (name=$2) DESC,name,id LIMIT 50 OFFSET $3`), field, strings.TrimSpace(query), (page-1)*50)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +114,23 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 		if err != nil {
 			return err
 		}
-		if !slices.Contains(cfg.TagFields, cmd.Field) {
+		field, active := cfg.Active(cmd.Field)
+		if active && field.Kind == "range" {
+			name := strings.TrimSpace(cmd.Name)
+			if !field.ValidChoice(name) {
+				return bad("请选择区间内的数字，或输入有效的特殊架位")
+			}
+			tag, _, err = s.ensureTag(ctx, tx, field.ID, name)
+			if err != nil || field.Regular(name) {
+				return err
+			}
+			res, err := tx.Exec(ctx, s.sql("UPDATE @.green_batch_tags SET range_special=true WHERE id=$1 AND NOT range_special"), tag.ID)
+			if err != nil || res.RowsAffected() == 0 {
+				return err
+			}
+			return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_tag", &tag.ID, "add_range_choice", nil, nil, nil, pg.AuditMeta{"field": field.ID, "name": name})
+		}
+		if !active || !slices.Contains(cfg.TagFields, cmd.Field) {
 			return bad("该维度未启用标签")
 		}
 		name := strings.TrimSpace(cmd.Name)
@@ -130,8 +155,8 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 			}
 			return bad("此标签已有代表值 " + tag.Code + "，请由管理员修改")
 		}
-		if code == "" && cfg.Numbered(cmd.Field) {
-			return bad("请填写参与编号的标签代表值")
+		if code == "" {
+			return bad("请填写标签代表值")
 		}
 		if !created && tag.Code == code {
 			return nil
@@ -171,4 +196,29 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 	})
 	return tag, err
 }
-func rawText(v json.RawMessage) string { var value string; _ = json.Unmarshal(v, &value); return value }
+func (s Store) seedRanges(ctx context.Context, tx pgx.Tx, cfg app.Config) error {
+	for _, f := range cfg.Fields {
+		if f.Active && f.Kind == "range" {
+			_, err := tx.Exec(ctx, s.sql("INSERT INTO @.green_batch_tags(field_id,name) SELECT $1,n::text FROM generate_series($2::int,$3::int) n WHERE NOT EXISTS (SELECT 1 FROM @.green_batch_tags t WHERE t.field_id=$1 AND md5(t.name)=md5(n::text)) ON CONFLICT DO NOTHING"), f.ID, f.Min, f.Max)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+func (s Store) rangeTag(ctx context.Context, tx pgx.Tx, f app.Field, value string) (app.Tag, error) {
+	var tag app.Tag
+	err := tx.QueryRow(ctx, s.sql("SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1 AND md5(name)=md5($2) AND name=$2 AND ($3 OR range_special)"), f.ID, value, f.Regular(value)).Scan(&tag.ID, &tag.Name, &tag.Code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = bad("请选择有效的" + f.Name + "，新架位请先保存到候选")
+	}
+	return tag, err
+}
+func rawText(v json.RawMessage) string {
+	var value string
+	if json.Unmarshal(v, &value) == nil {
+		return value
+	}
+	return string(v)
+}

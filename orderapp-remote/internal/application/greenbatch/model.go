@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -19,6 +18,11 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
+	Code  string `json:"code"`
+	Color string `json:"color"`
+	Min   int    `json:"min"`
+	Max   int    `json:"max"`
+
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Kind   string `json:"kind"`
@@ -26,6 +30,8 @@ type Field struct {
 	Active bool   `json:"active"`
 }
 type Config struct {
+	Groups []string `json:"groups"`
+
 	TagFields []string   `json:"tag_fields"`
 	Rule      []RulePart `json:"rule,omitempty"`
 	Version   int        `json:"version"`
@@ -33,6 +39,12 @@ type Config struct {
 	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
+	Code  string `json:"code"`
+	Color string `json:"color"`
+	Min   *int   `json:"min"`
+	Max   *int   `json:"max"`
+	Group string `json:"group"`
+
 	Enabled bool       `json:"enabled"`
 	Rule    []RulePart `json:"rule"`
 	Version int        `json:"version"`
@@ -43,6 +55,8 @@ type Change struct {
 	Fields  []string   `json:"fields"`
 }
 type Batch struct {
+	NumberFields []string `json:"-"`
+
 	Issued      []IssuedPart               `json:"issued,omitempty"`
 	Corrections []Correction               `json:"corrections,omitempty"`
 	No          string                     `json:"no"`
@@ -60,16 +74,17 @@ type Save struct {
 
 func Initial() Config {
 	fields := []Field{
-		{"farmer", "农户", "text", "鲜果信息", true}, {"plot", "地块", "text", "鲜果信息", true},
-		{"variety", "品种", "text", "鲜果信息", true}, {"fruit_date", "鲜果日期", "text", "鲜果信息", true},
-		{"quantity", "鲜果数量", "number", "鲜果信息", true}, {"ripeness", "成熟度", "text", "鲜果信息", true},
-		{"process", "处理法", "text", "加工与干燥", true}, {"special", "特殊处理法", "text", "加工与干燥", true},
-		{"secondary", "二次处理法", "text", "加工与干燥", true}, {"drying", "干燥方式", "text", "加工与干燥", true},
-		{"rack", "晒架号", "text", "加工与干燥", true}, {"yard", "晒场号", "text", "加工与干燥", true},
-		{"location", "入库位置", "text", "入库记录", true}, {"photo", "入库照片", "image", "入库记录", true},
+		{ID: "farmer", Name: "农户", Kind: "text", Group: "鲜果信息", Active: true}, {ID: "plot", Name: "地块", Kind: "text", Group: "鲜果信息", Active: true},
+		{ID: "variety", Name: "品种", Kind: "text", Group: "鲜果信息", Active: true}, {ID: "fruit_date", Name: "鲜果日期", Kind: "text", Group: "鲜果信息", Active: true},
+		{ID: "quantity", Name: "鲜果数量", Kind: "number", Group: "鲜果信息", Active: true}, {ID: "ripeness", Name: "成熟度", Kind: "text", Group: "鲜果信息", Active: true},
+		{ID: "process", Name: "处理法", Kind: "text", Group: "加工与干燥", Active: true}, {ID: "special", Name: "特殊处理法", Kind: "text", Group: "加工与干燥", Active: true},
+		{ID: "secondary", Name: "二次处理法", Kind: "text", Group: "加工与干燥", Active: true}, {ID: "drying", Name: "干燥方式", Kind: "text", Group: "加工与干燥", Active: true},
+		{ID: "rack", Name: "晒架号", Kind: "text", Group: "加工与干燥", Active: true}, {ID: "yard", Name: "晒场号", Kind: "text", Group: "加工与干燥", Active: true},
+		{ID: "location", Name: "入库位置", Kind: "text", Group: "入库记录", Active: true}, {ID: "photo", Name: "入库照片", Kind: "image", Group: "入库记录", Active: true},
 	}
 	cfg := Config{Version: 1, Fields: fields, Defaults: []string{"farmer", "plot", "variety", "quantity", "process"}}
 	cfg.TagFields = cfg.DefaultTagFields()
+	cfg.UpgradeCards()
 	return cfg
 }
 func invalid(s string) error { return fmt.Errorf("%w：%s", ErrInvalid, s) }
@@ -103,6 +118,15 @@ func (c *Config) Apply(change Change, newID string) error {
 			return err
 		}
 		c.Rule = parts
+		for _, p := range parts {
+			if p.Code != "" {
+				for i := range c.Fields {
+					if c.Fields[i].ID == p.Field {
+						c.Fields[i].Code = p.Code
+					}
+				}
+			}
+		}
 	case "tagging":
 		if err := c.toggleTags(change.ID, change.Enabled); err != nil {
 			return err
@@ -112,17 +136,14 @@ func (c *Config) Apply(change Change, newID string) error {
 			return err
 		}
 		c.Defaults = append([]string{}, change.Fields...)
-	case "add":
-		name := strings.TrimSpace(change.Name)
-		if name == "" || utf8.RuneCountInString(name) > 60 || !slices.Contains([]string{"text", "number", "image", "link"}, change.Kind) {
-			return invalid("请检查维度名称和类型")
+	case "add", "field":
+		if err := c.configureField(change, newID); err != nil {
+			return err
 		}
-		for _, f := range c.Fields {
-			if f.Active && f.Name == name {
-				return invalid("已有同名维度")
-			}
+	case "rename_group", "add_group":
+		if err := c.configureGroup(change); err != nil {
+			return err
 		}
-		c.Fields = append(c.Fields, Field{newID, name, change.Kind, "自定义维度", true})
 	case "remove":
 		if c.Numbered(change.ID) {
 			return invalid("请先从批次号规则中移除此维度")
@@ -153,7 +174,7 @@ func (f Field) Validate(raw json.RawMessage) ([]string, error) {
 		if string(raw) != "null" && json.Unmarshal(raw, &n) == nil && (f.ID != "quantity" || n >= 0) {
 			return nil, nil
 		}
-	case "text", "image":
+	case "text", "image", "range":
 		var s string
 		if string(raw) == "null" || json.Unmarshal(raw, &s) != nil {
 			break

@@ -4,11 +4,10 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
-import { type Batch, type Config, type Field, type RulePart, type Value, hasValue } from '../utils/greenBatch'
-import { choosePhoto, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
-import TagPicker from './TagPicker.vue'
+import { type Batch, type Config, type Field, type Value, hasValue, cardStyle, regularChoice } from '../utils/greenBatch'
+import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
+import CardEditor from './CardEditor.vue'
 import BatchValue from './BatchValue.vue'
-import BatchLinks from './BatchLinks.vue'
 import FieldSelection from './FieldSelection.vue'
 const no = ref('')
 const copyFrom = ref('')
@@ -21,7 +20,8 @@ const display = ref<string[] | null>(null)
 const edit = ref(false)
 const busy = ref(false)
 const error = ref('')
-const expanded = ref<string[]>(['鲜果信息'])
+const editingCard=ref('')
+const legacyHints=ref<Record<string,string>>({})
 const showSelection = ref(false)
 const requestID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
 const preview = ref('')
@@ -31,26 +31,17 @@ const rule = computed(() => cfg.value?.rule || [])
 const textParts = computed(() => rule.value.filter(part => part.kind === 'text'))
 const dimensionParts = computed(() => rule.value.filter(part => part.kind !== 'text'))
 const selectedValues = computed<Record<string,Value>>(() =>
-  Object.fromEntries(dimensionParts.value.map(part => [part.field, values.value[part.field]])))
+  Object.fromEntries(dimensionParts.value.filter(part=>hasValue(values.value[part.field])).map(part => [part.field, values.value[part.field]])))
 const issuedParts = computed(() => (batch.value?.issued || []).map(part => ({
   field: part.field, name: part.field_name, kind: part.kind,
   value: part.value ?? part.tag?.name ?? '',
   segment: part.segment ?? (part.code || '') + (part.tag?.code || ''),
 })))
-function partName(part: RulePart) {
-  return part.name || cfg.value?.fields.find(field => field.id === part.field)?.name || part.field
-}
-const missing = computed(() => rule.value.filter(part => part.kind === 'text'
-  ? !textValues.value[part.field]?.trim()
-  : !hasValue(values.value[part.field])).map(partName))
 const needsPreview = computed(() => !no.value && !!rule.value.length)
-function required(id: string) {
-  return no.value ? !!batch.value?.issued?.some(p => p.field === id) : dimensionParts.value.some(p => p.field === id)
-}
 watch(() => JSON.stringify([needsPreview.value, cfg.value?.version, revision.value, selectedValues.value, textValues.value]), (_, __, invalidate) => {
   preview.value = ''
   previewMessage.value = ''
-  if (!needsPreview.value || missing.value.length || !cfg.value) return
+  if (!needsPreview.value || !cfg.value) return
   let current = true
   const configVersion = cfg.value.version
   const selected = selectedValues.value
@@ -75,11 +66,31 @@ function localTime(iso: string) {
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
 function visible(f: Field) { return edit.value ? f.active : hasValue(batch.value?.values[f.id]) }
 function fieldsIn(group: string) { return cfg.value?.fields.filter(f => f.group === group && visible(f)) || [] }
-function flip(group: string) { expanded.value = expanded.value.includes(group) ? expanded.value.filter(g => g !== group) : [...expanded.value,group] }
-function startDraft(source?: Batch) {
+async function openCard(id:string) {
+ if(editingCard.value && editingCard.value!==id && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
+ editingCard.value=id
+}
+function commitCard(id:string,value?:Value) {
+ if(value===undefined) delete values.value[id]
+ else values.value[id]=value
+ delete legacyHints.value[id]
+ editingCard.value=''
+}
+async function startDraft(source?: Batch) {
+  legacyHints.value={};editingCard.value=''
   values.value = {...source?.values}
   textValues.value = {}
   if (!no.value && source) {
+    for(const field of cfg.value?.fields || []) {
+      if(!field.active || field.kind!=='range' || !hasValue(values.value[field.id])) continue
+      const raw=String(values.value[field.id])
+      if(regularChoice(field,raw)) continue
+      const matches=await findTags(field.id,raw,1)
+      if(!matches.some(tag=>tag.name===raw)) {
+        legacyHints.value[field.id]=raw
+        delete values.value[field.id]
+      }
+    }
     for (const part of textParts.value) {
       const old = source.issued?.find(issued => issued.kind === 'text' && issued.field === part.field)
       if (old?.value !== undefined) textValues.value[part.field] = old.value
@@ -95,7 +106,7 @@ async function reload() {
     const lookup = no.value || copyFrom.value
     const [config,record] = await Promise.all([getConfig(),lookup ? getBatch(lookup) : Promise.resolve(undefined)])
     cfg.value = config; batch.value = no.value ? record : undefined
-    if (!no.value) startDraft(record)
+    if (!no.value) await startDraft(record)
     else { edit.value = false; uni.setNavigationBarTitle({title:'批次详情'}) }
   } catch (e) { cfg.value = undefined; batch.value = undefined; error.value = errorText(e) }
 }
@@ -112,20 +123,13 @@ onShow(async () => {
   // Returning from the camera or photo preview must preserve the current draft.
   try { await getConfig() } catch (e) { error.value = errorText(e); if (e instanceof MiniRequestError && [401,403].includes(e.statusCode)) cfg.value = undefined }
 })
-async function photo(f: Field) {
-  if (busy.value) return
-  busy.value = true
-  try { values.value[f.id] = (await choosePhoto()).id }
-  catch(e) { if (!String((e as {errMsg?:string})?.errMsg).includes('cancel')) error.value = errorText(e) }
-  finally { busy.value = false }
-}
 function setMode(custom: boolean) { display.value = custom ? display.value ?? [...(cfg.value?.defaults || [])] : null }
 function inputValue(event: unknown) {
   return (event as {detail: {value: string}}).detail.value
 }
-function linked(id: string) { const value = values.value[id]; return Array.isArray(value) ? value : [] }
 async function save() {
   if (!cfg.value || busy.value || (needsPreview.value && !preview.value)) return
+  if(editingCard.value) {error.value='请先保存或取消正在编辑的卡片';return}
   error.value = ''; busy.value = true
   try {
     const active: Record<string,Value> = {}
@@ -153,33 +157,30 @@ onShow(() => { void refreshMiniappShareMenu() })
     <view v-if="error" class="error">{{ error }}　<text @tap="refresh">重新读取</text></view>
     <template v-if="cfg">
       <view class="section"><text class="title">{{ no || draftTitle }}</text><text v-if="copyFrom" class="muted">复制自 {{ copyFrom }}</text><template v-if="needsPreview">
-        <text v-if="missing.length" class="muted">编号必填：{{ missing.join('、') }}</text>
-        <view v-else-if="previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
+        <view v-if="previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
         <text v-else class="label">{{ preview ? '预计批次号　'+preview : '读取预计批次号…' }}</text>
         <text v-if="preview" class="muted">请按保存成功后的正式批次号写袋。</text>
       </template><text v-else-if="!no" class="muted">批次号将在保存后生成</text></view>
       <view v-if="edit && !no && textParts.length" class="section">
         <text class="label">批次号自定义文本</text>
         <view v-for="part in textParts" :key="part.field">
-          <text class="muted">{{ part.name }} · 编号必填</text>
+          <text class="muted">{{ part.name }}</text>
           <input :value="textValues[part.field] || ''" :placeholder="'填写'+part.name" maxlength="60" @input="textValues[part.field]=inputValue($event)" />
         </view>
       </view>
       <view v-for="group in groups" :key="group" class="section">
-        <text class="label" @tap="flip(group)">{{ group }} {{ edit ? (expanded.includes(group) ? '⌃' : '⌄') : '' }}</text>
-        <template v-if="!edit || expanded.includes(group)">
-          <view v-for="f in fieldsIn(group)" :key="f.id">
-            <view v-if="!edit && batch" class="row"><text class="field-name">{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f" :value="batch.values[f.id]" /></view>
-            <template v-else>
-              <text class="muted">{{ f.name }}{{ f.id==='quantity' ? '（kg）' : '' }}{{ required(f.id) ? ' · 编号必填' : '' }}</text>
-              <view v-if="f.id==='fruit_date'" class="row"><picker mode="date" @change="values[f.id]=$event.detail.value">{{ values[f.id] || '选择日期' }} ›</picker><text v-if="values[f.id]" @tap="delete values[f.id]">清除</text></view>
-              <view v-else-if="f.kind==='image'"><BatchValue v-if="values[f.id]" :field="f" :value="values[f.id]" /><button size="mini" :disabled="busy" @tap="photo(f)">选择照片</button><text v-if="values[f.id]" class="action" @tap="delete values[f.id]">移除照片</text></view>
-              <BatchLinks v-else-if="f.kind==='link'" :current="no" :selected="linked(f.id)" @change="values[f.id]=$event" />
-              <TagPicker v-else-if="cfg.tag_fields?.includes(f.id)" :field="f.id" :value="String(values[f.id] ?? '')" :required="required(f.id)" @select="values[f.id]=$event.name" @updated="revision++" @clear="delete values[f.id]" />
-              <view v-else><input :value="String(values[f.id] ?? '')" :type="f.id==='quantity' ? 'digit' : 'text'" :placeholder="'填写'+f.name" maxlength="4000" @input="values[f.id]=inputValue($event)" /></view>
-            </template>
+        <text class="label">{{ group }}</text>
+        <view class="dimension-grid">
+          <view v-for="f in fieldsIn(group)" :key="f.id" class="dimension-card" :class="{editing:editingCard===f.id}" :style="cardStyle(f)">
+            <view v-if="edit" class="card-heading" @tap="openCard(f.id)">
+              <text class="card-name">{{ f.name }}</text>
+              <text v-if="hasValue(values[f.id])" class="card-content">{{ f.kind==='image' ? '已选照片' : f.kind==='link' ? (values[f.id] as string[]).length+' 个批次' : f.id==='quantity' ? values[f.id]+' kg' : values[f.id] }}</text>
+              <text v-if="legacyHints[f.id]" class="card-content">原值：{{ legacyHints[f.id] }} · 待选择</text>
+            </view>
+            <CardEditor v-if="edit && editingCard===f.id" :field="f" :value="values[f.id]" :hint="legacyHints[f.id]" :tagged="!!cfg.tag_fields?.includes(f.id)" :current="no" @commit="commitCard(f.id,$event)" @cancel="editingCard=''" />
+            <template v-if="!edit && batch"><text class="card-name">{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f" :value="batch.values[f.id]" /></template>
           </view>
-        </template>
+        </view>
       </view>
       <view v-if="issuedParts.length" class="section">
         <text class="label">发号时的编号明细</text>

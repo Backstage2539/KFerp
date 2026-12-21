@@ -32,7 +32,7 @@ func testGreenShortNumbers(t *testing.T, pool *pgxpool.Pool, schema string, stor
 	}
 	var cfg app.Config
 	call("GET", "/settings", nil, 200, &cfg)
-	if len(cfg.TagFields) != 11 || len(cfg.Rule) != 0 {
+	if len(cfg.TagFields) != 10 || len(cfg.Rule) != 0 {
 		t.Fatal(cfg)
 	}
 	var candidates []app.Tag
@@ -85,7 +85,7 @@ func testGreenShortNumbers(t *testing.T, pool *pgxpool.Pool, schema string, stor
 	setTag("POST", "process", "湿刨", "W", "", 400)
 	setTag("POST", "process", "水洗", "X", "", 400)
 	cmd := app.Save{RequestID: "short-test-01", ConfigVersion: cfg.Version, Batch: app.Batch{Values: map[string]json.RawMessage{"plot": json.RawMessage(`"南坡"`)}}}
-	call("POST", "/batches", cmd, 400, nil)
+	call("POST", "/preview", cmd, 200, nil)
 	cmd.Values["process"] = json.RawMessage(`"传统水洗"`)
 	call("POST", "/preview", cmd, 400, nil)
 	call("POST", "/batches", cmd, 400, nil)

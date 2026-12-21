@@ -9,7 +9,7 @@ import (
 
 func TestShortNumberRuleUsesTaggedTextAndDistinctDimensions(t *testing.T) {
 	cfg := Initial()
-	if len(cfg.TagFields) != 11 || slices.Contains(cfg.TagFields, "fruit_date") {
+	if len(cfg.TagFields) != 10 || slices.Contains(cfg.TagFields, "fruit_date") {
 		t.Fatal(cfg.TagFields)
 	}
 	for _, parts := range [][]RulePart{{{Field: "photo", Code: "I"}}, {{Field: "plot", Code: "D"}, {Field: "plot", Code: "P"}}, {{Field: "plot", Code: "-"}}, {{Field: "plot", Code: "D"}, {Field: "process", Code: "D"}}} {

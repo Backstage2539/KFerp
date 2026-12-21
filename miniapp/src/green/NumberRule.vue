@@ -12,7 +12,7 @@ watch(() => props.config.rule, rule => {
 }, { immediate: true })
 
 const available = computed(() => props.config.fields.filter(field =>
-  field.active && props.config.tag_fields?.includes(field.id) && !parts.value.some(part => part.field === field.id)))
+  field.active && (field.kind==="range" || field.kind==="number" || props.config.tag_fields?.includes(field.id)) && !parts.value.some(part => part.field === field.id)))
 const names = computed(() => available.value.map(field => field.name))
 const canAddDate = computed(() => props.config.fields.some(field => field.id === 'fruit_date' && field.active)
   && !parts.value.some(part => part.field === 'fruit_date'))
@@ -23,7 +23,7 @@ const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.l
 }))
 function addField(index: number) {
   const field = available.value[index]
-  if (field) parts.value.push({ field: field.id, code: '' })
+  if (field) parts.value.push({field:field.id,code:field.code,...(field.kind==='range'||field.kind==='number'?{kind:field.kind}:{})})
 }
 function addText() {
   const id = 'text_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
@@ -45,7 +45,7 @@ function fieldName(id: string) { return props.config.fields.find(field => field.
 <template>
   <view class="section">
     <text class="label">工厂默认批次号</text>
-    <text class="muted">按袋标顺序添加编号项。员工建批时逐项填写，系统在末尾追加流水号。</text>
+    <text class="muted">按编号顺序添加组成项。留空的项会跳过，全部留空时使用建批日期和当天流水号。</text>
     <text v-if="!config.rule?.length" class="muted">当前使用 GB-日期-流水号。保存规则后对新批次生效。</text>
     <view v-for="(part,index) in parts" :key="part.field" class="rule-part">
       <view class="row">
@@ -62,13 +62,13 @@ function fieldName(id: string) { return props.config.fields.find(field => field.
             <checkbox :value="unit.code" :checked="!!part.format?.includes(unit.code)" color="#28624a" />{{ unit.label }}
           </label>
         </checkbox-group>
-        <text class="muted">{{ part.format ? '2026-03-07 入号为 ' + sampleDate(part.format) : '请选择至少一个日期部分' }}</text>
+        <text class="muted">{{ part.format ? '2026-03-07 入号为 ' + (config.fields.find(f=>f.id==='fruit_date')?.code || '') + sampleDate(part.format) : '请选择至少一个日期部分' }}</text>
       </template>
       <template v-else-if="part.kind === 'text'">
         <input v-model="part.name" placeholder="名称，如 编号" maxlength="60" />
         <text class="muted">员工逐批填写，原文写入批次号。</text>
       </template>
-      <input v-else v-model="part.code" placeholder="维度代表值，如 P" maxlength="16" />
+      <text v-else class="muted">维度代号　{{ part.code }}</text>
     </view>
     <text v-if="config.rule?.length && !parts.length" class="muted">保存后，新批次将恢复使用 GB-日期-流水号。</text>
     <view class="add-parts">

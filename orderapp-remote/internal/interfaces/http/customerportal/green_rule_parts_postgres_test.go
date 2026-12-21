@@ -16,7 +16,7 @@ func testGreenRuleParts(t *testing.T, call func(string, string, any, int, any), 
 	call("GET", "/settings", nil, 200, &cfg)
 	for _, tag := range []app.TagChange{
 		{Field: "variety", Name: "黄波旁", Code: "B"},
-		{Field: "rack", Name: "32", Code: "32"},
+		{Field: "farmer", Name: "张", Code: "Z"},
 		{Field: "process", Name: "水洗", Code: "W", Previous: "WS"},
 	} {
 		call("PUT", "/tags", tag, 200, nil)
@@ -32,13 +32,11 @@ func testGreenRuleParts(t *testing.T, call func(string, string, any, int, any), 
 	rule(parts)
 	vals := map[string]any{"variety": "黄波旁", "rack": "32", "process": "水洗", "fruit_date": "2026-03-07", "farmer": "张", "quantity": 0}
 	cmd := map[string]any{"config_version": cfg.Version, "values": vals, "display": []string{"process", "rack"}, "request_id": "mixed-rule-batch-1"}
-	for _, route := range []string{"/preview", "/batches"} {
-		call("POST", route, cmd, 400, nil)
-	}
+	call("POST", "/preview", cmd, 200, nil)
 	cmd["text_values"] = map[string]string{"text_bag": "试验a07"}
 	var preview struct{ No string }
 	call("POST", "/preview", cmd, 200, &preview)
-	snapshotNo := "VB-PW-R32-260307-试验a07-01"
+	snapshotNo := "VB-PW-R32-D260307-试验a07-01"
 	if preview.No != snapshotNo {
 		t.Fatalf("preview %q", preview.No)
 	}
@@ -69,7 +67,7 @@ func testGreenRuleParts(t *testing.T, call func(string, string, any, int, any), 
 	cmd["copy_from"] = first.No
 	cmd["text_values"] = map[string]string{"text_bag": "008"}
 	call("POST", "/batches", cmd, 200, &second)
-	if second.No != "VB-PW-R32-0101-008-02" {
+	if second.No != "VB-PW-R32-D0101-008-02" {
 		t.Fatal(second.No)
 	}
 	call("DELETE", path+"?version=1", nil, 409, nil)
@@ -93,7 +91,7 @@ func testGreenRuleParts(t *testing.T, call func(string, string, any, int, any), 
 		Corrections []app.Correction
 	}
 	call("GET", path, nil, 200, &snap)
-	if snap.No != snapshotNo || len(snap.Issued) != 5 || snap.Issued[4].FieldName != "编号" || snap.Issued[4].Value != "试验a07" || snap.Issued[3].Segment != "260307" || len(snap.Corrections) != 1 || snap.Corrections[0].Field != "fruit_date" {
+	if snap.No != snapshotNo || len(snap.Issued) != 5 || snap.Issued[4].FieldName != "编号" || snap.Issued[4].Value != "试验a07" || snap.Issued[3].Segment != "D260307" || len(snap.Corrections) != 1 || snap.Corrections[0].Field != "fruit_date" {
 		t.Fatal(snap)
 	}
 	call("DELETE", "/batches/"+url.PathEscape(second.No)+"?version=1", nil, 200, nil)

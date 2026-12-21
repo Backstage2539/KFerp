@@ -16,3 +16,10 @@
 .thumbnail { width:110rpx; height:90rpx; border-radius:8rpx; }
 .error { color:#9c2c26; padding:18rpx; background:#fff5f2; }
 .blank { padding:100rpx 0; text-align:center; color:#66766a; }
+
+.dimension-grid {display:flex;flex-wrap:wrap;align-items:flex-start;gap:12rpx}
+.dimension-card {box-sizing:border-box;max-width:100%;padding:12rpx 20rpx;border-radius:14rpx;overflow-wrap:anywhere}
+.dimension-card.editing {width:100%}
+.card-heading {min-height:50rpx;display:flex;flex-direction:column;justify-content:center}
+.card-name {display:block;font-size:25rpx;font-weight:600}
+.card-content {display:block;margin-top:4rpx}

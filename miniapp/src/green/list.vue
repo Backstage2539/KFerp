@@ -4,7 +4,7 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref } from 'vue'
 import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app'
 import { useSessionStore } from '../stores/session'
-import { cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
+import { cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
 import BatchValue from './BatchValue.vue'
 import { deleteBatch, errorText, findBatches, getConfig } from './api'
 const session = useSessionStore()
@@ -146,7 +146,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <view class="section swipe-card" :class="{dragging:dragging===batch.no}"
           :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}">
           <text class="title">{{ batch.no }} ›</text>
-          <view v-for="field in cardFields(config,batch)" :key="field.id" class="row"><text class="field-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></view>
+          <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)"><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></view></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
         </view>
       </view>

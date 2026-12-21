@@ -243,6 +243,8 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	}
 	portal.me.Permissions = []string{app.Write, app.Configure}
 	testGreenRuleParts(t, call, linkID)
+	testGreenCards(t, call)
+	testGreenRackUpgrade(t, pool, schema, store)
 	portal.me.Permissions = nil
 	remove(source2, source2.Version, 403, nil)
 	call("GET", "/tags?field=process", nil, 403, nil)

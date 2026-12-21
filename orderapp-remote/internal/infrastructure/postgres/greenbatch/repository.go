@@ -71,7 +71,12 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 				return err
 			}
 		}
-		if cmd.Action == "rule" {
+		if cmd.Action == "add" || cmd.Action == "field" {
+			if err = s.seedRanges(ctx, tx, cfg); err != nil {
+				return err
+			}
+		}
+		if cmd.Action == "rule" || cmd.Action == "field" {
 			if err = s.checkPrefixes(ctx, tx, cfg); err != nil {
 				return err
 			}
@@ -84,11 +89,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 	return cfg, err
 }
 
-const columns = "no,version,vals,display,issued,corrections"
+const columns = "no,version,vals,display,issued,corrections,number_fields"
 
 func scanBatch(row pgx.Row) (app.Batch, error) {
 	var b app.Batch
-	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections)
+	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = app.ErrMissing
 	}
@@ -193,15 +198,22 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if err = s.checkRefs(ctx, tx, field.Kind, no, refs); err != nil {
 				return err
 			}
-			if slices.Contains(cfg.TagFields, id) {
+			if no == "" || rawText(existing.Values[id]) != rawText(value) {
 				name := strings.TrimSpace(rawText(value))
-				if name != "" {
-					if _, _, err := s.ensureTag(ctx, tx, id, name); err != nil {
+				if field.Kind == "range" {
+					if _, err := s.rangeTag(ctx, tx, field, name); err != nil {
 						return err
 					}
-					if no == "" || rawText(existing.Values[id]) != rawText(value) {
-						value, _ = json.Marshal(name)
+					value, _ = json.Marshal(name)
+				} else if slices.Contains(cfg.TagFields, id) && name != "" {
+					tag, err := s.findTag(ctx, tx, id, name)
+					if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+						return bad("请为「" + field.Name + " · " + name + "」设置代表值")
 					}
+					if err != nil {
+						return err
+					}
+					value, _ = json.Marshal(name)
 				}
 			}
 			values[id] = value
@@ -212,6 +224,11 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		action := "update"
 		if no == "" {
 			action = "create"
+			for _, p := range cfg.Rule {
+				if p.Kind != "text" {
+					saved.NumberFields = append(saved.NumberFields, p.Field)
+				}
+			}
 			saved.Issued, err = s.issueParts(ctx, tx, cfg, cmd)
 			if err != nil {
 				return err
@@ -221,32 +238,32 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				return err
 			}
 
-			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued).Scan(&id, &saved.Version)
+			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued,number_fields) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued, saved.NumberFields).Scan(&id, &saved.Version)
 		} else {
+			// Older batches only recorded the parts printed on the label.
+			names := map[string]string{}
 			for _, part := range existing.Issued {
 				if part.Kind == "text" {
-					if value, provided := cmd.TextValues[part.Field]; provided && value != part.Value {
+					if v, ok := cmd.TextValues[part.Field]; ok && v != part.Value {
 						return bad("已发号的手填项「" + part.FieldName + "」不能修改")
 					}
+				} else {
+					names[part.Field] = part.FieldName
+				}
+			}
+			for _, field := range cfg.Fields {
+				name, printed := names[field.ID]
+				if !printed && !slices.Contains(existing.NumberFields, field.ID) {
 					continue
 				}
-				before, after := rawText(existing.Values[part.Field]), rawText(values[part.Field])
+				before, after := rawText(existing.Values[field.ID]), rawText(values[field.ID])
 				if before == after {
 					continue
 				}
-				if strings.TrimSpace(after) == "" {
-					return bad("请填写发号维度「" + part.FieldName + "」")
+				if !printed {
+					name = field.Name
 				}
-				if part.Kind != "date" && cfg.Numbered(part.Field) {
-					tag, err := s.findTag(ctx, tx, part.Field, strings.TrimSpace(after))
-					if err != nil {
-						return err
-					}
-					if tag.Code == "" {
-						return bad("请为更正后的标签设置代表值")
-					}
-				}
-				saved.Corrections = append(saved.Corrections, app.Correction{Field: part.Field, Name: part.FieldName, Before: before, After: after, Actor: actor, At: time.Now().UTC()})
+				saved.Corrections = append(saved.Corrections, app.Correction{Field: field.ID, Name: name, Before: before, After: after, Actor: actor, At: time.Now().UTC()})
 			}
 			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections).Scan(&id, &saved.Version)
 		}

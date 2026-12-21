@@ -2,6 +2,8 @@ import { it, expect, vi } from 'vitest'
 import { h, ssrContextKey } from 'vue'
 import List from './list.vue'
 import Batch from './batch.vue'
+import CardEditor from './CardEditor.vue'
+import DimensionSettings from './DimensionSettings.vue'
 import Settings from './settings.vue'
 import TagPicker from './TagPicker.vue'
 import NumberRule from './NumberRule.vue'
@@ -19,12 +21,12 @@ vi.mock('@dcloudio/uni-app', () => ({
  onReachBottom:vi.fn(),onHide:vi.fn(),onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
  onShareAppMessage:vi.fn(),onShareTimeline:vi.fn(),
 }))
-for (const [component,path] of [[List,'list'],[Batch,'batch'],[Settings,'settings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
+for (const [component,path] of [[List,'list'],[Batch,'batch'],[Settings,'settings'],[CardEditor,'CardEditor'],[DimensionSettings,'DimensionSettings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
  clientRender(component,'../green/'+path+'.vue')
 }
 const ids = ['farmer','plot','variety','quantity','process','yard']
 const names = ['农户','地块','品种','鲜果数量','处理法','晒场号']
-const config:Config = {version:1,defaults:ids.slice(0,5),fields:ids.map((id,i) => ({id,name:names[i],kind:id==='quantity'?'number':'text',group:'鲜果信息',active:true}))}
+const config:Config = {version:1,defaults:ids.slice(0,5),fields:ids.map((id,i) => ({id,name:names[i],code:id==='process'?'P':'X'+i,kind:id==='quantity'?'number':'text',group:'鲜果信息',active:true}))}
 async function mount(component:any, options:Record<string,string>={}) {
  hooks.load=[];hooks.show=[]
  vi.stubGlobal('Document',class {});vi.stubGlobal('ShadowRoot',class {})
@@ -49,15 +51,16 @@ it('copies into an editable new batch and issues only on save',async()=>{
   expect(api.getBatch).toHaveBeenCalledWith('PW-08')
   expect(api.saveBatch).not.toHaveBeenCalled()
   expect(text(root)).toContain('复制批次')
+  await tap('鲜果数量')
   const input=find(root,n=>n.props.placeholder==='填写鲜果数量')[0]
   expect(input.props.value).toBe('0')
-  await input.props.onInput({detail:{value:'2'}})
+  await input.props.onInput({detail:{value:'2'}});await tap('保存卡片')
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({version:0,copy_from:'PW-08',display:['quantity'],values:{quantity:2,farmer:'李禾'}}))
   expect(text(root)).toContain('PW-09')
  } finally {app.unmount()}
 })
-it('requires named text and fruit date for numbering and previews their actual inputs',async()=>{
+it('accepts optional named text and fruit date for numbering and previews their actual inputs',async()=>{
  const fields=[...config.fields,{id:'fruit_date',name:'鲜果日期',kind:'text',group:'鲜果信息',active:true}]
  const rule=[{kind:'date',field:'fruit_date',format:'MD'},{kind:'text',field:'text_1',name:'编号'}]
  api.getConfig.mockResolvedValue({...config,fields,rule})
@@ -68,18 +71,11 @@ it('requires named text and fruit date for numbering and previews their actual i
  ]}))
  const {root,app,tap}=await mount(Batch)
  try {
-  expect(text(root)).toContain('编号必填：鲜果日期、编号')
-  const date=find(root,n=>n.type==='picker' && n.props.mode==='date')[0]
-  date.props.onChange({detail:{value:'2026-12-18'}})
-  await settle()
-  expect(text(root)).toContain('编号必填：编号')
+  await vi.waitFor(()=>expect(api.previewNumber).toHaveBeenCalledWith(1,{},{ }))
+  await tap('鲜果日期')
+  find(root,n=>n.type==='picker' && n.props.mode==='date')[0].props.onChange({detail:{value:'2026-12-18'}})
+  await tap('保存卡片')
   const input=find(root,n=>n.props.placeholder==='填写编号')[0]
-  input.props.onInput({detail:{value:'   '}})
-  await settle()
-  expect(text(root)).toContain('编号必填：编号')
-  await tap('保存批次')
-  expect(api.previewNumber).not.toHaveBeenCalled()
-  expect(api.saveBatch).not.toHaveBeenCalled()
   input.props.onInput({detail:{value:'田007'}})
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　1218-田007-01'))
   expect(api.previewNumber).toHaveBeenCalledWith(1,{fruit_date:'2026-12-18'},{text_1:'田007'})
@@ -122,7 +118,7 @@ it('copies only matching named text IDs from the source issuance',async()=>{
   expect(api.getBatch).toHaveBeenLastCalledWith(no)
   expect(find(root,n=>n.props.placeholder==='填写现名')[0].props.value).toBe('00a')
   expect(find(root,n=>n.props.placeholder==='填写同名旧项')[0].props.value || '').toBe('')
-  expect(text(root)).toContain('编号必填：同名旧项')
+  expect(text(root)).not.toContain('必填')
  } finally {app.unmount()}
 })
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
@@ -194,8 +190,9 @@ it('fills the new-batch form, selects a custom subset and saves zero quantity',a
  api.saveBatch.mockImplementation(async(_,cmd)=>({...cmd,no:'GB-20261218-0001',version:1}))
  const {root,app,tap}=await mount(Batch)
  try {
+  await tap('鲜果数量')
   const input=find(root,n=>n.props.placeholder==='填写鲜果数量')[0]
-  await input.props.onInput({detail:{value:'0'}})
+  await input.props.onInput({detail:{value:'0'}});await tap('保存卡片')
   await tap('本批次展示字段');await tap('自定义');await tap('农户');await tap('晒场号')
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({values:{quantity:0},display:['plot','variety','quantity','process','yard']}))
@@ -215,10 +212,9 @@ it('adds a numbered tag during entry and saves the previewed combination',async(
   node.props['onUpdate:modelValue'](value);await settle()
  }
  try {
-  expect(text(root)).toContain('编号必填：处理法')
-  await tap('选择标签');await input('搜索或输入新标签','蜜处理')
-  await vi.waitFor(()=>expect(text(root)).toContain('新增「蜜处理」'))
-  await tap('新增「蜜处理」');await input('标签代表值，如 W','H');await tap('保存并选用')
+  await tap('处理法');await input('搜索或输入新标签','蜜处理')
+  await vi.waitFor(()=>expect(find(root,n=>n.props.placeholder==='标签代表值，如 W')).toHaveLength(1))
+  await input('标签代表值，如 W','H');await tap('保存卡片')
   expect(api.saveTag).toHaveBeenCalledWith('process','蜜处理','H',false,'')
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　PH-01'))
   await tap('保存批次')
@@ -233,9 +229,7 @@ it('orders required rule parts without choosing default business values',async()
  try {
   await tap('批次号管理')
   const picker=find(root,n=>n.type==='picker')[0]
-  picker.props.onChange({detail:{value:'0'}});await settle()
-  const input=find(root,n=>n.props.placeholder==='维度代表值，如 P')[0]
-  input.props['onUpdate:modelValue']('P');await settle()
+  picker.props.onChange({detail:{value:String(picker.props.range.indexOf('处理法'))}});await settle()
   expect(text(root)).not.toContain('选择或维护标签')
   await tap('添加自定义文本')
   const name=find(root,n=>n.props.placeholder==='名称，如 编号')[0]
@@ -262,4 +256,36 @@ it('enforces five default fields and saves an explicit empty default',async()=>{
   expect(text(root)).toContain('0/5');await tap('保存默认展示字段')
   expect(api.changeConfig).toHaveBeenCalledWith({action:'defaults',fields:[],version:1})
  } finally {app.unmount()}
+})
+
+it('copies an exact rack candidate and shows an unmatched historical value without assigning it',async()=>{
+ const fields=[...config.fields,{id:'rack',name:'晒架号',kind:'range',min:1,max:100,group:'加工',active:true}]
+ api.getConfig.mockResolvedValue({...config,fields,rule:[]})
+ api.findTags.mockResolvedValue([{id:6,name:'2f',code:''}])
+ for(const [raw,hint] of [['032',true],['2f',false],['32',false]] as const){
+  api.getBatch.mockResolvedValue({no:'旧号',version:1,values:{rack:raw},display:[]})
+  api.saveBatch.mockResolvedValue({no:'新号',values:{},display:[],version:1})
+  const {app,tap,root}=await mount(Batch,{copy_from:'旧号'})
+  try {
+   expect(text(root).includes('待选择')).toBe(hint)
+   if(hint) expect(text(root)).toContain('032')
+   await tap('保存批次')
+   expect(api.saveBatch).toHaveBeenLastCalledWith('',expect.objectContaining({values:hint?{}:{rack:raw}}))
+  } finally {app.unmount()}
+ }
+})
+
+it('maintains group, bounds and card color in dimension settings',async()=>{
+ const rack={id:'rack',name:'晒架号',code:'B',group:'加工',active:true,color:'#DBE5C5',kind:'range',min:1,max:100}
+ api.getSettings.mockResolvedValue({...config,groups:['加工','入库'],fields:[rack]})
+ api.changeConfig.mockImplementation(async cmd=>({...config,version:2,fields:[{...rack,...cmd}]}))
+ const {app,root,tap}=await mount(Settings)
+ try{
+  await tap('维度管理');await tap('晒架号')
+  const group=find(root,n=>n.type==='picker')[0]
+  group.props.onChange({detail:{value:'1'}})
+  find(root,n=>n.props.placeholder==='#DAECDC')[0].props['onUpdate:modelValue']('#44CCAA')
+  await tap('保存维度')
+  expect(api.changeConfig).toHaveBeenLastCalledWith(expect.objectContaining({action:'field',id:'rack',group:'入库',min:1,max:100,color:'#44CCAA'}))
+ }finally{app.unmount()}
 })
