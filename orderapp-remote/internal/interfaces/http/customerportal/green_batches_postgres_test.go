@@ -241,6 +241,8 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE action='delete' AND meta->>'batch_no'=$1", target.No).Scan(&audits); err != nil || audits != 1 {
 		t.Fatal("delete audit", audits, err)
 	}
+	portal.me.Permissions = []string{app.Write, app.Configure}
+	testGreenRuleParts(t, call, linkID)
 	portal.me.Permissions = nil
 	remove(source2, source2.Version, 403, nil)
 	call("GET", "/tags?field=process", nil, 403, nil)

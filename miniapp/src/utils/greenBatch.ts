@@ -1,8 +1,19 @@
 export type Kind = 'text' | 'number' | 'image' | 'link'
 export interface Field { id: string; name: string; kind: Kind; group: string; active: boolean }
 export interface Tag { id: number; name: string; code: string }
-export interface RulePart { field: string; code: string }
-export interface IssuedPart extends RulePart { field_name: string; tag: Tag }
+export interface RulePart {
+  field: string
+  kind?: '' | 'tag' | 'date' | 'text'
+  code?: string
+  name?: string
+  format?: string
+}
+export interface IssuedPart extends RulePart {
+  field_name: string
+  tag?: Tag | null
+  value?: string
+  segment?: string
+}
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
 export interface Config { version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]

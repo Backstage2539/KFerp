@@ -5,11 +5,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type RulePart struct {
-	Field string `json:"field"`
-	Code  string `json:"code"`
+	Field  string `json:"field"`
+	Code   string `json:"code,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Format string `json:"format,omitempty"`
 }
 type Tag struct {
 	ID   int64  `json:"id"`
@@ -25,7 +29,9 @@ type TagChange struct {
 type IssuedPart struct {
 	RulePart
 	FieldName string `json:"field_name"`
-	Tag       Tag    `json:"tag"`
+	Tag       *Tag   `json:"tag,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Segment   string `json:"segment,omitempty"`
 }
 type Correction struct {
 	Field  string    `json:"field"`
@@ -73,27 +79,76 @@ func (c *Config) toggleTags(id string, enabled bool) error {
 	}
 	return nil
 }
+
+var textPartID = regexp.MustCompile(`^text_[A-Za-z0-9_]+$`)
+var textPartValue = regexp.MustCompile(`^[\p{Han}A-Za-z0-9]+$`)
+var dateLayouts = map[string]string{
+	"Y": "06", "M": "01", "D": "02", "YM": "0601", "YD": "0602", "MD": "0102", "YMD": "060102",
+}
+
 func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
-	if len(parts) == 0 {
-		return nil, invalid("请至少选择一个编号维度")
+	if parts == nil {
+		return nil, invalid("请至少添加一个编号组成项")
 	}
 	seenFields, seenCodes := map[string]bool{}, map[string]bool{}
 	rule := make([]RulePart, 0, len(parts))
 	for _, p := range parts {
-		f, ok := c.Active(p.Field)
-		if !ok || !slices.Contains(c.TagFields, p.Field) || seenFields[p.Field] {
-			return nil, invalid("请选择不同的已启用标签维度")
-		}
-		code, err := Code(p.Code)
-		if err != nil {
-			return nil, invalid(f.Name + "的代表值需使用 1 至 16 位英文字母或数字")
-		}
-		if seenCodes[code] {
-			return nil, invalid("编号维度代表值重复：" + code)
+		if seenFields[p.Field] {
+			return nil, invalid("编号组成项重复")
 		}
 		seenFields[p.Field] = true
-		seenCodes[code] = true
-		rule = append(rule, RulePart{Field: p.Field, Code: code})
+		switch p.Kind {
+		case "", "tag":
+			f, ok := c.Active(p.Field)
+			if !ok || !slices.Contains(c.TagFields, p.Field) {
+				return nil, invalid("请选择已启用标签的编号维度")
+			}
+			code, err := Code(p.Code)
+			if err != nil {
+				return nil, invalid(f.Name + "的代表值需使用 1 至 16 位英文字母或数字")
+			}
+			if seenCodes[code] {
+				return nil, invalid("编号维度代表值重复：" + code)
+			}
+			seenCodes[code] = true
+			p = RulePart{Kind: p.Kind, Field: p.Field, Code: code}
+		case "date":
+			_, active := c.Active(p.Field)
+			if p.Field != "fruit_date" || !active || dateLayouts[p.Format] == "" {
+				return nil, invalid("请选择鲜果日期和有效的年月日格式")
+			}
+			p = RulePart{Kind: "date", Field: p.Field, Format: p.Format}
+		case "text":
+			name := strings.TrimSpace(p.Name)
+			if !textPartID.MatchString(p.Field) || name == "" || utf8.RuneCountInString(name) > 60 {
+				return nil, invalid("请使用有效的手填项标识，名称须为 1 至 60 个字")
+			}
+			p = RulePart{Kind: "text", Field: p.Field, Name: name}
+		default:
+			return nil, invalid("未知批次号组成项")
+		}
+		rule = append(rule, p)
 	}
 	return rule, nil
+}
+
+// InputSegment renders a value for a rule input that does not need a tag lookup.
+func (p RulePart) InputSegment(raw string) (string, error) {
+	switch p.Kind {
+	case "text":
+		value := strings.TrimSpace(raw)
+		if value == "" || utf8.RuneCountInString(value) > 60 || !textPartValue.MatchString(value) {
+			return "", invalid("「" + p.Name + "」必填，请输入 1 至 60 个汉字、英文字母或数字")
+		}
+		return value, nil
+	case "date":
+		day, err := time.Parse("2006-01-02", raw)
+		layout := dateLayouts[p.Format]
+		if err != nil || layout == "" {
+			return "", invalid("请选择有效的鲜果日期和编号日期格式")
+		}
+		return day.Format(layout), nil
+	default:
+		return "", invalid("未知编号输入项")
+	}
 }

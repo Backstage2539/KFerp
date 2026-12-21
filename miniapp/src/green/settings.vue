@@ -60,7 +60,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <FieldSelection :fields="cfg.fields" :selected="selected" @change="selected=$event" />
         <button class="primary" :disabled="busy" @tap="change({action:'defaults',fields:selected})">保存默认展示字段</button>
       </template>
-      <NumberRule v-else-if="tab==='批次号管理'" :config="cfg" :busy="busy" @save="change({action:'rule',rule:$event})" @updated="refreshCodes" />
+      <NumberRule v-else-if="tab==='批次号管理'" :config="cfg" :busy="busy" @save="change({action:'rule',rule:$event})" />
       <template v-else>
         <view class="section">
           <text class="label">新增维度</text>
