@@ -30,7 +30,7 @@ func loadTaskNotes(ctx context.Context, queryer workOrderDependencyQuerier, sche
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := queryer.Query(ctx, fmt.Sprintf(taskNoteVersions+`SELECT s.card_id,s.customer_id,s.customer_name,v.id,v.note,v.image_ids FROM versions s JOIN %[1]s.customer_operation_note_versions v ON v.id=s.revision ORDER BY s.card_id,s.customer_id`, schema), ids)
+	rows, err := queryer.Query(ctx, fmt.Sprintf(taskNoteVersions+`SELECT s.card_id,s.customer_id,s.customer_name,v.id,v.note,v.image_ids,v.entries FROM versions s JOIN %[1]s.customer_operation_note_versions v ON v.id=s.revision ORDER BY s.card_id,s.customer_id`, schema), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func loadTaskNotes(ctx context.Context, queryer workOrderDependencyQuerier, sche
 	for rows.Next() {
 		var card int64
 		var n operationnote.CustomerNote
-		if err = rows.Scan(&card, &n.CustomerID, &n.CustomerName, &n.Revision, &n.Text, &n.ImageIDs); err != nil {
+		if err = rows.Scan(&card, &n.CustomerID, &n.CustomerName, &n.Revision, &n.Text, &n.ImageIDs, &n.Entries); err != nil {
 			return nil, err
 		}
 		out[card] = append(out[card], n)

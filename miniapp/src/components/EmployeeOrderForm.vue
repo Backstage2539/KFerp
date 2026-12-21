@@ -436,7 +436,7 @@ async function loadCustomerWarehouses(customerID: number, pending?: ReturnType<t
   } catch (cause) {
     if (!isCurrent()) return
     if (formData.value) formData.value.delivery_warehouses = []
-    const message = cause instanceof Error ? cause.message : '客户成品仓加载失败'
+    const message = cause instanceof Error ? cause.message : '客户仓库加载失败'
     warehouseError.value = message
     if (clearUnavailableCustomerData(cause)) uni.showToast({ title: message, icon: 'none' })
   } finally {
@@ -1127,7 +1127,7 @@ function validateOrder(): boolean {
     return false
   }
   if (newRetainedOrder.value && (warehouseLoading.value || !deliveryWarehouses.value.some(row => row.code === form.value.delivery_warehouse_code))) {
-    uni.showToast({ title: '请选择客户成品仓', icon: 'none' })
+    uni.showToast({ title: '请选择客户仓库', icon: 'none' })
     return false
   }
   let completeCount = 0
@@ -1449,10 +1449,10 @@ watch(() => props.resumeVersion, () => {
         <view class="field selector-field">{{ retainedOrder ? '购货留厂' : '普通发货' }}<text>⌄</text></view>
       </picker>
       <view v-if="retainedOrder">
-        <text class="label">目标客户成品仓</text>
+        <text class="label">目标客户仓库</text>
         <view v-if="isEditMode" class="field">{{ deliveryWarehouses[deliveryWarehouseIndex]?.name || form.delivery_warehouse_code || '原订单客户仓' }}</view>
         <picker v-else :range="deliveryWarehouses.map(row => row.name)" :value="Math.max(0, deliveryWarehouseIndex)" :disabled="warehouseLoading || !deliveryWarehouses.length" @change="selectDeliveryWarehouse">
-          <view class="field selector-field">{{ warehouseLoading ? '正在加载客户成品仓…' : deliveryWarehouses[deliveryWarehouseIndex]?.name || '请选择客户成品仓' }}<text>⌄</text></view>
+          <view class="field selector-field">{{ warehouseLoading ? '正在加载客户仓库…' : deliveryWarehouses[deliveryWarehouseIndex]?.name || '请选择客户仓库' }}<text>⌄</text></view>
         </picker>
         <view v-if="warehouseError && !isEditMode" class="hint">
           <text>{{ warehouseError }}</text>

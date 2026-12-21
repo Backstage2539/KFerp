@@ -177,6 +177,12 @@ describe('employee mini order entry page contract', () => {
     expect(openProductSource.indexOf('productSelectorOpen.value = true')).toBeLessThan(openProductSource.indexOf('void checkPickerCatalog()'))
   })
 
+  it('labels the retained-order destination as a customer warehouse of any type', () => {
+    expect(pageSource).toContain('目标客户仓库')
+    expect(pageSource).toContain('请选择客户仓库')
+    expect(pageSource).not.toMatch(/客户成品仓/)
+  })
+
   it('reuses the entry page for pre-production editing without touching the create-order draft', () => {
     expect(pageSource).toContain("editOrderID.value = Number(options.edit_id || 0)")
     expect(routeSource).toContain("uni.setNavigationBarTitle({ title: '编辑销售订单' })")

@@ -74,7 +74,7 @@
               placeholder="输入客户名/拼音"
               autocomplete="off"
               @focus="customerOpen = true"
-              @input="form.customer_id = 0; customerOpen = true"
+              @input="setOrderCustomer(0); customerOpen = true"
               @keydown.down.prevent="customerOpen = true"
             />
           </div>
@@ -128,9 +128,20 @@
 
         <div v-if="!props.customerPortal && !sampleOrderEditing" class="delivery-choice full-span">
           <label><span>交付方式</span><select v-model="form.delivery_mode" :disabled="fulfillmentOrderEditing"><option value="ship">正常发货</option><option value="customer_stock">购货留厂（进入客户库存）</option></select></label>
-          <label v-if="form.delivery_mode === 'customer_stock'"><span>目标客户成品仓</span><select v-model="form.delivery_warehouse_code" :disabled="deliveryWarehousesLoading"><option value="">请选择客户仓库</option><option v-for="warehouse in deliveryWarehouseOptions" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name }}</option></select></label>
-          <p v-if="form.delivery_mode === 'customer_stock'" class="muted">货款按本次销售订单结算，形成待入库权益并按订单排产。实际入客户仓后才能发货；后续代发只收服务费和运费。</p>
-          <p v-if="deliveryWarehouseError" class="error">{{ deliveryWarehouseError }}</p>
+          <label v-if="form.delivery_mode === 'customer_stock'">
+            <span>目标客户仓库</span>
+            <select v-model="form.delivery_warehouse_code" :disabled="deliveryWarehousesLoading || !form.customer_id">
+              <option value="">{{ !form.customer_id ? '请先选择客户' : deliveryWarehousesLoading ? '加载客户仓库中…' : '请选择客户仓库' }}</option>
+              <option v-if="form.delivery_warehouse_code && !deliveryWarehouseOptions.some(row => row.code === form.delivery_warehouse_code)"
+                :value="form.delivery_warehouse_code" disabled>{{ form.delivery_warehouse_code }}</option>
+              <option v-for="warehouse in deliveryWarehouseOptions" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name || warehouse.code }}</option>
+            </select>
+          </label>
+          <p v-if="form.delivery_mode === 'customer_stock'" class="muted">整张订单入所选客户仓库。货款按本单结算，实际入库前显示为待入库。</p>
+          <p v-if="form.delivery_mode === 'customer_stock' && deliveryWarehouseError" class="error">
+            {{ deliveryWarehouseError }} <button type="button" class="text-button" @click="loadDeliveryWarehouses">重试加载客户仓</button>
+          </p>
+          <p v-else-if="form.delivery_mode === 'customer_stock' && form.customer_id && !deliveryWarehousesLoading && !deliveryWarehouseOptions.length" class="muted">当前客户没有启用的仓库。</p>
         </div>
 
         <label v-if="fulfillmentOrderEditing" class="readonly-field"><span>客户</span><input :value="selectedCustomer?.name || props.customerContextLabel || `客户 #${form.customer_id}`" readonly /></label>
@@ -1090,11 +1101,15 @@ let deliveryWarehouseLoadVersion = 0
 function applyAddressBookRecipient(snapshot) { Object.assign(form, snapshot); saveOrderEntryDraft() }
 async function loadDeliveryWarehouses() {
   const version = ++deliveryWarehouseLoadVersion
+  const customerID = Number(form.customer_id)
   deliveryWarehouses.value = []
   deliveryWarehouseError.value = ''
-  if (props.customerPortal || Number(form.customer_id) <= 0) return
+  if (props.customerPortal || !customerID || form.delivery_mode !== 'customer_stock') {
+    deliveryWarehousesLoading.value = false
+    return
+  }
   deliveryWarehousesLoading.value = true
-  try { const data = await apiGet(`/api/stock/warehouses?customer_id=${Number(form.customer_id)}`); if (version === deliveryWarehouseLoadVersion) deliveryWarehouses.value = data.rows || [] }
+  try { const data = await apiGet(`/api/stock/warehouses?customer_id=${customerID}`); if (version === deliveryWarehouseLoadVersion) deliveryWarehouses.value = data.rows || [] }
   catch (cause) { if (version === deliveryWarehouseLoadVersion) deliveryWarehouseError.value = cause.message || '客户仓库加载失败' }
   finally { if (version === deliveryWarehouseLoadVersion) deliveryWarehousesLoading.value = false }
 }
@@ -1631,8 +1646,13 @@ function openPaymentVoucherPreview() {
   paymentVoucherPreviewOpen.value = true
 }
 
+function setOrderCustomer(customerID) {
+  if (Number(form.customer_id) !== customerID) form.delivery_warehouse_code = ''
+  form.customer_id = customerID
+}
+
 function chooseCustomer(item) {
-  form.customer_id = Number(item.id || 0)
+  setOrderCustomer(Number(item.id || 0))
   customerQuery.value = item.name || ''
   customerOpen.value = false
   syncOrderHeaderFromCustomer(item, { syncRows: false })
@@ -2726,7 +2746,7 @@ function applyCustomerContextToNewOrder() {
     chooseCustomer(customer)
     return
   }
-  form.customer_id = customerID
+  setOrderCustomer(customerID)
   customerQuery.value = props.customerContextLabel || `客户 #${customerID}`
   syncBeanListVersionForCustomer({ force: true })
 }
@@ -3339,7 +3359,7 @@ async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken 
       return
     }
     if (payload.delivery_mode === 'customer_stock' && !deliveryWarehouseOptions.value.some(row => row.code === payload.delivery_warehouse_code)) {
-      error.value = '请选择属于当前客户的启用成品仓库'; return
+      error.value = '请选择属于当前客户的启用仓库'; return
     }
     const missingCustomerProfile = selectedCustomerMissingProfileLabels()
     if (missingCustomerProfile.length) {
@@ -3581,8 +3601,10 @@ watch(() => orderCatalogKey(form.customer_id, selectedStaffTableIDs()), key => {
   if (!props.customerPortal && !loading.value && key !== staffCatalog.key) void refreshStaffOrderCatalog()
 })
 watch(() => form.customer_id, () => clearFieldErrorIfValid('customer_id'))
-watch(() => form.customer_id, (next, previous) => { if (!loading.value && previous && Number(next) !== Number(previous)) form.delivery_warehouse_code = ''; loadDeliveryWarehouses() })
-watch(() => form.delivery_mode, (mode) => { if (mode !== 'customer_stock') form.delivery_warehouse_code = ''; else if (!deliveryWarehouses.value.length) loadDeliveryWarehouses() })
+watch([() => form.customer_id, () => form.delivery_mode], () => {
+  if (form.delivery_mode !== 'customer_stock') form.delivery_warehouse_code = ''
+  void loadDeliveryWarehouses()
+})
 watch(() => form.payment_method, () => clearFieldErrorIfValid('payment_method'))
 watch(() => form.logistics_company_id, () => {
   syncLogisticsProduct()

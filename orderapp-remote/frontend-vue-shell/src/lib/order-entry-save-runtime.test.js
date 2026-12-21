@@ -160,9 +160,9 @@ test('retained payment save requires its customer warehouse but no recipient or 
     editor.applyEditData(retained)
     editor.freightEstimator.value = { preview: () => { throw new Error('retained order must not quote freight') } }
     await editor.save()
-    assert.match(editor.error.value, /当前客户的启用成品仓库/)
+    assert.match(editor.error.value, /当前客户的启用仓库/)
     assert.equal(writes.length, 0)
-    editor.deliveryWarehouses.value = [{ code: 'CUSTOMER-8', customer_id: 8, kind: 'finished', active: true }]
+    editor.deliveryWarehouses.value = [{ code: 'CUSTOMER-8', customer_id: 8, kind: 'raw', active: true }]
     await editor.save()
     assert.equal(editor.error.value, '')
     assert.equal(writes.length, 1)
@@ -170,7 +170,31 @@ test('retained payment save requires its customer warehouse but no recipient or 
     assert.equal(Number(writes[0].shipping_amount), 0)
     assert.equal(writes[0].prepayment_amount, '30')
     assert.equal(writes[0].payment_method, '现金')
+    assert.equal(writes[0].delivery_warehouse_code, 'CUSTOMER-8')
+    assert.equal(editor.form.delivery_warehouse_code, 'CUSTOMER-8')
   }
+})
+
+test('retained order clears the old warehouse when changing customers and ignores an older fetch', async t => {
+  const { editor } = await fixture(t)
+  const request = new Map()
+  globalThis.fetch = async url => {
+    const { pathname, searchParams } = new URL(String(url), window.location.origin)
+    if (pathname !== '/api/stock/warehouses') return response({ rows: [], groups: [] })
+    return new Promise(resolve => request.set(Number(searchParams.get('customer_id')), resolve))
+  }
+  editor.setOrderCustomer(8)
+  editor.form.delivery_mode = 'customer_stock'
+  editor.form.delivery_warehouse_code = 'C8-RAW'
+  const previous = editor.loadDeliveryWarehouses()
+  editor.setOrderCustomer(9)
+  assert.equal(editor.form.delivery_warehouse_code, '')
+  const current = editor.loadDeliveryWarehouses()
+  request.get(9)(response({ rows: [{ code: 'C9-RAW', customer_id: 9, kind: 'raw', active: true }] }))
+  await current
+  request.get(8)(response({ rows: [{ code: 'C8-RAW', customer_id: 8, kind: 'raw', active: true }] }))
+  await previous
+  assert.deepEqual(editor.deliveryWarehouseOptions.value.map(row => row.code), ['C9-RAW'])
 })
 
 test('new retained purchase hides and clears draft receipt values while existing orders retain them', async t => {

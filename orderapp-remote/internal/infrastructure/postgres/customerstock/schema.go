@@ -105,18 +105,18 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  RETURN 0;
  END $fn$;
  CREATE OR REPLACE FUNCTION %[1]s.customer_stock_sync_order(target BIGINT) RETURNS VOID LANGUAGE plpgsql AS $fn$
- DECLARE doc RECORD; dest RECORD;
+ DECLARE doc RECORD;
  BEGIN
  SELECT o.* INTO doc FROM %[1]s.orders o WHERE id=target;
  IF NOT FOUND THEN RETURN; END IF;
  IF doc.delivery_mode NOT IN ('ship','customer_stock') THEN RAISE EXCEPTION '交付方式无效'; END IF;
+ IF doc.delivery_mode='customer_stock' AND NOT COALESCE((to_jsonb(doc)->>'is_void')::boolean,false) THEN
+  PERFORM 1 FROM %[1]s.warehouses WHERE code=doc.delivery_warehouse_code AND active AND customer_id=doc.customer_id AND customer_id>0 FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION '留厂交付必须选择当前客户的启用仓库'; END IF;
+ END IF;
  IF doc.delivery_mode<>'customer_stock' OR COALESCE((to_jsonb(doc)->>'is_void')::boolean,false) OR COALESCE(to_jsonb(doc)->>'confirmation_status','accepted')<>'accepted' THEN
   UPDATE %[1]s.customer_stock_entitlements SET status='cancelled',updated_at=now() WHERE source_order_id=target AND status='active';
   RETURN;
- END IF;
- SELECT * INTO dest FROM %[1]s.warehouses WHERE code=doc.delivery_warehouse_code AND active=true;
- IF NOT FOUND OR COALESCE(dest.customer_id,0)<>COALESCE(doc.customer_id,0) OR COALESCE(doc.customer_id,0)<=0 OR dest.kind NOT IN ('finished','customer_processing','customer_finished','customer') THEN
-  RAISE EXCEPTION '留厂交付必须选择当前客户的有效成品仓';
  END IF;
  IF EXISTS(SELECT 1 FROM %[1]s.order_items WHERE order_id=target AND (COALESCE(qty,0)<=0 OR qty<>trunc(qty) OR COALESCE(product_id,0)<=0)) THEN
   RAISE EXCEPTION '留厂交付商品必须填写正整数库存数量';

@@ -33,14 +33,23 @@ test('留厂购货把交付方式与目标客户仓提交到销售接口', () =>
   assert.equal(payload.delivery_warehouse_code, 'XI-QIN')
 })
 
-test('留厂目标只能选当前客户启用的成品仓', () => {
-  assert.deepEqual(customerStockWarehouses([{ code: 'ok', customer_id: 77, kind: 'finished', active: true }, { code: 'other', customer_id: 88, kind: 'finished' }, { code: 'raw', customer_id: 77, kind: 'raw' }, { code: 'off', customer_id: 77, kind: 'finished', active: false }], 77).map(row => row.code), ['ok'])
+test('留厂目标限制在当前客户的启用仓库，排除工厂仓、其他客户仓和停用仓', () => {
+  const rows = [
+    { code: 'finished', customer_id: 77, kind: 'finished', active: true },
+    { code: 'green', customer_id: 77, kind: 'raw', active: true },
+    { code: 'roasted', customer_id: 77, kind: 'customer_roasted', active: true },
+    { code: 'factory', customer_id: 0, kind: 'finished', active: true },
+    { code: 'other', customer_id: 88, kind: 'finished', active: true },
+    { code: 'off', customer_id: 77, kind: 'raw', active: false },
+  ]
+  assert.deepEqual(customerStockWarehouses(rows, 77).map(row => row.code), ['finished', 'green', 'roasted'])
+  assert.deepEqual(customerStockWarehouses(rows, 0), [])
 })
 
-test('留厂客户仓种类与服务端一致，含客户成品仓和客户加工仓', () => {
+test('留厂客户仓按归属判断，与仓库种类无关', () => {
   const kinds = ['finished', 'customer_finished', 'customer_processing', 'customer', 'raw', 'finished_product']
   const rows = kinds.map(kind => ({ code: kind, customer_id: 77, active: true, kind }))
-  assert.deepEqual(customerStockWarehouses(rows, 77).map(row => row.code), ['finished', 'customer_finished', 'customer_processing', 'customer'])
+  assert.deepEqual(customerStockWarehouses(rows, 77).map(row => row.code), kinds)
 })
 
 test('共享地址选择生成订单快照，修改快照不改变地址库', () => {

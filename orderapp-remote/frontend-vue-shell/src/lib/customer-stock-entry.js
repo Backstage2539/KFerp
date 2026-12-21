@@ -1,5 +1,7 @@
 export function customerStockWarehouses(rows = [], customerID = 0) {
-  return rows.filter(row => row.active !== false && Number(row.customer_id) === Number(customerID) && ['finished', 'customer_finished', 'customer_processing', 'customer'].includes(row.kind))
+  const id = Number(customerID)
+  if (!(id > 0)) return []
+  return rows.filter(row => row.active && Number(row.customer_id) === id)
 }
 
 export function recipientAddressSnapshot(address) {
