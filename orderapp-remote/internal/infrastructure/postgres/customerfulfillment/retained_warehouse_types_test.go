@@ -95,8 +95,19 @@ func TestEmployeeRetainedWarehouseTypesThroughSalesAndProduction(t *testing.T) {
 			}
 			found := false
 			for _, row := range plan.Rows {
-				if row.ProductID == 910 && row.TargetWarehouse == warehouse && row.CustomerID == 501 && strings.Contains(row.OrderNos, saved.No) {
+				if row.ProductID != 910 || !strings.Contains(row.OrderNos, saved.No) {
+					continue
+				}
+				var frozen struct {
+					CustomerID      int64  `json:"customer_id"`
+					TargetWarehouse string `json:"target_warehouse"`
+				}
+				if err := json.Unmarshal([]byte(row.SalesSpecSnapshotJSON), &frozen); err != nil {
+					t.Fatalf("decode production demand snapshot: %v", err)
+				}
+				if frozen.TargetWarehouse == warehouse && frozen.CustomerID == 501 {
 					found = true
+					break
 				}
 			}
 			if !found {
