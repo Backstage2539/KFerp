@@ -52,9 +52,10 @@ type Batch struct {
 }
 type Save struct {
 	Batch
-	CopyFrom      string `json:"copy_from,omitempty"`
-	RequestID     string `json:"request_id"`
-	ConfigVersion int    `json:"config_version"`
+	TextValues    map[string]string `json:"text_values,omitempty"`
+	CopyFrom      string            `json:"copy_from,omitempty"`
+	RequestID     string            `json:"request_id"`
+	ConfigVersion int               `json:"config_version"`
 }
 
 func Initial() Config {

@@ -10,8 +10,8 @@ export const findTags = (field: string, query: string, page: number) =>
   request<Tag[]>('/tags?field=' + encodeURIComponent(field) + '&q=' + encodeURIComponent(query) + '&page=' + page)
 export const saveTag = (field: string, name: string, code: string, manage: boolean, previous: string) =>
   request<Tag>('/tags', manage ? 'PUT' : 'POST', { field, name, code, previous })
-export const previewNumber = (config_version: number, values: Record<string, Value>) =>
-  request<{no: string}>('/preview', 'POST', { config_version, values })
+export const previewNumber = (config_version: number, values: Record<string, Value>, text_values: Record<string, string>) =>
+  request<{no: string}>('/preview', 'POST', { config_version, values, text_values })
 export const getConfig = () => request<Config>('/config')
 export const getSettings = () => request<Config>('/settings')
 export const changeConfig = (data: object) => request<Config>('/config', 'PUT', data)

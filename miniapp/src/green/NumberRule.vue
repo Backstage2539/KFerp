@@ -1,56 +1,88 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Config, RulePart, Tag } from '../utils/greenBatch'
-import TagPicker from './TagPicker.vue'
+import type { Config, RulePart } from '../utils/greenBatch'
 
 const props = defineProps<{ config: Config; busy: boolean }>()
-const emit = defineEmits<{ save: [parts: RulePart[]]; updated: [] }>()
+const emit = defineEmits<{ save: [parts: RulePart[]] }>()
 const parts = ref<RulePart[]>([])
-const examples = ref<Record<string, Tag>>({})
-watch(() => JSON.stringify(props.config.rule || []), () => {
-  parts.value = (props.config.rule || []).map(part => ({...part}))
-}, {immediate: true})
-const available = computed(() => props.config.fields.filter(f => f.active && props.config.tag_fields?.includes(f.id) && !parts.value.some(p => p.field === f.id)))
-const names = computed(() => available.value.map(f => f.name))
-const preview = computed(() => {
-  if (!parts.value.length || parts.value.some(p => !p.code.trim() || !examples.value[p.field]?.code)) return ''
-  return parts.value.map(p => p.code.trim().toUpperCase() + examples.value[p.field].code).join('-') + '-01'
-})
-function add(index: number) {
-  const f = available.value[index]
-  if (f) parts.value.push({field:f.id, code:''})
+const dateUnits = [{ code: 'Y', label: '年' }, { code: 'M', label: '月' }, { code: 'D', label: '日' }]
+const dateSample: Record<string, string> = { Y: '26', M: '03', D: '07' }
+watch(() => props.config.rule, rule => {
+  parts.value = (rule || []).map(part => ({ ...part }))
+}, { immediate: true })
+
+const available = computed(() => props.config.fields.filter(field =>
+  field.active && props.config.tag_fields?.includes(field.id) && !parts.value.some(part => part.field === field.id)))
+const names = computed(() => available.value.map(field => field.name))
+const canAddDate = computed(() => props.config.fields.some(field => field.id === 'fruit_date' && field.active)
+  && !parts.value.some(part => part.field === 'fruit_date'))
+const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.length) && parts.value.every(part => {
+  if (part.kind === 'date') return !!part.format
+  if (part.kind === 'text') return !!part.name?.trim()
+  return !!part.code?.trim()
+}))
+function addField(index: number) {
+  const field = available.value[index]
+  if (field) parts.value.push({ field: field.id, code: '' })
+}
+function addText() {
+  const id = 'text_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+  parts.value.push({ kind: 'text', field: id, name: '' })
+}
+function setDateFormat(part: RulePart, selected: string[]) {
+  part.format = dateUnits.filter(unit => selected.includes(unit.code)).map(unit => unit.code).join('')
+}
+function sampleDate(format = '') {
+  return Array.from(format, unit => dateSample[unit]).join('')
 }
 function move(index: number, delta: number) {
-  const [p] = parts.value.splice(index, 1)
-  parts.value.splice(index + delta, 0, p)
+  const [part] = parts.value.splice(index, 1)
+  parts.value.splice(index + delta, 0, part)
 }
-function fieldName(id: string) { return props.config.fields.find(f => f.id === id)?.name }
+function fieldName(id: string) { return props.config.fields.find(field => field.id === id)?.name }
 </script>
+
 <template>
   <view class="section">
     <text class="label">工厂默认批次号</text>
-    <text class="muted">{{ config.rule?.length ? '规则用于新建批次，每个标签组合跨天续号。' : '当前使用 GB-日期-流水号。保存默认规则后，新建批次开始使用短号。' }}</text>
+    <text class="muted">按袋标顺序添加编号项。员工建批时逐项填写，系统在末尾追加流水号。</text>
+    <text v-if="!config.rule?.length" class="muted">当前使用 GB-日期-流水号。保存规则后对新批次生效。</text>
     <view v-for="(part,index) in parts" :key="part.field" class="rule-part">
       <view class="row">
-        <text class="label">{{ fieldName(part.field) }}</text>
+        <text class="label">{{ index + 1 }} · {{ part.kind === 'text' ? '自定义文本' : fieldName(part.field) }}</text>
         <view class="actions">
           <text v-if="index>0" class="action" @tap="move(index,-1)">上移</text>
           <text v-if="index<parts.length-1" class="action" @tap="move(index,1)">下移</text>
           <text class="action" @tap="parts.splice(index,1)">移除</text>
         </view>
       </view>
-      <input v-model="part.code" placeholder="维度代表值，如 P" maxlength="16" />
-      <TagPicker :field="part.field" :value="examples[part.field]?.name" required manage @select="examples[part.field]=$event" @updated="emit('updated')" />
+      <template v-if="part.kind === 'date'">
+        <checkbox-group class="date-units" @change="setDateFormat(part,$event.detail.value)">
+          <label v-for="unit in dateUnits" :key="unit.code">
+            <checkbox :value="unit.code" :checked="!!part.format?.includes(unit.code)" color="#28624a" />{{ unit.label }}
+          </label>
+        </checkbox-group>
+        <text class="muted">{{ part.format ? '2026-03-07 入号为 ' + sampleDate(part.format) : '请选择至少一个日期部分' }}</text>
+      </template>
+      <template v-else-if="part.kind === 'text'">
+        <input v-model="part.name" placeholder="名称，如 编号" maxlength="60" />
+        <text class="muted">员工逐批填写，原文写入批次号。</text>
+      </template>
+      <input v-else v-model="part.code" placeholder="维度代表值，如 P" maxlength="16" />
     </view>
-    <picker v-if="available.length" :range="names" @change="add(Number($event.detail.value))"><view class="action">＋ 选择编号维度</view></picker>
-    <text v-if="preview" class="label">编号样例　{{ preview }}</text>
-    <text v-else-if="parts.length" class="muted">填写维度代表值并选取有代表值的标签，可查看编号样例。</text>
-    <button class="primary" :disabled="busy || !parts.length" @tap="emit('save',parts)">保存默认规则</button>
+    <text v-if="config.rule?.length && !parts.length" class="muted">保存后，新批次将恢复使用 GB-日期-流水号。</text>
+    <view class="add-parts">
+      <picker v-if="available.length" :range="names" @change="addField(Number($event.detail.value))"><view class="action">＋ 选择编号维度</view></picker>
+      <text v-if="canAddDate" class="action" @tap="parts.push({kind:'date',field:'fruit_date',format:'YMD'})">＋ 添加鲜果日期</text>
+      <text class="action" @tap="addText">＋ 添加自定义文本</text>
+    </view>
+    <button class="primary" :disabled="busy || !canSave" @tap="emit('save',parts)">保存默认规则</button>
   </view>
 </template>
 <style scoped>
 @import "./green.css";
 
 .rule-part { padding: 12rpx 0; border-bottom: 1rpx solid #dce5df; }
-.actions { display: flex; gap: 20rpx; }
+.actions, .date-units, .add-parts { display: flex; flex-wrap: wrap; gap: 20rpx; }
+.date-units, .add-parts { padding: 12rpx 0; }
 </style>

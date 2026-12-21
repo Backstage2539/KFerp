@@ -7024,6 +7024,10 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 
 分支 `codex/green-batch-swipe`。DEV-PR799-01 生豆批次左滑复制、删除与来源保护。验证入口为 greenPages.test.ts、隔离库 TestGreenBatchLedgerPostgresHTTP 和微信包构建。验收人 Van。
 
+### PR-804-GREEN-NUMBER-PARTS
+
+分支 `codex/green-number-parts`。批次详情显示全部有值数据，工厂编号规则支持必填标签、鲜果日期和逐批手填文本。隔离 PostgreSQL 验证见 `TestGreenBatchLedgerPostgresHTTP`，小程序交互验证见 `greenPages.test.ts`。390 像素浏览器已验证保存规则、缺值提示、预览、新建、编辑、左滑复制、链接跳转及确认删除，长袋号会换行。微信原生模拟器需登录后复核，业务验收人 Van。
+
 ### PR-801-WORKSTATION-ACTUAL-MATERIALS
 - Branch: codex/workstation-actual-materials
 - Scope: 产能拆分页随页滚动，挂耳逐项用料、称重包装、装盒开工，按两张库存单更正工序卡 184。

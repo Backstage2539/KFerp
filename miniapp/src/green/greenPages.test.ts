@@ -11,7 +11,7 @@ import { clientRender, renderer, settle, find, text, hasClass, type Node } from 
 import { type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
-const api = vi.hoisted(() => ({getBatch: vi.fn(),findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
+const api = vi.hoisted(() => ({getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
@@ -55,6 +55,74 @@ it('copies into an editable new batch and issues only on save',async()=>{
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({version:0,copy_from:'PW-08',display:['quantity'],values:{quantity:2,farmer:'李禾'}}))
   expect(text(root)).toContain('PW-09')
+ } finally {app.unmount()}
+})
+it('requires named text and fruit date for numbering and previews their actual inputs',async()=>{
+ const fields=[...config.fields,{id:'fruit_date',name:'鲜果日期',kind:'text',group:'鲜果信息',active:true}]
+ const rule=[{kind:'date',field:'fruit_date',format:'MD'},{kind:'text',field:'text_1',name:'编号'}]
+ api.getConfig.mockResolvedValue({...config,fields,rule})
+ api.previewNumber.mockReset().mockResolvedValue({no:'1218-田007-01'})
+ api.saveBatch.mockClear().mockImplementation(async(_,cmd)=>({...cmd,no:'1218-田007-01',version:1,issued:[
+  {kind:'date',field:'fruit_date',field_name:'鲜果日期',value:'2026-12-18',segment:'1218'},
+  {kind:'text',field:'text_1',field_name:'编号',value:'田007',segment:'田007'},
+ ]}))
+ const {root,app,tap}=await mount(Batch)
+ try {
+  expect(text(root)).toContain('编号必填：鲜果日期、编号')
+  const date=find(root,n=>n.type==='picker' && n.props.mode==='date')[0]
+  date.props.onChange({detail:{value:'2026-12-18'}})
+  await settle()
+  expect(text(root)).toContain('编号必填：编号')
+  const input=find(root,n=>n.props.placeholder==='填写编号')[0]
+  input.props.onInput({detail:{value:'   '}})
+  await settle()
+  expect(text(root)).toContain('编号必填：编号')
+  await tap('保存批次')
+  expect(api.previewNumber).not.toHaveBeenCalled()
+  expect(api.saveBatch).not.toHaveBeenCalled()
+  input.props.onInput({detail:{value:'田007'}})
+  await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　1218-田007-01'))
+  expect(api.previewNumber).toHaveBeenCalledWith(1,{fruit_date:'2026-12-18'},{text_1:'田007'})
+  await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({values:{fruit_date:'2026-12-18'},text_values:{text_1:'田007'}}))
+  expect(text(root)).toContain('编号 · 田007')
+ } finally {app.unmount()}
+})
+it('opens every filled detail field and historical text regardless of the list override',async()=>{
+ const fields=[...config.fields,
+  {id:'retired',name:'旧地名',kind:'text',group:'历史',active:false},
+  {id:'photo',name:'入库照片',kind:'image',group:'入库',active:true},
+  {id:'links',name:'关联批次',kind:'link',group:'入库',active:true}]
+ api.getConfig.mockResolvedValue({...config,fields,rule:[]})
+ const no='旧A-007-03'
+ api.getBatch.mockResolvedValue({no,version:2,display:[],values:{farmer:'李禾',plot:'南坡',variety:'黄波旁',process:'水洗',quantity:0,retired:'大地块',photo:'photo-id',links:['田2-01','GB-01']},issued:[
+  {kind:'text',field:'text_1',field_name:'采收编号',value:'007',segment:'007'}]})
+ api.downloadPhoto.mockResolvedValue('wxfile://saved-photo')
+ const {root,app,tap}=await mount(Batch,{no:encodeURIComponent(no)})
+ try {
+  expect(api.getBatch).toHaveBeenLastCalledWith(no)
+  for(const value of ['李禾','南坡','黄波旁','水洗','0 kg','旧地名（历史）','大地块','入库照片','田2-01','GB-01','采收编号 · 007']) expect(text(root)).toContain(value)
+  expect(text(root)).not.toContain('晒场号')
+  expect(find(root,n=>n.type==='image' && n.props.src==='wxfile://saved-photo')).toHaveLength(1)
+  const link=find(root,n=>text(n).includes('田2-01') && hasClass(n,'batch-link'))[0]
+  link.props.onTap({stopPropagation:()=>{}})
+  expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/batch?no='+encodeURIComponent('田2-01')})
+  await tap('编辑批次')
+  expect(find(root,n=>n.props.placeholder==='填写采收编号')).toHaveLength(0)
+ } finally {app.unmount()}
+})
+it('copies only matching named text IDs from the source issuance',async()=>{
+ const no='旧-02'
+ api.getConfig.mockResolvedValue({...config,rule:[{kind:'text',field:'same',name:'现名'},{kind:'text',field:'fresh',name:'同名旧项'}]})
+ api.getBatch.mockResolvedValue({no,version:1,values:{},display:null,issued:[
+  {kind:'text',field:'same',field_name:'原名',value:'00a',segment:'00a'},
+  {kind:'text',field:'obsolete',field_name:'同名旧项',value:'旧',segment:'旧'}]})
+ const {root,app}=await mount(Batch,{copy_from:encodeURIComponent(no)})
+ try {
+  expect(api.getBatch).toHaveBeenLastCalledWith(no)
+  expect(find(root,n=>n.props.placeholder==='填写现名')[0].props.value).toBe('00a')
+  expect(find(root,n=>n.props.placeholder==='填写同名旧项')[0].props.value || '').toBe('')
+  expect(text(root)).toContain('编号必填：同名旧项')
  } finally {app.unmount()}
 })
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
@@ -155,13 +223,12 @@ it('adds a numbered tag during entry and saves the previewed combination',async(
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　PH-01'))
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenLastCalledWith('',expect.objectContaining({values:{process:'蜜处理'},config_version:1}))
-  expect(text(root)).toContain('发号时的标签')
+  expect(text(root)).toContain('发号时的编号明细')
  } finally {app.unmount()}
 })
-it('sets the default numbering rule and previews a selected tag in settings',async()=>{
- api.getSettings.mockResolvedValue({...config,tag_fields:['process']})
- api.findTags.mockResolvedValue([{id:1,name:'水洗',code:'W'}])
- api.changeConfig.mockResolvedValue({...config,tag_fields:['process'],rule:[{field:'process',code:'P'}],version:2})
+it('orders required rule parts without choosing default business values',async()=>{
+ api.getSettings.mockResolvedValue({...config,fields:[...config.fields,{id:'fruit_date',name:'鲜果日期',kind:'text',group:'鲜果信息',active:true}],tag_fields:['process']})
+ api.changeConfig.mockResolvedValue({...config,version:2})
  const {root,app,tap}=await mount(Settings)
  try {
   await tap('批次号管理')
@@ -169,12 +236,20 @@ it('sets the default numbering rule and previews a selected tag in settings',asy
   picker.props.onChange({detail:{value:'0'}});await settle()
   const input=find(root,n=>n.props.placeholder==='维度代表值，如 P')[0]
   input.props['onUpdate:modelValue']('P');await settle()
-  await tap('选择或维护标签')
-  await vi.waitFor(()=>expect(text(root)).toContain('水洗 W'))
-  await tap('水洗 W')
-  expect(text(root)).toContain('编号样例　PW-01')
+  expect(text(root)).not.toContain('选择或维护标签')
+  await tap('添加自定义文本')
+  const name=find(root,n=>n.props.placeholder==='名称，如 编号')[0]
+  name.props['onUpdate:modelValue']('编号');await settle()
+  await tap('添加鲜果日期')
+  const dates=find(root,n=>n.type==='checkbox-group')[0]
+  dates.props.onChange({detail:{value:['D','M']}});await settle()
+  await tap('上移')
   await tap('保存默认规则')
-  expect(api.changeConfig).toHaveBeenLastCalledWith({action:'rule',rule:[{field:'process',code:'P'}],version:1})
+  expect(api.changeConfig).toHaveBeenLastCalledWith({action:'rule',version:1,rule:[
+   {field:'process',code:'P'},
+   {kind:'date',field:'fruit_date',format:'MD'},
+   {kind:'text',field:expect.stringMatching(/^text_[a-z0-9_]+$/),name:'编号'},
+  ]})
  } finally {app.unmount()}
 })
 it('enforces five default fields and saves an explicit empty default',async()=>{

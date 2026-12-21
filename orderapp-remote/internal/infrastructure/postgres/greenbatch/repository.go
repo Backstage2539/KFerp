@@ -101,7 +101,7 @@ func (s Store) get(ctx context.Context, q queryRow, no string) (app.Batch, error
 	return scanBatch(q.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL"), no))
 }
 func (s Store) List(ctx context.Context, search string, page int) ([]app.Batch, error) {
-	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE deleted_at IS NULL AND strpos(no,upper($1))>0 ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
+	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE deleted_at IS NULL AND strpos(upper(no),upper($1))>0 ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		action := "update"
 		if no == "" {
 			action = "create"
-			saved.Issued, err = s.issueParts(ctx, tx, cfg, values)
+			saved.Issued, err = s.issueParts(ctx, tx, cfg, cmd)
 			if err != nil {
 				return err
 			}
@@ -224,6 +224,12 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued).Scan(&id, &saved.Version)
 		} else {
 			for _, part := range existing.Issued {
+				if part.Kind == "text" {
+					if value, provided := cmd.TextValues[part.Field]; provided && value != part.Value {
+						return bad("已发号的手填项「" + part.FieldName + "」不能修改")
+					}
+					continue
+				}
 				before, after := rawText(existing.Values[part.Field]), rawText(values[part.Field])
 				if before == after {
 					continue
@@ -231,7 +237,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				if strings.TrimSpace(after) == "" {
 					return bad("请填写发号维度「" + part.FieldName + "」")
 				}
-				if cfg.Numbered(part.Field) {
+				if part.Kind != "date" && cfg.Numbered(part.Field) {
 					tag, err := s.findTag(ctx, tx, part.Field, strings.TrimSpace(after))
 					if err != nil {
 						return err

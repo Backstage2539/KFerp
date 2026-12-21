@@ -2,9 +2,9 @@ package greenbatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +18,13 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 	rule := cfg.Rule
 	if len(rule) == 0 {
 		return nil
+	}
+	// A date or a free text segment is only known at entry. Protect its actual
+	// prefix at preview and again in the same transaction as issue.
+	for _, part := range rule {
+		if part.Kind == "text" || part.Kind == "date" {
+			return nil
+		}
 	}
 	var conflict string
 	err := tx.QueryRow(ctx, s.sql(`WITH rule AS (
@@ -47,34 +54,71 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 	return bad("「" + strings.Join(names, "、") + "」的编号前缀 " + conflict + " 已被其他组合或日期编号使用，请调整代表值")
 }
 
-func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, values map[string]json.RawMessage) ([]app.IssuedPart, error) {
+func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd app.Save) ([]app.IssuedPart, error) {
 	parts := make([]app.IssuedPart, 0, len(cfg.Rule))
+	textCount := 0
 	for _, p := range cfg.Rule {
-		f, _ := cfg.Active(p.Field)
-		name := strings.TrimSpace(rawText(values[p.Field]))
-		if name == "" {
-			return nil, bad("请填写编号必填维度「" + f.Name + "」")
+		part := app.IssuedPart{RulePart: p}
+		if p.Kind == "text" {
+			segment, err := p.InputSegment(cmd.TextValues[p.Field])
+			if err != nil {
+				return nil, err
+			}
+			part.FieldName, part.Value, part.Segment = p.Name, segment, segment
+			textCount++
+		} else {
+			field, _ := cfg.Active(p.Field)
+			part.FieldName = field.Name
+			value := rawText(cmd.Values[p.Field])
+			if strings.TrimSpace(value) == "" {
+				return nil, bad("请填写编号必填维度「" + field.Name + "」")
+			}
+			if p.Kind == "date" {
+				segment, err := p.InputSegment(value)
+				if err != nil {
+					return nil, err
+				}
+				part.Value, part.Segment = value, segment
+			} else {
+				tag, err := s.findTag(ctx, tx, p.Field, strings.TrimSpace(value))
+				if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+					return nil, bad("请为「" + field.Name + " · " + strings.TrimSpace(value) + "」设置代表值")
+				}
+				if err != nil {
+					return nil, err
+				}
+				part.Tag, part.Segment = &tag, p.Code+tag.Code
+			}
 		}
-		tag, err := s.findTag(ctx, tx, p.Field, name)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
-			return nil, bad("请为「" + f.Name + " · " + name + "」设置代表值")
-		}
-		if err != nil {
-			return nil, err
-		}
-		parts = append(parts, app.IssuedPart{RulePart: p, FieldName: f.Name, Tag: tag})
+		parts = append(parts, part)
+	}
+	if len(cmd.TextValues) != textCount {
+		return nil, bad("编号中有不属于当前规则的手填项，请重新读取规则")
 	}
 	return parts, nil
 }
+
+var legacyPrefix = regexp.MustCompile(`^GB-[0-9]{8}$`)
+
 func (s Store) shortNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPart, issue bool) (string, error) {
-	ids := make([]int64, len(parts))
+	// Keep a non-nil empty array for the shared sequence of rules without tags.
+	ids := make([]int64, 0, len(parts))
 	segments := make([]string, len(parts))
 	for i, p := range parts {
-		ids[i] = p.Tag.ID
-		segments[i] = p.Code + p.Tag.Code
+		if p.Tag != nil {
+			ids = append(ids, p.Tag.ID)
+		}
+		segments[i] = p.Segment
 	}
 	slices.Sort(ids)
 	prefix := strings.Join(segments, "-")
+	// Leave room for index tuple headers and the counter in the unique number.
+	if len(prefix) > 2048 || len(ids) > 256 {
+		return "", bad("批次号过长，请缩短手填内容或减少编号组成项")
+	}
+	if legacyPrefix.MatchString(prefix) {
+		return "", bad("编号前缀与旧日期批次号冲突，请调整编号内容")
+	}
 	var n int64
 	if issue {
 		used, err := tx.Exec(ctx, s.sql("INSERT INTO @.green_batch_prefixes AS p VALUES($1,$2) ON CONFLICT(prefix) DO UPDATE SET prefix=EXCLUDED.prefix WHERE p.tag_ids=EXCLUDED.tag_ids"), prefix, ids)
@@ -89,9 +133,14 @@ func (s Store) shortNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPar
 			return "", err
 		}
 	} else {
-		err := tx.QueryRow(ctx, s.sql("SELECT 1+COALESCE((SELECT last_no FROM @.green_batch_series WHERE tag_ids=$1),0)"), ids).Scan(&n)
+		var conflict bool
+		err := tx.QueryRow(ctx, s.sql(`SELECT 1+COALESCE((SELECT last_no FROM @.green_batch_series WHERE tag_ids=$1),0),
+			EXISTS(SELECT 1 FROM @.green_batch_prefixes WHERE prefix=$2 AND tag_ids<>$1)`), ids, prefix).Scan(&n, &conflict)
 		if err != nil {
 			return "", err
+		}
+		if conflict {
+			return "", bad("编号前缀冲突，请联系管理员")
 		}
 	}
 	return fmt.Sprintf("%s-%02d", prefix, n), nil
@@ -109,7 +158,7 @@ func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
 		if len(cfg.Rule) == 0 {
 			return nil
 		}
-		parts, err := s.issueParts(ctx, tx, cfg, cmd.Values)
+		parts, err := s.issueParts(ctx, tx, cfg, cmd)
 		if err != nil {
 			return err
 		}
