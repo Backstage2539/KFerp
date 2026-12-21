@@ -1748,18 +1748,19 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		return salesapp.SaveOrderResult{}, err
 	}
 	applyOrderCustomerProfileDefaults(&cmd, customerProfile)
-	// Customer self-service retains its existing warehouse policy. Employee
-	// selections only need to satisfy the active customer ownership check.
-	if cmd.CustomerSubmission && strings.TrimSpace(cmd.DeliveryMode) == "customer_stock" {
-		var code string
-		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT code FROM %s.warehouses WHERE code=$1 AND customer_id=$2 AND active
-			AND kind IN ('finished','customer_processing','customer_finished','customer') FOR SHARE`, r.schema),
-			strings.TrimSpace(cmd.DeliveryWarehouseCode), cmd.CustomerID).Scan(&code)
+	if strings.TrimSpace(cmd.DeliveryMode) == "customer_stock" {
+		var kind string
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT kind FROM %s.warehouses WHERE code=$1 AND customer_id=$2 AND active FOR SHARE`, r.schema),
+			strings.TrimSpace(cmd.DeliveryWarehouseCode), cmd.CustomerID).Scan(&kind)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return salesapp.SaveOrderResult{}, fmt.Errorf("留厂交付必须选择当前客户的有效成品仓")
+			return salesapp.SaveOrderResult{}, fmt.Errorf("留厂交付必须选择当前客户的启用仓库")
 		}
 		if err != nil {
 			return salesapp.SaveOrderResult{}, err
+		}
+		// The self-service portal continues to use its existing stock warehouse policy.
+		if cmd.CustomerSubmission && kind != "finished" && kind != "customer_processing" && kind != "customer_finished" && kind != "customer" {
+			return salesapp.SaveOrderResult{}, fmt.Errorf("留厂交付必须选择当前客户的有效成品仓")
 		}
 	}
 	if err := salesapp.ValidateNewRetainedPayment(cmd); err != nil {
