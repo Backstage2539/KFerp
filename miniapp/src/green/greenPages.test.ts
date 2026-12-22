@@ -214,13 +214,39 @@ it('adds a numbered tag during entry and saves the previewed combination',async(
  try {
   await tap('处理法');await input('搜索或输入新标签','蜜处理')
   await vi.waitFor(()=>expect(find(root,n=>n.props.placeholder==='标签代表值，如 W')).toHaveLength(1))
-  await input('标签代表值，如 W','H');await tap('保存卡片')
+  await input('标签代表值，如 W','H');await tap('确定新增')
   expect(api.saveTag).toHaveBeenCalledWith('process','蜜处理','H',false,'')
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　PH-01'))
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenLastCalledWith('',expect.objectContaining({values:{process:'蜜处理'},config_version:1}))
   expect(text(root)).toContain('发号时的编号明细')
  } finally {app.unmount()}
+})
+it('applies a candidate to the batch draft with a single tap',async()=>{
+ api.getConfig.mockResolvedValue({...config,tag_fields:['process']})
+ api.getBatch.mockResolvedValue({no:'PW-01',version:1,values:{process:'水洗'},display:null})
+ api.findTags.mockResolvedValue([{id:2,name:'日晒',code:'S'}]);api.saveBatch.mockClear()
+ const {root,app,tap}=await mount(Batch,{no:'PW-01'})
+ try{
+  await tap('编辑批次');await tap('处理法')
+  await vi.waitFor(()=>expect(text(root)).toContain('日晒'))
+  await tap('日晒')
+  expect(text(root)).not.toContain('确定新增');expect(text(root)).toContain('日晒')
+  expect(api.saveBatch).not.toHaveBeenCalled()
+  await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenCalledWith('PW-01',expect.objectContaining({values:{process:'日晒'}}))
+ }finally{app.unmount()}
+})
+it('opens a shared table without replacing the batch draft or its historical value',async()=>{
+ api.getConfig.mockResolvedValue({...config,fields:config.fields.map(f=>f.id==='yard'?{...f,table_id:'shed-log'}:f)})
+ api.getBatch.mockResolvedValue({no:'PW-01',version:1,values:{yard:'棚一'},display:[]})
+ const {root,app,tap}=await mount(Batch,{no:'PW-01'})
+ try{
+  expect(text(root)).toContain('历史值');expect(text(root)).toContain('棚一')
+  const button=find(root,n=>n.props.onTap && text(n).includes('打开表格')).at(-1)!
+  button.props.onTap({stopPropagation(){}})
+  expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/table?id=shed-log'})
+ }finally{app.unmount()}
 })
 it('orders required rule parts without choosing default business values',async()=>{
  api.getSettings.mockResolvedValue({...config,fields:[...config.fields,{id:'fruit_date',name:'鲜果日期',kind:'text',group:'鲜果信息',active:true}],tag_fields:['process']})

@@ -7063,3 +7063,11 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - DEV-PR807-02 客户商品沿用工厂配方，保留商品编号及已确认工单。
 - DEV-PR807-03 展示上游差异、逐商品升版及完整业务验收。
 - 隔离 PostgreSQL 已覆盖购豆 20 kg、客户送料 10 kg、烘焙 12 kg、制袋 49 袋及厂供滤袋领 50 退 1，含并发建品、旧单冻结及逐商品升版。见 `orderapp-remote/docs/acceptance/2026-12-21-customer-owned-recipes.md`。
+
+### PR-808-GREEN-DIMENSION-TABLES
+- Branch: codex/green-dimension-tables
+- Owner: Van / Codex
+- Scope: 共用记录表、维度链接、标签点选与删除恢复。
+- Verifier: PostgreSQL HTTP、卡片交互、微信小程序构建、生产只读核对。
+- Verification: Go 全量、PostgreSQL HTTP、Vue shell 和小程序用例；390px 浏览器实测建表、录入、更正、删列恢复。
+- Acceptance: Van 复核；同一提交发布到开发和生产。

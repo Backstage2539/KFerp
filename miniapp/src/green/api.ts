@@ -3,7 +3,7 @@ import { useSessionStore } from '../stores/session'
 import type { Batch, Config, Tag, Value } from '../utils/greenBatch'
 
 const base = '/api/mini/employee/green'
-function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) {
+export function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) {
   return miniRequest<T>(base + path, { method, token: useSessionStore().token, data })
 }
 export const findTags = (field: string, query: string, page: number) =>

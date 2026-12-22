@@ -17,6 +17,7 @@ import (
 )
 
 type GreenBatchStore interface {
+	greenTablesStore
 	Tags(context.Context, string, string, int) ([]app.Tag, error)
 	SetTag(context.Context, string, app.TagChange, bool) (app.Tag, error)
 	Preview(context.Context, app.Save) (string, error)
@@ -47,9 +48,10 @@ func greenResult(c echo.Context, status int, v any, err error) error {
 	return c.JSON(status, map[string]string{"error": err.Error()})
 }
 
+type greenHandler func(echo.Context, portalapp.CurrentContext) error
+
 func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
-	type handler func(echo.Context, portalapp.CurrentContext) error
-	route := func(permission string, h handler) echo.HandlerFunc {
+	route := func(permission string, h greenHandler) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			c.Response().Header().Set("Cache-Control", "private, no-store")
 			token := miniTokenFromHeader(c.Request().Header.Get("Authorization"))
@@ -73,6 +75,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		}
 	}
 	g := e.Group("/api/mini/employee/green")
+	registerGreenTables(g, store, route)
 	config := func(c echo.Context, _ portalapp.CurrentContext) error {
 		v, err := store.Config(c.Request().Context())
 		return greenResult(c, 200, v, err)
@@ -88,7 +91,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Tags(c.Request().Context(), c.QueryParam("field"), c.QueryParam("q"), page)
 		return greenResult(c, 200, v, err)
 	}))
-	tagHandler := func(manage bool) handler {
+	tagHandler := func(manage bool) greenHandler {
 		return func(c echo.Context, employee portalapp.CurrentContext) error {
 			var cmd app.TagChange
 			c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 32768)

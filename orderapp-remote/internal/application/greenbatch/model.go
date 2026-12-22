@@ -18,10 +18,11 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
-	Code  string `json:"code"`
-	Color string `json:"color"`
-	Min   int    `json:"min"`
-	Max   int    `json:"max"`
+	TableID string `json:"table_id,omitempty"`
+	Code    string `json:"code"`
+	Color   string `json:"color"`
+	Min     int    `json:"min"`
+	Max     int    `json:"max"`
 
 	ID     string `json:"id"`
 	Name   string `json:"name"`

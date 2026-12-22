@@ -176,7 +176,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		}
 		values := map[string]json.RawMessage{}
 		for id, value := range existing.Values {
-			if _, active := cfg.Active(id); !active {
+			if field, active := cfg.Active(id); !active || field.TableID != "" {
 				values[id] = value
 			}
 		}
@@ -190,6 +190,12 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			field, ok := cfg.Active(id)
 			if !ok {
 				return fmt.Errorf("%w：维度已停用", app.ErrInvalid)
+			}
+			if field.TableID != "" {
+				if no != "" && rawText(existing.Values[id]) == rawText(value) {
+					continue
+				}
+				return bad("关联表格的维度只允许在表格内录入")
 			}
 			refs, err := field.Validate(value)
 			if err != nil {

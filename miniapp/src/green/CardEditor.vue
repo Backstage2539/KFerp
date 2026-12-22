@@ -7,7 +7,7 @@ import BatchLinks from './BatchLinks.vue'
 const props=defineProps<{field:Field;value?:Value;tagged:boolean;current:string;hint?:string}>()
 const emit=defineEmits<{commit:[value?:Value];cancel:[]}>()
 const draft=ref<Value>(props.value ?? '')
-const query=ref(String(props.value ?? props.hint ?? ''))
+const query=ref('')
 const code=ref('')
 const tags=ref<Tag[]>([])
 const page=ref(0)
@@ -18,6 +18,12 @@ const error=ref('')
 const isRange=props.field.kind==='range'
 const choices=isRange || props.tagged
 const exact=computed(()=>tags.value.find(t=>t.name===query.value.trim()))
+const needsConfirm=computed(()=>!!query.value.trim() && !loading.value && (isRange ? !regularChoice(props.field,query.value.trim()) && !exact.value : !exact.value?.code))
+function pick(tag:Tag) {
+ if(busy.value) return
+ if(!isRange && !tag.code) {query.value=tag.name;return}
+ emit('commit',tag.name)
+}
 const limit=ref(100)
 const regulars=computed(()=>{
  if (!isRange) return []
@@ -83,8 +89,8 @@ async function commit(){
    <input v-model="query" :focus="true" :placeholder="isRange ? '搜索数字或输入特殊架位' : '搜索或输入新标签'" />
    <scroll-view scroll-y class="candidate-scroll">
     <view class="choice-grid">
-     <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:n===query}" @tap="query=n">{{ n }}</text>
-     <text v-for="tag in tags" :key="tag.id" class="candidate" :class="{chosen:tag.name===query}" @tap="query=tag.name">{{ tag.name }}</text>
+     <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:n===String(value)}" @tap="!busy && emit('commit',n)">{{ n }}</text>
+     <text v-for="tag in tags" :key="tag.id" class="candidate" :class="{chosen:tag.name===value}" @tap="pick(tag)">{{ tag.name }}</text>
     </view>
     <text v-if="limit<regulars.length" class="action" @tap="limit+=100">更多数字</text>
     <text v-if="more" class="action" @tap="moreTags">更多候选</text>
@@ -101,7 +107,7 @@ async function commit(){
   <view class="edit-actions">
    <text v-if="hasValue(value)" class="action" @tap="!busy && emit('commit')">清除</text>
    <button size="mini" :disabled="busy" @tap="emit('cancel')">取消</button>
-   <button size="mini" class="primary" :disabled="busy || loading" @tap="commit">保存卡片</button>
+   <button v-if="!choices || needsConfirm" size="mini" class="primary" :disabled="busy || loading" @tap="commit">{{ choices ? (exact ? '确定代号' : '确定新增') : '保存卡片' }}</button>
   </view>
  </view>
 </template>

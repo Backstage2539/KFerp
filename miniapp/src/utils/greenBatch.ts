@@ -1,5 +1,5 @@
 export type Kind = 'text' | 'number' | 'image' | 'link' | 'range'
-export interface Field { id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
+export interface Field { table_id?: string; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string
@@ -26,7 +26,7 @@ export function hasValue(value: Value | undefined) {
 
 export function cardFields(config: Config, batch: Batch) {
   const selected = batch.display ?? config.defaults
-  return config.fields.filter(field => field.active && selected.includes(field.id) && hasValue(batch.values[field.id]))
+  return config.fields.filter(field => field.active && selected.includes(field.id) && (field.table_id || hasValue(batch.values[field.id])))
 }
 
 export function toggleField(selected: string[], id: string) {

@@ -64,8 +64,9 @@ function localTime(iso: string) {
   return date.getFullYear() + '-' + pad(date.getMonth()+1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
 }
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
-function visible(f: Field) { return edit.value ? f.active : hasValue(batch.value?.values[f.id]) }
+function visible(f: Field) { return edit.value ? f.active : (f.active && !!f.table_id) || hasValue(batch.value?.values[f.id]) }
 function fieldsIn(group: string) { return cfg.value?.fields.filter(f => f.group === group && visible(f)) || [] }
+function openTable(id:string){uni.navigateTo({url:'/green/table?id='+encodeURIComponent(id)})}
 async function openCard(id:string) {
  if(editingCard.value && editingCard.value!==id && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
  editingCard.value=id
@@ -82,11 +83,12 @@ async function startDraft(source?: Batch) {
   textValues.value = {}
   if (!no.value && source) {
     for(const field of cfg.value?.fields || []) {
-      if(!field.active || field.kind!=='range' || !hasValue(values.value[field.id])) continue
+      if(field.table_id){delete values.value[field.id];continue}
+      if(!field.active || (field.kind!=='range' && !cfg.value?.tag_fields?.includes(field.id)) || !hasValue(values.value[field.id])) continue
       const raw=String(values.value[field.id])
-      if(regularChoice(field,raw)) continue
-      const matches=await findTags(field.id,raw,1)
-      if(!matches.some(tag=>tag.name===raw)) {
+      if(field.kind==='range' && regularChoice(field,raw)) continue
+      const matches=await findTags(field.id,raw.trim(),1)
+      if(!matches.some(tag=>tag.name===raw.trim())) {
         legacyHints.value[field.id]=raw
         delete values.value[field.id]
       }
@@ -135,7 +137,7 @@ async function save() {
     const active: Record<string,Value> = {}
     for (const field of cfg.value.fields) {
       const v = values.value[field.id]
-      if (!field.active || !hasValue(v)) continue
+      if (!field.active || field.table_id || !hasValue(v)) continue
       if (field.kind === 'number' && (String(v).trim() === '' || !Number.isFinite(Number(v)))) throw new Error('请填写有效数字：' + field.name)
       active[field.id] = field.kind === 'number' ? Number(v) : v
     }
@@ -172,13 +174,14 @@ onShow(() => { void refreshMiniappShareMenu() })
         <text class="label">{{ group }}</text>
         <view class="dimension-grid">
           <view v-for="f in fieldsIn(group)" :key="f.id" class="dimension-card" :class="{editing:editingCard===f.id}" :style="cardStyle(f)">
-            <view v-if="edit" class="card-heading" @tap="openCard(f.id)">
+            <view v-if="f.table_id && f.active" class="card-heading" @tap.stop="openTable(f.table_id)"><text class="card-name">{{ f.name }}</text><text class="batch-link">打开表格 ›</text></view>
+            <view v-else-if="edit" class="card-heading" @tap="openCard(f.id)">
               <text class="card-name">{{ f.name }}</text>
               <text v-if="hasValue(values[f.id])" class="card-content">{{ f.kind==='image' ? '已选照片' : f.kind==='link' ? (values[f.id] as string[]).length+' 个批次' : f.id==='quantity' ? values[f.id]+' kg' : values[f.id] }}</text>
               <text v-if="legacyHints[f.id]" class="card-content">原值：{{ legacyHints[f.id] }} · 待选择</text>
             </view>
             <CardEditor v-if="edit && editingCard===f.id" :field="f" :value="values[f.id]" :hint="legacyHints[f.id]" :tagged="!!cfg.tag_fields?.includes(f.id)" :current="no" @commit="commitCard(f.id,$event)" @cancel="editingCard=''" />
-            <template v-if="!edit && batch"><text class="card-name">{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f" :value="batch.values[f.id]" /></template>
+            <template v-if="!edit && batch && hasValue(batch.values[f.id])"><text class="card-name">{{ f.table_id ? '历史值 · ' : '' }}{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f" :value="batch.values[f.id]" /></template>
           </view>
         </view>
       </view>

@@ -34,7 +34,7 @@ func (s Store) installTags(ctx context.Context, tx pgx.Tx) error {
  ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS issued jsonb NOT NULL DEFAULT '[]',
  ADD COLUMN IF NOT EXISTS corrections jsonb NOT NULL DEFAULT '[]', ADD COLUMN IF NOT EXISTS number_fields text[];
  ALTER TABLE @.green_batch_tags ADD COLUMN IF NOT EXISTS range_special boolean NOT NULL DEFAULT false;
- `))
+ `+tableDDL))
 	if err != nil {
 		return err
 	}
@@ -69,9 +69,12 @@ func (s Store) importTags(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return err
 }
 func (s Store) Tags(ctx context.Context, field, query string, page int) ([]app.Tag, error) {
+	return s.TagCandidates(ctx, field, query, page, false)
+}
+func (s Store) TagCandidates(ctx context.Context, field, query string, page int, deleted bool) ([]app.Tag, error) {
 	rows, err := s.pool.Query(ctx, s.sql(`SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1
  AND (range_special OR NOT EXISTS (SELECT 1 FROM @.green_batch_config c, jsonb_array_elements(c.config->'fields') f WHERE f->>'id'=$1 AND f->>'kind'='range'))
- AND strpos(lower(name),lower($2))>0 ORDER BY (name=$2) DESC,name,id LIMIT 50 OFFSET $3`), field, strings.TrimSpace(query), (page-1)*50)
+ AND deleted=$4 AND strpos(lower(name),lower($2))>0 ORDER BY (name=$2) DESC,name,id LIMIT 50 OFFSET $3`), field, strings.TrimSpace(query), (page-1)*50, deleted)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +91,11 @@ func (s Store) Tags(ctx context.Context, field, query string, page int) ([]app.T
 }
 func (s Store) findTag(ctx context.Context, tx pgx.Tx, field, name string) (app.Tag, error) {
 	var tag app.Tag
-	err := tx.QueryRow(ctx, s.sql("SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1 AND md5(name)=md5($2) AND name=$2"), field, name).Scan(&tag.ID, &tag.Name, &tag.Code)
+	var deleted bool
+	err := tx.QueryRow(ctx, s.sql("SELECT id,name,code,deleted FROM @.green_batch_tags WHERE field_id=$1 AND md5(name)=md5($2) AND name=$2"), field, name).Scan(&tag.ID, &tag.Name, &tag.Code, &deleted)
+	if err == nil && deleted {
+		return tag, bad("此标签已删除，请在维度管理中恢复")
+	}
 	return tag, err
 }
 func (s Store) ensureTag(ctx context.Context, tx pgx.Tx, field, name string) (app.Tag, bool, error) {
@@ -115,6 +122,9 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 			return err
 		}
 		field, active := cfg.Active(cmd.Field)
+		if field.TableID != "" {
+			return bad("此维度已关联表格")
+		}
 		if active && field.Kind == "range" {
 			name := strings.TrimSpace(cmd.Name)
 			if !field.ValidChoice(name) {
@@ -209,7 +219,7 @@ func (s Store) seedRanges(ctx context.Context, tx pgx.Tx, cfg app.Config) error 
 }
 func (s Store) rangeTag(ctx context.Context, tx pgx.Tx, f app.Field, value string) (app.Tag, error) {
 	var tag app.Tag
-	err := tx.QueryRow(ctx, s.sql("SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1 AND md5(name)=md5($2) AND name=$2 AND ($3 OR range_special)"), f.ID, value, f.Regular(value)).Scan(&tag.ID, &tag.Name, &tag.Code)
+	err := tx.QueryRow(ctx, s.sql("SELECT id,name,code FROM @.green_batch_tags WHERE field_id=$1 AND md5(name)=md5($2) AND name=$2 AND NOT deleted AND ($3 OR range_special)"), f.ID, value, f.Regular(value)).Scan(&tag.ID, &tag.Name, &tag.Code)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = bad("请选择有效的" + f.Name + "，新架位请先保存到候选")
 	}

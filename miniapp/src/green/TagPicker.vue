@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Tag } from '../utils/greenBatch'
-import { errorText, findTags, saveTag } from './api'
+import { errorText, findTags, saveTag, request as greenRequest } from './api'
 
-const props = defineProps<{ field: string; value?: string; required?: boolean; manage?: boolean }>()
+const props = defineProps<{ field: string; value?: string; required?: boolean; manage?: boolean; range?: boolean }>()
 const emit = defineEmits<{ select: [tag: Tag]; clear: []; updated: [] }>()
 const open = ref(false)
+const deleted=ref(false)
 const query = ref('')
 const page = ref(0)
 const tags = ref<Tag[]>([])
@@ -23,7 +24,7 @@ async function search(next: number) {
   error.value = ''
   if (next === 1) tags.value = []
   try {
-    const result = await findTags(props.field, query.value, next)
+    const result = deleted.value ? await greenRequest<Tag[]>('/tags/deleted?field='+encodeURIComponent(props.field)+'&q='+encodeURIComponent(query.value)+'&page='+next) : await findTags(props.field, query.value, next)
     if (token !== request) return
     tags.value = next === 1 ? result : [...tags.value, ...result]
     page.value = next
@@ -34,7 +35,7 @@ async function search(next: number) {
     if (token === request) loading.value = false
   }
 }
-watch([open, query], ([visible], _, invalidate) => {
+watch([open, query, deleted, ()=>props.field], ([visible], _, invalidate) => {
   ++request
   if (!visible) return
   const timer = setTimeout(() => void search(1), query.value ? 150 : 0)
@@ -47,6 +48,16 @@ function toggle() {
   draft.value = null
   error.value = ''
   open.value = !open.value
+}
+async function visibility(tag:Tag) {
+  if(saving.value) return
+  const archive=!deleted.value
+  if(archive && !(await uni.showModal({title:'删除候选标签？',content:'「'+tag.name+'」从候选中移除，历史批次保留原值。',confirmText:'删除'})).confirm) return
+  saving.value=true
+  try {
+    await greenRequest('/tags/visibility','PUT',{field:props.field,id:tag.id,deleted:archive})
+    await search(1)
+  } catch(e){error.value=errorText(e)} finally{saving.value=false}
 }
 function prepare(name: string, previous = '') {
   draft.value = {name, previous}
@@ -90,15 +101,17 @@ async function persist() {
         <button size="mini" :disabled="saving" @tap="draft=null">返回候选</button>
       </template>
       <template v-else>
+        <text v-if="manage" class="action" @tap="deleted=!deleted">{{ deleted ? '返回可用标签' : '查看已删除标签' }}</text>
         <input v-model="query" placeholder="搜索或输入新标签" maxlength="4000" />
         <view v-for="tag in tags" :key="tag.id" class="row">
-          <text class="pick-label" @tap="select(tag)">{{ tag.name }} {{ tag.code || (required ? '· 待补代表值' : '') }}</text>
-          <text v-if="manage" class="action" @tap="prepare(tag.name,tag.code)">改代表值</text>
+          <text class="pick-label" @tap="!deleted && !range && select(tag)">{{ tag.name }} {{ tag.code || (required ? '· 待补代表值' : '') }}</text>
+          <text v-if="manage" class="action" @tap="visibility(tag)">{{ deleted ? '恢复' : '删除' }}</text>
+          <text v-if="manage && !range && !deleted" class="action" @tap="prepare(tag.name,tag.code)">改代表值</text>
         </view>
         <text v-if="loading" class="muted">读取中…</text>
         <text v-else-if="!tags.length && !error" class="muted">暂无匹配标签</text>
         <button v-if="!loading && more" size="mini" @tap="search(page+1)">更多标签</button>
-        <button v-if="canAdd && !loading" size="mini" @tap="prepare(query.trim())">新增「{{ query.trim() }}」</button>
+        <button v-if="!range && !deleted && canAdd && !loading" size="mini" @tap="prepare(query.trim())">新增「{{ query.trim() }}」</button>
       </template>
       <view v-if="error" class="error">{{ error }} <text v-if="!draft" @tap="search(1)">重试</text></view>
     </view>
