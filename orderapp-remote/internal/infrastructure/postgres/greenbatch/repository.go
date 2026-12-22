@@ -213,7 +213,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 					value, _ = json.Marshal(name)
 				} else if slices.Contains(cfg.TagFields, id) && name != "" {
 					tag, err := s.findTag(ctx, tx, id, name)
-					if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+					if errors.Is(err, pgx.ErrNoRows) || err == nil && !field.UsesValue() && tag.Code == "" {
 						return bad("请为「" + field.Name + " · " + name + "」设置代表值")
 					}
 					if err != nil {

@@ -23,6 +23,7 @@ const tableDDL = `
  ADD COLUMN IF NOT EXISTS batch_no text REFERENCES @.green_batches(no), ADD COLUMN IF NOT EXISTS field_id text,
  ADD COLUMN IF NOT EXISTS template_id text REFERENCES @.green_record_tables(id),
  ADD COLUMN IF NOT EXISTS legacy_source text REFERENCES @.green_record_tables(id),
+ ADD COLUMN IF NOT EXISTS column_order text[] NOT NULL DEFAULT '{}',
  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1;
  CREATE UNIQUE INDEX IF NOT EXISTS green_table_slot ON @.green_record_tables(batch_no,field_id);
  CREATE UNIQUE INDEX IF NOT EXISTS green_template_source ON @.green_record_tables(legacy_source);
@@ -78,17 +79,17 @@ func missing(err error) error {
 }
 func scanTable(row pgx.Row) (app.Table, error) {
 	var t app.Table
-	err := row.Scan(&t.ID, &t.Name, &t.Version, &t.Columns)
+	err := row.Scan(&t.ID, &t.Name, &t.Version, &t.Columns, &t.ColumnOrder)
 	return t, missing(err)
 }
 func (s Store) table(ctx context.Context, q queryRow, id, scope, lock string) (app.Table, error) {
-	return scanTable(q.QueryRow(ctx, s.sql("SELECT id,name,version,cols FROM @.green_record_tables WHERE id=$1 AND scope=$2 ")+lock, id, scope))
+	return scanTable(q.QueryRow(ctx, s.sql("SELECT id,name,version,cols,column_order FROM @.green_record_tables WHERE id=$1 AND scope=$2 ")+lock, id, scope))
 }
 func (s Store) Table(ctx context.Context, id, scope string) (app.Table, error) {
 	return s.table(ctx, s.pool, id, scope, "")
 }
 func (s Store) Tables(ctx context.Context, scope string) ([]app.Table, error) {
-	rows, err := s.pool.Query(ctx, s.sql("SELECT id,name,version,cols FROM @.green_record_tables WHERE scope=$1 ORDER BY name,id"), scope)
+	rows, err := s.pool.Query(ctx, s.sql("SELECT id,name,version,cols,column_order FROM @.green_record_tables WHERE scope=$1 ORDER BY name,id"), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +111,7 @@ func (s Store) SaveTable(ctx context.Context, actor string, t app.Table, create 
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if create {
-			result, err := tx.Exec(ctx, s.sql("INSERT INTO @.green_record_tables(id,name,cols,scope) VALUES ($1,$2,$3,'template') ON CONFLICT DO NOTHING"), t.ID, t.Name, t.Columns)
+			result, err := tx.Exec(ctx, s.sql("INSERT INTO @.green_record_tables(id,name,cols,scope,column_order) VALUES ($1,$2,$3,'template',coalesce($4,'{}'::text[])) ON CONFLICT DO NOTHING"), t.ID, t.Name, t.Columns, t.ColumnOrder)
 			if err != nil {
 				return err
 			}
@@ -130,8 +131,11 @@ func (s Store) SaveTable(ctx context.Context, actor string, t app.Table, create 
 			if err = s.validateColumns(ctx, tx, old, t); err != nil {
 				return err
 			}
+			if t.ColumnOrder == nil && len(old.ColumnOrder) > 0 {
+				t.ColumnOrder = t.Layout(old.ColumnOrder)
+			}
 			t.Version++
-			if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_record_tables SET name=$2,version=$3,cols=$4 WHERE id=$1"), t.ID, t.Name, t.Version, t.Columns); err != nil {
+			if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_record_tables SET name=$2,version=$3,cols=$4,column_order=coalesce($5,'{}'::text[]) WHERE id=$1"), t.ID, t.Name, t.Version, t.Columns, t.ColumnOrder); err != nil {
 				return err
 			}
 		}

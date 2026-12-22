@@ -1,5 +1,5 @@
 export type Kind = 'text' | 'number' | 'image' | 'link' | 'range' | 'table'
-export interface Field { legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
+export interface Field { value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string
@@ -18,6 +18,10 @@ export interface Correction { field: string; name: string; before: string; after
 export interface Config { groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
 export interface Batch { table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
+
+export function usesFieldValue(field:Field) {
+  return field.kind==='text' && (field.value_mode==='value' || (!field.value_mode && field.id==='yard'))
+}
 
 export function hasValue(value: Value | undefined) {
   if (Array.isArray(value)) return value.length > 0

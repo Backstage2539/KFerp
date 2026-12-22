@@ -22,7 +22,8 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 	// A date or a free text segment is only known at entry. Protect its actual
 	// prefix at preview and again in the same transaction as issue.
 	for _, part := range rule {
-		if part.Kind != "" && part.Kind != "tag" {
+		field, _ := cfg.Active(part.Field)
+		if field.UsesValue() || part.Kind != "" && part.Kind != "tag" {
 			return nil
 		}
 	}
@@ -100,14 +101,22 @@ func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd ap
 			part.Segment = p.Code + tag.Name
 		default:
 			tag, err := s.findTag(ctx, tx, p.Field, value)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && tag.Code == "" {
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !field.UsesValue() && tag.Code == "" {
 				return nil, bad("请为「" + field.Name + " · " + value + "」设置代表值")
 			}
 			if err != nil {
 				return nil, err
 			}
 			part.Tag = &tag
-			part.Segment = p.Code + tag.Code
+			if field.UsesValue() {
+				segment, err := (app.RulePart{Kind: "text", Name: field.Name}).InputSegment(value)
+				if err != nil {
+					return nil, err
+				}
+				part.Segment = p.Code + segment
+			} else {
+				part.Segment = p.Code + tag.Code
+			}
 		}
 		parts = append(parts, part)
 	}

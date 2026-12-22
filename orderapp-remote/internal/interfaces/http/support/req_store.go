@@ -325,6 +325,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-805-CUSTOMER-NOTES-RETAINED-WAREHOUSES", title: "客户同工序多条备注及购货留厂选客户仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md, docs/OP_MANUAL_ORDER_SALES.md"},
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
+		{table: "req_product", code: "PR-811-GREEN-COLUMN-ORDER", title: "生豆表格列顺序与晒场号录入", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR811-GREEN-COLUMNS", title: "批次表头拖动、内容自适应和维度原值编号", status: "done", assignee: "Codex", evidence: "green_instances_postgres_test.go, green_cards_postgres_test.go, greenPages.test.ts"},
 		{table: "req_product", code: "PR-810-GREEN-RECORD-METADATA", title: "生豆表格的记录序号、时间和操作人", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
 		{table: "req_dev", code: "DEV-PR810-ROW-METADATA", title: "记录拖动排序、自动编号与首次录入信息留存", status: "done", assignee: "Codex", evidence: "green_instances_postgres_test.go, greenPages.test.ts"},
 		{table: "req_product", code: "PR-809-GREEN-TABLE-INSTANCES", title: "生豆批次表格模板与独立记录", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},

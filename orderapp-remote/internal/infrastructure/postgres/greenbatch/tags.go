@@ -157,6 +157,14 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 		if name == "" || utf8.RuneCountInString(name) > 4000 {
 			return bad("请填写有效的标签名称")
 		}
+		if field.UsesValue() {
+			var created bool
+			tag, created, err = s.ensureTag(ctx, tx, field.ID, name)
+			if err != nil || !created {
+				return err
+			}
+			return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_tag", &tag.ID, "add_value", nil, nil, nil, pg.AuditMeta{"field": field.ID, "name": name})
+		}
 		code := strings.TrimSpace(cmd.Code)
 		if code != "" {
 			code, err = app.Code(code)

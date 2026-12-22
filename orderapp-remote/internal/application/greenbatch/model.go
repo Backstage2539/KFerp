@@ -18,6 +18,7 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
+	ValueMode  string `json:"value_mode,omitempty"`
 	TableID    string `json:"table_id,omitempty"` // Read during migration from shared table bindings.
 	LegacyKind string `json:"legacy_kind,omitempty"`
 	Code       string `json:"code"`
@@ -41,11 +42,12 @@ type Config struct {
 	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
-	Code  string `json:"code"`
-	Color string `json:"color"`
-	Min   *int   `json:"min"`
-	Max   *int   `json:"max"`
-	Group string `json:"group"`
+	ValueMode string `json:"value_mode,omitempty"`
+	Code      string `json:"code"`
+	Color     string `json:"color"`
+	Min       *int   `json:"min"`
+	Max       *int   `json:"max"`
+	Group     string `json:"group"`
 
 	Enabled bool       `json:"enabled"`
 	Rule    []RulePart `json:"rule"`

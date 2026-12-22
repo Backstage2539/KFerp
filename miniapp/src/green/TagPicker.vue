@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { Tag } from '../utils/greenBatch'
 import { errorText, findTags, saveTag, request as greenRequest } from './api'
 
-const props = defineProps<{ field: string; value?: string; required?: boolean; manage?: boolean; range?: boolean }>()
+const props = defineProps<{ field: string; value?: string; required?: boolean; manage?: boolean; range?: boolean; direct?:boolean }>()
 const emit = defineEmits<{ select: [tag: Tag]; clear: []; updated: [] }>()
 const open = ref(false)
 const deleted=ref(false)
@@ -96,7 +96,7 @@ async function persist() {
     <view v-if="open" class="choices">
       <template v-if="draft">
         <text class="label">{{ draft.name }}</text>
-        <input v-if="required || manage" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
+        <input v-if="!direct && (required || manage)" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
         <button size="mini" class="primary" :disabled="saving" @tap="persist">保存并选用</button>
         <button size="mini" :disabled="saving" @tap="draft=null">返回候选</button>
       </template>
@@ -104,9 +104,9 @@ async function persist() {
         <text v-if="manage" class="action" @tap="deleted=!deleted">{{ deleted ? '返回可用标签' : '查看已删除标签' }}</text>
         <input v-model="query" placeholder="搜索或输入新标签" maxlength="4000" />
         <view v-for="tag in tags" :key="tag.id" class="row">
-          <text class="pick-label" @tap="!deleted && !range && select(tag)">{{ tag.name }} {{ tag.code || (required ? '· 待补代表值' : '') }}</text>
+          <text class="pick-label" @tap="!deleted && !range && select(tag)">{{ tag.name }} {{ direct ? '' : tag.code || (required ? '· 待补代表值' : '') }}</text>
           <text v-if="manage" class="action" @tap="visibility(tag)">{{ deleted ? '恢复' : '删除' }}</text>
-          <text v-if="manage && !range && !deleted" class="action" @tap="prepare(tag.name,tag.code)">改代表值</text>
+          <text v-if="manage && !range && !direct && !deleted" class="action" @tap="prepare(tag.name,tag.code)">改代表值</text>
         </view>
         <text v-if="loading" class="muted">读取中…</text>
         <text v-else-if="!tags.length && !error" class="muted">暂无匹配标签</text>

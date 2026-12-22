@@ -15,6 +15,7 @@ type greenTablesStore interface {
 	SaveTable(context.Context, string, app.Table, bool) (app.Table, error)
 	Records(context.Context, string, int) ([]app.Record, error)
 	ArchiveCorrections(context.Context, string, string, int) ([]app.RowCorrection, error)
+	SetColumnOrder(context.Context, string, string, string, app.ColumnLayout) (int, error)
 	MoveInstanceRow(context.Context, string, string, string, string, app.RowMove) (int, error)
 	Instance(context.Context, string, string, int, bool) (app.TableInstance, error)
 	SelectTemplate(context.Context, string, string, string, app.TemplateChoice) error
@@ -86,6 +87,14 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	g.PUT("/tables/:table/rows/:row", obsolete)
 	g.PUT("/dimensions/:field/table", obsolete)
 	const instance = "/batches/:no/tables/:field"
+	g.PUT(instance+"/column-order", route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+		var layout app.ColumnLayout
+		if greenBody(c, &layout) != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		rev, err := store.SetColumnOrder(c.Request().Context(), miniEmployeeActor(e), c.Param("no"), c.Param("field"), layout)
+		return greenResult(c, 200, map[string]int{"revision": rev}, err)
+	}))
 	g.GET(instance, route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
 		v, err := store.Instance(c.Request().Context(), c.Param("no"), c.Param("field"), greenPage(c), c.QueryParam("order") == "position")
 		return greenResult(c, 200, v, err)

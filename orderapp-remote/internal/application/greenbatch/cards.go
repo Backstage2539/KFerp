@@ -14,6 +14,11 @@ var builtinCodes = map[string]string{"farmer": "F", "plot": "L", "variety": "V",
 var hexColor = regexp.MustCompile("^#[0-9A-Fa-f]{6}$")
 var specialName = regexp.MustCompile("^[\\p{Han}A-Za-z0-9_]{1,60}$")
 
+// Historical yard configurations have no explicit mode.
+func (f Field) UsesValue() bool {
+	return f.Kind == "text" && (f.ValueMode == "value" || (f.ValueMode == "" && f.ID == "yard"))
+}
+
 func (f Field) Regular(value string) bool {
 	n, err := strconv.Atoi(value)
 	return err == nil && strconv.Itoa(n) == value && n >= f.Min && n <= f.Max
@@ -114,6 +119,12 @@ func (c *Config) configureField(ch Change, newID string) error {
 	}
 	if ch.Group != "" {
 		f.Group = ch.Group
+	}
+	if ch.ValueMode != "" {
+		if f.Kind != "text" || f.ID == "fruit_date" || (ch.ValueMode != "value" && ch.ValueMode != "tag") {
+			return invalid("请选择有效的编号方式")
+		}
+		f.ValueMode = ch.ValueMode
 	}
 	if ch.Color != "" {
 		f.Color = strings.ToUpper(ch.Color)

@@ -370,6 +370,8 @@ it('shows original recording metadata while editing and keeps custom columns wit
  const {root,app,tap}=await mount(InstancePage,{batch:'A-01',field:'dry'})
  try {
   for(const s of ['序号','5','时间','操作人','李禾',localTime(row.created_at),'时间（自定义）','第一天'])expect(text(root)).toContain(s)
+  const header=find(root,n=>hasClass(n,'head'))[0]
+  expect(text(header)).toMatch(/序号.*时间（自定义）.*时间.*操作人/)
   expect(text(root)).not.toContain('更正 ›')
   await tap('第一天')
   expect(text(root)).toContain('李禾')
@@ -407,5 +409,45 @@ it.each(['草稿','已有批次'])('拖动%s的第3行到第1行，取消手势�
    expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry/rows/r3/position','PUT',{target_id:'r1',revision:4})
    expect(api.request.mock.calls.filter(c=>c[1]==='PUT')).toHaveLength(1)
   }
+ }finally{app.unmount();close()}
+})
+
+it('晒场号使用录入值并保留前导零和大小写',async()=>{
+ api.getConfig.mockResolvedValue({...config,tag_fields:['yard'],rule:[{field:'yard',code:'Y'}]})
+ api.findTags.mockResolvedValue([])
+ api.saveTag.mockClear()
+ const {root,app,tap}=await mount(Batch)
+ try{
+  await tap('晒场号')
+  find(root,n=>n.props.placeholder==='输入晒场号')[0].props['onUpdate:modelValue']('033f')
+  await vi.waitFor(()=>expect(text(root)).toContain('确定新增'))
+  expect(find(root,n=>n.props.placeholder==='标签代表值，如 W')).toHaveLength(0)
+  await tap('确定新增')
+  expect(api.saveTag).toHaveBeenCalledWith('yard','033f','',false,'')
+  expect(text(root)).toContain('033f')
+ }finally{app.unmount()}
+})
+
+it.each([true,false])('从表头拖动操作人到业务列前，只调整列序 (draft=%s)',async draft=>{
+ const table={id:'t',name:'晒场',version:1,columns:[{id:'time',name:'时间',kind:'text' as const}]}
+ const rows=[{id:'r',version:1,row_no:1,values:{time:'第一天'}}]
+ const local={dry:{template:table,rows}}
+ const close=registerTableDraft('header-draft','test',local)
+ api.getConfig.mockResolvedValue({...config,fields:[{id:'dry',kind:'table',name:'表格',active:true}]})
+ api.request.mockReset().mockImplementation(async(_,method)=>method==='PUT'?{revision:8}:{table,rows,revision:7,count:1,active:true})
+ const {root,app}=await mount(InstancePage,draft?{draft:'header-draft',field:'dry'}:{batch:'A-01',field:'dry'})
+ try{
+  const boxes=[0,60,120,180].map(left=>({left,right:left+60}))
+  const query={in:()=>query,select:()=>query,selectAll:()=>query,boundingClientRect:()=>query,exec:(cb:Function)=>cb([{left:0,right:240},boxes])}
+  Object.assign(uni,{createSelectorQuery:()=>query})
+  const handle=find(root,n=>hasClass(n,'column-handle'))[3]
+  const ev=(x:number)=>({touches:[{clientX:x}],stopPropagation(){},preventDefault(){}})
+  handle.props.onTouchstart(ev(210));handle.props.onTouchmove(ev(90));handle.props.onTouchcancel(ev(90))
+  expect(api.request.mock.calls.filter(c=>c[1]==='PUT')).toHaveLength(0)
+  handle.props.onTouchstart(ev(210));handle.props.onTouchmove(ev(90));handle.props.onTouchend(ev(90));await settle()
+  const order=[':row',':actor','time',':time']
+  expect(text(find(root,n=>hasClass(n,'head'))[0])).toMatch(/序号.*操作人.*时间（自定义）.*时间/)
+  if(draft)expect(draftPayload(local).dry.column_order).toEqual(order)
+  else expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry/column-order','PUT',{revision:7,column_order:order})
  }finally{app.unmount();close()}
 })

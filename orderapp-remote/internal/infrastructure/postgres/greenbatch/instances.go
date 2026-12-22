@@ -38,8 +38,8 @@ func (s Store) instanceField(ctx context.Context, tx pgx.Tx, no, id string, writ
 func (s Store) instance(ctx context.Context, tx pgx.Tx, no string, f app.Field) (app.TableInstance, error) {
 	state := app.TableInstance{FieldName: f.Name, Active: f.Active, Rows: []app.Record{}}
 	var table app.Table
-	err := tx.QueryRow(ctx, s.sql(`SELECT id,name,version,cols,template_id,revision,(SELECT count(*) FROM @.green_record_rows WHERE table_id=t.id)
- FROM @.green_record_tables t WHERE batch_no=$1 AND field_id=$2`), no, f.ID).Scan(&table.ID, &table.Name, &table.Version, &table.Columns, &state.TemplateID, &state.Revision, &state.Count)
+	err := tx.QueryRow(ctx, s.sql(`SELECT id,name,version,cols,column_order,template_id,revision,(SELECT count(*) FROM @.green_record_rows WHERE table_id=t.id)
+ FROM @.green_record_tables t WHERE batch_no=$1 AND field_id=$2`), no, f.ID).Scan(&table.ID, &table.Name, &table.Version, &table.Columns, &table.ColumnOrder, &state.TemplateID, &state.Revision, &state.Count)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return state, nil
 	}
@@ -103,14 +103,14 @@ func (s Store) chooseTemplate(ctx context.Context, tx pgx.Tx, actor, no string, 
 		return dest, app.ErrConflict
 	}
 	if state.Table == nil {
-		dest, err = scanTable(tx.QueryRow(ctx, s.sql(`INSERT INTO @.green_record_tables(id,name,cols,scope,batch_no,field_id,template_id)
-  VALUES(gen_random_uuid()::text,$1,$2,'instance',$3,$4,$5) RETURNING id,name,version,cols`), tmpl.Name, tmpl.Columns, no, f.ID, tmpl.ID))
+		dest, err = scanTable(tx.QueryRow(ctx, s.sql(`INSERT INTO @.green_record_tables(id,name,cols,scope,batch_no,field_id,template_id,column_order)
+  VALUES(gen_random_uuid()::text,$1,$2,'instance',$3,$4,$5,$6) RETURNING id,name,version,cols,column_order`), tmpl.Name, tmpl.Columns, no, f.ID, tmpl.ID, tmpl.ColumnOrder))
 	} else {
 		if _, err = tx.Exec(ctx, s.sql("DELETE FROM @.green_record_rows WHERE table_id=$1"), state.Table.ID); err != nil {
 			return dest, err
 		}
-		dest, err = scanTable(tx.QueryRow(ctx, s.sql(`UPDATE @.green_record_tables SET template_id=$2,name=$3,cols=$4,version=version+1,revision=revision+1 WHERE id=$1
-  RETURNING id,name,version,cols`), state.Table.ID, tmpl.ID, tmpl.Name, tmpl.Columns))
+		dest, err = scanTable(tx.QueryRow(ctx, s.sql(`UPDATE @.green_record_tables SET template_id=$2,name=$3,cols=$4,column_order=$5,version=version+1,revision=revision+1 WHERE id=$1
+  RETURNING id,name,version,cols,column_order`), state.Table.ID, tmpl.ID, tmpl.Name, tmpl.Columns, tmpl.ColumnOrder))
 	}
 	if err != nil {
 		return dest, err
@@ -147,6 +147,40 @@ func (s Store) SaveInstanceRow(ctx context.Context, actor, no, field string, cmd
 	})
 	return saved, err
 }
+func (s Store) SetColumnOrder(ctx context.Context, actor, no, field string, layout app.ColumnLayout) (int, error) {
+	var revision int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		f, err := s.instanceField(ctx, tx, no, field, true)
+		if err != nil {
+			return err
+		}
+		state, err := s.instance(ctx, tx, no, f)
+		if err != nil {
+			return err
+		}
+		if state.Table == nil {
+			return app.ErrMissing
+		}
+		if state.Revision != layout.Revision {
+			return app.ErrConflict
+		}
+		revision, err = s.storeLayout(ctx, tx, actor, *state.Table, layout.ColumnOrder)
+		return err
+	})
+	return revision, err
+}
+func (s Store) storeLayout(ctx context.Context, tx pgx.Tx, actor string, table app.Table, order []string) (int, error) {
+	if err := table.ValidateOrder(order); err != nil {
+		return 0, err
+	}
+	var revision int
+	err := tx.QueryRow(ctx, s.sql("UPDATE @.green_record_tables SET column_order=$2, revision=revision+1 WHERE id=$1 RETURNING revision"), table.ID, order).Scan(&revision)
+	if err != nil {
+		return 0, err
+	}
+	return revision, pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_record_table", nil, "reorder_columns", nil, nil, nil, pg.AuditMeta{"table": table.ID, "before": table.Layout(table.ColumnOrder), "after": order})
+}
+
 func (s Store) MoveInstanceRow(ctx context.Context, actor, no, field, id string, move app.RowMove) (int, error) {
 	var revision int
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -199,6 +233,11 @@ func (s Store) saveDraftTables(ctx context.Context, tx pgx.Tx, cfg app.Config, a
 		table, err := s.chooseTemplate(ctx, tx, actor, no, f, app.TemplateChoice{TemplateID: draft.TemplateID, TemplateVersion: draft.TemplateVersion})
 		if err != nil {
 			return err
+		}
+		if len(draft.ColumnOrder) > 0 {
+			if _, err = s.storeLayout(ctx, tx, actor, table, draft.ColumnOrder); err != nil {
+				return err
+			}
 		}
 		seen := map[string]bool{}
 		for _, r := range draft.Rows {

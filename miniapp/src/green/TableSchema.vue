@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import {ref} from 'vue'
-import {types,newID,type RecordTable,type Column,type ColumnKind} from './records'
+import {computed,ref} from 'vue'
+import RecordGrid from './RecordGrid.vue'
+import {types,newID,sheetColumns,type RecordTable,type Column,type ColumnKind} from './records'
 const props=defineProps<{table:RecordTable;busy:boolean}>()
 const emit=defineEmits<{save:[v:RecordTable];cancel:[]}>()
 const draft=ref<RecordTable>(JSON.parse(JSON.stringify(props.table)))
+const visible=computed(()=>draft.value.columns.filter(c=>!c.deleted))
+const layout=computed(()=>sheetColumns(visible.value,draft.value.column_order))
+const orderedFields=computed(()=>layout.value.flatMap(c=>c.field?[c.field]:[]))
 const showDeleted=ref(false)
 const kinds=Object.keys(types) as ColumnKind[]
 const labels=kinds.map(k=>types[k])
@@ -18,14 +22,15 @@ async function archive(col:Column){
 }
 function submit(){
  const columns=draft.value.columns.map(c=>({...c,name:c.name.trim(),options:c.kind==='select'?c.options?.filter(Boolean):undefined}))
- emit('save',{...draft.value,name:draft.value.name.trim(),columns})
+ emit('save',{...draft.value,name:draft.value.name.trim(),columns,column_order:layout.value.map(c=>c.id)})
 }
 </script>
 <template>
  <view class="section">
   <text class="label">模板名称</text><input v-model="draft.name" placeholder="例如：晒棚日记" maxlength="100" />
-  <text class="muted">每行自动记录序号、首次保存时间和操作人。</text>
-  <view v-for="col in draft.columns.filter(c=>!c.deleted)" :key="col.id" class="column">
+  <text class="muted">拖动表头可调整模板列顺序。序号、首次保存时间和操作人由系统记录。</text>
+  <RecordGrid :rows="[]" :columns="visible" :order="draft.column_order" :busy="busy" editable header-only @reorder="draft.column_order=$event" />
+  <view v-for="col in orderedFields" :key="col.id" class="column">
    <input v-model="col.name" placeholder="列名" maxlength="100" />
    <view class="row"><picker :range="labels" :value="kinds.indexOf(col.kind)" @change="setKind(col,Number($event.detail.value))"><view class="action">{{ types[col.kind] }} ›</view></picker>
     <text class="action" @tap="archive(col)">删除列</text></view>

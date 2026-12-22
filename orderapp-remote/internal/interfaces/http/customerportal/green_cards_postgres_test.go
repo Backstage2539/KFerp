@@ -24,7 +24,33 @@ func testGreenCards(t *testing.T, call func(string, string, any, int, any)) {
 	if f.Group != "入库记录" || f.Color != "#ABCDEF" {
 		t.Fatal(f)
 	}
-	call("POST", "/tags", app.TagChange{Field: "yard", Name: "露天"}, 400, nil)
+	call("POST", "/tags", app.TagChange{Field: "process", Name: "露天"}, 400, nil)
+	call("POST", "/tags", app.TagChange{Field: "yard", Name: "33F"}, 200, nil)
+	previousRule := append([]app.RulePart(nil), cfg.Rule...)
+	apply(app.Change{Action: "rule", Rule: []app.RulePart{{Field: "yard", Code: "Y"}}})
+	var yard app.Batch
+	call("POST", "/batches", map[string]any{"config_version": cfg.Version, "request_id": "yard-direct", "values": map[string]string{"yard": "33F"}}, 200, &yard)
+	if yard.No != "Y33F-01" {
+		t.Fatal(yard.No)
+	}
+	apply(app.Change{Action: "field", ID: "yard", ValueMode: "tag"})
+	call("POST", "/tags", app.TagChange{Field: "yard", Name: "03f", Code: "ZZ"}, 200, nil)
+	issueYard := func(requestID string) string {
+		var b app.Batch
+		call("POST", "/batches", map[string]any{"config_version": cfg.Version, "request_id": requestID, "values": map[string]string{"yard": "03f"}}, 200, &b)
+		return b.No
+	}
+	originalNo := issueYard("yard-tag-mode")
+	apply(app.Change{Action: "field", ID: "yard", ValueMode: "value"})
+	if next := issueYard("yard-value-mode"); originalNo != "YZZ-01" || next != "Y03f-02" {
+		t.Fatal("yard tag identity and literal", originalNo, next)
+	}
+	var original app.Batch
+	call("GET", "/batches/"+originalNo, nil, 200, &original)
+	if original.No != originalNo {
+		t.Fatal(original.No)
+	}
+	apply(app.Change{Action: "rule", Rule: previousRule})
 	call("POST", "/tags", app.TagChange{Field: "rack", Name: "101"}, 400, nil)
 	var t1, t2 app.Tag
 	for _, out := range []*app.Tag{&t1, &t2} {

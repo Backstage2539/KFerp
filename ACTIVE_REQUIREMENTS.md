@@ -7077,3 +7077,9 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 每张生豆批次表的新增记录带序号、首次保存时间、操作人。拖动后按位置自动重排序号，保留首次录入信息。已有记录按可信历史补齐。
 - 开发库部署前备份 `/opt/stacks/erp/backups/pre-pr810-row-metadata-20261222T132924Z.dump`。
 - DEV-PR810-ROW-METADATA。隔离 PostgreSQL 验证提交重试、换表、跨页拖动及历史兼容。微信开发者工具已用三条样本验证第 3 行拖至第 1 行再拖回，读数和操作人随原行保留。
+
+### PR-811-GREEN-COLUMN-ORDER
+
+- 分支 `codex/green-column-order`，验收人 Van。DEV-PR811-GREEN-COLUMNS。
+- 在微信开发者工具核对短值和长备注的列宽及行高，拖动表头后重新进入核对顺序。用隔离数据库核对模板顺序继承、草稿覆盖、批次独立保存、过期版本冲突和原有行排序。晒场号只输入 33F 即可发 Y33F-01，并保留前导零、大小写和历史原号。验收人 Van。
+- 开发库发布前备份 `/opt/stacks/erp/backups/pre-pr811-green-columns-20261222T155930Z.dump`。

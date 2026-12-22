@@ -110,13 +110,17 @@ func testGreenInstances(t *testing.T, store pg.Store, call func(string, string, 
 	field := cfg.Fields[len(cfg.Fields)-1].ID
 	employee()
 	cols := []obj{{"id": "temp", "name": "温度", "kind": "number"}, {"id": "pic", "name": "照片", "kind": "image"}, {"id": "time", "name": "测量时间", "kind": "datetime"}, {"id": "state", "name": "状态", "kind": "select", "options": []string{"翻动", "静置"}}, {"id": "note", "name": "备注", "kind": "text"}}
-	template := obj{"id": "ferment", "name": "厌氧发酵", "columns": cols}
+	templateOrder := []string{":row", "note", "pic", "time", "state", "temp", ":time", ":actor"}
+	draftOrder := []string{":row", "temp", "note", "time", "pic", "state", ":actor", ":time"}
+	template := obj{"id": "ferment", "name": "厌氧发酵", "columns": cols, "column_order": templateOrder}
 	call("POST", "/templates", template, 201, nil)
+	delete(template, "column_order") // Older template editors omit the display order.
 	call("POST", "/templates", obj{"id": "washed", "name": "常规发酵", "columns": []obj{cols[0]}}, 201, nil)
 	row := obj{"id": "first", "row_no": 999, "created_at": "2000-01-01T00:00:00Z", "created_by": "冒名", "values": obj{"temp": 0, "pic": photo, "time": "2026-12-22T12:00", "state": "静置", "note": "第一行"}}
 	draft := obj{"template_id": "ferment", "template_version": 1, "rows": []obj{row}}
-	newBatch := obj{"request_id": "atomic-table-draft", "config_version": cfg.Version, "tables": obj{field: draft, "yard": draft}}
+	newBatch := obj{"request_id": "atomic-table-draft", "config_version": cfg.Version, "tables": obj{field: draft, "yard": obj{"template_id": "ferment", "template_version": 1, "rows": []obj{row}}}}
 	var a, b app.Batch
+	draft["column_order"] = draftOrder
 	draft["template_version"] = 6
 	call("POST", "/batches", newBatch, 409, nil)
 	draft["template_version"] = 1
@@ -133,6 +137,9 @@ func testGreenInstances(t *testing.T, store pg.Store, call func(string, string, 
 	}
 	get := func(url string) result { var s result; call("GET", url, nil, 200, &s); return s }
 	first := get(base)
+	if fmt.Sprint(first.Table.ColumnOrder) != fmt.Sprint(draftOrder) || fmt.Sprint(get(path(a.No, "yard")).Table.ColumnOrder) != fmt.Sprint(templateOrder) {
+		t.Fatal("instances should retain their own column order", first.Table)
+	}
 	if first.Count != 1 || string(first.Rows[0].Values["pic"]) != "\""+photo+"\"" {
 		t.Fatal(first)
 	}
@@ -243,6 +250,22 @@ func testGreenInstances(t *testing.T, store pg.Store, call func(string, string, 
 	if len(pageOne.Rows) != 50 || pageOne.Rows[0].ID != "page-row-51" || pageOne.Rows[49].RowNo != 50 || pageTwo.Rows[0].ID != "page-row-50" || pageTwo.Rows[0].RowNo != 51 {
 		t.Fatal("cross-page move")
 	}
+	order := []string{":row", "temp", ":actor", ":time"}
+	layout := obj{"revision": get(ordered).Revision, "column_order": order}
+	call("PUT", ordered+"/column-order", layout, 200, nil)
+	call("PUT", ordered+"/column-order", layout, 409, nil)
+	var displayed struct {
+		Table struct {
+			Order []string `json:"column_order"`
+		}
+	}
+	call("GET", ordered, nil, 200, &displayed)
+	if fmt.Sprint(displayed.Table.Order) != fmt.Sprint(order) {
+		t.Fatal(displayed)
+	}
+	layout["revision"] = get(ordered).Revision
+	layout["column_order"] = []string{"temp", "temp"}
+	call("PUT", ordered+"/column-order", layout, 400, nil)
 	template["version"] = 1
 	cols[0]["kind"] = "text"
 	call("PUT", "/templates/ferment", template, 400, nil)

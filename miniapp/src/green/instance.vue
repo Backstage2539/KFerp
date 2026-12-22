@@ -5,7 +5,7 @@ import {defaultMiniappShare,defaultMiniappTimelineShare,refreshMiniappShareMenu}
 import {useSessionStore} from '../stores/session'
 import {MiniRequestError} from '../api/client'
 import {getConfig,errorText} from './api'
-import {instance,listTemplates,lookupTableDraft,moveReading,newID,pickTemplate,saveReading,type Instance,type TableRow,type RecordTable} from './records'
+import {instance,saveColumnOrder,sheetColumns,listTemplates,lookupTableDraft,moveReading,newID,pickTemplate,saveReading,type Instance,type TableRow,type RecordTable} from './records'
 import TableRowEditor from './TableRowEditor.vue'
 import RecordGrid from './RecordGrid.vue'
 
@@ -22,6 +22,8 @@ const busy=ref(false)
 const error=ref('')
 const page=ref(1)
 const columns=computed(()=>state.value?.table?.columns.filter(c=>!c.deleted) || [])
+
+const editorColumns=computed(()=>sheetColumns(columns.value,state.value?.table?.column_order).flatMap(c=>c.field?[c.field]:[]))
 
 function localTables(){return lookupTableDraft(draftKey.value,session.token)}
 function fail(e:unknown){
@@ -97,6 +99,20 @@ async function save(r:TableRow){
   editing.value=undefined;await load()
  }catch(e){fail(e)}finally{busy.value=false}
 }
+async function reorderColumns(order:string[]){
+ const current=state.value
+ if(busy.value || !current?.active || !current.table)return
+ busy.value=true;error.value=''
+ try{
+  const revision=batch.value ? (await saveColumnOrder(batch.value,field.value,order,current.revision)).revision : current.revision
+  const table={...current.table,column_order:order}
+  if(!batch.value)localTables()[field.value].template=table
+  state.value={...current,revision,table}
+ }catch(e){
+  if(e instanceof MiniRequestError && e.statusCode===409){await load();error.value='表格已更新，请重新拖动表头。'}
+  else fail(e)
+ }finally{busy.value=false}
+}
 async function move(source:string,target:string){
  const current=state.value
  if(busy.value || !current?.active || !current.table || source===target)return
@@ -156,10 +172,10 @@ onShow(()=>{void refreshMiniappShareMenu()})
     <view v-if="!templates.length && !busy"><text class="muted">尚无可用模板</text><navigator url="/green/table" class="action">新建模板 ›</navigator></view>
     <button v-if="state.table" :disabled="busy" @tap="selecting=false">取消选择</button>
    </view>
-   <TableRowEditor v-else-if="editing" :key="editing.id" :row="editing" :draft="!batch" :columns="columns" :busy="busy" @save="save" @cancel="editing=undefined" />
+   <TableRowEditor v-else-if="editing" :key="editing.id" :row="editing" :draft="!batch" :columns="editorColumns" :busy="busy" @save="save" @cancel="editing=undefined" />
    <template v-else-if="state.table">
     <view v-if="state.active" class="toolbar"><text class="action" @tap="load(true)">更换模板</text><button size="mini" class="primary" :disabled="!columns.length || busy" @tap="edit()">＋ 新增记录</button></view>
-    <RecordGrid :draft="!batch" :rows="state.rows" :columns="columns" :editable="state.active" :busy="busy" :revision="state.revision" @edit="edit" @move="move" />
+    <RecordGrid :draft="!batch" :order="state.table.column_order" :rows="state.rows" @reorder="reorderColumns" :columns="columns" :editable="state.active" :busy="busy" :revision="state.revision" @edit="edit" @move="move" />
     <button v-if="batch && state.rows.length<state.count" :disabled="busy" @tap="next">更多记录</button>
    </template>
   </template>

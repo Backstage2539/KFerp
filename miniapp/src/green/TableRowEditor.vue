@@ -38,8 +38,6 @@ function submit(){
   <text class="title">{{ row.version ? '编辑记录' : '新增记录' }}</text>
   <view class="metadata">
    <view><text class="muted">序号</text><text>{{ !row.version && !draft ? '预计 ' : '' }}{{ row.row_no ?? '—' }}</text></view>
-   <view><text class="muted">时间</text><text>{{ creationTime(row,draft) }}</text></view>
-   <view><text class="muted">操作人</text><text>{{ row.created_by ? employeeName(row.created_by) : '历史未记录' }}</text></view>
   </view>
   <view v-for="c in columns" :key="c.id" class="cell">
    <view class="row"><text class="label">{{ recordColumnName(c) }}</text><text v-if="values[c.id]!==undefined" class="action" @tap="delete values[c.id]">清空</text></view>
@@ -50,6 +48,10 @@ function submit(){
    <picker v-else-if="c.kind==='select'" :range="c.options" @change="values[c.id]=c.options![Number($event.detail.value)]"><view class="action">{{ values[c.id] || '请选择' }} ›</view></picker>
    <view v-else-if="c.kind==='image'"><BatchValue v-if="values[c.id]" :field="photoField(c)" :value="values[c.id]" /><button size="mini" :disabled="uploading" @tap="photo(c)">选择照片</button></view>
    <input v-else :value="String(values[c.id] ?? '')" :placeholder="c.kind==='number'?'输入数字':'输入文本'" maxlength="4000" @input="input(c.id,$event)" />
+  </view>
+  <view class="metadata">
+   <view><text class="muted">时间</text><text>{{ creationTime(row,draft) }}</text></view>
+   <view><text class="muted">操作人</text><text>{{ row.created_by ? employeeName(row.created_by) : '历史未记录' }}</text></view>
   </view>
   <view v-if="error" class="error">{{ error }}</view>
   <view class="toolbar"><button :disabled="busy || uploading" @tap="emit('cancel')">取消</button><button class="primary" :disabled="busy || uploading" @tap="submit">保存记录</button></view>

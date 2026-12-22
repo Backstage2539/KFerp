@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {hasValue,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
+import {hasValue,usesFieldValue,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
 import {choosePhoto,errorText,findTags,saveTag} from './api'
 import BatchValue from './BatchValue.vue'
 import BatchLinks from './BatchLinks.vue'
@@ -16,12 +16,13 @@ const loading=ref(false)
 const busy=ref(false)
 const error=ref('')
 const isRange=props.field.kind==='range'
+const direct=usesFieldValue(props.field)
 const choices=isRange || props.tagged
 const exact=computed(()=>tags.value.find(t=>t.name===query.value.trim()))
-const needsConfirm=computed(()=>!!query.value.trim() && !loading.value && (isRange ? !regularChoice(props.field,query.value.trim()) && !exact.value : !exact.value?.code))
+const needsConfirm=computed(()=>!!query.value.trim() && !loading.value && (isRange ? !regularChoice(props.field,query.value.trim()) && !exact.value : direct ? !exact.value : !exact.value?.code))
 function pick(tag:Tag) {
  if(busy.value) return
- if(!isRange && !tag.code) {query.value=tag.name;return}
+ if(!direct && !isRange && !tag.code) {query.value=tag.name;return}
  emit('commit',tag.name)
 }
 const limit=ref(100)
@@ -65,9 +66,9 @@ async function commit(){
   if(choices) {
    const name=query.value.trim()
    if(!name){emit('commit');return}
-   if(isRange && !regularChoice(props.field,name) && !exact.value) {
+   if((direct || isRange && !regularChoice(props.field,name)) && !exact.value) {
     await saveTag(props.field.id,name,'',false,'')
-   } else if(!isRange && !exact.value?.code) {
+   } else if(!direct && !isRange && !exact.value?.code) {
     if(!/^[A-Za-z0-9]{1,16}$/.test(code.value.trim())) throw new Error('请填写 1 至 16 位字母或数字作为标签代号')
     await saveTag(props.field.id,name,code.value.trim(),false,'')
    }
@@ -86,7 +87,7 @@ async function commit(){
 <template>
  <view class="card-editor">
   <template v-if="choices">
-   <input v-model="query" :focus="true" :placeholder="isRange ? '搜索数字或输入特殊架位' : '搜索或输入新标签'" />
+   <input v-model="query" :focus="true" :placeholder="isRange ? '搜索数字或输入特殊架位' : direct ? '输入'+field.name : '搜索或输入新标签'" />
    <scroll-view scroll-y class="candidate-scroll">
     <view class="choice-grid">
      <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:n===String(value)}" @tap="!busy && emit('commit',n)">{{ n }}</text>
@@ -96,7 +97,7 @@ async function commit(){
     <text v-if="more" class="action" @tap="moreTags">更多候选</text>
    </scroll-view>
    <text v-if="loading" class="muted">读取候选…</text>
-   <input v-if="!isRange && !loading && query.trim() && !exact?.code" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
+   <input v-if="!direct && !isRange && !loading && query.trim() && !exact?.code" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
    <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">保存后加入特殊架位</text>
   </template>
   <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
