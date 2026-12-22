@@ -18,12 +18,16 @@ type ProcessingPublicationService interface {
 }
 
 type Dependencies struct {
+	Recipes               RecipeService
 	ProcessingPublication ProcessingPublicationService
 	Creator               *app.Service
 	Authz                 support.AuthzService
 }
 
 func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
+	if dependencies.Recipes != nil {
+		registerRecipes(e, dependencies)
+	}
 	service := dependencies.Creator
 	e.GET("/api/product-creator/modules", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]any{"modules": app.ModuleCatalog()})

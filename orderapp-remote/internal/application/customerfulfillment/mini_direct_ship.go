@@ -99,13 +99,14 @@ type MiniDirectShipCategory struct {
 }
 
 type MiniDirectShipCatalog struct {
-	FulfillmentSettings *FulfillmentSettings       `json:"fulfillment_settings,omitempty"`
-	FulfillmentMode     string                     `json:"fulfillment_mode,omitempty"`
-	SourceWarehouse     string                     `json:"source_warehouse,omitempty"`
-	CurrentCustomerID   int64                      `json:"current_customer_id"`
-	Categories          []MiniDirectShipCategory   `json:"categories,omitempty"`
-	ProductFamilies     []map[string]any           `json:"product_families"`
-	PriceTables         []MiniDirectShipPriceTable `json:"price_tables"`
+	RawWarehouses       []CustomerInventoryWarehouse `json:"raw_warehouses,omitempty"`
+	FulfillmentSettings *FulfillmentSettings         `json:"fulfillment_settings,omitempty"`
+	FulfillmentMode     string                       `json:"fulfillment_mode,omitempty"`
+	SourceWarehouse     string                       `json:"source_warehouse,omitempty"`
+	CurrentCustomerID   int64                        `json:"current_customer_id"`
+	Categories          []MiniDirectShipCategory     `json:"categories,omitempty"`
+	ProductFamilies     []map[string]any             `json:"product_families"`
+	PriceTables         []MiniDirectShipPriceTable   `json:"price_tables"`
 }
 
 type MiniDirectShipPriceTable struct {

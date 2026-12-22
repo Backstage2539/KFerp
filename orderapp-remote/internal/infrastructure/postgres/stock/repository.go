@@ -466,9 +466,14 @@ func (r Repository) ListMaterialBalances(ctx context.Context, query stockapp.Mat
 }
 
 func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.WarehouseInventoryQuery) (stockapp.WarehouseInventoryResult, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return stockapp.WarehouseInventoryResult{}, err
+	}
+	defer tx.Rollback(ctx)
 	q := strings.TrimSpace(query.Q)
 	qLike := "%" + q + "%"
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		WITH warehouse_inventory AS (
 			SELECT l.warehouse,
 			       COALESCE(w.name,l.warehouse) AS warehouse_name,
@@ -588,8 +593,8 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 		       CASE WHEN bga.id IS NULL THEN '' ELSE 'warehouse_inventory' END,
 		       wi.item_type,wi.item_id,wi.item_name,wi.spec_g,wi.bom_spec_id,wi.bom_variant_id,wi.bom_spec_name,wi.inventory_unit,wi.batch_id,wi.batch_code,
 		       wi.qty_g,wi.qty_units,COALESCE(wi.unit_cost,0),wi.cost_unavailable,wi.quality_status,to_char(wi.updated_at,'YYYY-MM-DD HH24:MI'),
-		       count(*) OVER()::int AS total_count
-		FROM warehouse_inventory wi
+		       COALESCE(site.customer_id,0), count(*) OVER()::int AS total_count
+		FROM warehouse_inventory wi LEFT JOIN %[1]s.warehouses site ON site.code=wi.warehouse
 		LEFT JOIN %[1]s.business_group_assignments bga ON bga.object_ref=wi.warehouse AND bga.object_id=0 AND lower(bga.usage_key)='warehouse_inventory' AND lower(bga.object_key)='warehouse'
 		LEFT JOIN %[1]s.business_groups bg ON bg.id=bga.group_id
 		LEFT JOIN %[1]s.business_group_items item ON item.id=bga.group_item_id
@@ -606,8 +611,12 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 	total := 0
 	for rows.Next() {
 		var row stockapp.WarehouseInventoryRow
-		if err := rows.Scan(&row.Warehouse, &row.WarehouseName, &row.WarehouseKind, &row.GroupID, &row.GroupName, &row.GroupItemID, &row.GroupItemName, &row.GroupSource, &row.ItemType, &row.ItemID, &row.ItemName, &row.SpecG, &row.BomSpecID, &row.BomVariantID, &row.BomSpecName, &row.InventoryUnit, &row.BatchID, &row.BatchCode, &row.QtyG, &row.QtyUnits, &row.UnitCost, &row.CostUnavailable, &row.QualityStatus, &row.UpdatedAt, &total); err != nil {
+		var owner int64
+		if err := rows.Scan(&row.Warehouse, &row.WarehouseName, &row.WarehouseKind, &row.GroupID, &row.GroupName, &row.GroupItemID, &row.GroupItemName, &row.GroupSource, &row.ItemType, &row.ItemID, &row.ItemName, &row.SpecG, &row.BomSpecID, &row.BomVariantID, &row.BomSpecName, &row.InventoryUnit, &row.BatchID, &row.BatchCode, &row.QtyG, &row.QtyUnits, &row.UnitCost, &row.CostUnavailable, &row.QualityStatus, &row.UpdatedAt, &owner, &total); err != nil {
 			return stockapp.WarehouseInventoryResult{}, err
+		}
+		if owner > 0 && row.ItemType == "material" && (row.WarehouseKind == "raw" || row.WarehouseKind == "raw_materials") {
+			row.CustomerLot = &stockapp.CustomerInventoryLot{OwnerID: owner}
 		}
 		out = append(out, row)
 	}
@@ -618,6 +627,9 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 	if len(out) > query.Limit {
 		out = out[:query.Limit]
 		hasNext = true
+	}
+	if err = r.describeCustomerLots(ctx, tx, out); err != nil {
+		return stockapp.WarehouseInventoryResult{}, err
 	}
 	return stockapp.WarehouseInventoryResult{Rows: out, Total: total, HasNext: hasNext}, nil
 }

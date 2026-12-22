@@ -1,0 +1,49 @@
+package productcreator
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/labstack/echo/v4"
+	"orderapp/internal/interfaces/http/support"
+)
+
+type RecipeService interface {
+	GreenReceiptOptions(context.Context, int64, string) (any, error)
+	BindGreenReceiptMaterial(context.Context, int64, int64, int64, string) error
+}
+
+func registerRecipes(e *echo.Echo, d Dependencies) {
+	const base = "/api/product-creator/customer-recipes"
+	e.GET(base+"/green-materials", func(c echo.Context) error {
+		if err := requireCreatorPermissions(c, d.Authz, []string{"materials.read", "products.read"}); err != nil || c.Response().Committed {
+			return err
+		}
+		owner, err := strconv.ParseInt(c.QueryParam("customer_id"), 10, 64)
+		if err != nil || owner <= 0 {
+			return c.JSON(400, map[string]string{"error": "请选择客户"})
+		}
+		data, err := d.Recipes.GreenReceiptOptions(c.Request().Context(), owner, c.QueryParam("q"))
+		if err != nil {
+			return productCreatorError(c, err)
+		}
+		return c.JSON(200, data)
+	})
+	e.POST(base+"/green-materials", func(c echo.Context) error {
+		if err := requireCreatorPermissions(c, d.Authz, []string{"materials.write", "products.read"}); err != nil || c.Response().Committed {
+			return err
+		}
+		var cmd struct {
+			Owner    int64 `json:"customer_id"`
+			Product  int64 `json:"product_id"`
+			Material int64 `json:"material_id"`
+		}
+		if err := c.Bind(&cmd); err != nil || cmd.Owner <= 0 || cmd.Material <= 0 || cmd.Product <= 0 {
+			return c.JSON(400, map[string]string{"error": "请选择客户、销售商品及原料"})
+		}
+		if err := d.Recipes.BindGreenReceiptMaterial(c.Request().Context(), cmd.Owner, cmd.Product, cmd.Material, support.ActorOf(c)); err != nil {
+			return productCreatorError(c, err)
+		}
+		return c.JSON(200, map[string]bool{"saved": true})
+	})
+}

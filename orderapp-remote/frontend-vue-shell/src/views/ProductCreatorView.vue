@@ -13,6 +13,7 @@
         </button>
       </div>
 
+      <CustomerGreenMaterialBinding />
       <div class="pc-summary-row">
         <div class="pc-summary-card"><span>可用模板</span><strong>{{ publishedCount }}</strong><small>已发布，可直接创建</small></div>
         <div class="pc-summary-card"><span>我的草稿</span><strong>{{ draftCount }}</strong><small>未发布的流程设计</small></div>
@@ -401,6 +402,7 @@
 </template>
 
 <script setup>
+import CustomerGreenMaterialBinding from '../components/CustomerGreenMaterialBinding.vue'
 import { formatWeightG } from '../lib/logistics-weight.js'
 import { computed, markRaw, onMounted, ref, watch, nextTick } from 'vue'
 import { Background } from '@vue-flow/background'

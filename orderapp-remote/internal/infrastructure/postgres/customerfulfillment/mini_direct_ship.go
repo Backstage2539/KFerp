@@ -456,6 +456,21 @@ func (r *Repository) PreviewMiniDirectShip(ctx context.Context, cmd app.MiniDire
 }
 
 func (r *Repository) EnrichMiniDirectShipCatalog(ctx context.Context, query app.MiniDirectShipCatalogQuery, catalog app.MiniDirectShipCatalog) (app.MiniDirectShipCatalog, error) {
+	if query.UsageCode == "product_order" {
+		rows, err := r.pool.Query(ctx, fmt.Sprintf("SELECT code,name,kind FROM %s.warehouses WHERE customer_id=$1 AND active AND is_virtual AND kind IN ('raw','raw_materials') ORDER BY name,code", r.schema), query.CustomerID)
+		if err != nil {
+			return catalog, err
+		}
+		catalog.RawWarehouses, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (app.CustomerInventoryWarehouse, error) {
+			var w app.CustomerInventoryWarehouse
+			err := row.Scan(&w.WarehouseCode, &w.WarehouseName, &w.Kind)
+			return w, err
+		})
+		if err != nil {
+			return catalog, err
+		}
+	}
+
 	stock, err := r.loadMiniCustomerFinishedStock(ctx, r.pool, query.CustomerID, false)
 	if err != nil {
 		return app.MiniDirectShipCatalog{}, err

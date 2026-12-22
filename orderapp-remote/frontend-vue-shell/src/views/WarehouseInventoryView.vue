@@ -146,9 +146,15 @@
                       <strong>{{ inventorySpecLabel(row) }}</strong>
                       <small v-if="inventoryUnitLabel(row)">库存单位：{{ inventoryUnitLabel(row) }}</small>
                     </td>
-                    <td>{{ row.batch_code || '-' }}</td>
+                    <td>
+                      <span>{{ row.batch_code || '-' }}</span>
+                      <small v-if="row.customer_lot">货主 {{ row.customer_lot.owner_name }} · {{ row.customer_lot.source }} {{ row.customer_lot.document_no }}</small>
+                    </td>
                     <td><span class="quality-pill" :class="qualityClass(row.quality_status)">{{ qualityLabel(row.quality_status) }}</span></td>
-                    <td>{{ inventoryQtyLabel(row) }}</td>
+                    <td>
+                      {{ inventoryQtyLabel(row) }}
+                      <small v-if="row.customer_lot">可领 {{ row.customer_lot.available_g / 1000 }} kg</small>
+                    </td>
                     <td>{{ row.cost_unavailable ? '待核算' : money(row.unit_cost) }}</td>
                     <td>{{ row.updated_at || '-' }}</td>
                     <td><button class="link" type="button" :disabled="inventoryCategoryMoveActive" @click="openTraceDrawer(row.batch_code || '')">追溯</button></td>
@@ -193,9 +199,15 @@
                     <strong>{{ inventorySpecLabel(row) }}</strong>
                     <small v-if="inventoryUnitLabel(row)">库存单位：{{ inventoryUnitLabel(row) }}</small>
                   </td>
-                  <td>{{ row.batch_code || '-' }}</td>
+                  <td>
+                    <span>{{ row.batch_code || '-' }}</span>
+                    <small v-if="row.customer_lot">货主 {{ row.customer_lot.owner_name }} · {{ row.customer_lot.source }} {{ row.customer_lot.document_no }}</small>
+                  </td>
                   <td><span class="quality-pill" :class="qualityClass(row.quality_status)">{{ qualityLabel(row.quality_status) }}</span></td>
-                  <td>{{ inventoryQtyLabel(row) }}</td>
+                  <td>
+                    {{ inventoryQtyLabel(row) }}
+                    <small v-if="row.customer_lot">可领 {{ row.customer_lot.available_g / 1000 }} kg</small>
+                  </td>
                   <td>{{ row.cost_unavailable ? '待核算' : money(row.unit_cost) }}</td>
                   <td>{{ row.updated_at || '-' }}</td>
                   <td v-if="!isCustomerInventoryContext"><button class="link" type="button" @click="openTraceDrawer(row.batch_code || '')">追溯</button></td>

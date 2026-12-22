@@ -288,31 +288,39 @@ type WarehouseInventoryQuery struct {
 	Offset      int
 }
 
+type CustomerInventoryLot struct {
+	OwnerID    int64  `json:"owner_id"`
+	OwnerName  string `json:"owner_name"`
+	Source     string `json:"source"`
+	DocumentNo string `json:"document_no"`
+	AvailableG int64  `json:"available_g"`
+}
 type WarehouseInventoryRow struct {
-	CostUnavailable bool    `json:"cost_unavailable"`
-	Warehouse       string  `json:"warehouse"`
-	WarehouseName   string  `json:"warehouse_name"`
-	WarehouseKind   string  `json:"warehouse_kind"`
-	GroupID         int64   `json:"group_id"`
-	GroupName       string  `json:"group_name"`
-	GroupItemID     int64   `json:"group_item_id"`
-	GroupItemName   string  `json:"group_item_name"`
-	GroupSource     string  `json:"group_source"`
-	ItemType        string  `json:"item_type"`
-	ItemID          int64   `json:"item_id"`
-	ItemName        string  `json:"item_name"`
-	SpecG           int64   `json:"spec_g"`
-	BomSpecID       int64   `json:"bom_spec_id,omitempty"`
-	BomVariantID    int64   `json:"bom_variant_id,omitempty"`
-	BomSpecName     string  `json:"bom_spec_name,omitempty"`
-	InventoryUnit   string  `json:"inventory_unit,omitempty"`
-	BatchID         int64   `json:"batch_id"`
-	BatchCode       string  `json:"batch_code"`
-	QtyG            int64   `json:"qty_g"`
-	QtyUnits        int64   `json:"qty_units"`
-	UnitCost        float64 `json:"unit_cost"`
-	QualityStatus   string  `json:"quality_status"`
-	UpdatedAt       string  `json:"updated_at"`
+	CustomerLot     *CustomerInventoryLot `json:"customer_lot,omitempty"`
+	CostUnavailable bool                  `json:"cost_unavailable"`
+	Warehouse       string                `json:"warehouse"`
+	WarehouseName   string                `json:"warehouse_name"`
+	WarehouseKind   string                `json:"warehouse_kind"`
+	GroupID         int64                 `json:"group_id"`
+	GroupName       string                `json:"group_name"`
+	GroupItemID     int64                 `json:"group_item_id"`
+	GroupItemName   string                `json:"group_item_name"`
+	GroupSource     string                `json:"group_source"`
+	ItemType        string                `json:"item_type"`
+	ItemID          int64                 `json:"item_id"`
+	ItemName        string                `json:"item_name"`
+	SpecG           int64                 `json:"spec_g"`
+	BomSpecID       int64                 `json:"bom_spec_id,omitempty"`
+	BomVariantID    int64                 `json:"bom_variant_id,omitempty"`
+	BomSpecName     string                `json:"bom_spec_name,omitempty"`
+	InventoryUnit   string                `json:"inventory_unit,omitempty"`
+	BatchID         int64                 `json:"batch_id"`
+	BatchCode       string                `json:"batch_code"`
+	QtyG            int64                 `json:"qty_g"`
+	QtyUnits        int64                 `json:"qty_units"`
+	UnitCost        float64               `json:"unit_cost"`
+	QualityStatus   string                `json:"quality_status"`
+	UpdatedAt       string                `json:"updated_at"`
 }
 
 type WarehouseInventoryResult struct {
@@ -326,6 +334,7 @@ type WarehouseInventoryResult struct {
 }
 
 type TransferOptionsQuery struct {
+	MaterialBatchIDs         []int64 `json:"-"` // Restrict internal inventory lookups to the visible page.
 	Warehouse, ItemType, Q   string
 	ItemID, BomSpecID, SpecG int64
 	Limit, Offset            int
