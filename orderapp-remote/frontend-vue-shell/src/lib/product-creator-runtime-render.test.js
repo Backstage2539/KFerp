@@ -10,7 +10,6 @@ let code = compileScript(descriptor, { id: 'pc-runtime-render', inlineTemplate: 
 // The canvas is irrelevant to form rendering; keep the real form and helpers.
 code = code.replace(/import \{ (Background|VueFlow) \} from '[^']+'/g, (_, name) => `const ${name} = {render: () => null}`)
 code = code.replace(/import BusinessGroupClassificationPicker from '[^']+'/g, 'const BusinessGroupClassificationPicker = {render: () => null}')
-code = code.replace(/import CustomerRecipeMaterials from '[^']+'/g, 'const CustomerRecipeMaterials = {render: () => null}')
 code = code.replace(/import ProductCreatorNode from '[^']+'/g, 'const ProductCreatorNode = {render: () => null}')
 code = code.replace(/import ProductCreatorCustomerPicker from '[^']+'/g, 'const ProductCreatorCustomerPicker = {render: () => null}')
 code = code.replace(/from (['"])([^'"]+)\1/g, (match, quote, path) => `from ${JSON.stringify(path.startsWith('.') ? new URL(path, filename).href : import.meta.resolve(path))}`)

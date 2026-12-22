@@ -7057,13 +7057,6 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - DEV-PR806-RANGES 数字区间、特殊架位、可空编号与历史批次兼容。
 - 已通过 PostgreSQL 隔离接口测试、后端全量测试、小程序 688 项测试、类型检查和开发包编译。390px 浏览器验证改色、首次标签及特殊架位保存复用、建批及列表。微信开发者工具自动化连接超时，真机验收待 Van 核对。
 
-### PR-807-CUSTOMER-OWNED-RECIPE-REUSE
-- 分支 `codex/customer-owned-recipe-reuse`，验收人 Van。
-- DEV-PR807-01 客户原料仓留厂生豆实收、来料和货主隔离。
-- DEV-PR807-02 客户商品沿用工厂配方，保留商品编号及已确认工单。
-- DEV-PR807-03 展示上游差异、逐商品升版及完整业务验收。
-- 隔离 PostgreSQL 已覆盖购豆 20 kg、客户送料 10 kg、烘焙 12 kg、制袋 49 袋及厂供滤袋领 50 退 1，含并发建品、旧单冻结及逐商品升版。见 `orderapp-remote/docs/acceptance/2026-12-21-customer-owned-recipes.md`。
-
 ### PR-808-GREEN-DIMENSION-TABLES
 - Branch: codex/green-dimension-tables
 - Owner: Van / Codex

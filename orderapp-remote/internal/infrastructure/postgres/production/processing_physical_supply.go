@@ -10,9 +10,9 @@ import (
 )
 
 type processingPhysicalHold struct {
-	kind                                string
-	component, spec, owner, g, n, stage int64
-	warehouse                           string
+	kind                         string
+	component, spec, owner, g, n int64
+	warehouse                    string
 }
 
 func processingPhysicalHoldsTx(ctx context.Context, tx pgx.Tx, schema string, request, customer int64) ([]processingPhysicalHold, error) {
@@ -24,14 +24,14 @@ func processingPhysicalHoldsTx(ctx context.Context, tx pgx.Tx, schema string, re
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT CASE WHEN component_type='finished_product' THEN 'product' ELSE 'material' END,material_id,COALESCE((to_jsonb(r)->>'component_bom_spec_id')::bigint,0),source_customer_id,CASE WHEN material_batch_id>0 OR finished_stock_batch_id>0 THEN 'wip' ELSE source_warehouse_code END,
- coalesce((to_jsonb(r)->>'recipe_stage_material_id')::bigint,0),SUM(greatest(0,reserved_g-consumed_g-returned_g))::bigint,SUM(greatest(0,reserved_units-consumed_units-returned_units))::bigint
- FROM %s.customer_processing_material_reservations r WHERE request_item_id=$1 AND customer_id=$2 AND source_customer_id IN(0,$2) AND status='reserved' GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5`, schema), request, customer)
+ SUM(greatest(0,reserved_g-consumed_g-returned_g))::bigint,SUM(greatest(0,reserved_units-consumed_units-returned_units))::bigint
+ FROM %s.customer_processing_material_reservations r WHERE request_item_id=$1 AND customer_id=$2 AND source_customer_id IN(0,$2) AND status='reserved' GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5`, schema), request, customer)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (processingPhysicalHold, error) {
 		var h processingPhysicalHold
-		err := row.Scan(&h.kind, &h.component, &h.spec, &h.owner, &h.warehouse, &h.stage, &h.g, &h.n)
+		err := row.Scan(&h.kind, &h.component, &h.spec, &h.owner, &h.warehouse, &h.g, &h.n)
 		return h, err
 	})
 }
@@ -55,7 +55,7 @@ func assignProcessingPhysicalCoverage(ctx context.Context, tx pgx.Tx, schema str
 			}
 			var g, n int64
 			for _, h := range holds {
-				if h.stage == 0 && h.kind == c.Item.Type && h.component == c.Item.ID && h.spec == c.Item.BomSpecID {
+				if h.kind == c.Item.Type && h.component == c.Item.ID && h.spec == c.Item.BomSpecID {
 					g += h.g
 					n += h.n
 				}
@@ -86,7 +86,7 @@ func processingPickedOptionsTx(ctx context.Context, tx pgx.Tx, schema string, s 
 	ownerTotals := map[int64][2]int64{}
 	owners := []int64{}
 	for _, h := range holds {
-		if h.stage != s.RecipeStageMaterialID || h.kind != s.ComponentType || h.component != s.ComponentID || h.spec != s.ComponentBOMSpecID {
+		if h.kind != s.ComponentType || h.component != s.ComponentID || h.spec != s.ComponentBOMSpecID {
 			continue
 		}
 		selected = append(selected, h)

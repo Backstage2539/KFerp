@@ -18,16 +18,12 @@ type ProcessingPublicationService interface {
 }
 
 type Dependencies struct {
-	Recipes               RecipeService
 	ProcessingPublication ProcessingPublicationService
 	Creator               *app.Service
 	Authz                 support.AuthzService
 }
 
 func RegisterRoutes(e *echo.Echo, dependencies Dependencies) {
-	if dependencies.Recipes != nil {
-		registerRecipes(e, dependencies)
-	}
 	service := dependencies.Creator
 	e.GET("/api/product-creator/modules", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]any{"modules": app.ModuleCatalog()})
@@ -412,12 +408,6 @@ func configurationRunPermissions(run app.Run) []string {
 	set := map[string]bool{}
 	for _, n := range run.Workflow.Nodes {
 		if !plan.Active(n.ID) {
-			continue
-		}
-		if n.Kind == app.ModuleMaterial && inputs[n.ID]["action"] == "customer_recipe" {
-			set["bom.write"] = true
-			set["materials.write"] = true
-			set["materials.read"] = true
 			continue
 		}
 		if app.IsReusedOutput(run.Workflow, n, inputs) {
