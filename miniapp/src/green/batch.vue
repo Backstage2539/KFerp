@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../utils/miniappShare'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, reactive, onUnmounted } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
 import { type Batch, type Config, type Field, type Value, hasValue, cardStyle, regularChoice } from '../utils/greenBatch'
 import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
+import { registerTableDraft, type LocalTable, draftPayload } from './records'
+import { useSessionStore } from '../stores/session'
 import CardEditor from './CardEditor.vue'
 import BatchValue from './BatchValue.vue'
 import FieldSelection from './FieldSelection.vue'
@@ -24,6 +26,10 @@ const editingCard=ref('')
 const legacyHints=ref<Record<string,string>>({})
 const showSelection = ref(false)
 const requestID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+const tableDrafts=reactive<Record<string,LocalTable>>({})
+const session=useSessionStore()
+const dispose=registerTableDraft(requestID,session.token,tableDrafts)
+onUnmounted(dispose)
 const preview = ref('')
 const previewMessage = ref('')
 const revision = ref(0)
@@ -64,9 +70,12 @@ function localTime(iso: string) {
   return date.getFullYear() + '-' + pad(date.getMonth()+1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
 }
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
-function visible(f: Field) { return edit.value ? f.active : (f.active && !!f.table_id) || hasValue(batch.value?.values[f.id]) }
+function visible(f: Field) { return edit.value ? f.active : (f.kind==='table' && (f.active || !!batch.value?.table_fields?.includes(f.id))) || hasValue(batch.value?.values[f.id]) }
 function fieldsIn(group: string) { return cfg.value?.fields.filter(f => f.group === group && visible(f)) || [] }
-function openTable(id:string){uni.navigateTo({url:'/green/table?id='+encodeURIComponent(id)})}
+function openTable(field:string){
+ const context=no.value?'batch='+encodeURIComponent(no.value):'draft='+encodeURIComponent(requestID)
+ uni.navigateTo({url:'/green/instance?'+context+'&field='+encodeURIComponent(field)})
+}
 async function openCard(id:string) {
  if(editingCard.value && editingCard.value!==id && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
  editingCard.value=id
@@ -79,11 +88,12 @@ function commitCard(id:string,value?:Value) {
 }
 async function startDraft(source?: Batch) {
   legacyHints.value={};editingCard.value=''
+  for(const key of Object.keys(tableDrafts)) delete tableDrafts[key]
   values.value = {...source?.values}
   textValues.value = {}
   if (!no.value && source) {
     for(const field of cfg.value?.fields || []) {
-      if(field.table_id){delete values.value[field.id];continue}
+      if(field.kind==='table'){delete values.value[field.id];continue}
       if(!field.active || (field.kind!=='range' && !cfg.value?.tag_fields?.includes(field.id)) || !hasValue(values.value[field.id])) continue
       const raw=String(values.value[field.id])
       if(field.kind==='range' && regularChoice(field,raw)) continue
@@ -137,11 +147,11 @@ async function save() {
     const active: Record<string,Value> = {}
     for (const field of cfg.value.fields) {
       const v = values.value[field.id]
-      if (!field.active || field.table_id || !hasValue(v)) continue
+      if (!field.active || field.kind==='table' || !hasValue(v)) continue
       if (field.kind === 'number' && (String(v).trim() === '' || !Number.isFinite(Number(v)))) throw new Error('请填写有效数字：' + field.name)
       active[field.id] = field.kind === 'number' ? Number(v) : v
     }
-    batch.value = await saveBatch(no.value,{ version:batch.value?.version || 0, config_version:cfg.value.version, copy_from:copyFrom.value || undefined, request_id:requestID, values:active, ...(!no.value && textParts.value.length ? {text_values:{...textValues.value}} : {}), display:display.value })
+    batch.value = await saveBatch(no.value,{ version:batch.value?.version || 0, config_version:cfg.value.version, copy_from:copyFrom.value || undefined, request_id:requestID, ...(!no.value ? {tables:draftPayload(tableDrafts)} : {}), values:active, ...(!no.value && textParts.value.length ? {text_values:{...textValues.value}} : {}), display:display.value })
     no.value = batch.value.no; copyFrom.value = ''; edit.value = false
     uni.setNavigationBarTitle({title:'批次详情'}); uni.showToast({title:'已保存'})
   } catch(e) { error.value = errorText(e) }
@@ -174,14 +184,14 @@ onShow(() => { void refreshMiniappShareMenu() })
         <text class="label">{{ group }}</text>
         <view class="dimension-grid">
           <view v-for="f in fieldsIn(group)" :key="f.id" class="dimension-card" :class="{editing:editingCard===f.id}" :style="cardStyle(f)">
-            <view v-if="f.table_id && f.active" class="card-heading" @tap.stop="openTable(f.table_id)"><text class="card-name">{{ f.name }}</text><text class="batch-link">打开表格 ›</text></view>
+            <view v-if="f.kind==='table' && (f.active || batch?.table_fields?.includes(f.id))" class="card-heading" @tap.stop="openTable(f.id)"><text class="card-name">{{ f.name }}</text><text class="batch-link">{{ !no && tableDrafts[f.id] ? tableDrafts[f.id].template.name+' · '+tableDrafts[f.id].rows.length+' 行' : '打开表格' }} ›</text></view>
             <view v-else-if="edit" class="card-heading" @tap="openCard(f.id)">
               <text class="card-name">{{ f.name }}</text>
               <text v-if="hasValue(values[f.id])" class="card-content">{{ f.kind==='image' ? '已选照片' : f.kind==='link' ? (values[f.id] as string[]).length+' 个批次' : f.id==='quantity' ? values[f.id]+' kg' : values[f.id] }}</text>
               <text v-if="legacyHints[f.id]" class="card-content">原值：{{ legacyHints[f.id] }} · 待选择</text>
             </view>
             <CardEditor v-if="edit && editingCard===f.id" :field="f" :value="values[f.id]" :hint="legacyHints[f.id]" :tagged="!!cfg.tag_fields?.includes(f.id)" :current="no" @commit="commitCard(f.id,$event)" @cancel="editingCard=''" />
-            <template v-if="!edit && batch && hasValue(batch.values[f.id])"><text class="card-name">{{ f.table_id ? '历史值 · ' : '' }}{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f" :value="batch.values[f.id]" /></template>
+            <template v-if="!edit && batch && hasValue(batch.values[f.id])"><text class="card-name">{{ f.legacy_kind ? '历史值 · ' : '' }}{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f.legacy_kind ? {...f,kind:f.legacy_kind} : f" :value="batch.values[f.id]" /></template>
           </view>
         </view>
       </view>

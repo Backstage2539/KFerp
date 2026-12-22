@@ -50,6 +50,16 @@ func (s Store) installTags(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	cfg.UpgradeCards()
+	for i := range cfg.Fields {
+		f := &cfg.Fields[i]
+		if f.TableID != "" {
+			f.LegacyKind = f.Kind
+			f.Kind = "table"
+			f.TableID = ""
+			cfg.TagFields = slices.DeleteFunc(cfg.TagFields, func(id string) bool { return id == f.ID })
+			upgrade = true
+		}
+	}
 	if err = s.seedRanges(ctx, tx, cfg); err != nil {
 		return err
 	}
@@ -122,7 +132,7 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 			return err
 		}
 		field, active := cfg.Active(cmd.Field)
-		if field.TableID != "" {
+		if field.Kind == "table" {
 			return bad("此维度已关联表格")
 		}
 		if active && field.Kind == "range" {

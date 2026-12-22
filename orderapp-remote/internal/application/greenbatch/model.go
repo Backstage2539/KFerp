@@ -18,11 +18,12 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
-	TableID string `json:"table_id,omitempty"`
-	Code    string `json:"code"`
-	Color   string `json:"color"`
-	Min     int    `json:"min"`
-	Max     int    `json:"max"`
+	TableID    string `json:"table_id,omitempty"` // Read during migration from shared table bindings.
+	LegacyKind string `json:"legacy_kind,omitempty"`
+	Code       string `json:"code"`
+	Color      string `json:"color"`
+	Min        int    `json:"min"`
+	Max        int    `json:"max"`
 
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -56,6 +57,7 @@ type Change struct {
 	Fields  []string   `json:"fields"`
 }
 type Batch struct {
+	TableFields  []string `json:"table_fields,omitempty"`
 	NumberFields []string `json:"-"`
 
 	Issued      []IssuedPart               `json:"issued,omitempty"`
@@ -66,6 +68,7 @@ type Batch struct {
 	Display     []string                   `json:"display"` // nil inherits, an empty list explicitly shows only the number.
 }
 type Save struct {
+	Tables map[string]DraftTable `json:"tables,omitempty"`
 	Batch
 	TextValues    map[string]string `json:"text_values,omitempty"`
 	CopyFrom      string            `json:"copy_from,omitempty"`

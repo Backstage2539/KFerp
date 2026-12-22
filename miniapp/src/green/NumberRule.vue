@@ -12,9 +12,9 @@ watch(() => props.config.rule, rule => {
 }, { immediate: true })
 
 const available = computed(() => props.config.fields.filter(field =>
-  field.active && !field.table_id && (field.kind==="range" || field.kind==="number" || props.config.tag_fields?.includes(field.id)) && !parts.value.some(part => part.field === field.id)))
+  field.active && field.kind!=='table' && (field.kind==="range" || field.kind==="number" || props.config.tag_fields?.includes(field.id)) && !parts.value.some(part => part.field === field.id)))
 const names = computed(() => available.value.map(field => field.name))
-const canAddDate = computed(() => props.config.fields.some(field => field.id === 'fruit_date' && field.active && !field.table_id)
+const canAddDate = computed(() => props.config.fields.some(field => field.id === 'fruit_date' && field.active && field.kind!=='table')
   && !parts.value.some(part => part.field === 'fruit_date'))
 const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.length) && parts.value.every(part => {
   if (part.kind === 'date') return !!part.format

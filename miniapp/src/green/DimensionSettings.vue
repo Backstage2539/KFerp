@@ -54,9 +54,9 @@ function save(){
   <view class="dimension-grid"><text v-for="c in colors" :key="c" class="swatch" :style="{backgroundColor:c}" @tap="color=c">{{ color.toUpperCase()===c?'✓':'' }}</text></view>
   <input v-model="color" placeholder="#DAECDC" maxlength="7" />
   <view class="toolbar"><button @tap="edit=''">取消</button><button class="primary" :disabled="busy || !canSave" @tap="save">保存维度</button></view>
-  <navigator v-if="current" class="row action" :url="'/green/tables?field='+current.id">{{ current.table_id ? '更换关联表格' : '关联记录表格' }} ›</navigator>
-  <TagPicker v-if="current && !current.table_id && current.kind==='range'" :field="current.id" manage range />
-  <template v-if="current && !current.table_id && current.kind==='text' && current.id!=='fruit_date'">
+  <text v-if="current" class="muted">数据类型 · {{ kindLabels[current.kind] }}</text>
+  <TagPicker v-if="current && current.kind==='range'" :field="current.id" manage range />
+  <template v-if="current && current.kind==='text' && current.id!=='fruit_date'">
    <view class="row"><text>标签录入</text><switch :checked="config.tag_fields?.includes(current.id)" :disabled="busy || config.rule?.some(p=>p.field===current?.id)" @change="toggleTags(current.id,$event)" /></view>
    <TagPicker v-if="config.tag_fields?.includes(current.id)" :field="current.id" required manage @updated="emit('refresh')" />
   </template>

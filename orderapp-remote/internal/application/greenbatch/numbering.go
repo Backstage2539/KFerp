@@ -100,7 +100,7 @@ func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
 		switch p.Kind {
 		case "", "tag", "range", "number":
 			f, ok := c.Active(p.Field)
-			if !ok || f.TableID != "" || (f.Kind != "number" && f.Kind != "range" && !slices.Contains(c.TagFields, p.Field)) || ((p.Kind == "number" || p.Kind == "range") && p.Kind != f.Kind) {
+			if !ok || f.Kind == "table" || (f.Kind != "number" && f.Kind != "range" && !slices.Contains(c.TagFields, p.Field)) || ((p.Kind == "number" || p.Kind == "range") && p.Kind != f.Kind) {
 				return nil, invalid("请选择已启用标签的编号维度")
 			}
 			if f.Kind == "range" || f.Kind == "number" {
@@ -120,7 +120,7 @@ func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
 			p = RulePart{Kind: p.Kind, Field: p.Field, Code: code}
 		case "date":
 			f, active := c.Active(p.Field)
-			if f.TableID != "" || p.Field != "fruit_date" || !active || dateLayouts[p.Format] == "" {
+			if f.Kind == "table" || p.Field != "fruit_date" || !active || dateLayouts[p.Format] == "" {
 				return nil, invalid("请选择鲜果日期和有效的年月日格式")
 			}
 			p = RulePart{Kind: "date", Field: p.Field, Format: p.Format, Code: f.Code}

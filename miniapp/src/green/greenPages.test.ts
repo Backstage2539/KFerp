@@ -1,5 +1,9 @@
 import { it, expect, vi } from 'vitest'
 import { h, ssrContextKey } from 'vue'
+import InstancePage from './instance.vue'
+import RecordGrid from './RecordGrid.vue'
+import TableRowEditor from './TableRowEditor.vue'
+import {registerTableDraft,lookupTableDraft,draftPayload,type LocalTable} from './records'
 import List from './list.vue'
 import Batch from './batch.vue'
 import CardEditor from './CardEditor.vue'
@@ -13,7 +17,7 @@ import { clientRender, renderer, settle, find, text, hasClass, type Node } from 
 import { type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
-const api = vi.hoisted(() => ({getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
+const api = vi.hoisted(() => ({request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
@@ -21,7 +25,7 @@ vi.mock('@dcloudio/uni-app', () => ({
  onReachBottom:vi.fn(),onHide:vi.fn(),onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
  onShareAppMessage:vi.fn(),onShareTimeline:vi.fn(),
 }))
-for (const [component,path] of [[List,'list'],[Batch,'batch'],[Settings,'settings'],[CardEditor,'CardEditor'],[DimensionSettings,'DimensionSettings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
+for (const [component,path] of [[InstancePage,'instance'],[RecordGrid,'RecordGrid'],[TableRowEditor,'TableRowEditor'],[List,'list'],[Batch,'batch'],[Settings,'settings'],[CardEditor,'CardEditor'],[DimensionSettings,'DimensionSettings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
  clientRender(component,'../green/'+path+'.vue')
 }
 const ids = ['farmer','plot','variety','quantity','process','yard']
@@ -237,15 +241,15 @@ it('applies a candidate to the batch draft with a single tap',async()=>{
   expect(api.saveBatch).toHaveBeenCalledWith('PW-01',expect.objectContaining({values:{process:'日晒'}}))
  }finally{app.unmount()}
 })
-it('opens a shared table without replacing the batch draft or its historical value',async()=>{
- api.getConfig.mockResolvedValue({...config,fields:config.fields.map(f=>f.id==='yard'?{...f,table_id:'shed-log'}:f)})
+it('opens the batch and field instance while preserving historical values',async()=>{
+ api.getConfig.mockResolvedValue({...config,fields:config.fields.map(f=>f.id==='yard'?{...f,kind:'table',legacy_kind:'text'}:f)})
  api.getBatch.mockResolvedValue({no:'PW-01',version:1,values:{yard:'棚一'},display:[]})
  const {root,app,tap}=await mount(Batch,{no:'PW-01'})
  try{
   expect(text(root)).toContain('历史值');expect(text(root)).toContain('棚一')
   const button=find(root,n=>n.props.onTap && text(n).includes('打开表格')).at(-1)!
   button.props.onTap({stopPropagation(){}})
-  expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/table?id=shed-log'})
+  expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/instance?batch=PW-01&field=yard'})
  }finally{app.unmount()}
 })
 it('orders required rule parts without choosing default business values',async()=>{
@@ -313,5 +317,46 @@ it('maintains group, bounds and card color in dimension settings',async()=>{
   find(root,n=>n.props.placeholder==='#DAECDC')[0].props['onUpdate:modelValue']('#44CCAA')
   await tap('保存维度')
   expect(api.changeConfig).toHaveBeenLastCalledWith(expect.objectContaining({action:'field',id:'rack',group:'入库',min:1,max:100,color:'#44CCAA'}))
+ }finally{app.unmount()}
+})
+it('keeps new-batch readings in the owning draft and requires consent to replace its template',async()=>{
+ const templates=['厌氧发酵','常规发酵'].map((name,i)=>({id:'tmpl'+i,name,version:1,columns:[{id:'temp',name:'温度',kind:'number' as const}]}))
+ const drafts:Record<string,LocalTable>={}
+ const close=registerTableDraft('batch-request','test',drafts)
+ api.getConfig.mockResolvedValue({...config,fields:[{id:'ferment',kind:'table',name:'发酵数据',active:true}]})
+ api.request.mockReset().mockImplementation(async(path)=>{expect(path).toBe('/templates');return templates})
+ const {root,app,tap}=await mount(InstancePage,{draft:'batch-request',field:'ferment'})
+ try{
+  await tap('厌氧发酵');await tap('新增记录')
+  find(root,n=>n.props.placeholder==='输入数字')[0].props.onInput({detail:{value:'0'}})
+  await tap('保存记录')
+  expect(draftPayload(drafts)).toEqual({ferment:{template_id:'tmpl0',template_version:1,rows:[{id:expect.any(String),values:{temp:0}}]}})
+  await tap('更换模板')
+  await tap('常规发酵')
+  expect(text(root)).toContain('1 行记录')
+  await tap('取消')
+  expect(text(root)).toContain('1 行记录')
+  await tap('更换模板')
+  await tap('常规发酵');await tap('清空并更换')
+  expect(text(root)).toContain('暂无记录')
+  expect(draftPayload(drafts).ferment).toEqual({template_id:'tmpl1',template_version:1,rows:[]})
+  expect(()=>lookupTableDraft('batch-request','other')).toThrow()
+ }finally{app.unmount();close()}
+ expect(()=>lookupTableDraft('batch-request','test')).toThrow()
+})
+it('sends the revision the employee saw before confirming a saved-batch template change',async()=>{
+ const table={id:'instance-id',name:'晒棚日报',version:3,columns:[{id:'temp',name:'温度',kind:'number'}]}
+ const next={...table,id:'second',name:'精细干燥',version:5}
+ const state={table,template_id:'first',active:true,field_name:'干燥',revision:8,count:1,rows:[{id:'r',version:1,values:{temp:12}}]}
+ api.request.mockReset().mockImplementation(async(path,method)=>{
+  if(path==='/templates')return [next]
+  if(method==='PUT')return {}
+  return state
+ })
+ const {app,tap}=await mount(InstancePage,{batch:'A-01',field:'dry'})
+ try{
+  await tap('更换模板')
+  await tap('精细干燥');await tap('清空并更换')
+  expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry','PUT',{template_id:'second',template_version:5,revision:8,clear:true})
  }finally{app.unmount()}
 })

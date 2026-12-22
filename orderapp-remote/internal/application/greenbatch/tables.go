@@ -22,6 +22,13 @@ type Table struct {
 	Version int      `json:"version"`
 	Columns []Column `json:"columns"`
 }
+type RowCorrection struct {
+	Actor  string                     `json:"actor"`
+	At     string                     `json:"at"`
+	Before map[string]json.RawMessage `json:"before"`
+	After  map[string]json.RawMessage `json:"after"`
+}
+
 type Record struct {
 	ID        string                     `json:"id"`
 	Version   int                        `json:"version"`
@@ -38,9 +45,25 @@ type TagVisibility struct {
 	ID      int64  `json:"id"`
 	Deleted bool   `json:"deleted"`
 }
-type Binding struct {
-	TableID string `json:"table_id"`
-	Version int    `json:"version"`
+type DraftTable struct {
+	TemplateID      string   `json:"template_id"`
+	TemplateVersion int      `json:"template_version"`
+	Rows            []Record `json:"rows"`
+}
+type TemplateChoice struct {
+	TemplateID      string `json:"template_id"`
+	TemplateVersion int    `json:"template_version"`
+	Revision        int    `json:"revision"`
+	Clear           bool   `json:"clear"`
+}
+type TableInstance struct {
+	FieldName  string   `json:"field_name"`
+	Active     bool     `json:"active"`
+	Table      *Table   `json:"table,omitempty"`
+	TemplateID string   `json:"template_id,omitempty"`
+	Revision   int      `json:"revision"`
+	Count      int      `json:"count"`
+	Rows       []Record `json:"rows"`
 }
 
 var recordID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)

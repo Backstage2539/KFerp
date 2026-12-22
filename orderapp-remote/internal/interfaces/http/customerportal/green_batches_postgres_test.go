@@ -245,17 +245,9 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	testGreenRuleParts(t, call, linkID)
 	testGreenCards(t, call)
 	testGreenRackUpgrade(t, pool, schema, store)
-	testSharedGreenTables(t, call)
-	photoID, err := store.AddPhoto(ctx, "tester", "image/png", []byte("table-photo-fixture"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	portal.me.Permissions = []string{app.Write}
-	testGreenRecordTypes(t, call, photoID, func() { portal.me.EmployeeID++ })
-	var corrections int
-	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE entity_type='green_record_row' AND meta->>'table'='typed' AND meta->'before'->>'temperature'='0' AND meta->'after'->>'temperature'='12.5' AND meta ? 'at'").Scan(&corrections); err != nil || corrections != 1 {
-		t.Fatal("row audit", corrections, err)
-	}
+	testArchivedGreenTags(t, call)
+	testInstanceMigration(t, pool, schema, store, call, asset.ID)
+	testGreenInstances(t, call, asset.ID, func() { portal.me.EmployeeID++; portal.me.Permissions = []string{app.Write} })
 
 	portal.me.Permissions = []string{app.Write}
 	call("GET", "/tables", nil, 200, nil)
@@ -263,6 +255,11 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	portal.me.Permissions = nil
 	call("GET", "/tables", nil, 403, nil)
 	call("GET", "/tables/shed-log/rows", nil, 403, nil)
+	call("GET", "/templates", nil, 403, nil)
+	call("POST", "/templates", nil, 403, nil)
+	call("GET", "/batches/"+copied.No+"/tables/yard", nil, 403, nil)
+	call("PUT", "/batches/"+copied.No+"/tables/yard", nil, 403, nil)
+	call("POST", "/batches/"+copied.No+"/tables/yard/rows", nil, 403, nil)
 	portal.me.Permissions = nil
 	remove(source2, source2.Version, 403, nil)
 	call("GET", "/tags?field=process", nil, 403, nil)

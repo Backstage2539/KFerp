@@ -10,12 +10,14 @@ import (
 )
 
 type greenTablesStore interface {
-	Tables(context.Context) ([]app.Table, error)
-	Table(context.Context, string) (app.Table, error)
+	Tables(context.Context, string) ([]app.Table, error)
+	Table(context.Context, string, string) (app.Table, error)
 	SaveTable(context.Context, string, app.Table, bool) (app.Table, error)
 	Records(context.Context, string, int) ([]app.Record, error)
-	SaveRecord(context.Context, string, string, app.RecordSave, bool) (app.Record, error)
-	BindTable(context.Context, string, string, app.Binding) (app.Config, error)
+	ArchiveCorrections(context.Context, string, string, int) ([]app.RowCorrection, error)
+	Instance(context.Context, string, string, int) (app.TableInstance, error)
+	SelectTemplate(context.Context, string, string, string, app.TemplateChoice) error
+	SaveInstanceRow(context.Context, string, string, string, app.RecordSave, bool) (app.Record, error)
 	TagCandidates(context.Context, string, string, int, bool) ([]app.Tag, error)
 	SetTagVisibility(context.Context, string, app.TagVisibility) error
 }
@@ -32,14 +34,22 @@ func greenPage(c echo.Context) int {
 	return page
 }
 func registerGreenTables(g *echo.Group, store greenTablesStore, route func(string, greenHandler) echo.HandlerFunc) {
-	g.GET("/tables", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
-		v, err := store.Tables(c.Request().Context())
-		return greenResult(c, 200, v, err)
-	}))
-	g.GET("/tables/:table", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
-		v, err := store.Table(c.Request().Context(), c.Param("table"))
-		return greenResult(c, 200, v, err)
-	}))
+	list := func(scope string) echo.HandlerFunc {
+		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+			v, err := store.Tables(c.Request().Context(), scope)
+			return greenResult(c, 200, v, err)
+		})
+	}
+	read := func(scope string) echo.HandlerFunc {
+		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+			v, err := store.Table(c.Request().Context(), c.Param("table"), scope)
+			return greenResult(c, 200, v, err)
+		})
+	}
+	g.GET("/templates", list("template"))
+	g.GET("/templates/:table", read("template"))
+	g.GET("/tables", list("archive"))
+	g.GET("/tables/:table", read("archive"))
 	table := func(create bool) echo.HandlerFunc {
 		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
 			var cmd app.Table
@@ -55,11 +65,37 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 			return greenResult(c, status, v, err)
 		})
 	}
-	g.POST("/tables", table(true))
-	g.PUT("/tables/:table", table(false))
+	g.POST("/templates", table(true))
+	g.PUT("/templates/:table", table(false))
 	g.GET("/tables/:table/rows", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
 		v, err := store.Records(c.Request().Context(), c.Param("table"), greenPage(c))
 		return greenResult(c, 200, v, err)
+	}))
+	g.GET("/tables/:table/rows/:row/corrections", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		v, err := store.ArchiveCorrections(c.Request().Context(), c.Param("table"), c.Param("row"), greenPage(c))
+		return greenResult(c, 200, v, err)
+	}))
+	// Old clients may inspect the archive, but can no longer create shared business data.
+	obsolete := route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		return c.JSON(409, map[string]string{"error": "共用表已归档，请更新小程序后从批次卡片录入"})
+	})
+	g.POST("/tables", obsolete)
+	g.PUT("/tables/:table", obsolete)
+	g.POST("/tables/:table/rows", obsolete)
+	g.PUT("/tables/:table/rows/:row", obsolete)
+	g.PUT("/dimensions/:field/table", obsolete)
+	const instance = "/batches/:no/tables/:field"
+	g.GET(instance, route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		v, err := store.Instance(c.Request().Context(), c.Param("no"), c.Param("field"), greenPage(c))
+		return greenResult(c, 200, v, err)
+	}))
+	g.PUT(instance, route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+		var cmd app.TemplateChoice
+		if greenBody(c, &cmd) != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		err := store.SelectTemplate(c.Request().Context(), miniEmployeeActor(e), c.Param("no"), c.Param("field"), cmd)
+		return greenResult(c, 200, map[string]bool{"saved": err == nil}, err)
 	}))
 	record := func(create bool) echo.HandlerFunc {
 		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
@@ -72,20 +108,12 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 				cmd.ID = c.Param("row")
 				status = 200
 			}
-			v, err := store.SaveRecord(c.Request().Context(), miniEmployeeActor(e), c.Param("table"), cmd, create)
+			v, err := store.SaveInstanceRow(c.Request().Context(), miniEmployeeActor(e), c.Param("no"), c.Param("field"), cmd, create)
 			return greenResult(c, status, v, err)
 		})
 	}
-	g.POST("/tables/:table/rows", record(true))
-	g.PUT("/tables/:table/rows/:row", record(false))
-	g.PUT("/dimensions/:field/table", route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
-		var b app.Binding
-		if greenBody(c, &b) != nil {
-			return greenResult(c, 400, nil, app.ErrInvalid)
-		}
-		v, err := store.BindTable(c.Request().Context(), miniEmployeeActor(e), c.Param("field"), b)
-		return greenResult(c, 200, v, err)
-	}))
+	g.POST(instance+"/rows", record(true))
+	g.PUT(instance+"/rows/:row", record(false))
 	g.GET("/tags/deleted", route(app.Configure, func(c echo.Context, _ portalapp.CurrentContext) error {
 		v, err := store.TagCandidates(c.Request().Context(), c.QueryParam("field"), c.QueryParam("q"), greenPage(c), true)
 		return greenResult(c, 200, v, err)

@@ -125,7 +125,7 @@ func (c *Config) configureField(ch Change, newID string) error {
 		}
 		f.Code = code
 	}
-	if !slices.Contains(c.Groups, f.Group) || !hexColor.MatchString(f.Color) || f.Name == "" || utf8.RuneCountInString(f.Name) > 60 || !slices.Contains([]string{"text", "number", "image", "link", "range"}, f.Kind) {
+	if !slices.Contains(c.Groups, f.Group) || !hexColor.MatchString(f.Color) || f.Name == "" || utf8.RuneCountInString(f.Name) > 60 || !slices.Contains([]string{"text", "number", "image", "link", "range", "table"}, f.Kind) {
 		return invalid("请检查维度名称、分类、颜色和数据类型")
 	}
 	if slices.ContainsFunc(c.Fields, func(other Field) bool { return other.Active && other.Name == f.Name && other.ID != f.ID }) {

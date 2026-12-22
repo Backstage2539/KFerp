@@ -7071,3 +7071,10 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - Verifier: PostgreSQL HTTP、卡片交互、微信小程序构建、生产只读核对。
 - Verification: Go 全量、PostgreSQL HTTP、Vue shell 和小程序用例；390px 浏览器实测建表、录入、更正、删列恢复。
 - Acceptance: Van 复核；同一提交发布到开发和生产。
+
+### PR-809-GREEN-TABLE-INSTANCES
+- Branch: codex/green-table-instances
+- 范围：表格模板、批次维度实例、草稿提交、安全换表及旧表归档。
+- 验收人 Van。DEV-PR809-INSTANCES、DEV-PR809-MINIAPP。
+- 验证：隔离 PostgreSQL 验证批次和维度的隔离、草稿重试、换表并发和旧表迁移（含照片、更正日志和旧值）。390px 浏览器验证建模板、录入、更正、取消/确认换表和跨批隔离。开发环境迁移前共用表、绑定、行和照片引用均为零。
+- 开发库部署前备份：/opt/stacks/erp/backups/pre-pr809-table-instances-20261222T115803Z.dump。

@@ -1,5 +1,5 @@
-export type Kind = 'text' | 'number' | 'image' | 'link' | 'range'
-export interface Field { table_id?: string; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
+export type Kind = 'text' | 'number' | 'image' | 'link' | 'range' | 'table'
+export interface Field { legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string
@@ -17,7 +17,7 @@ export interface IssuedPart extends RulePart {
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
 export interface Config { groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
-export interface Batch { no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
+export interface Batch { table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
 
 export function hasValue(value: Value | undefined) {
   if (Array.isArray(value)) return value.length > 0
@@ -26,7 +26,7 @@ export function hasValue(value: Value | undefined) {
 
 export function cardFields(config: Config, batch: Batch) {
   const selected = batch.display ?? config.defaults
-  return config.fields.filter(field => field.active && selected.includes(field.id) && (field.table_id || hasValue(batch.values[field.id])))
+  return config.fields.filter(field => field.active && selected.includes(field.id) && (field.kind==='table' || hasValue(batch.values[field.id])))
 }
 
 export function toggleField(selected: string[], id: string) {
@@ -34,7 +34,7 @@ export function toggleField(selected: string[], id: string) {
   return selected.length < 5 ? [...selected, id] : selected
 }
 
-export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间' }
+export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间', table:'表格' }
 export function detailPath(no: string) { return '/green/batch?no=' + encodeURIComponent(no) }
 
 export function regularChoice(field: Field, value: string) {

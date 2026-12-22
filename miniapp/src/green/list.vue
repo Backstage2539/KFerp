@@ -94,7 +94,7 @@ function tapRow(batch: Batch, event: TargetEvent) {
     resetSwipe()
   } else {
     const table = event.target && 'dataset' in event.target && event.target.dataset.table
-    go(table ? '/green/table?id=' + encodeURIComponent(table) : detailPath(batch.no))
+    go(table ? '/green/instance?batch=' + encodeURIComponent(batch.no) + '&field=' + encodeURIComponent(table) : detailPath(batch.no))
   }
 }
 async function remove(batch: Batch) {
@@ -134,7 +134,7 @@ onShow(() => { void refreshMiniappShareMenu() })
 </script>
 <template>
   <view class="green-page">
-    <view class="toolbar"><input v-model="query" placeholder="搜索批次号" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="config" class="action" @tap="go('/green/tables')">表格</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
+    <view class="toolbar"><input v-model="query" placeholder="搜索批次号" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="config" class="action" @tap="go('/green/tables')">表格管理</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
     <view v-if="error" class="error" @tap="load()">{{ error }} · 重试</view>
     <template v-if="config">
       <view v-for="batch in rows" :key="batch.no" class="swipe-row"
@@ -147,7 +147,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <view class="section swipe-card" :class="{dragging:dragging===batch.no}"
           :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}">
           <text class="title">{{ batch.no }} ›</text>
-          <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.table_id"><template v-if="field.table_id"><text class="card-name" :data-table="field.table_id">{{ field.name }}</text><text class="batch-link" :data-table="field.table_id">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
+          <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.kind==='table' ? field.id : undefined"><template v-if="field.kind==='table'"><text class="card-name" :data-table="field.kind==='table' ? field.id : undefined">{{ field.name }}</text><text class="batch-link" :data-table="field.kind==='table' ? field.id : undefined">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
         </view>
       </view>

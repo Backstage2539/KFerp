@@ -89,11 +89,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 	return cfg, err
 }
 
-const columns = "no,version,vals,display,issued,corrections,number_fields"
+const columns = "no,version,vals,display,issued,corrections,number_fields,ARRAY(SELECT t.field_id FROM @.green_record_tables t WHERE t.batch_no=green_batches.no ORDER BY t.field_id)"
 
 func scanBatch(row pgx.Row) (app.Batch, error) {
 	var b app.Batch
-	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields)
+	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = app.ErrMissing
 	}
@@ -176,7 +176,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		}
 		values := map[string]json.RawMessage{}
 		for id, value := range existing.Values {
-			if field, active := cfg.Active(id); !active || field.TableID != "" {
+			if field, active := cfg.Active(id); !active || field.Kind == "table" {
 				values[id] = value
 			}
 		}
@@ -191,11 +191,11 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if !ok {
 				return fmt.Errorf("%w：维度已停用", app.ErrInvalid)
 			}
-			if field.TableID != "" {
+			if field.Kind == "table" {
 				if no != "" && rawText(existing.Values[id]) == rawText(value) {
 					continue
 				}
-				return bad("关联表格的维度只允许在表格内录入")
+				return bad("表格维度请在批次卡片内录入")
 			}
 			refs, err := field.Validate(value)
 			if err != nil {
@@ -275,6 +275,21 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		}
 		if err != nil {
 			return err
+		}
+		if len(cmd.Tables) > 0 {
+			if action != "create" {
+				return bad("已建批次请在表格卡片中保存记录")
+			}
+			if err = s.saveDraftTables(ctx, tx, cfg, actor, no, cmd.Tables); err != nil {
+				return err
+			}
+		}
+		saved.TableFields = existing.TableFields
+		if action == "create" {
+			for field := range cmd.Tables {
+				saved.TableFields = append(saved.TableFields, field)
+			}
+			sort.Strings(saved.TableFields)
 		}
 		saved.No = no
 		saved.Values = values
