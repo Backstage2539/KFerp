@@ -51,8 +51,7 @@ func (r Repository) listTransferOptionsTx(ctx context.Context, tx pgx.Tx, q stoc
 COALESCE(m.owner_customer_id,0),b.id,b.batch_code,l.qty_g,l.qty_units,COALESCE(b.quality_status,'unchecked'),b.status
 FROM %[1]s.material_batch_locations l JOIN %[1]s.material_batches b ON b.id=l.material_batch_id
 JOIN %[1]s.materials m ON m.id=l.material_id WHERE l.warehouse=$1 AND (l.qty_g>0 OR l.qty_units>0)
- AND ($2::bigint[] IS NULL OR b.id=ANY($2))
-ORDER BY m.name,b.batch_code`, r.schema), q.Warehouse, q.MaterialBatchIDs)
+ORDER BY m.name,b.batch_code`, r.schema), q.Warehouse)
 		if e != nil {
 			return stockapp.TransferOptionsResult{}, e
 		}

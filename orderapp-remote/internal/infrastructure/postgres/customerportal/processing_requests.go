@@ -344,7 +344,6 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	}
 	var typeRecipe *workOrderRecipe
 	var privateConfig customerportalapp.ProcessingWorkOrderType
-	physicalRecipe := map[string]bool{}
 	var privateComponents map[string]portalProcessingMaterialSnapshotRow
 	if cmd.ProductID != 0 || cmd.BomSpecID != 0 {
 		if len(cmd.Items) > 0 || cmd.StockSource != nil {
@@ -439,33 +438,6 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				return preparedProcessingRequest{}, err
 			}
 		}
-		if privateConfig.ProductID > 0 {
-			row.Materials, err = postgresproduction.ExpandCustomerRecipeNeedsTx(ctx, tx, r.schema, row, func(id, owner int64) (int64, int64, error) {
-				who := "customer"
-				if owner == 0 {
-					who = "factory"
-				} else if owner != cmd.CustomerID {
-					return 0, 0, fmt.Errorf("配方包含其他客户的物料")
-				}
-				_, v, e := r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, id, "material", 0, 0, lock, who, 0)
-				return v.AvailableG, v.AvailableUnits, e
-			})
-			if err != nil {
-				return preparedProcessingRequest{}, err
-			}
-			for _, need := range row.Materials {
-				if !need.RecipeSupply {
-					continue
-				}
-				who := "customer"
-				if need.RecipeOwner == 0 {
-					who = "factory"
-				}
-				key := processingComponentKey("material", need.MaterialID, 0, 0)
-				physicalRecipe[key] = true
-				privateComponents[key] = portalProcessingMaterialSnapshotRow{MaterialID: need.MaterialID, MaterialName: need.MaterialName, Unit: need.Unit, ComponentType: "material", OwnerType: who}
-			}
-		}
 		if item.StockSource != nil || item.StockAction != "" {
 			if len(cmd.Items) != 1 || item.StockSource == nil || !identity.Canonical {
 				return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
@@ -554,11 +526,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				MaterialID: materialID, ComponentType: need.ComponentType, ComponentBOMSpecID: need.ComponentBOMSpecID, ComponentSpecG: need.ComponentSpecG,
 			}, binding, lock)
 		} else if component, ok := privateComponents[key]; ok {
-			var physicalOnly []int64
-			if physicalRecipe[key] {
-				physicalOnly = []int64{0}
-			}
-			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType, physicalOnly...)
+			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType)
 			preview.OwnerType, preview.RatioPct = component.OwnerType, processingDisplayRatio(component)
 		} else if requiresSelection || len(bindings) > 0 || need.ComponentBOMSpecID > 0 {
 			sources, preview, err = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock)
@@ -1275,13 +1243,13 @@ func (r Repository) reserveProcessingItemTx(ctx context.Context, tx pgx.Tx, cust
 					INSERT INTO %s.customer_processing_material_reservations(
 						request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
 						component_bom_spec_id,bom_spec_id,bom_variant_id,component_spec_g,required_g,required_units,reserved_g,reserved_units,
-						source_owner_type,source_customer_id,source_warehouse_code,recipe_stage_material_id,status,created_at,updated_at
+						source_owner_type,source_customer_id,source_warehouse_code,status,created_at,updated_at
 					)
-					VALUES($1,$2,$3,$4,$5,$6,$13,$13,$14,$7,$8,$9,$8,$9,$10,$11,$12,$15,'reserved',now(),now())
+					VALUES($1,$2,$3,$4,$5,$6,$13,$13,$14,$7,$8,$9,$8,$9,$10,$11,$12,'reserved',now(),now())
 				`, r.schema), requestID, requestItemID, customerID, need.MaterialID,
 				firstNonEmpty(need.ComponentType, "material"), need.ComponentProductID, need.ComponentSpecG,
 				allocation.AvailableG, allocation.AvailableUnits, allocation.OwnerType,
-				allocation.SourceCustomerID, allocation.WarehouseCode, need.ComponentBOMSpecID, need.ComponentBOMVariantID, need.RecipeStageMaterialID); err != nil {
+				allocation.SourceCustomerID, allocation.WarehouseCode, need.ComponentBOMSpecID, need.ComponentBOMVariantID); err != nil {
 				return err
 			}
 		}

@@ -18,9 +18,6 @@ type CustomerProcessingTarget struct {
 }
 
 type CustomerProcessingNeed struct {
-	RecipeStageMaterialID int64
-	RecipeSupply          bool
-	RecipeOwner           int64
 	// Exact pre-rounding requirement for one canonical unit of output.
 	GramsPerOutput        float64
 	UnitsPerOutput        float64

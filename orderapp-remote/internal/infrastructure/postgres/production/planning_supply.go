@@ -708,10 +708,6 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	if err != nil {
 		return result, err
 	}
-	boms, err = scopeCustomerRecipeBookings(ctx, tx, schema, &result, boms, available)
-	if err != nil {
-		return result, err
-	}
 	if err = assignProcessingPhysicalCoverage(ctx, tx, schema, &result, boms, available); err != nil {
 		return result, err
 	}
@@ -863,18 +859,6 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				return result, err
 			}
 		}
-		if strings.HasPrefix(node.Item.Scope, "customer-recipe:") {
-			origins := manufacturingUpstreamDemandRoots(expansion, node.Item.Key())
-			if len(origins) != 1 || origins[0].ProcessingRequestItemID <= 0 {
-				return result, fmt.Errorf("客户配方缺少对应的加工申请")
-			}
-			requestID := origins[0].ProcessingRequestItemID
-			if planID > 0 {
-				if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.customer_processing_material_reservations SET production_plan_id=$1,production_plan_item_id=$2 WHERE request_item_id=$3 AND recipe_stage_material_id=$4 AND status='reserved'", schema), planID, item.ID, requestID, item.OutputMaterialID); err != nil {
-					return result, err
-				}
-			}
-		}
 		if isGrindingMaterial(node.Item.Scope) && item.OutputType == "material" {
 			origins := manufacturingUpstreamDemandRoots(expansion, node.Item.Key())
 			if len(origins) != 1 {
@@ -973,13 +957,6 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				bs, bv := manufacturingNeedBOMSpecIdentity(need)
 				g, n := manufacturingNeedCanonicalQuantities(need)
 				source := app.ProductionPlanComponentSource{ID: -int64(len(result.ComponentSources) + 1), ProductionPlanItemID: item.ID, ProcessingRequestItemID: item.ProcessingRequestItemID, ProcessingCustomerID: item.CustomerID, BOMVersionID: item.BomVersionID, ComponentType: typ, ComponentID: id, ComponentBOMSpecID: bs, ComponentBOMVariantID: bv, ComponentSpecG: sg, ComponentName: need.MaterialName, Unit: need.Unit, RequiredG: g, RequiredUnits: n, AllocationMode: "auto"}
-				if strings.Contains(key, "::customer-recipe:") {
-					origins := manufacturingUpstreamDemandRoots(expansion, key)
-					if len(origins) == 1 {
-						source.ProcessingRequestItemID = origins[0].ProcessingRequestItemID
-						source.RecipeStageMaterialID = item.OutputMaterialID
-					}
-				}
 				for _, edge := range expansion.Plan.Edges {
 					if edge.ConsumerKey != key {
 						continue

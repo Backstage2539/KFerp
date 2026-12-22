@@ -668,7 +668,6 @@ ALTER TABLE %[1]s.customer_processing_material_reservations
 	ADD COLUMN IF NOT EXISTS returned_units BIGINT NOT NULL DEFAULT 0,
 	ADD COLUMN IF NOT EXISTS finished_stock_batch_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN IF NOT EXISTS component_bom_spec_id bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS bom_spec_id bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS bom_variant_id bigint NOT NULL DEFAULT 0;
-ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN IF NOT EXISTS recipe_stage_material_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN IF NOT EXISTS consumption_warehouse_code text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS customer_processing_material_reservations_available_idx
 	ON %[1]s.customer_processing_material_reservations(material_id,component_type,source_warehouse_code,status);

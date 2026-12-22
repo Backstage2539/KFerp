@@ -93,11 +93,7 @@ func (r *Repository) submitExplicitDirectShipOrderTx(ctx context.Context, tx pgx
 		if cmd.PortalServiceCode != "product_order" {
 			return app.DirectShipOrderSummary{}, fmt.Errorf("留厂补购必须从商品下单提交")
 		}
-		ids := make([]int64, 0, len(cmd.Items))
-		for _, item := range cmd.Items {
-			ids = append(ids, item.ProductID)
-		}
-		if err := r.validateRetainedPurchaseWarehouse(ctx, tx, cmd.CustomerID, cmd.DeliveryWarehouseCode, true, ids...); err != nil {
+		if err := r.validateRetainedPurchaseWarehouse(ctx, tx, cmd.CustomerID, cmd.DeliveryWarehouseCode, true); err != nil {
 			return app.DirectShipOrderSummary{}, err
 		}
 	}
@@ -155,7 +151,7 @@ func (r *Repository) submitExplicitDirectShipOrderTx(ctx context.Context, tx pgx
 	return app.DirectShipOrderSummary{OrderID: id, OrderNo: no, OrderDate: date, ReceiverAddress: cmd.ReceiverAddress, Status: "submitted", ItemCount: len(cmd.Items)}, nil
 }
 
-func (r *Repository) validateRetainedPurchaseWarehouse(ctx context.Context, q miniDirectShipQuerier, customerID int64, target string, lock bool, productIDs ...int64) error {
+func (r *Repository) validateRetainedPurchaseWarehouse(ctx context.Context, q miniDirectShipQuerier, customerID int64, target string, lock bool) error {
 	settings, err := r.loadFulfillmentSettings(ctx, q, customerID, lock)
 	if err != nil {
 		return err
@@ -165,13 +161,6 @@ func (r *Repository) validateRetainedPurchaseWarehouse(ctx context.Context, q mi
 			continue
 		}
 		target = strings.TrimSpace(target)
-		if target != "" && target != strings.TrimSpace(mode.WarehouseCode) && len(productIDs) > 0 {
-			var valid bool
-			err = q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.warehouses WHERE code=$1 AND customer_id=$2 AND active AND is_virtual AND kind IN ('raw','raw_materials')) AND NOT EXISTS(SELECT 1 FROM unnest($3::bigint[]) item(id) LEFT JOIN %[1]s.products p ON p.id=item.id WHERE p.id IS NULL OR NOT p.active OR coalesce(to_jsonb(p)->>'product_kind','')<>'green_bean')`, r.schema), target, customerID, productIDs).Scan(&valid)
-			if err != nil || valid {
-				return err
-			}
-		}
 		if target == "" || target != strings.TrimSpace(mode.WarehouseCode) {
 			return fmt.Errorf("留厂目标仓必须为当前客户绑定的库存代发仓")
 		}
@@ -195,11 +184,7 @@ func (r *Repository) requireExplicitConfiguredMode(ctx context.Context, q miniDi
 			return fmt.Errorf("商品下单不能使用代发场景")
 		}
 		if cmd.DeliveryMode == "customer_stock" {
-			ids := make([]int64, 0, len(cmd.Items))
-			for _, item := range cmd.Items {
-				ids = append(ids, item.ProductID)
-			}
-			return r.validateRetainedPurchaseWarehouse(ctx, q, cmd.CustomerID, cmd.DeliveryWarehouseCode, false, ids...)
+			return r.validateRetainedPurchaseWarehouse(ctx, q, cmd.CustomerID, cmd.DeliveryWarehouseCode, false)
 		}
 		return nil
 	}

@@ -677,7 +677,6 @@ type ProductionPlanSourceBatch struct {
 	QtyUnits  int64  `json:"qty_units"`
 }
 type ProductionPlanComponentSource struct {
-	RecipeStageMaterialID     int64                            `json:"-"`
 	MissingManufacturingBOM   bool                             `json:"missing_manufacturing_bom,omitempty"`
 	ProcessingRequestItemID   int64                            `json:"-"`
 	ProcessingCustomerID      int64                            `json:"-"`

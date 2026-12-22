@@ -112,23 +112,7 @@ const selectedRecipientSummary = computed(() => recipientAddressSummary(selected
 const totalAmount = computed(() => preview.value?.total_amount ?? 0)
 const availableFulfillmentModes = computed(() => enabledDirectShipModes(catalog.value.fulfillment_settings))
 const activeFulfillmentSetting = computed(() => catalog.value.fulfillment_settings?.modes.find(row => row.mode === fulfillmentMode.value))
-const rawWarehouses = computed(() => catalog.value.raw_warehouses || [])
-const greenPurchase = computed(() => {
-  const selected = lines.value.filter(line => line.product_id > 0)
-  return selected.length > 0 && selected.every(line => catalog.value.product_families.some(family =>
-    family.specs.some(spec => Number(spec.product_id) === line.product_id && (spec.product_kind || family.product_kind) === 'green_bean')))
-})
-const purchaseWarehouse = computed(() => {
-  if (greenPurchase.value) {
-    const chosen = rawWarehouses.value.find(w => w.warehouse_code === deliveryWarehouseCode.value)
-    return chosen?.warehouse_code || (rawWarehouses.value.length === 1 ? rawWarehouses.value[0].warehouse_code : '')
-  }
-  return catalog.value.fulfillment_settings?.modes.find(row => row.mode === 'stock' && row.enabled)?.warehouse_code || ''
-})
-function changeRawWarehouse(event: {detail:{value:string|number}}) {
-  deliveryWarehouseCode.value = rawWarehouses.value[Number(event.detail.value)]?.warehouse_code || ''
-  invalidatePreview()
-}
+const purchaseWarehouse = computed(() => deliveryWarehouseCode.value || catalog.value.fulfillment_settings?.modes.find(row => row.mode === 'stock' && row.enabled)?.warehouse_code || '')
 const stockScenario = computed(() => !isProductOrder.value && fulfillmentMode.value === 'stock')
 const priceTableEmptyMessage = computed(() => customerPriceTableEmptyMessage({ loaded: catalogLoaded.value, loading: loading.value, failed: Boolean(catalogLoadError.value), error: catalogLoadError.value, stock: stockScenario.value }))
 const showSupplyPreview = computed(() => showDirectShipSupplyPreview({ fulfillmentMode: fulfillmentMode.value, isProductOrder: isProductOrder.value, retainedPurchase: retainedPurchase.value }))
@@ -243,7 +227,7 @@ async function loadCatalog(current: () => boolean) {
       if (isProductOrder.value) {
         deliveryMode.value = props.stockPurchase ? 'customer_stock' : purchaseDeliveryMode(value.fulfillment_settings)
         if (restoredMode === null) restoreDraft()
-        if (!deliveryWarehouseCode.value) deliveryWarehouseCode.value = value.fulfillment_settings?.modes.find(row => row.mode === 'stock' && row.enabled)?.warehouse_code || ''
+        deliveryWarehouseCode.value = value.fulfillment_settings?.modes.find(row => row.mode === 'stock' && row.enabled)?.warehouse_code || ''
         returnToDirectShip.value = props.stockPurchase
       }
       if (retainedPurchase.value || !props.recipientAccess) return
@@ -479,7 +463,7 @@ function validate(): string {
   }
   if (props.stockPurchase && !availableFulfillmentModes.value.includes('stock')) return '当前客户未开通库存代发，无法下单库存'
   if (!isProductOrder.value && catalog.value.fulfillment_settings && !fulfillmentMode.value) return availableFulfillmentModes.value.length ? '请选择库存代发或无库存代发场景' : '请联系工厂开通代发场景'
-  if (isProductOrder.value && deliveryMode.value === 'customer_stock' && !purchaseWarehouse.value) return greenPurchase.value ? (rawWarehouses.value.length ? '请选择生豆收货原料仓' : '请先联系工厂设置客户原料仓') : '请先联系工厂绑定客户成品仓库'
+  if (isProductOrder.value && deliveryMode.value === 'customer_stock' && !purchaseWarehouse.value) return '请先联系工厂绑定客户成品仓库'
   return (retainedPurchase.value ? '' : validateRecipient()) || directShipDraftValidation(lines.value)
 }
 
@@ -667,14 +651,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
       </template>
       <template v-else>
-      <view v-if="retainedPurchase && greenPurchase" class="field-block">
-        <text class="field-label">生豆收货原料仓</text>
-        <picker :disabled="readOnly || !rawWarehouses.length" :range="rawWarehouses" range-key="warehouse_name" @change="changeRawWarehouse">
-          <view class="selector-field">{{ rawWarehouses.find(w => w.warehouse_code === purchaseWarehouse)?.warehouse_name || '选择客户原料仓' }}</view>
-        </picker>
-        <text class="muted">实收后可直接用于代加工。</text>
-      </view>
-      <text v-else-if="retainedPurchase" class="purchase-hint">本次购买的商品留在工厂，备货入库后供你安排代发。</text>
+      <text v-if="retainedPurchase" class="purchase-hint">本次购买的商品留在工厂，备货入库后供你安排代发。</text>
       <button v-if="returnToDirectShip" class="text-button" :disabled="submitting" @tap="returnToDraft">返回代发草稿</button>
       <view class="field-block">
         <text class="field-label">订单日期</text>

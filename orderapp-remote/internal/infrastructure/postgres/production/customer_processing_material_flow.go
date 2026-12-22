@@ -21,7 +21,6 @@ type customerProcessingMaterialReservation struct {
 	RequestID             int64
 	RequestItemID         int64
 	CustomerID            int64
-	RecipeStageMaterialID int64
 	MaterialID            int64
 	ComponentType         string
 	ComponentProductID    int64
@@ -179,7 +178,7 @@ func loadCustomerProcessingReservationsForWorkOrderTx(ctx context.Context, tx pg
 		       component_spec_g,COALESCE(NULLIF((to_jsonb(r)->>'component_bom_spec_id')::bigint,0),(to_jsonb(r)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(r)->>'bom_variant_id')::bigint,0),required_g,required_units,reserved_g,reserved_units,
 		       consumed_g,consumed_units,returned_g,returned_units,
 		       source_owner_type,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,
-		       production_plan_id,production_plan_item_id,work_order_id,COALESCE((to_jsonb(r)->>'recipe_stage_material_id')::bigint,0)
+		       production_plan_id,production_plan_item_id,work_order_id
 		FROM %s.customer_processing_material_reservations r
 		WHERE work_order_id=$1 AND status='reserved'
 		ORDER BY id
@@ -198,7 +197,7 @@ func loadCustomerProcessingReservationsForWorkOrderTx(ctx context.Context, tx pg
 			&row.RequiredG, &row.RequiredUnits, &row.ReservedG, &row.ReservedUnits,
 			&row.ConsumedG, &row.ConsumedUnits, &row.ReturnedG, &row.ReturnedUnits,
 			&row.SourceOwnerType, &row.SourceCustomerID, &row.SourceWarehouseCode, &row.MaterialBatchID, &row.FinishedStockBatchID,
-			&row.ProductionPlanID, &row.ProductionPlanItemID, &row.WorkOrderID, &row.RecipeStageMaterialID,
+			&row.ProductionPlanID, &row.ProductionPlanItemID, &row.WorkOrderID,
 		); err != nil {
 			return nil, err
 		}
@@ -544,20 +543,15 @@ func bindCustomerProcessingReservationAllocationsTx(ctx context.Context, tx pgx.
 			}
 			continue
 		}
-		stageColumn, stageValue := "", ""
-		if reservation.RecipeStageMaterialID > 0 {
-			stageColumn = ",recipe_stage_material_id"
-			stageValue = fmt.Sprintf(",%d", reservation.RecipeStageMaterialID)
-		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.customer_processing_material_reservations(
 				request_id,request_item_id,customer_id,material_id,component_type,component_product_id,
 				component_spec_g,required_g,required_units,reserved_g,reserved_units,
 				consumed_g,consumed_units,returned_g,returned_units,
 				source_owner_type,source_customer_id,source_warehouse_code,material_batch_id,
-				production_plan_id,production_plan_item_id,work_order_id,status,created_at,updated_at%s
-			) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9,0,0,0,0,$10,$11,$12,$13,$14,$15,$16,'reserved',now(),now()%s)
-		`, schema, stageColumn, stageValue), reservation.RequestID, reservation.RequestItemID, reservation.CustomerID,
+				production_plan_id,production_plan_item_id,work_order_id,status,created_at,updated_at
+			) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8,$9,0,0,0,0,$10,$11,$12,$13,$14,$15,$16,'reserved',now(),now())
+		`, schema), reservation.RequestID, reservation.RequestItemID, reservation.CustomerID,
 			reservation.MaterialID, reservation.ComponentType, reservation.ComponentProductID,
 			reservation.ComponentSpecG, allocation.QtyG, allocation.QtyUnits,
 			reservation.SourceOwnerType, reservation.SourceCustomerID, sourceWarehouse,

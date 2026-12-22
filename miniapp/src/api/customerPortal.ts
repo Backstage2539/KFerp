@@ -678,7 +678,6 @@ export type DirectShipRequestPayload = {
 }
 
 export type DirectShipCatalog = {
-  raw_warehouses?: Array<{warehouse_code:string;warehouse_name:string;kind:string}>
   targets?: Array<{product_id:number; bom_spec_id?:number; bom_variant_id?:number; spec_g?:number; operations?:ProcessingOperation[]}>
   current_customer_id: number
   categories?: Array<{ key: string; label: string }>

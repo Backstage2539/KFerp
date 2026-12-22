@@ -26,7 +26,7 @@ func IsReusedOutput(workflow Workflow, node Node, inputs map[string]map[string]a
 			action = stringValue(d["action"])
 		}
 	}
-	return action == "reuse" || (action == "customer_recipe" && node.Kind == ModuleMaterial)
+	return action == "reuse"
 }
 func BuildExecutionPlan(workflow Workflow, inputs map[string]map[string]any) ExecutionPlan {
 	plan := ExecutionPlan{}
