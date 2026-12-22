@@ -22,6 +22,10 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  status TEXT NOT NULL DEFAULT 'active',created_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  CHECK(received_qty<=promised_qty));
  ALTER TABLE %[1]s.customer_stock_entitlements ADD COLUMN IF NOT EXISTS returned_qty BIGINT NOT NULL DEFAULT 0 CHECK(returned_qty>=0 AND returned_qty<=received_qty);
+ ALTER TABLE %[1]s.customer_stock_entitlements ADD COLUMN IF NOT EXISTS raw_received_g bigint NOT NULL DEFAULT 0;
+ CREATE TABLE IF NOT EXISTS %[1]s.customer_green_sale_materials(customer_id bigint NOT NULL,product_id bigint NOT NULL,material_id bigint NOT NULL,PRIMARY KEY(customer_id,product_id));
+ CREATE TABLE IF NOT EXISTS %[1]s.customer_green_receipts(id bigserial PRIMARY KEY,entitlement_id bigint NOT NULL REFERENCES %[1]s.customer_stock_entitlements(id),receipt_key text NOT NULL,running_item_id bigint NOT NULL,stock_batch_id bigint NOT NULL,material_id bigint NOT NULL,quantity_g bigint NOT NULL CHECK(quantity_g>0), UNIQUE(entitlement_id,receipt_key));
+ CREATE INDEX IF NOT EXISTS customer_green_receipts_key ON %[1]s.customer_green_receipts(receipt_key);
  CREATE INDEX IF NOT EXISTS customer_stock_entitlements_customer ON %[1]s.customer_stock_entitlements(customer_id,warehouse_code,status);
  CREATE TABLE IF NOT EXISTS %[1]s.customer_stock_supply_reservations(
  id BIGSERIAL PRIMARY KEY,entitlement_id BIGINT NOT NULL REFERENCES %[1]s.customer_stock_entitlements(id),
@@ -66,7 +70,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  DECLARE depended BOOLEAN; nos TEXT;
  BEGIN
  SELECT EXISTS(SELECT 1 FROM %[1]s.customer_stock_entitlements e WHERE e.source_order_id=target AND
-  (e.received_qty>0 OR EXISTS(SELECT 1 FROM %[1]s.customer_stock_supply_reservations r WHERE r.entitlement_id=e.id AND r.reserved_qty>r.released_qty))) INTO depended;
+  (e.received_qty>0 OR e.raw_received_g>0 OR EXISTS(SELECT 1 FROM %[1]s.customer_stock_supply_reservations r WHERE r.entitlement_id=e.id AND r.reserved_qty>r.released_qty))) INTO depended;
  IF depended THEN RETURN true; END IF;
  SELECT order_no INTO nos FROM %[1]s.orders WHERE id=target;
  IF to_regclass('%[1]s.work_orders') IS NOT NULL THEN

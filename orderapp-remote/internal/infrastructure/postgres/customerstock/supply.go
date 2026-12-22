@@ -79,7 +79,7 @@ func ListSupply(ctx context.Context, q Querier, schema string, customerID int64,
  LEFT JOIN %[1]s.production_bom_specs s ON s.id=e.bom_spec_id
  LEFT JOIN LATERAL(SELECT SUM(reserved_qty-converted_qty-released_qty)::bigint qty FROM %[1]s.customer_stock_supply_reservations WHERE entitlement_id=e.id AND status IN('reserved','partially_converted'))r ON true
  WHERE e.customer_id=$1 AND ($2='' OR e.warehouse_code=$2) AND e.status='active' AND NOT o.is_void AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND COALESCE(to_jsonb(o)->>'confirmation_status','accepted')='accepted'
- AND e.promised_qty-COALESCE((to_jsonb(e)->>'closed_qty')::bigint,0)>e.received_qty ORDER BY e.created_at,e.id%[2]s`, schema, suffix), customerID, warehouse)
+  AND NOT EXISTS(SELECT 1 FROM %[1]s.products green JOIN %[1]s.warehouses wh ON wh.code=e.warehouse_code WHERE green.id=e.product_id AND to_jsonb(green)->>'product_kind'='green_bean' AND wh.kind IN('raw','raw_materials'))  AND e.promised_qty-COALESCE((to_jsonb(e)->>'closed_qty')::bigint,0)>e.received_qty ORDER BY e.created_at,e.id%[2]s`, schema, suffix), customerID, warehouse)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func ListSupply(ctx context.Context, q Querier, schema string, customerID int64,
 func ReserveTx(ctx context.Context, tx pgx.Tx, schema string, supplyID, customerID, requestID, requestItemID, orderID, orderItemID, qty int64) error {
 	var available int64
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT e.promised_qty-COALESCE((to_jsonb(e)->>'closed_qty')::bigint,0)-e.received_qty-COALESCE((SELECT SUM(r.reserved_qty-r.converted_qty-r.released_qty) FROM %[1]s.customer_stock_supply_reservations r WHERE r.entitlement_id=e.id AND r.status IN('reserved','partially_converted')),0)
- FROM %[1]s.customer_stock_entitlements e JOIN %[1]s.orders o ON o.id=e.source_order_id WHERE e.id=$1 AND e.customer_id=$2 AND e.status='active' AND NOT o.is_void AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND COALESCE(to_jsonb(o)->>'confirmation_status','accepted')='accepted' FOR UPDATE OF e FOR SHARE OF o`, schema), supplyID, customerID).Scan(&available)
+ FROM %[1]s.customer_stock_entitlements e JOIN %[1]s.orders o ON o.id=e.source_order_id WHERE e.id=$1 AND NOT EXISTS(SELECT 1 FROM %[1]s.products green JOIN %[1]s.warehouses wh ON wh.code=e.warehouse_code WHERE green.id=e.product_id AND to_jsonb(green)->>'product_kind'='green_bean' AND wh.kind IN('raw','raw_materials')) AND e.customer_id=$2 AND e.status='active' AND NOT o.is_void AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND COALESCE(to_jsonb(o)->>'confirmation_status','accepted')='accepted' FOR UPDATE OF e FOR SHARE OF o`, schema), supplyID, customerID).Scan(&available)
 	if err != nil {
 		return err
 	}
@@ -111,16 +111,26 @@ func ReserveTx(ctx context.Context, tx pgx.Tx, schema string, supplyID, customer
 
 // ReceiveProductionTx runs after the physical movement, in that same transaction.
 // Cumulative delivered quantities never decrease when a later dropship ships.
-func ReceiveProductionTx(ctx context.Context, tx pgx.Tx, schema string, runningID, productID, bomSpecID, bomVariantID, specG, qty int64, receiptKey, batchCode, warehouse, orderNos, actor string) error {
+func ReceiveProductionTx(ctx context.Context, tx pgx.Tx, schema string, runningID, productID, bomSpecID, bomVariantID, specG, qty int64, receiptKey, batchCode, warehouse, orderNos, actor string, looseWeight ...int64) error {
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, schema+".customer_stock_entitlements").Scan(&exists); err != nil {
 		return err
 	}
-	if !exists || qty <= 0 {
+	if !exists || (qty <= 0 && (len(looseWeight) == 0 || looseWeight[0] <= 0)) {
 		return nil
 	}
 	if err := LockFulfillmentCustomersTx(ctx, tx, schema, orderNos); err != nil {
 		return err
+	}
+	var loose int64
+	if len(looseWeight) > 0 {
+		loose = looseWeight[0]
+	}
+	if handled, err := receiveRetainedGreenTx(ctx, tx, schema, runningID, productID, bomSpecID, bomVariantID, specG, qty, loose, receiptKey, batchCode, warehouse, orderNos, actor); err != nil || handled {
+		return err
+	}
+	if qty <= 0 {
+		return nil
 	}
 	var prior int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(quantity),0) FROM %s.customer_stock_entitlement_receipts WHERE receipt_key=$1`, schema), receiptKey).Scan(&prior); err != nil {
