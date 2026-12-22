@@ -49,3 +49,13 @@ export function cardStyle(field: Field) {
   const luminance = .2126*rgb[0] + .7152*rgb[1] + .0722*rgb[2]
   return {backgroundColor:color,color:luminance > .18 ? '#101610' : '#ffffff'}
 }
+
+export function employeeName(actor: string) {
+  const match = /^mini-employee:(\d+)(?::(.+))?$/.exec(actor)
+  return match ? match[2] || '员工 ' + match[1] : actor
+}
+export function localTime(iso: string) {
+  const date = new Date(iso)
+  const pad = (value: number) => String(value).padStart(2,'0')
+  return date.getFullYear() + '-' + pad(date.getMonth()+1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+}

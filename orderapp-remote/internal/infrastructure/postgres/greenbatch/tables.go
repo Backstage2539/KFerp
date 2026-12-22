@@ -30,6 +30,44 @@ const tableDDL = `
  SELECT gen_random_uuid()::text,t.name,t.cols,'template',t.id FROM @.green_record_tables t
  WHERE t.scope='archive' AND NOT EXISTS(SELECT 1 FROM @.green_record_tables m WHERE m.legacy_source=t.id)
  ON CONFLICT(legacy_source) DO NOTHING;
+
+ ALTER TABLE @.green_record_rows
+ ADD COLUMN IF NOT EXISTS row_no bigint,
+ ADD COLUMN IF NOT EXISTS created_at timestamptz,
+ ADD COLUMN IF NOT EXISTS created_by text;
+
+ -- For a corrected legacy row, the current actor and timestamp describe an edit.
+ -- Recover its original save from the audit trail if it is still available.
+ DO $$ BEGIN
+ IF EXISTS (SELECT FROM @.green_record_rows WHERE row_no IS NULL AND version>1)
+    AND to_regclass('@.audit_logs') IS NOT NULL THEN
+   WITH births AS (
+     SELECT DISTINCT ON (r.seq) r.seq, a.actor, (a.meta->>'at')::timestamptz AS at
+     FROM @.green_record_rows r JOIN @.audit_logs a
+       ON a.meta->>'table'=r.table_id AND a.meta->>'row'=r.id
+     WHERE r.row_no IS NULL AND r.version>1 AND a.entity_type='green_record_row'
+       AND a.action='save_row' AND a.meta->'before'='null'::jsonb
+       AND (a.meta->>'at')::timestamptz<=r.updated_at
+     ORDER BY r.seq, at DESC
+   )
+   UPDATE @.green_record_rows r SET created_at=b.at,created_by=b.actor FROM births b WHERE b.seq=r.seq;
+ END IF;
+ END $$;
+ WITH numbered AS (
+   SELECT r.seq,coalesce(m.last_no,0)+row_number() OVER (PARTITION BY r.table_id ORDER BY r.seq) AS n
+   FROM @.green_record_rows r LEFT JOIN (
+     SELECT table_id,max(row_no) AS last_no FROM @.green_record_rows GROUP BY table_id
+   ) m USING(table_id) WHERE r.row_no IS NULL
+ )
+ UPDATE @.green_record_rows r SET row_no=n.n,
+   created_at=CASE WHEN r.version=1 THEN r.updated_at ELSE r.created_at END,
+   created_by=CASE WHEN r.version=1 THEN r.actor ELSE r.created_by END
+ FROM numbered n WHERE r.seq=n.seq AND r.row_no IS NULL;
+ DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='@.green_record_rows'::regclass AND conname='green_record_rows_number') THEN
+   ALTER TABLE @.green_record_rows ADD CONSTRAINT green_record_rows_number UNIQUE(table_id,row_no) DEFERRABLE INITIALLY IMMEDIATE;
+ END IF;
+ END $$;
 `
 
 func missing(err error) error {
@@ -125,11 +163,11 @@ func (s Store) validateColumns(ctx context.Context, tx pgx.Tx, old, next app.Tab
 	return nil
 }
 
-const rowFields = "id,version,vals,actor,updated_at"
+const rowFields = "id,version,vals,actor,updated_at,row_no,created_at,coalesce(created_by,'')"
 
 func scanRecord(r pgx.Row) (app.Record, error) {
 	var v app.Record
-	err := r.Scan(&v.ID, &v.Version, &v.Values, &v.Actor, &v.UpdatedAt)
+	err := r.Scan(&v.ID, &v.Version, &v.Values, &v.Actor, &v.UpdatedAt, &v.RowNo, &v.CreatedAt, &v.CreatedBy)
 	return v, missing(err)
 }
 func (s Store) Records(ctx context.Context, id string, page int) ([]app.Record, error) {
@@ -220,7 +258,9 @@ func (s Store) saveRecord(ctx context.Context, tx pgx.Tx, actor string, table ap
 	}
 	query := "UPDATE @.green_record_rows SET vals=$3,actor=$4,updated_at=now(),version=version+1 WHERE table_id=$1 AND id=$2"
 	if create {
-		query = "INSERT INTO @.green_record_rows(table_id,id,vals,actor) VALUES($1,$2,$3,$4)"
+		// Instance writes hold the batch lock. A cleared table starts at one again.
+		query = `INSERT INTO @.green_record_rows(table_id,id,vals,actor,row_no,created_at,created_by)
+    SELECT $1,$2,$3,$4,COALESCE(MAX(row_no),0)+1,now(),$4 FROM @.green_record_rows WHERE table_id=$1`
 	}
 	saved, err = scanRecord(tx.QueryRow(ctx, s.sql(query+" RETURNING "+rowFields), tableID, cmd.ID, values, actor))
 	if err != nil {

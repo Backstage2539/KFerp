@@ -49,7 +49,7 @@ func (s Store) instance(ctx context.Context, tx pgx.Tx, no string, f app.Field) 
 	state.Table = &table
 	return state, nil
 }
-func (s Store) Instance(ctx context.Context, no, field string, page int) (app.TableInstance, error) {
+func (s Store) Instance(ctx context.Context, no, field string, page int, byPosition bool) (app.TableInstance, error) {
 	var state app.TableInstance
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		f, err := s.instanceField(ctx, tx, no, field, false)
@@ -60,7 +60,11 @@ func (s Store) Instance(ctx context.Context, no, field string, page int) (app.Ta
 		if err != nil || state.Table == nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, s.sql("SELECT "+rowFields+" FROM @.green_record_rows WHERE table_id=$1 ORDER BY seq DESC LIMIT 50 OFFSET $2"), state.Table.ID, (page-1)*50)
+		order := "seq DESC"
+		if byPosition {
+			order = "row_no ASC"
+		}
+		rows, err := tx.Query(ctx, s.sql("SELECT "+rowFields+" FROM @.green_record_rows WHERE table_id=$1 ORDER BY "+order+" LIMIT 50 OFFSET $2"), state.Table.ID, (page-1)*50)
 		if err != nil {
 			return err
 		}
@@ -142,6 +146,49 @@ func (s Store) SaveInstanceRow(ctx context.Context, actor, no, field string, cmd
 		return err
 	})
 	return saved, err
+}
+func (s Store) MoveInstanceRow(ctx context.Context, actor, no, field, id string, move app.RowMove) (int, error) {
+	var revision int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		f, err := s.instanceField(ctx, tx, no, field, true)
+		if err != nil {
+			return err
+		}
+		state, err := s.instance(ctx, tx, no, f)
+		if err != nil {
+			return err
+		}
+		if state.Table == nil {
+			return app.ErrMissing
+		}
+		if state.Revision != move.Revision {
+			return app.ErrConflict
+		}
+		table := state.Table.ID
+		var from, to int64
+		err = tx.QueryRow(ctx, s.sql(`SELECT a.row_no,b.row_no FROM @.green_record_rows a JOIN @.green_record_rows b ON a.table_id=b.table_id
+   WHERE a.table_id=$1 AND a.id=$2 AND b.id=$3`), table, id, move.TargetID).Scan(&from, &to)
+		if err != nil {
+			return missing(err)
+		}
+		revision = state.Revision
+		if from == to {
+			return nil
+		}
+		// The position constraint checks the complete statement, including displaced rows.
+		_, err = tx.Exec(ctx, s.sql(`UPDATE @.green_record_rows SET row_no=CASE WHEN row_no=$2::bigint THEN $3::bigint
+   WHEN $2::bigint<$3::bigint THEN row_no-1 ELSE row_no+1 END
+   WHERE table_id=$1 AND row_no BETWEEN least($2::bigint,$3::bigint) AND greatest($2::bigint,$3::bigint)`), table, from, to)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, s.sql("UPDATE @.green_record_tables SET revision=revision+1 WHERE id=$1 RETURNING revision"), table).Scan(&revision)
+		if err != nil {
+			return err
+		}
+		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_record_row", nil, "move_row", nil, nil, nil, pg.AuditMeta{"table": table, "row": id, "from": from, "to": to})
+	})
+	return revision, err
 }
 func (s Store) saveDraftTables(ctx context.Context, tx pgx.Tx, cfg app.Config, actor, no string, drafts map[string]app.DraftTable) error {
 	for field, draft := range drafts {

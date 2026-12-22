@@ -4,7 +4,7 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref, watch, reactive, onUnmounted } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
-import { type Batch, type Config, type Field, type Value, hasValue, cardStyle, regularChoice } from '../utils/greenBatch'
+import { type Batch, type Config, type Field, type Value, hasValue, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
 import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
 import { registerTableDraft, type LocalTable, draftPayload } from './records'
 import { useSessionStore } from '../stores/session'
@@ -60,15 +60,6 @@ watch(() => JSON.stringify([needsPreview.value, cfg.value?.version, revision.val
   }, 100)
   invalidate(() => { current = false; clearTimeout(timer) })
 })
-function employeeName(actor: string) {
-  const match = /^mini-employee:(\d+)(?::(.+))?$/.exec(actor)
-  return match ? match[2] || '员工 ' + match[1] : actor
-}
-function localTime(iso: string) {
-  const date = new Date(iso)
-  const pad = (value: number) => String(value).padStart(2,'0')
-  return date.getFullYear() + '-' + pad(date.getMonth()+1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
-}
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
 function visible(f: Field) { return edit.value ? f.active : (f.kind==='table' && (f.active || !!batch.value?.table_fields?.includes(f.id))) || hasValue(batch.value?.values[f.id]) }
 function fieldsIn(group: string) { return cfg.value?.fields.filter(f => f.group === group && visible(f)) || [] }

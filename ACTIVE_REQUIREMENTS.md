@@ -7078,3 +7078,9 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 验收人 Van。DEV-PR809-INSTANCES、DEV-PR809-MINIAPP。
 - 验证：隔离 PostgreSQL 验证批次和维度的隔离、草稿重试、换表并发和旧表迁移（含照片、更正日志和旧值）。390px 浏览器验证建模板、录入、更正、取消/确认换表和跨批隔离。开发环境迁移前共用表、绑定、行和照片引用均为零。
 - 开发库部署前备份：/opt/stacks/erp/backups/pre-pr809-table-instances-20261222T115803Z.dump。
+
+### PR-810-GREEN-RECORD-METADATA
+- 分支 `codex/green-record-defaults`，验收人 Van。
+- 每张生豆批次表的新增记录带序号、首次保存时间、操作人。拖动后按位置自动重排序号，保留首次录入信息。已有记录按可信历史补齐。
+- 开发库部署前备份 `/opt/stacks/erp/backups/pre-pr810-row-metadata-20261222T132924Z.dump`。
+- DEV-PR810-ROW-METADATA。隔离 PostgreSQL 验证提交重试、换表、跨页拖动及历史兼容。微信开发者工具已用三条样本验证第 3 行拖至第 1 行再拖回，读数和操作人随原行保留。

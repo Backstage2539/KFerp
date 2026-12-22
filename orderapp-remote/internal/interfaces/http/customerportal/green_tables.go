@@ -15,7 +15,8 @@ type greenTablesStore interface {
 	SaveTable(context.Context, string, app.Table, bool) (app.Table, error)
 	Records(context.Context, string, int) ([]app.Record, error)
 	ArchiveCorrections(context.Context, string, string, int) ([]app.RowCorrection, error)
-	Instance(context.Context, string, string, int) (app.TableInstance, error)
+	MoveInstanceRow(context.Context, string, string, string, string, app.RowMove) (int, error)
+	Instance(context.Context, string, string, int, bool) (app.TableInstance, error)
 	SelectTemplate(context.Context, string, string, string, app.TemplateChoice) error
 	SaveInstanceRow(context.Context, string, string, string, app.RecordSave, bool) (app.Record, error)
 	TagCandidates(context.Context, string, string, int, bool) ([]app.Tag, error)
@@ -86,7 +87,7 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	g.PUT("/dimensions/:field/table", obsolete)
 	const instance = "/batches/:no/tables/:field"
 	g.GET(instance, route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
-		v, err := store.Instance(c.Request().Context(), c.Param("no"), c.Param("field"), greenPage(c))
+		v, err := store.Instance(c.Request().Context(), c.Param("no"), c.Param("field"), greenPage(c), c.QueryParam("order") == "position")
 		return greenResult(c, 200, v, err)
 	}))
 	g.PUT(instance, route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
@@ -112,6 +113,14 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 			return greenResult(c, status, v, err)
 		})
 	}
+	g.PUT(instance+"/rows/:row/position", route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+		var cmd app.RowMove
+		if greenBody(c, &cmd) != nil || !app.ValidRecordID(cmd.TargetID) || cmd.Revision < 1 {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		rev, err := store.MoveInstanceRow(c.Request().Context(), miniEmployeeActor(e), c.Param("no"), c.Param("field"), c.Param("row"), cmd)
+		return greenResult(c, 200, map[string]int{"revision": rev}, err)
+	}))
 	g.POST(instance+"/rows", record(true))
 	g.PUT(instance+"/rows/:row", record(false))
 	g.GET("/tags/deleted", route(app.Configure, func(c echo.Context, _ portalapp.CurrentContext) error {

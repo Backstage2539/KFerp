@@ -5,7 +5,7 @@ import {defaultMiniappShare,defaultMiniappTimelineShare,refreshMiniappShareMenu}
 import {useSessionStore} from '../stores/session'
 import {MiniRequestError} from '../api/client'
 import {getConfig,errorText} from './api'
-import {instance,listTemplates,lookupTableDraft,newID,pickTemplate,saveReading,type Instance,type TableRow,type RecordTable} from './records'
+import {instance,listTemplates,lookupTableDraft,moveReading,newID,pickTemplate,saveReading,type Instance,type TableRow,type RecordTable} from './records'
 import TableRowEditor from './TableRowEditor.vue'
 import RecordGrid from './RecordGrid.vue'
 
@@ -37,7 +37,7 @@ async function readState(){
  if(!dimension)throw new Error('此表格维度已停用，请返回批次')
  const local=localTables()[field.value]
  return {field_name:dimension.name,active:true,table:local?.template,template_id:local?.template.id,
-  count:local?.rows.length || 0,revision:0,rows:local?.rows.slice().reverse() || []}
+  count:local?.rows.length || 0,revision:0,rows:local?.rows.slice() || []}
 }
 async function load(openPicker=false){
  busy.value=true;error.value=''
@@ -75,7 +75,12 @@ async function applyTemplate(t:RecordTable,current:Instance){
  }finally{busy.value=false}
 }
 function edit(r?:TableRow){
- if(!busy.value && state.value?.active){editing.value=r || {id:newID(),version:0,values:{}};error.value=''}
+ if(busy.value || !state.value?.active)return
+ editing.value=r || {
+  id:newID(),version:0,values:{},row_no:state.value.count+1,
+  created_by:session.employeeName || (session.employeeID?'员工 '+session.employeeID:'当前员工')
+ }
+ error.value=''
 }
 async function save(r:TableRow){
  if(busy.value || !state.value?.table)return
@@ -91,6 +96,27 @@ async function save(r:TableRow){
   }
   editing.value=undefined;await load()
  }catch(e){fail(e)}finally{busy.value=false}
+}
+async function move(source:string,target:string){
+ const current=state.value
+ if(busy.value || !current?.active || !current.table || source===target)return
+ const rows=current.rows.slice()
+ const from=rows.findIndex(r=>r.id===source)
+ const to=rows.findIndex(r=>r.id===target)
+ if(from<0 || to<0)return
+ busy.value=true;error.value=''
+ try{
+  let revision=current.revision
+  if(batch.value)revision=(await moveReading(batch.value,field.value,source,target,current.revision)).revision
+  rows.splice(to,0,rows.splice(from,1)[0])
+  const numbered=rows.map((row,index)=>({...row,row_no:index+1}))
+  if(!batch.value)localTables()[field.value].rows=numbered
+  state.value={...current,rows:numbered,revision}
+ }catch(e){
+  await load()
+  if(e instanceof MiniRequestError && e.statusCode===409 && state.value)error.value='表格顺序已更新，请按最新位置重新拖动。'
+  else fail(e)
+ }finally{busy.value=false}
 }
 async function next(){
  if(!batch.value || !state.value || busy.value)return
@@ -130,10 +156,10 @@ onShow(()=>{void refreshMiniappShareMenu()})
     <view v-if="!templates.length && !busy"><text class="muted">尚无可用模板</text><navigator url="/green/table" class="action">新建模板 ›</navigator></view>
     <button v-if="state.table" :disabled="busy" @tap="selecting=false">取消选择</button>
    </view>
-   <TableRowEditor v-else-if="editing" :key="editing.id" :row="editing" :columns="columns" :busy="busy" @save="save" @cancel="editing=undefined" />
+   <TableRowEditor v-else-if="editing" :key="editing.id" :row="editing" :draft="!batch" :columns="columns" :busy="busy" @save="save" @cancel="editing=undefined" />
    <template v-else-if="state.table">
     <view v-if="state.active" class="toolbar"><text class="action" @tap="load(true)">更换模板</text><button size="mini" class="primary" :disabled="!columns.length || busy" @tap="edit()">＋ 新增记录</button></view>
-    <RecordGrid :rows="state.rows" :columns="columns" :editable="state.active" @edit="edit" />
+    <RecordGrid :draft="!batch" :rows="state.rows" :columns="columns" :editable="state.active" :busy="busy" :revision="state.revision" @edit="edit" @move="move" />
     <button v-if="batch && state.rows.length<state.count" :disabled="busy" @tap="next">更多记录</button>
    </template>
   </template>

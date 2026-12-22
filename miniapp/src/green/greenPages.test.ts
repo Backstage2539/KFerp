@@ -14,12 +14,12 @@ import NumberRule from './NumberRule.vue'
 import Selection from './FieldSelection.vue'
 import Value from './BatchValue.vue'
 import { clientRender, renderer, settle, find, text, hasClass, type Node } from '../utils/pageRuntimeTestSupport'
-import { type Config } from '../utils/greenBatch'
+import { localTime, type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
 const api = vi.hoisted(() => ({request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
-vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',permissions:['green_batches.configure']})}))
+vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',employeeName:'王禾',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
 vi.mock('@dcloudio/uni-app', () => ({
  onReachBottom:vi.fn(),onHide:vi.fn(),onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
@@ -328,8 +328,11 @@ it('keeps new-batch readings in the owning draft and requires consent to replace
  const {root,app,tap}=await mount(InstancePage,{draft:'batch-request',field:'ferment'})
  try{
   await tap('厌氧发酵');await tap('新增记录')
+  for(const label of ['序号','时间','操作人','王禾','随批次保存'])expect(text(root)).toContain(label)
   find(root,n=>n.props.placeholder==='输入数字')[0].props.onInput({detail:{value:'0'}})
   await tap('保存记录')
+  expect(drafts.ferment.rows[0]).toMatchObject({row_no:1,created_by:'王禾'})
+  expect(text(root)).toContain('王禾')
   expect(draftPayload(drafts)).toEqual({ferment:{template_id:'tmpl0',template_version:1,rows:[{id:expect.any(String),values:{temp:0}}]}})
   await tap('更换模板')
   await tap('常规发酵')
@@ -359,4 +362,50 @@ it('sends the revision the employee saw before confirming a saved-batch template
   await tap('精细干燥');await tap('清空并更换')
   expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry','PUT',{template_id:'second',template_version:5,revision:8,clear:true})
  }finally{app.unmount()}
+})
+it('shows original recording metadata while editing and keeps custom columns with the same name',async()=>{
+ const table={id:'d1',name:'干燥日报',version:1,columns:[{id:'temp',name:'时间',kind:'text'}]}
+ const row={id:'r',version:2,values:{temp:'第一天'},row_no:5,created_at:'2026-03-07T09:12:00+08:00',created_by:'mini-employee:7:李禾',actor:'mini-employee:8:更正人'}
+ api.request.mockReset().mockResolvedValue({table,template_id:'t',active:true,field_name:'干燥数据',count:1,rows:[row],revision:3})
+ const {root,app,tap}=await mount(InstancePage,{batch:'A-01',field:'dry'})
+ try {
+  for(const s of ['序号','5','时间','操作人','李禾',localTime(row.created_at),'时间（自定义）','第一天'])expect(text(root)).toContain(s)
+  expect(text(root)).not.toContain('更正 ›')
+  await tap('第一天')
+  expect(text(root)).toContain('李禾')
+  expect(text(root)).not.toContain('更正人')
+  expect(find(root,n=>n.type==='input')).toHaveLength(1)
+ }finally{app.unmount()}
+})
+it.each(['草稿','已有批次'])('拖动%s的第3行到第1行，取消手势或轻触不会移动',async mode=>{
+ const draft=mode==='草稿'
+ const table={id:'dry-template',name:'干燥日报',version:1,columns:[{id:'value',name:'读数',kind:'number' as const}]}
+ const rows=['甲','乙','丙'].map((name,i)=>({id:'r'+(i+1),row_no:i+1,version:1,created_by:name,values:{value:20+i}}))
+ const local={dry:{template:table,rows}}
+ const close=registerTableDraft('order-draft','test',local)
+ api.getConfig.mockResolvedValue({...config,fields:[{id:'dry',kind:'table',name:'干燥',active:true}]})
+ api.request.mockReset().mockImplementation(async(_path,method)=>method==='PUT'?{revision:5}:{table,rows,revision:4,count:3,active:true,field_name:'干燥'})
+ const {root,app}=await mount(InstancePage,draft?{draft:'order-draft',field:'dry'}:{batch:'A-01',field:'dry'})
+ try{
+  const boxes=[{top:40,bottom:80},{top:80,bottom:120},{top:120,bottom:160}]
+  const query={in:()=>query,select:()=>query,selectAll:()=>query,boundingClientRect:()=>query,exec:(cb:Function)=>cb([{top:0,bottom:160},boxes])}
+  Object.assign(uni,{createSelectorQuery:()=>query})
+  const handle=find(root,n=>hasClass(n,'drag-handle'))[2]
+  const ev=(y:number)=>({touches:[{clientY:y}],stopPropagation(){},preventDefault(){}})
+  handle.props.onTouchstart(ev(140));handle.props.onTouchend(ev(140))
+  handle.props.onTouchstart(ev(140));handle.props.onTouchmove(ev(60));handle.props.onTouchcancel(ev(60))
+  expect(api.request.mock.calls.filter(c=>c[1]==='PUT')).toHaveLength(0)
+  handle.props.onTouchstart(ev(140));handle.props.onTouchmove(ev(60));handle.props.onTouchend(ev(60))
+  await settle()
+  const ordered=find(root,n=>hasClass(n,'record-row'))
+  expect(ordered.map(n=>text(find(n,c=>hasClass(c,'actor-cell'))[0]))).toEqual(['丙','甲','乙'])
+  expect(ordered.map(n=>text(find(n,c=>hasClass(c,'drag-handle'))[0]))).toEqual(['≡1','≡2','≡3'])
+  if(draft){
+   expect(draftPayload(local).dry.rows.map(r=>r.id)).toEqual(['r3','r1','r2'])
+   expect(api.request).not.toHaveBeenCalled()
+  }else{
+   expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry/rows/r3/position','PUT',{target_id:'r1',revision:4})
+   expect(api.request.mock.calls.filter(c=>c[1]==='PUT')).toHaveLength(1)
+  }
+ }finally{app.unmount();close()}
 })

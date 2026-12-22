@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {ref} from 'vue'
 import {choosePhoto,errorText} from './api'
-import {type Column,type TableRow,type Cell} from './records'
+import {creationTime,recordColumnName,type Column,type TableRow,type Cell} from './records'
 import BatchValue from './BatchValue.vue'
-import type {Field} from '../utils/greenBatch'
-const props=defineProps<{row:TableRow;columns:Column[];busy:boolean}>()
+import {employeeName,type Field} from '../utils/greenBatch'
+const props=defineProps<{row:TableRow;columns:Column[];draft?:boolean;busy:boolean}>()
 const emit=defineEmits<{save:[row:TableRow];cancel:[]}>()
 const values=ref<Record<string,Cell>>({...props.row.values})
 const uploading=ref(false)
@@ -35,9 +35,14 @@ function submit(){
 </script>
 <template>
  <view class="section">
-  <text class="title">{{ row.version ? '更正记录' : '新增记录' }}</text>
+  <text class="title">{{ row.version ? '编辑记录' : '新增记录' }}</text>
+  <view class="metadata">
+   <view><text class="muted">序号</text><text>{{ !row.version && !draft ? '预计 ' : '' }}{{ row.row_no ?? '—' }}</text></view>
+   <view><text class="muted">时间</text><text>{{ creationTime(row,draft) }}</text></view>
+   <view><text class="muted">操作人</text><text>{{ row.created_by ? employeeName(row.created_by) : '历史未记录' }}</text></view>
+  </view>
   <view v-for="c in columns" :key="c.id" class="cell">
-   <view class="row"><text class="label">{{ c.name }}</text><text v-if="values[c.id]!==undefined" class="action" @tap="delete values[c.id]">清空</text></view>
+   <view class="row"><text class="label">{{ recordColumnName(c) }}</text><text v-if="values[c.id]!==undefined" class="action" @tap="delete values[c.id]">清空</text></view>
    <template v-if="c.kind==='datetime'"><view class="toolbar">
     <picker mode="date" :value="datePart(c.id)" @change="setDate(c.id,$event.detail.value,timePart(c.id))"><view class="action">{{ datePart(c.id) || '选择日期' }} ›</view></picker>
     <picker mode="time" :value="timePart(c.id)" @change="setDate(c.id,datePart(c.id),$event.detail.value)"><view class="action">{{ timePart(c.id) || '选择时间' }} ›</view></picker>
@@ -52,5 +57,7 @@ function submit(){
 </template>
 <style scoped>
 @import "./green.css";
+.metadata {display:flex;gap:24rpx;padding:0 0 20rpx;margin-bottom:16rpx;border-bottom:1rpx solid #dce5df;overflow-wrap:anywhere}
+.metadata .muted {margin:0 0 4rpx}
 .cell {margin-bottom:18rpx}
 </style>

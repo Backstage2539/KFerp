@@ -30,6 +30,9 @@ type RowCorrection struct {
 }
 
 type Record struct {
+	RowNo     int64                      `json:"row_no"`
+	CreatedAt *time.Time                 `json:"created_at,omitempty"`
+	CreatedBy string                     `json:"created_by,omitempty"`
 	ID        string                     `json:"id"`
 	Version   int                        `json:"version"`
 	Values    map[string]json.RawMessage `json:"values"`
@@ -49,6 +52,10 @@ type DraftTable struct {
 	TemplateID      string   `json:"template_id"`
 	TemplateVersion int      `json:"template_version"`
 	Rows            []Record `json:"rows"`
+}
+type RowMove struct {
+	TargetID string `json:"target_id"`
+	Revision int    `json:"revision"`
 }
 type TemplateChoice struct {
 	TemplateID      string `json:"template_id"`
