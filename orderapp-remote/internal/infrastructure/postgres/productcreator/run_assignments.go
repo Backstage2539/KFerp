@@ -54,7 +54,7 @@ func (e BusinessExecutor) inspectRunAssignments(ctx context.Context, run app.Run
 			if node.Kind == app.ModuleProduct && stringValue(node.Config["data_role"]) == "input" {
 				reused = true
 			}
-			if reused {
+			if reused && entry["action"] != "customer_recipe" {
 				if owner, err := e.reusedAssignmentOwner(ctx, node, entry); err != nil {
 					issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: field + ownerField, Code: "reference_owner_unavailable", Message: "引用的档案已停用或归属改变，请重新选择"})
 					return
@@ -105,6 +105,8 @@ func (e BusinessExecutor) inspectRunAssignments(ctx context.Context, run app.Run
 						entry["classification_customer_node_id"] = customerNodeID
 					}
 				}
+			} else if entry["action"] == "customer_recipe" {
+				summary["classification_name"] = "沿用客户配方"
 			} else if name := e.referencedClassification(ctx, node, id, usage, entry); name != "" {
 				summary["classification_name"] = name
 			}

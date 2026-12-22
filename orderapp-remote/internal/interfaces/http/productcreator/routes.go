@@ -414,6 +414,12 @@ func configurationRunPermissions(run app.Run) []string {
 		if !plan.Active(n.ID) {
 			continue
 		}
+		if n.Kind == app.ModuleMaterial && inputs[n.ID]["action"] == "customer_recipe" {
+			set["bom.write"] = true
+			set["materials.write"] = true
+			set["materials.read"] = true
+			continue
+		}
 		if app.IsReusedOutput(run.Workflow, n, inputs) {
 			if n.Kind == app.ModuleProduct {
 				set["products.read"] = true

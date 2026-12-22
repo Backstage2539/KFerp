@@ -30,6 +30,25 @@ func (e BusinessExecutor) inspectReusedOutputs(ctx context.Context, run app.Run)
 			continue
 		}
 		values := run.Inputs[n.ID]
+		if values["action"] == "customer_recipe" {
+			tree, err := recipeSnapshot(ctx, e, values, positiveNumber(run.Inputs["__run_settings"]["default_customer_id"]))
+			if err != nil {
+				issues = append(issues, app.ValidationIssue{NodeID: n.ID, Field: "recipe_materials", Code: "invalid_customer_recipe", Message: err.Error()})
+				continue
+			}
+			data, err := json.Marshal(tree)
+			if err != nil {
+				issues = append(issues, app.ValidationIssue{NodeID: n.ID, Message: err.Error()})
+				continue
+			}
+			var snapshot map[string]any
+			if err = json.Unmarshal(data, &snapshot); err != nil {
+				issues = append(issues, app.ValidationIssue{NodeID: n.ID, Message: err.Error()})
+				continue
+			}
+			details[n.ID] = map[string]any{"recipe": snapshot, "owner_customer_id": positiveNumber(values["owner_customer_id"])}
+			continue
+		}
 		key := "material_id"
 		if n.Kind == app.ModuleProduct {
 			key = "product_id"

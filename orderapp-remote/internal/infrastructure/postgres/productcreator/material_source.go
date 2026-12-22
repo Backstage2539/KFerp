@@ -61,7 +61,7 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 			rowID := stringValue(row["row_id"])
 			name := stringValue(row["name"])
 			mode := materialCreationSupplyMode(row, output)
-			validProducer := producers[node.ID] != ""
+			validProducer := producers[node.ID] != "" || row["action"] == "customer_recipe"
 			field := "supply_mode"
 			if !output {
 				field = "rows." + rowID + ".supply_mode"

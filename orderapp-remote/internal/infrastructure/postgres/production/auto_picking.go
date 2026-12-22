@@ -177,7 +177,7 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		if status == "draft" {
 			request, owner := s.ProcessingRequestItemID, s.ProcessingCustomerID
 			if planID > 0 {
-				if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT processing_request_item_id,customer_id FROM %s.production_plan_items WHERE id=$1", schema), s.ProductionPlanItemID).Scan(&request, &owner); err != nil {
+				if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT CASE WHEN sales_spec_snapshot_json->>'processing_graph_key' LIKE '%%::customer-recipe:%%' THEN (sales_spec_snapshot_json->>'processing_consumer_request_item_id')::bigint ELSE processing_request_item_id END,customer_id,CASE WHEN sales_spec_snapshot_json->>'processing_graph_key' LIKE '%%::customer-recipe:%%' THEN output_material_id ELSE 0 END FROM %s.production_plan_items WHERE id=$1", schema), s.ProductionPlanItemID).Scan(&request, &owner, &s.RecipeStageMaterialID); err != nil {
 					return err
 				}
 			}

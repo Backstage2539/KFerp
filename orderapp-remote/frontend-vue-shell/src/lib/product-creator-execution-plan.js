@@ -1,8 +1,9 @@
 // Mirrors the server's V8 dependency walk; client state is never authoritative.
 export function isReusedOutput(workflow, node, inputs = {}) {
   const c = node.config || {}
+  const action = inputs[node.id]?.action || c.object_action || c.action || c.defaults?.action
   return Number(workflow.version) >= 8 && ['material', 'product'].includes(node.kind) && c.data_role === 'output' &&
-    (inputs[node.id]?.action || c.object_action || c.action || c.defaults?.action) === 'reuse'
+    (action === 'reuse' || (node.kind === 'material' && action === 'customer_recipe'))
 }
 export function buildExecutionPlan(workflow = {}, inputs = {}) {
   const nodes = workflow.nodes || [], edges = workflow.edges || []

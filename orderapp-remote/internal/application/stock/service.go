@@ -499,7 +499,16 @@ type TraceMaterialBatch struct {
 	Note                      string  `json:"note"`
 }
 
+type OperationBatchOrigin struct {
+	Parent   string `json:"parent_batch"`
+	Batch    string `json:"batch_code"`
+	Item     string `json:"item_name"`
+	Owner    string `json:"owner_name"`
+	Source   string `json:"source"`
+	Document string `json:"document_no"`
+}
 type StockTraceResult struct {
+	Origins           []OperationBatchOrigin     `json:"batch_origins,omitempty"`
 	TraceType         string                     `json:"trace_type"`
 	FinishedBatch     TraceFinishedBatch         `json:"finished_batch"`
 	Production        TraceProduction            `json:"production"`

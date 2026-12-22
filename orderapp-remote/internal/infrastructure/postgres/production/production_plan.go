@@ -814,7 +814,7 @@ func linkProcessingRequestItemToPlanTx(ctx context.Context, tx pgx.Tx, schema st
 	_, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations
 		SET production_plan_id=$2,production_plan_item_id=$3,updated_at=now()
-		WHERE request_item_id=$1 AND status='reserved'
+		WHERE request_item_id=$1 AND coalesce((to_jsonb(customer_processing_material_reservations)->>'recipe_stage_material_id')::bigint,0)=0 AND status='reserved'
 	`, schema), item.ProcessingRequestItemID, item.PlanID, item.ID)
 	return err
 }
@@ -3019,6 +3019,10 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 }
 
 func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, item productionapp.ProductionPlanItem, workOrderID int64) error {
+	if item.OutputMaterialID > 0 && strings.Contains(item.SalesSpecSnapshotJSON, "::customer-recipe:") {
+		_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.customer_processing_material_reservations SET work_order_id=$1 WHERE production_plan_item_id=$2 AND recipe_stage_material_id=$3 AND status='reserved'", schema), workOrderID, item.ID, item.OutputMaterialID)
+		return err
+	}
 	if item.ProcessingRequestItemID <= 0 {
 		return nil
 	}
@@ -3039,7 +3043,7 @@ func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, sche
 	_, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations
 		SET work_order_id=$2,updated_at=now()
-		WHERE request_item_id=$1 AND status='reserved'
+		WHERE request_item_id=$1 AND coalesce((to_jsonb(customer_processing_material_reservations)->>'recipe_stage_material_id')::bigint,0)=0 AND status='reserved'
 	`, schema), item.ProcessingRequestItemID, workOrderID)
 	return err
 }
@@ -3381,7 +3385,7 @@ func (r Repository) startWorkOrderTx(ctx context.Context, tx pgx.Tx, cmd product
 		}
 	}
 	issuedProcessingReservations := int64(0)
-	if wo.ProcessingRequestItemID > 0 && !automatic {
+	if (wo.ProcessingRequestItemID > 0 || wo.OutputMaterialID > 0 && wo.CustomerID > 0) && !automatic {
 		issuedProcessingReservations, err = issueCustomerProcessingReservationsToWIPTx(ctx, tx, r.schema, wo.ID, cmd.Operator)
 		if err != nil {
 			return productionapp.WorkOrderStartResult{}, err

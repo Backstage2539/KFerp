@@ -320,6 +320,12 @@
         </div>
         <div v-if="traceError" class="error">{{ traceError }}</div>
         <div v-if="traceResult" class="trace-block">
+          <section v-if="traceResult.batch_origins?.length">
+            <h4>货主与批次来源</h4>
+            <ul><li v-for="row in traceResult.batch_origins" :key="row.parent_batch + '/' + row.batch_code">
+              {{ row.parent_batch ? row.parent_batch + ' ← ' : '' }}{{ row.batch_code }} · {{ row.item_name }} · {{ row.owner_name }} · {{ row.source }} {{ row.document_no }}
+            </li></ul>
+          </section>
           <template v-if="traceResult.trace_type === 'material_batch'">
             <div class="trace-title">{{ traceResult.material_batch?.material_name || '-' }}</div>
             <div v-if="isLegacyMaterialBatch(traceResult.material_batch?.batch_code)" class="tip">

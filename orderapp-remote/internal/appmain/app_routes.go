@@ -106,7 +106,7 @@ func registerAppRoutes(e *echo.Echo, pool *pgxpool.Pool, cfg appConfig) func(con
 	productSpecMigrationSvc := productspecmigrationapp.NewService(postgresproductspecmigration.NewRepository(pool, schema))
 	stockSvc := stockapp.NewService(postgresstock.NewRepository(pool, schema))
 	purchaseSvc := purchaseapp.NewService(postgrespurchase.NewRepository(pool, schema), stockSvc)
-	productCreatorRepo := postgresproductcreator.NewRepository(pool, schema).WithProcessingPublication(customerPortalRepo.EnableProcessingForCreatorRunTx)
+	productCreatorRepo := postgresproductcreator.NewRepository(pool, schema).WithRecipeBOM(bomSvc).WithProcessingPublication(customerPortalRepo.EnableProcessingForCreatorRunTx)
 	productCreatorSvc := productcreatorapp.NewService(productCreatorRepo)
 	productCreatorExecutor := postgresproductcreator.NewBusinessExecutor(schema, pool, catalogSvc, materialsSvc, bomSvc, purchaseSvc, costingSvc)
 	productCreatorSvc.UseConfigurationExecutor(productCreatorExecutor)

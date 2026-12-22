@@ -123,15 +123,16 @@
               </template>
 
               <template v-else-if="node.data.module.kind === 'material' && node.data.config.data_role === 'output'">
-                <label class="pc-run-field-inline"><span>BOM 产出物料处理</span><select v-model="valuesFor(node.id).action" :disabled="isNodeFieldFixed(node, 'action')" @change="handleOutputAction(node)"><option value="create">{{ workflowVersion >= 8 ? '本次新建' : '自动新建物料' }}</option><option value="reuse">选择已有物料</option></select></label>
-                <template v-if="valuesFor(node.id).action === 'reuse'">
+                <label class="pc-run-field-inline"><span>BOM 产出物料处理</span><select v-model="valuesFor(node.id).action" :disabled="isNodeFieldFixed(node, 'action')" @change="handleOutputAction(node)"><option value="create">{{ workflowVersion >= 8 ? '本次新建' : '自动新建物料' }}</option><option value="reuse">选择已有物料</option><option v-if="workflowVersion >= 8 && defaultCustomerID" value="customer_recipe">沿用配方，用客户原料</option></select></label>
+                <CustomerRecipeMaterials v-if="valuesFor(node.id).action === 'customer_recipe'" :source-id="Number(valuesFor(node.id).material_id || 0)" :customer-id="defaultCustomerID" :mapping="valuesFor(node.id).recipe_materials || {}" @source="id => selectRecipeSource(node,id)" @mapping="v => valuesFor(node.id).recipe_materials=v" @loaded="tree => { valuesFor(node.id).unit=tree.unit; valuesFor(node.id).material_name=tree.name }" />
+                <template v-else-if="valuesFor(node.id).action === 'reuse'">
                   <label class="pc-run-field-inline"><span>搜索已有物料 *</span><input :value="materialSearchText[materialSearchKey(node.id, 'output')] || selectedMaterialLabel(valuesFor(node.id))" placeholder="输入物料名称或编码" @input="searchMaterialForOutput(node, $event.target.value)" /></label>
                   <div v-if="materialSearchResults[materialSearchKey(node.id, 'output')]?.length" class="pc-material-search-results">
                     <button v-for="option in materialSearchResults[materialSearchKey(node.id, 'output')]" :key="option.id" type="button" @click="selectMaterialOutput(node, option)"><strong>{{ option.name }}</strong><span>{{ option.code || '无编码' }} · {{ option.unit }} · {{ option.owner_label }}</span></button>
                   </div>
                 </template>
                 <label v-else class="pc-run-field-inline"><span>产出名称 * <button v-if="workflowVersion >= 3 && valuesFor(node.id).name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreVariableName(node)">恢复变量默认值</button></span><input v-model.trim="valuesFor(node.id).name" :placeholder="generatedOutputName(node) || '输入半成品名称'" :disabled="isNodeFieldFixed(node, 'name')" @input="markNameManual(node)" /></label>
-                <details v-if="workflowVersion >= 6 && valuesFor(node.id).action !== 'reuse'" class="pc-runtime-name-editor"><summary>调整本次命名组合</summary><div class="pc-name-parts-editor"><template v-for="(part, partIndex) in runtimeNameParts(node, valuesFor(node.id))" :key="`${node.id}-${partIndex}`"><span v-if="part.type === 'variable'" class="pc-name-variable-chip">{{ variableName(part.variable_id) }}</span><input v-else class="pc-control pc-name-literal" :value="part.value" placeholder="固定文字" @input="updateRuntimeNameText(node, valuesFor(node.id), partIndex, $event.target.value)" /><span class="pc-name-part-actions"><button type="button" :disabled="partIndex === 0" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, -1)">↑</button><button type="button" :disabled="partIndex === runtimeNameParts(node, valuesFor(node.id)).length - 1" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, 1)">↓</button><button type="button" @click="removeRuntimeNamePart(node, valuesFor(node.id), partIndex)">×</button></span></template><button class="pc-run-add" type="button" @click="appendRuntimeNameText(node, valuesFor(node.id))">＋ 固定文字</button><select class="pc-control" value="" @change="appendRuntimeNameVariable(node, valuesFor(node.id), $event.target.value); $event.target.value = ''"><option value="">＋ 插入变量</option><option v-for="variable in props.run.workflow?.variables || []" :key="variable.id" :value="variable.id">{{ variable.name }}</option></select></div><small>仅修改本次运行；恢复变量默认值可还原模板组合。</small></details>
+                <details v-if="workflowVersion >= 6 && !isReusedNode(node.id)" class="pc-runtime-name-editor"><summary>调整本次命名组合</summary><div class="pc-name-parts-editor"><template v-for="(part, partIndex) in runtimeNameParts(node, valuesFor(node.id))" :key="`${node.id}-${partIndex}`"><span v-if="part.type === 'variable'" class="pc-name-variable-chip">{{ variableName(part.variable_id) }}</span><input v-else class="pc-control pc-name-literal" :value="part.value" placeholder="固定文字" @input="updateRuntimeNameText(node, valuesFor(node.id), partIndex, $event.target.value)" /><span class="pc-name-part-actions"><button type="button" :disabled="partIndex === 0" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, -1)">↑</button><button type="button" :disabled="partIndex === runtimeNameParts(node, valuesFor(node.id)).length - 1" @click="moveRuntimeNamePart(node, valuesFor(node.id), partIndex, 1)">↓</button><button type="button" @click="removeRuntimeNamePart(node, valuesFor(node.id), partIndex)">×</button></span></template><button class="pc-run-add" type="button" @click="appendRuntimeNameText(node, valuesFor(node.id))">＋ 固定文字</button><select class="pc-control" value="" @change="appendRuntimeNameVariable(node, valuesFor(node.id), $event.target.value); $event.target.value = ''"><option value="">＋ 插入变量</option><option v-for="variable in props.run.workflow?.variables || []" :key="variable.id" :value="variable.id">{{ variable.name }}</option></select></div><small>仅修改本次运行；恢复变量默认值可还原模板组合。</small></details>
                 <div v-if="!isReusedNode(node.id)" class="pc-run-field-inline"><span>库存单位</span><strong>{{ outputMaterialUnit(node) || '请在 BOM 默认配置中选择产出单位' }}</strong></div>
                 <div v-if="!isReusedNode(node.id)" class="pc-run-field-pair">
                   <label v-if="workflowVersion < 3"><span>物料类别</span><select v-model="valuesFor(node.id).kind" :disabled="isNodeFieldFixed(node, 'kind')"><option value="other">通用物料（含半成品）</option><option value="pack">包装物料</option><option value="bean">原料</option></select></label>
@@ -143,7 +144,7 @@
                   <template v-if="stageBOM(node.id)"><span>沿用{{ stageCategoryTitle(stageBOM(node.id)) }}</span><strong>{{ stageCategoryLabel(stageBOM(node.id)) }}</strong></template>
                   <template v-else><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id)">{{ archiveClassificationLabel(valuesFor(node.id), 'material_catalog', archiveOwner(node.id)) || '未分类 · 选择分类' }}</button></template>
                 </div>
-                <div v-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ selectedMaterialLabel(valuesFor(node.id)) || '请选择已有自制物料' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有默认制造 BOM；原配方、库存、分类及默认绑定保持不变。</small></div><small v-else class="pc-run-help">该物料由上游 BOM 生成；物料档案保持一个库存规格。</small>
+                <div v-if="valuesFor(node.id).action === 'customer_recipe'" class="pc-reference-summary">配方来源：工厂 · 产出归属：{{ ownershipLabel(defaultCustomerID, true) }}</div><div v-else-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ selectedMaterialLabel(valuesFor(node.id)) || '请选择已有自制物料' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有默认制造 BOM；原配方、库存、分类及默认绑定保持不变。</small></div><small v-else class="pc-run-help">该物料由上游 BOM 生成；物料档案保持一个库存规格。</small>
               </template>
 
               <template v-else-if="node.data.module.kind === 'product' && node.data.config.data_role === 'output'">
@@ -388,6 +389,7 @@
               <span>{{ step.name }}</span><strong>{{ step.action }}</strong>
               <small v-if="step.status === 'skipped'">{{ inactiveReason(step.node_id) }}</small>
               <template v-else><small v-for="row in archivePreviewRows(step)" :key="row.key">{{ row.name }} · {{ row.owner }} · {{ row.category }}</small></template>
+              <small v-for="stage in step.details?.recipe_stages || []" :key="stage.source_id">{{ stage.name }} · {{ ownershipLabel(stage.owner_customer_id) }} · {{ stage.output_id ? "沿用档案 #" + stage.output_id : "提交时新建" }}<template v-if="stage.version_id"> · 来源版本 #{{ stage.version_id }}</template></small>
               <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : material.supply_mode === 'customer_supplied' ? '客户物料' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
               <small v-if="step.details?.specification_template">规格模板：{{ step.details.specification_template.name }} · {{ step.details.specification_template.version_no }}（{{ step.details.specification_template.variant_count }} 个规格）<template v-if="step.details.main_input?.source_node_name"> · 主体来源：{{ step.details.main_input.source_node_name }}</template></small>
             </div>
@@ -435,6 +437,7 @@
 </template>
 
 <script setup>
+import CustomerRecipeMaterials from '../components/CustomerRecipeMaterials.vue'
 import { formatWeightG } from '../lib/logistics-weight.js'
 import { initialSpecSelection, updateSpecSelection, historicalSpecTemplateDetail } from '../lib/product-creator-spec-selection.js'
 import BusinessGroupClassificationPicker from '../components/BusinessGroupClassificationPicker.vue'
@@ -730,7 +733,14 @@ function inactiveReason(id) {
   const names = (executionPlan.value[id]?.reused_by_node_ids || []).map(sourceNodeName).join('、')
   return `已使用现有${names}，本步骤本次不执行`
 }
+function selectRecipeSource(node,id) {
+  Object.assign(valuesFor(node.id),{material_id:id,recipe_materials:{},material_name:'',unit:'',owner_type:'customer',owner_customer_id:defaultCustomerID.value})
+}
 function handleOutputAction(node) {
+  if (valuesFor(node.id).action === 'customer_recipe') {
+    selectRecipeSource(node,0)
+    return
+  }
   const values = valuesFor(node.id)
   if (workflowVersion.value < 8) {
     if (values.action === 'create') inheritArchiveOwner(values, node.data.module.kind === 'product')

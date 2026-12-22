@@ -9,6 +9,7 @@ import (
 )
 
 type RecipeService interface {
+	CustomerRecipeSource(context.Context, int64) (any, error)
 	GreenReceiptOptions(context.Context, int64, string) (any, error)
 	BindGreenReceiptMaterial(context.Context, int64, int64, int64, string) error
 }
@@ -45,5 +46,19 @@ func registerRecipes(e *echo.Echo, d Dependencies) {
 			return productCreatorError(c, err)
 		}
 		return c.JSON(200, map[string]bool{"saved": true})
+	})
+	e.GET(base+"/source", func(c echo.Context) error {
+		if err := requireCreatorPermissions(c, d.Authz, []string{"bom.read", "materials.read", "products.read"}); err != nil || c.Response().Committed {
+			return err
+		}
+		id, err := strconv.ParseInt(c.QueryParam("material_id"), 10, 64)
+		if err != nil || id <= 0 {
+			return c.JSON(400, map[string]string{"error": "请选择工厂半成品"})
+		}
+		data, err := d.Recipes.CustomerRecipeSource(c.Request().Context(), id)
+		if err != nil {
+			return productCreatorError(c, err)
+		}
+		return c.JSON(200, data)
 	})
 }

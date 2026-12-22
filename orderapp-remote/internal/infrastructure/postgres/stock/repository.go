@@ -720,6 +720,15 @@ func (r Repository) ListOutboundLogs(ctx context.Context, query stockapp.Outboun
 }
 
 func (r Repository) GetStockTrace(ctx context.Context, query stockapp.StockTraceQuery) (stockapp.StockTraceResult, error) {
+	result, err := r.getStockTraceDetails(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	result.Origins, err = r.customerOperationLineage(ctx, query.BatchCode)
+	return result, err
+}
+
+func (r Repository) getStockTraceDetails(ctx context.Context, query stockapp.StockTraceQuery) (stockapp.StockTraceResult, error) {
 	var result stockapp.StockTraceResult
 	bomSelect := "0::bigint,0::bigint"
 	bomJoin := ""
