@@ -11,10 +11,12 @@ import (
 	app "orderapp/internal/application/productcreator"
 	pg "orderapp/internal/infrastructure/postgres"
 	pgbom "orderapp/internal/infrastructure/postgres/bom"
+	prodpg "orderapp/internal/infrastructure/postgres/production"
 )
 
 type recipeTarget struct {
 	Product   int64       `json:"product_id"`
+	Unit      string      `json:"unit"`
 	Name      string      `json:"product_name"`
 	Owner     int64       `json:"customer_id"`
 	OwnerName string      `json:"customer_name"`
@@ -33,7 +35,7 @@ func (r Repository) recipeTargets(ctx context.Context, q interface {
  SELECT $1::bigint WHERE $1::bigint>0
  UNION
  SELECT b.output_id FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.production_bom_version_items i ON i.version_id=b.bom_version_id AND i.component_type='material' JOIN impacted ancestor ON ancestor.id=i.material_id WHERE b.output_type='material' AND b.is_default
- ) SELECT DISTINCT p.id,p.name,p.customer_id,c.name,i.material_id,COALESCE(x.source_material_id,m.id),link.bom_version_id,link.bom_id,x.source_snapshot,
+ ) SELECT DISTINCT p.id,p.name,m.unit,p.customer_id,c.name,i.material_id,COALESCE(x.source_material_id,m.id),link.bom_version_id,link.bom_id,x.source_snapshot,
  EXISTS(SELECT 1 FROM %[1]s.production_bom_versions d WHERE d.bom_id=link.bom_id AND d.status='draft') OR
  (x.material_id IS NOT NULL AND x.derived_version_id<>mb.bom_version_id)
  FROM %[1]s.production_bom_output_bindings link JOIN %[1]s.products p ON link.output_type='product' AND link.output_id=p.id AND link.is_default AND p.active AND p.customer_id>0
@@ -55,7 +57,7 @@ func (r Repository) recipeTargets(ctx context.Context, q interface {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (recipeTarget, error) {
 		var t recipeTarget
-		err := row.Scan(&t.Product, &t.Name, &t.Owner, &t.OwnerName, &t.Material, &t.Source, &t.Version, &t.Master, &t.Previous, &t.Conflict)
+		err := row.Scan(&t.Product, &t.Name, &t.Unit, &t.Owner, &t.OwnerName, &t.Material, &t.Source, &t.Version, &t.Master, &t.Previous, &t.Conflict)
 		return t, err
 	})
 }
@@ -67,18 +69,58 @@ func (r Repository) CustomerRecipeTargets(ctx context.Context, id int64) (any, e
 	return r.recipeTargets(ctx, r.pool, id, 0, 0)
 }
 
+type frozenRecipe struct {
+	Name    string      `json:"name"`
+	Version int64       `json:"version_id"`
+	Source  *recipeNode `json:"source"`
+}
+
+// Read only the versions referenced by the confirmed request, including for
+// requests created before the current factory or finished-product revision.
+func (r Repository) FrozenProcessingRecipes(ctx context.Context, request int64) (any, error) {
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT DISTINCT m.name,x.derived_version_id,x.source_snapshot
+	FROM %[1]s.processing_job_request_items i
+	JOIN %[1]s.processing_job_requests j ON j.id=i.request_id
+	JOIN %[1]s.production_bom_version_items part ON part.version_id=i.bom_version_id
+	  AND part.component_type='material' AND (COALESCE(part.variant_id,0)=0 OR part.variant_id=i.bom_variant_id)
+	JOIN %[1]s.customer_recipe_outputs x ON x.material_id=part.material_id
+	JOIN %[1]s.materials m ON m.id=x.material_id AND m.owner_customer_id=j.customer_id
+	WHERE i.request_id=$1 ORDER BY m.name,x.derived_version_id`, r.schema), request)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (frozenRecipe, error) {
+		var item frozenRecipe
+		err := row.Scan(&item.Name, &item.Version, &item.Source)
+		return item, err
+	})
+}
+
+type recipeEstimate struct {
+	Previous []prodpg.RecipeIngredientEstimate `json:"previous"`
+	Current  []prodpg.RecipeIngredientEstimate `json:"current"`
+}
+
 type recipeSwitchPreview struct {
-	Target      recipeTarget `json:"target"`
-	Current     *recipeNode  `json:"current"`
-	ReviewToken string       `json:"review_token"`
-	Changed     bool         `json:"changed"`
+	Estimate    *recipeEstimate `json:"estimate,omitempty"`
+	Target      recipeTarget    `json:"target"`
+	Current     *recipeNode     `json:"current"`
+	ReviewToken string          `json:"review_token"`
+	Changed     bool            `json:"changed"`
 }
 
 func (r Repository) ReviewCustomerRecipe(ctx context.Context, cmd app.RecipeSwitch, apply bool, actor string) (any, error) {
 	if cmd.ProductID <= 0 || cmd.MaterialID <= 0 {
 		return nil, fmt.Errorf("请选择客户商品和配方")
 	}
-	tx, err := r.pool.Begin(ctx)
+	if cmd.TrialOutputQty < 0 || cmd.TrialOutputQty > 1e9 {
+		return nil, fmt.Errorf("试算产量应在 0 至 10 亿之间")
+	}
+	options := pgx.TxOptions{}
+	if !apply {
+		options.IsoLevel = pgx.RepeatableRead
+	}
+	tx, err := r.pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +178,19 @@ func (r Repository) ReviewCustomerRecipe(ctx context.Context, cmd app.RecipeSwit
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%d/%d/%s", t.Owner, t.Product, t.Version, t.Material, current)))
 	review := recipeSwitchPreview{Target: t, Current: tree, Changed: string(old) != string(current), ReviewToken: fmt.Sprintf("%x", digest)}
 	if !apply {
+		if cmd.TrialOutputQty > 0 {
+			previous, err := prodpg.EstimateRecipeInputsTx(ctx, tx, r.schema, t.Material, cmd.TrialOutputQty, nil)
+			if err != nil {
+				return nil, err
+			}
+			names := map[int64]prodpg.RecipeIngredientEstimate{}
+			collectRecipeReplacements(tree, names)
+			candidate, err := prodpg.EstimateRecipeInputsTx(ctx, tx, r.schema, t.Source, cmd.TrialOutputQty, names)
+			if err != nil {
+				return nil, err
+			}
+			review.Estimate = &recipeEstimate{Previous: previous, Current: candidate}
+		}
 		return review, nil
 	}
 	if review.ReviewToken != cmd.ReviewToken {
@@ -176,6 +231,15 @@ func (r Repository) ReviewCustomerRecipe(ctx context.Context, cmd app.RecipeSwit
 		return nil, err
 	}
 	return map[string]any{"product_id": t.Product, "version_id": v.ID, "material_id": ref.ID}, nil
+}
+
+func collectRecipeReplacements(node *recipeNode, replacements map[int64]prodpg.RecipeIngredientEstimate) {
+	if node.Replacement != nil {
+		replacements[node.ID] = prodpg.RecipeIngredientEstimate{MaterialID: node.Replacement.ID, Name: node.Replacement.Name, Unit: node.Replacement.Unit}
+	}
+	for _, child := range node.Children {
+		collectRecipeReplacements(child, replacements)
+	}
 }
 
 func (r Repository) WithRecipeBOM(svc *bom.Service) Repository { r.recipeBOM = svc; return r }

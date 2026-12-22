@@ -135,6 +135,35 @@ func TestGreenRetainedMaterialReceipt(t *testing.T) {
 	if total != 30000 || sources["留厂购豆"] != 2 || sources["客户来料"] != 1 {
 		t.Fatalf("inventory %d %+v", total, sources)
 	}
+	held := inventory.Rows[0].BatchID
+	if _, err := pool.Exec(ctx, fmt.Sprintf("UPDATE %s.material_batches SET quality_status='hold' WHERE id=$1", schema), held); err != nil {
+		t.Fatal(err)
+	}
+	checked, err := stock.ListWarehouseInventory(ctx, stockapp.WarehouseInventoryQuery{Warehouse: "RAW-A", CustomerID: 501, ItemType: "material", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, line := range checked.Rows {
+		if line.BatchID == held {
+			found = true
+			if line.QtyG <= 0 || line.CustomerLot == nil || line.CustomerLot.AvailableG != 0 {
+				t.Fatalf("质检冻结的实物不应可领：%+v", line)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("冻结批次应仍显示账存")
+	}
+	other, err := stock.ListWarehouseInventory(ctx, stockapp.WarehouseInventoryQuery{CustomerID: 502, ItemType: "material", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range other.Rows {
+		if line.CustomerLot != nil && line.CustomerLot.OwnerID == 501 {
+			t.Fatal("其他货主看到了甲的批次")
+		}
+	}
 	brought.CustomerID = 502
 	brought.RequestKey = "wrong"
 	if _, err = stock.ReceiveCustomerMaterial(ctx, brought, "test"); err == nil {

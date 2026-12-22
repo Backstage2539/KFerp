@@ -299,6 +299,7 @@
         <div class="portal-head"><div><small>{{ selectedProcessingRequest.work_order_type_name || '历史代加工' }} · 客户工单详情</small><h3>{{ selectedProcessingRequest.request_no }}</h3><p>{{ selectedProcessingRequest.customer_name || data.customer_name }} · {{ processingStatusLabel(selectedProcessingRequest.status, selectedProcessingRequest.work_order_type_name) }}</p></div><button @click="selectedProcessingRequest = null">关闭</button></div>
         <ProcessingCharges v-if="canReadBills || (customerAccountActor && capabilityCodes(data.capabilities).includes('settlement'))" :customer-id="Number(data.customer_id)" :customer-portal="customerAccountActor" :request-no="selectedProcessingRequest.request_no" :estimate="selectedProcessingRequest.pricing_quote?.total_amount" />
         <ProcessingQuote v-if="canReadCharges" :quote="selectedProcessingRequest.pricing_quote" />
+        <ConfirmedProcessingRecipes v-if="!customerAccountActor" :key="selectedProcessingRequest.id" :request-id="selectedProcessingRequest.id" />
         <section class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
         <section class="metrics processing-detail-metrics"><article><span>申请数量</span><strong>{{ customerProcessingRequestProgress.requestedQty }}</strong></article><article><span>累计入库</span><strong>{{ customerProcessingRequestProgress.inboundQty }}</strong></article><article><span>订单占用</span><strong>{{ customerProcessingRequestProgress.orderOccupiedQty }}</strong></article><article><span>剩余可预订</span><strong>{{ customerProcessingRequestProgress.remainingReservableQty }}</strong></article></section>
         <article v-for="item in selectedProcessingRequest.items || []" :key="item.id" class="processing-detail-item">
@@ -403,6 +404,7 @@ import CustomerMallView from './CustomerMallView.vue'
 import { capabilityCodes, customerWorkspaceMenu, customerWorkspaceCapability, customerWorkspacePages } from '../lib/customer-workspace'
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
+import ConfirmedProcessingRecipes from '../components/ConfirmedProcessingRecipes.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { increasedQuantity, processingMaterialQuantities, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'

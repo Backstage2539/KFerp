@@ -403,7 +403,51 @@ func verifyCustomerRecipe(t *testing.T, customerPackaging, roastForStock bool) {
 	}
 	cmd.MaterialID = oldPowder
 	cmd.Mappings = nil
+	assertUpgradeEstimate := func(product, material, ingredient int64) {
+		t.Helper()
+		trial := app.RecipeSwitch{ProductID: product, MaterialID: material, TrialOutputQty: 0.49}
+		result, err := repo.ReviewCustomerRecipe(ctx, trial, false, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Estimate struct {
+				Previous, Current []struct {
+					Material int64 `json:"material_id"`
+					Grams    int64 `json:"grams"`
+				}
+			}
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(encoded, &response); err != nil {
+			t.Fatal(err)
+		}
+		estimate := response.Estimate
+		if len(estimate.Previous) != 1 || len(estimate.Current) != 1 || estimate.Previous[0].Material != ingredient || estimate.Current[0].Material != ingredient || estimate.Previous[0].Grams != 589 || estimate.Current[0].Grams != 603 {
+			t.Fatalf("同产量的客户生豆试算应为 589g / 603g，实际 %+v", estimate)
+		}
+	}
+	assertUpgradeEstimate(f.ProductID, oldPowder, owned)
 	nextPowder, latest := apply(cmd)
+	frozen, err := repo.FrozenProcessingRecipes(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := json.Marshal(frozen)
+	var history []struct {
+		Source struct {
+			Inputs []struct {
+				Version int64   `json:"version_id"`
+				Loss    float64 `json:"material_loss_rate"`
+			} `json:"inputs"`
+		}
+	}
+	if err != nil || json.Unmarshal(snapshot, &history) != nil || len(history) != 1 || len(history[0].Source.Inputs) != 1 || history[0].Source.Inputs[0].Version != upstream.LatestVersionID || history[0].Source.Inputs[0].Loss != 0.15 {
+		t.Fatalf("旧工单应展示确认时的烘焙配方：%s", snapshot)
+	}
 	oldRequest := request
 	oldRequest.IdempotencyKey = "stale-request"
 	if _, err := portalRepo.CreateProcessingRequest(ctx, oldRequest); err == nil {
@@ -440,6 +484,8 @@ func verifyCustomerRecipe(t *testing.T, customerPackaging, roastForStock bool) {
 			t.Fatal("unselected version changed", product, n)
 		}
 	}
+	assertUpgradeEstimate(bProduct, bPowder, owned)
+	assertUpgradeEstimate(cProduct, cPowder, otherRaw)
 	released := runPlan(plan, stages, nil)
 	var packingWork int64
 	for _, work := range released.WorkOrders {

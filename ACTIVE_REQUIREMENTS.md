@@ -7077,3 +7077,7 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 每张生豆批次表的新增记录带序号、首次保存时间、操作人。拖动后按位置自动重排序号，保留首次录入信息。已有记录按可信历史补齐。
 - 开发库部署前备份 `/opt/stacks/erp/backups/pre-pr810-row-metadata-20261222T132924Z.dump`。
 - DEV-PR810-ROW-METADATA。隔离 PostgreSQL 验证提交重试、换表、跨页拖动及历史兼容。微信开发者工具已用三条样本验证第 3 行拖至第 1 行再拖回，读数和操作人随原行保留。
+
+### PR-807-CUSTOMER-OWNED-RECIPE-REUSE
+
+开发分支 `codex/customer-recipe-staged-delivery`。阶段一保护已收权益，阶段二逐批展示客户原料，阶段三按实际用料生产及结算，阶段四按商品试算、发布和查旧单。DEV-PR807-01 至 04 由 Codex 交付，业务验收人 Van。[隔离样本与开发验收记录](orderapp-remote/docs/acceptance/2026-12-22-customer-recipe-stages.md)。

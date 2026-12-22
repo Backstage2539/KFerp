@@ -102,6 +102,63 @@ func ExpandCustomerRecipeNeedsTx(ctx context.Context, tx pgx.Tx, schema string, 
 	return out, nil
 }
 
+type RecipeIngredientEstimate struct {
+	MaterialID int64  `json:"material_id"`
+	Name       string `json:"name"`
+	Unit       string `json:"unit"`
+	Grams      int64  `json:"grams"`
+	Units      int64  `json:"units"`
+}
+
+// Estimate gross ingredients before stock allocation using the same expansion
+// and rounding as work planning. A trial never reserves or consumes stock.
+func EstimateRecipeInputsTx(ctx context.Context, tx pgx.Tx, schema string, material int64, outputQty float64, replacements map[int64]RecipeIngredientEstimate) ([]RecipeIngredientEstimate, error) {
+	_, recipes, _, err := loadDefaultManufacturingOutputBOMsForPlanningTx(ctx, tx, schema, []materialConsumptionNeed{{MaterialID: material}})
+	if err != nil {
+		return nil, err
+	}
+	stages := map[string]bool{}
+	var root domain.ManufacturingItemRef
+	for _, recipe := range recipes {
+		stages[recipe.Output.Key()] = true
+		if recipe.Output.Type == "material" && recipe.Output.ID == material {
+			root = recipe.Output
+		}
+	}
+	if root.ID == 0 {
+		return nil, fmt.Errorf("所选半成品缺少已发布的制造配方")
+	}
+	plan, err := domain.BuildMultilevelManufacturingPlan([]domain.ManufacturingDemand{{Item: root, Qty: outputQty}}, recipes, nil)
+	if err != nil {
+		return nil, err
+	}
+	totals := map[int64]RecipeIngredientEstimate{}
+	var ids []int64
+	for _, node := range plan.Nodes {
+		ref := node.Item
+		if stages[ref.Key()] || node.RequiredQty <= 0 {
+			continue
+		}
+		item := RecipeIngredientEstimate{MaterialID: ref.ID, Name: ref.Name, Unit: ref.Unit}
+		if replacement, ok := replacements[ref.ID]; ok {
+			item = replacement
+		}
+		g, n := canonicalFromManufacturingQty(node.RequiredQty, ref.Unit)
+		previous, seen := totals[item.MaterialID]
+		if !seen {
+			ids = append(ids, item.MaterialID)
+		}
+		item.Grams, item.Units = previous.Grams+g, previous.Units+n
+		totals[item.MaterialID] = item
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	items := make([]RecipeIngredientEstimate, 0, len(ids))
+	for _, id := range ids {
+		items = append(items, totals[id])
+	}
+	return items, nil
+}
+
 // Keep each request's booked stock and manufacturing shortfalls together. A
 // second order for the same material can have a different mix of stock and work.
 func scopeCustomerRecipeBookings(ctx context.Context, tx pgx.Tx, schema string, e *manufacturingExpansion, boms []domain.ManufacturingBOM, available map[string]float64) ([]domain.ManufacturingBOM, error) {
