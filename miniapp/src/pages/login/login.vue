@@ -125,7 +125,7 @@ onShow(async () => {
   const hadToken = !!session.token
   try {
     await restoreRegistrationSession(session)
-    if (attempt === loginAttempt && !loading.value && canRestoreRegistration() && session.token && (session.accountType === 'employee' || session.bindings.some(binding => binding.status === 'approved'))) {
+    if (attempt === loginAttempt && !loading.value && canRestoreRegistration() && session.token && (['employee','green_external'].includes(session.accountType) || session.bindings.some(binding => binding.status === 'approved'))) {
       uni.reLaunch({ url: phoneVerifiedDestination({ current_customer_id: session.currentCustomerID, account_type: session.accountType, bindings: session.bindings }, returnTo.value) })
     }
   } catch (error) {

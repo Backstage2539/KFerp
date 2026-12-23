@@ -82,6 +82,13 @@ func (r Repository) AssignEmployeeRoles(ctx context.Context, cmd authzapp.Assign
 		}
 		return err
 	}
+	if accountType == "green_external" {
+		for _, role := range cmd.RoleCodes {
+			if role != "green_batch_manager" && role != "green_batch_operator" {
+				return fmt.Errorf("外部用户只可授予生豆权限")
+			}
+		}
+	}
 	if accountType == "channel_customer" && len(cmd.RoleCodes) > 0 {
 		return fmt.Errorf("channel customer accounts cannot assign roles")
 	}

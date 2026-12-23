@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,16 +19,24 @@ import (
 )
 
 type Store struct {
-	pool   *pgxpool.Pool
-	schema string
+	pool    *pgxpool.Pool
+	schema  string
+	ledgers *ledgerCache
+}
+type ledgerCache struct {
+	mu    sync.Mutex
+	ready map[int64]bool
 }
 
 func New(pool *pgxpool.Pool, schema string) Store {
-	return Store{pool, pgx.Identifier{schema}.Sanitize()}
+	return Store{pool, pgx.Identifier{schema}.Sanitize(), &ledgerCache{ready: map[int64]bool{}}}
 }
 func (s Store) sql(q string) string { return strings.ReplaceAll(q, "@.", s.schema+".") }
 func (s Store) Ensure(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, s.sql(`
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return s.install(ctx, tx) })
+}
+func (s Store) install(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, s.sql(`
  CREATE TABLE IF NOT EXISTS @.green_batch_config(singleton boolean PRIMARY KEY CHECK(singleton), config jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batch_numbers(day text PRIMARY KEY, last_no bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batches(id bigserial PRIMARY KEY, no text UNIQUE NOT NULL, employee_id bigint NOT NULL, request_id text NOT NULL, version integer NOT NULL DEFAULT 1, vals jsonb NOT NULL, display text[], UNIQUE(employee_id,request_id));
@@ -37,11 +46,15 @@ func (s Store) Ensure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, s.sql("INSERT INTO @.green_batch_config VALUES(true,$1) ON CONFLICT DO NOTHING"), app.Initial())
+	_, err = tx.Exec(ctx, s.sql("INSERT INTO @.green_batch_config VALUES(true,$1) ON CONFLICT DO NOTHING"), app.Initial())
 	if err != nil {
 		return err
 	}
-	return s.ensureTags(ctx)
+	if err = s.installTags(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, s.sql(batchDatesDDL))
+	return err
 }
 
 type queryRow interface {
@@ -63,10 +76,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 			return err
 		}
 		// A version is consumed exactly once, including when a removed name is reused.
+		wasTagged:=slices.Contains(cfg.TagFields,cmd.ID)
 		if err = cfg.Apply(cmd, fmt.Sprintf("field_%d", cfg.Version)); err != nil {
 			return err
 		}
-		if cmd.Action == "tagging" && cmd.Enabled {
+		if (cmd.Action == "tagging" && cmd.Enabled) || (cmd.Action == "field" && !wasTagged && slices.Contains(cfg.TagFields,cmd.ID)) {
 			if err = s.importTags(ctx, tx, []string{cmd.ID}); err != nil {
 				return err
 			}
@@ -197,6 +211,11 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				}
 				return bad("表格维度请在批次卡片内录入")
 			}
+			// Existing selections survive retirement of a tag or switching its field back to single-select.
+			if no != "" && (field.Kind == "text" || field.Kind == "range") && sameSelection(existing.Values[id], value) {
+				values[id] = existing.Values[id]
+				continue
+			}
 			refs, err := field.Validate(value)
 			if err != nil {
 				return err
@@ -204,22 +223,30 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if err = s.checkRefs(ctx, tx, field.Kind, no, refs); err != nil {
 				return err
 			}
-			if no == "" || rawText(existing.Values[id]) != rawText(value) {
-				name := strings.TrimSpace(rawText(value))
-				if field.Kind == "range" {
-					if _, err := s.rangeTag(ctx, tx, field, name); err != nil {
-						return err
+			if (field.Kind == "range" || slices.Contains(cfg.TagFields, id) || field.Multiple) && (no == "" || string(existing.Values[id]) != string(value)) {
+				names, err := field.SelectionValues(value)
+				if err != nil {
+					return err
+				}
+				for _, name := range names {
+					if field.Kind == "range" {
+						if _, err = s.rangeTag(ctx, tx, field, name); err != nil {
+							return err
+						}
+					} else if slices.Contains(cfg.TagFields, id) {
+						tag, err := s.findTag(ctx, tx, id, name)
+						if errors.Is(err, pgx.ErrNoRows) || err == nil && !field.UsesValue() && tag.Code == "" {
+							return bad("请为「" + field.Name + " · " + name + "」设置代表值")
+						}
+						if err != nil {
+							return err
+						}
 					}
-					value, _ = json.Marshal(name)
-				} else if slices.Contains(cfg.TagFields, id) && name != "" {
-					tag, err := s.findTag(ctx, tx, id, name)
-					if errors.Is(err, pgx.ErrNoRows) || err == nil && !field.UsesValue() && tag.Code == "" {
-						return bad("请为「" + field.Name + " · " + name + "」设置代表值")
-					}
-					if err != nil {
-						return err
-					}
-					value, _ = json.Marshal(name)
+				}
+				if field.Multiple {
+					value, _ = json.Marshal(names)
+				} else {
+					value, _ = json.Marshal(names[0])
 				}
 			}
 			values[id] = value
@@ -271,7 +298,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				}
 				saved.Corrections = append(saved.Corrections, app.Correction{Field: field.ID, Name: name, Before: before, After: after, Actor: actor, At: time.Now().UTC()})
 			}
-			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections).Scan(&id, &saved.Version)
+			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, updated_at=now(), version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections).Scan(&id, &saved.Version)
 		}
 		if err != nil {
 			return err
@@ -326,11 +353,11 @@ func (s Store) Delete(ctx context.Context, actor, no string, version int) error 
 			return app.ErrConflict
 		}
 
-		// Batch links are the only array-valued fields, including retired dimensions.
+		// Only link dimensions, including retired ones, prevent deletion.
 		var referrer string
 		err = tx.QueryRow(ctx, s.sql(`SELECT b.no FROM @.green_batches b
 			WHERE b.deleted_at IS NULL AND EXISTS (
-				SELECT 1 FROM jsonb_each(b.vals) v WHERE jsonb_typeof(v.value)='array' AND v.value ? $1
+				SELECT 1 FROM jsonb_each(b.vals) v JOIN jsonb_array_elements((SELECT config->'fields' FROM @.green_batch_config WHERE singleton)) f ON f->>'id'=v.key WHERE (f->>'kind'='link' OR f->>'legacy_kind'='link') AND jsonb_typeof(v.value)='array' AND v.value ? $1
 			) ORDER BY b.id LIMIT 1`), no).Scan(&referrer)
 		if err == nil {
 			return fmt.Errorf("%w：%s", app.ErrReferenced, referrer)
@@ -382,4 +409,15 @@ func (s Store) AddPhoto(ctx context.Context, actor, mime string, data []byte) (s
 		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_photo", nil, "upload", nil, nil, nil, pg.AuditMeta{"photo_id": id})
 	})
 	return id, err
+}
+
+func sameSelection(before, after json.RawMessage) bool {
+	if string(before) == string(after) {
+		return true
+	}
+	if len(before) == 0 || len(after) == 0 || before[0] != '[' || after[0] != '[' {
+		return false
+	}
+	var a, b []string
+	return json.Unmarshal(before, &a) == nil && json.Unmarshal(after, &b) == nil && slices.Equal(a, b)
 }

@@ -92,31 +92,43 @@ func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd ap
 				return nil, err
 			}
 			part.Segment = p.Code + part.Value
-		case "range":
-			tag, err := s.rangeTag(ctx, tx, field, value)
-			if err != nil {
-				return nil, err
-			}
-			part.Tag = &tag
-			part.Segment = p.Code + tag.Name
 		default:
-			tag, err := s.findTag(ctx, tx, p.Field, value)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && !field.UsesValue() && tag.Code == "" {
-				return nil, bad("请为「" + field.Name + " · " + value + "」设置代表值")
-			}
+			names, err := field.SelectionValues(cmd.Values[p.Field])
 			if err != nil {
 				return nil, err
 			}
-			part.Tag = &tag
-			if field.UsesValue() {
-				segment, err := (app.RulePart{Kind: "text", Name: field.Name}).InputSegment(value)
+			var segments []string
+			for _, name := range names {
+				var tag app.Tag
+				if p.Kind == "range" {
+					tag, err = s.rangeTag(ctx, tx, field, name)
+				} else {
+					tag, err = s.findTag(ctx, tx, p.Field, name)
+				}
+				if errors.Is(err, pgx.ErrNoRows) || err == nil && p.Kind != "range" && !field.UsesValue() && tag.Code == "" {
+					return nil, bad("请为「" + field.Name + " · " + name + "」设置代表值")
+				}
 				if err != nil {
 					return nil, err
 				}
-				part.Segment = p.Code + segment
-			} else {
-				part.Segment = p.Code + tag.Code
+				segment := tag.Code
+				if p.Kind == "range" {
+					segment = tag.Name
+				} else if field.UsesValue() {
+					segment, err = (app.RulePart{Kind: "text", Name: field.Name}).InputSegment(name)
+					if err != nil {
+						return nil, err
+					}
+				}
+				segments = append(segments, segment)
+				if len(names) == 1 {
+					part.Tag = &tag
+				} else {
+					part.Tags = append(part.Tags, tag)
+				}
 			}
+			part.Value = strings.Join(names, "、")
+			part.Segment = p.Code + strings.Join(segments, "+")
 		}
 		parts = append(parts, part)
 	}
@@ -132,6 +144,9 @@ func (s Store) shortNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPar
 	for i, p := range parts {
 		if p.Tag != nil {
 			ids = append(ids, p.Tag.ID)
+		}
+		for _, tag := range p.Tags {
+			ids = append(ids, tag.ID)
 		}
 		segments[i] = p.Segment
 	}

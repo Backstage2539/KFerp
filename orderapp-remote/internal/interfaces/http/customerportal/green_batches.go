@@ -2,9 +2,11 @@ package customerportal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	pg "orderapp/internal/infrastructure/postgres/greenbatch"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -44,7 +46,7 @@ func greenResult(c echo.Context, status int, v any, err error) error {
 	return c.JSON(status, map[string]string{"error": err.Error()})
 }
 
-type greenHandler func(echo.Context, portalapp.CurrentContext) error
+type greenHandler func(echo.Context, portalapp.CurrentContext, GreenBatchStore) error
 
 func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 	route := func(permission string, h greenHandler) echo.HandlerFunc {
@@ -61,22 +63,34 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 			if err != nil {
 				return miniEmployeeAuthError(c, err)
 			}
-			if employee.AccountType != "employee" || employee.EmployeeID <= 0 || !containsMiniRole(employee.Permissions, app.Write) || !containsMiniRole(employee.Permissions, permission) {
+			if (employee.AccountType != "employee" && employee.AccountType != "green_external") || employee.EmployeeID <= 0 || !containsMiniRole(employee.Permissions, app.Write) || !containsMiniRole(employee.Permissions, permission) {
 				return miniEmployeeAuthError(c, errMiniEmployeeForbidden)
 			}
 			if store == nil {
 				return miniInternalError(c)
 			}
-			return h(c, employee)
+			ledger := store
+			if employee.AccountType == "green_external" {
+				base, ok := store.(pg.Store)
+				if !ok {
+					return miniInternalError(c)
+				}
+				scoped, err := base.External(c.Request().Context(), employee.EmployeeID)
+				if err != nil {
+					return miniInternalError(c)
+				}
+				ledger = scoped
+			}
+			return h(c, employee, ledger)
 		}
 	}
 	g := e.Group("/api/mini/employee/green")
-	registerGreenTables(g, store, route)
-	config := func(c echo.Context, _ portalapp.CurrentContext) error {
+	registerGreenTables(g, route)
+	config := func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.Config(c.Request().Context())
 		return greenResult(c, 200, v, err)
 	}
-	g.GET("/tags", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/tags", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		page, _ := strconv.Atoi(c.QueryParam("page"))
 		if page < 1 {
 			page = 1
@@ -88,7 +102,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		return greenResult(c, 200, v, err)
 	}))
 	tagHandler := func(manage bool) greenHandler {
-		return func(c echo.Context, employee portalapp.CurrentContext) error {
+		return func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 			var cmd app.TagChange
 			c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 32768)
 			if err := c.Bind(&cmd); err != nil {
@@ -100,7 +114,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 	}
 	g.POST("/tags", route(app.Write, tagHandler(false)))
 	g.PUT("/tags", route(app.Configure, tagHandler(true)))
-	g.POST("/preview", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.POST("/preview", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		var cmd app.Save
 		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
 		if err := c.Bind(&cmd); err != nil {
@@ -111,7 +125,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 	}))
 	g.GET("/config", route(app.Write, config))
 	g.GET("/settings", route(app.Configure, config))
-	g.PUT("/config", route(app.Configure, func(c echo.Context, employee portalapp.CurrentContext) error {
+	g.PUT("/config", route(app.Configure, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
 		var cmd app.Change
 		if err := c.Bind(&cmd); err != nil {
@@ -120,7 +134,35 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Change(c.Request().Context(), miniEmployeeActor(employee), cmd)
 		return greenResult(c, 200, v, err)
 	}))
-	g.GET("/batches", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/export", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
+		repo, ok := store.(interface {
+			Export(context.Context, bool) ([]byte, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		data, err := repo.Export(c.Request().Context(), c.QueryParam("photos") == "1")
+		if err != nil {
+			return greenResult(c, 500, nil, err)
+		}
+		c.Response().Header().Set("Content-Disposition", "attachment; filename=green-batches.xlsx")
+		return c.Blob(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+	}))
+	g.GET("/list", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
+		q := app.BatchQuery{Search: c.QueryParam("q"), Sort: c.QueryParam("sort"), Order: c.QueryParam("order"), Cursor: c.QueryParam("cursor"), Filters: map[string]string{}}
+		if f := c.QueryParam("filters"); f != "" && (json.Unmarshal([]byte(f), &q.Filters) != nil || len(q.Filters) > 100) {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		repo, ok := store.(interface {
+			Query(context.Context, app.BatchQuery) (app.BatchPage, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		v, err := repo.Query(c.Request().Context(), q)
+		return greenResult(c, 200, v, err)
+	}))
+	g.GET("/batches", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		page, _ := strconv.Atoi(c.QueryParam("page"))
 		if page < 1 {
 			page = 1
@@ -131,11 +173,11 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.List(c.Request().Context(), c.QueryParam("q"), page)
 		return greenResult(c, 200, v, err)
 	}))
-	g.GET("/batches/:no", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/batches/:no", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.Get(c.Request().Context(), c.Param("no"))
 		return greenResult(c, 200, v, err)
 	}))
-	save := route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+	save := route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		var cmd app.Save
 		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
 		if err := c.Bind(&cmd); err != nil {
@@ -144,7 +186,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Save(c.Request().Context(), miniEmployeeActor(employee), employee.EmployeeID, c.Param("no"), cmd)
 		return greenResult(c, 200, v, err)
 	})
-	g.DELETE("/batches/:no", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+	g.DELETE("/batches/:no", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		version, err := strconv.Atoi(c.QueryParam("version"))
 		if err != nil || version < 1 {
 			return greenResult(c, 400, nil, app.ErrInvalid)
@@ -154,7 +196,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 	}))
 	g.POST("/batches", save)
 	g.PUT("/batches/:no", save)
-	g.POST("/photos", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext) error {
+	g.POST("/photos", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		const limit = 8 << 20
 		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, limit+(64<<10))
 		file, err := c.FormFile("file")
@@ -178,7 +220,7 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		id, err := store.AddPhoto(ctx, miniEmployeeActor(employee), mime, compact)
 		return greenResult(c, 201, map[string]string{"id": id}, err)
 	}))
-	g.GET("/photos/:id", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/photos/:id", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		mime, data, err := store.Photo(c.Request().Context(), c.Param("id"))
 		if err != nil {
 			return greenResult(c, 200, nil, err)

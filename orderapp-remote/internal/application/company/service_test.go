@@ -26,7 +26,7 @@ func (r *fakeRepo) UpdateDepartment(ctx context.Context, id int64, cmd Departmen
 	return nil
 }
 
-func (r *fakeRepo) ListEmployees(ctx context.Context, departmentID int64) ([]Employee, error) {
+func (r *fakeRepo) ListEmployees(ctx context.Context, departmentID int64, external ...bool) ([]Employee, error) {
 	return []Employee{{ID: 2, Name: "小李", DepartmentID: departmentID, Department: "销售", Active: true}}, nil
 }
 

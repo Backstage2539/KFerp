@@ -12,6 +12,7 @@ const name=ref('')
 const group=ref('')
 const kind=ref<Kind>('text')
 const direct=ref(false)
+const multiple=ref(false)
 const code=ref('')
 const color=ref('')
 const min=ref('1')
@@ -25,6 +26,7 @@ const canSave=computed(()=>!!name.value.trim() && /^[a-z0-9]{1,16}$/i.test(code.
 watch(()=>props.config.version,()=>{edit.value='';groupEdit.value=''})
 function begin(g:string,f?:Field){
  groupEdit.value='';edit.value=f?.id || '+';group.value=g;name.value=f?.name || '';kind.value=f?.kind || 'text'
+ multiple.value=f?.multiple ?? false
  direct.value=f ? usesFieldValue(f) : false
  code.value=f?.code || '';color.value=f?.color || colors[props.config.fields.length%colors.length]
  min.value=String(f?.min ?? 1);max.value=String(f?.max ?? 100)
@@ -33,11 +35,12 @@ function startGroup(g=''){edit.value='';groupEdit.value=g ? 'rename' : 'add';gro
 function saveGroup(){
  emit('change',{action:groupEdit.value==='rename'?'rename_group':'add_group',id:group.value,name:groupName.value.trim()})
 }
+function setMultiple(event:unknown){multiple.value=(event as {detail:{value:boolean}}).detail.value}
 function setDirect(event:unknown){direct.value=(event as {detail:{value:boolean}}).detail.value}
 function toggleTags(id:string,event:unknown){emit('change',{action:'tagging',id,enabled:(event as {detail:{value:boolean}}).detail.value})}
 function save(){
  if(!canSave.value)return
- emit('change',{action:edit.value==='+'?'add':'field',id:current.value?.id,name:name.value,group:group.value,kind:kind.value,code:code.value,color:color.value,...(kind.value==='text' && current.value?.id!=='fruit_date'?{value_mode:direct.value?'value':'tag'}:{}),...(kind.value==='range'?{min:Number(min.value),max:Number(max.value)}:{})})
+ emit('change',{action:edit.value==='+'?'add':'field',id:current.value?.id,multiple:multiple.value && (kind.value==="range" || kind.value==="text" && current.value?.id!=="fruit_date"),name:name.value,group:group.value,kind:kind.value,code:code.value,color:color.value,...(kind.value==='text' && current.value?.id!=='fruit_date'?{value_mode:direct.value?'value':'tag'}:{}),...(kind.value==='range'?{min:Number(min.value),max:Number(max.value)}:{})})
 }
 </script>
 <template>
@@ -54,6 +57,7 @@ function save(){
   <text class="muted">维度代号</text><input v-model="code" placeholder="字母或数字，如 B" maxlength="16" />
   <view v-if="kind==='range'" class="row"><input v-model="min" placeholder="最小整数" /><text>至</text><input v-model="max" placeholder="最大整数" /></view>
   <label v-if="kind==='text' && current?.id!=='fruit_date'" class="row">用录入值直接编号<switch :checked="direct" @change="setDirect" /></label>
+  <label v-if="kind==='range' || kind==='text' && current?.id!=='fruit_date'" class="row">允许多选<switch :checked="multiple" @change="setMultiple" /></label>
   <text class="muted">卡片颜色</text>
   <view class="dimension-grid"><text v-for="c in colors" :key="c" class="swatch" :style="{backgroundColor:c}" @tap="color=c">{{ color.toUpperCase()===c?'✓':'' }}</text></view>
   <input v-model="color" placeholder="#DAECDC" maxlength="7" />

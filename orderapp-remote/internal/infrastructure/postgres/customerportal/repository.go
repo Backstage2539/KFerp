@@ -77,7 +77,7 @@ func (r Repository) CreatePhoneVerifiedLoginSession(ctx context.Context, cmd cus
 	if phone == "" {
 		return customerportalapp.LoginResult{}, fmt.Errorf("phone required")
 	}
-	if cmd.Identify || !cmd.Registration {
+	{
 		result, handled, err := r.identifyWechatEmployeeTx(ctx, tx, cmd)
 		if err != nil {
 			return customerportalapp.LoginResult{}, err
@@ -332,7 +332,7 @@ func (r Repository) CreatePasswordLoginSession(ctx context.Context, cmd customer
 		return customerportalapp.LoginResult{}, err
 	}
 	if strings.TrimSpace(accountType) != "channel_customer" {
-		if strings.TrimSpace(accountType) != "internal_employee" {
+		if accountType != "internal_employee" && accountType != "green_external" {
 			return customerportalapp.LoginResult{}, customerportalapp.ErrCustomerBindingNotFound
 		}
 		if loginDisabled {
@@ -345,6 +345,7 @@ func (r Repository) CreatePasswordLoginSession(ctx context.Context, cmd customer
 		if err != nil {
 			return customerportalapp.LoginResult{}, err
 		}
+		roles, permissions = greenAccess(accountType, roles, permissions)
 		if !canEnterEmployeeMini(roles, permissions) {
 			return customerportalapp.LoginResult{}, customerportalapp.ErrCustomerBindingNotFound
 		}
@@ -352,11 +353,11 @@ func (r Repository) CreatePasswordLoginSession(ctx context.Context, cmd customer
 		if err != nil {
 			return customerportalapp.LoginResult{}, err
 		}
-		result, err := r.createMiniSessionTx(ctx, tx, miniUserID, 0)
+		result, err := r.createStaffSession(ctx, tx, miniUserID, accountType)
 		if err != nil {
 			return customerportalapp.LoginResult{}, err
 		}
-		result.AccountType = "employee"
+		result.AccountType = miniStaffType(accountType)
 		result.EmployeeID = employeeID
 		result.EmployeeName = strings.TrimSpace(employeeName)
 		result.Roles = roles
@@ -539,25 +540,25 @@ func (r Repository) CurrentContextByToken(ctx context.Context, token string) (cu
 			}
 			return customerportalapp.CurrentContext{}, customerportalapp.ErrMiniSessionNotFound
 		}
-		var employeeName string
+		var employeeName, accountType string
 		var securityUpdatedAt time.Time
 		query := fmt.Sprintf(`
-			SELECT COALESCE(e.name,''), lp.updated_at
+			SELECT COALESCE(e.name,''), e.account_type, lp.updated_at
 			FROM %s.company_employees e
 			JOIN %s.employee_login_passwords lp ON lp.employee_id=e.id
 			WHERE e.id=$1
 			  AND e.active=true
-			  AND e.account_type='internal_employee'
+			  AND e.account_type IN ('internal_employee','green_external')
 			  AND COALESCE(lp.login_disabled,false)=false
 		`, r.schema, r.schema)
 		if isWechatEmployee {
-			query = fmt.Sprintf(`SELECT COALESCE(e.name,''), 'epoch'::timestamptz FROM %[1]s.company_employees e LEFT JOIN %[1]s.employee_login_passwords lp ON lp.employee_id=e.id WHERE e.id=$1 AND e.active AND e.account_type='internal_employee' AND NOT COALESCE(lp.login_disabled,false) AND encode(sha256(convert_to(trim(e.phone),'UTF8')),'hex')=$2 AND (SELECT count(*) FROM %[1]s.company_employees c WHERE c.active AND c.phone=e.phone AND c.account_type IN ('internal_employee','channel_customer'))=1`, r.schema)
+			query = fmt.Sprintf(`SELECT COALESCE(e.name,''), e.account_type, 'epoch'::timestamptz FROM %[1]s.company_employees e LEFT JOIN %[1]s.employee_login_passwords lp ON lp.employee_id=e.id WHERE e.id=$1 AND e.active AND e.account_type IN ('internal_employee','green_external') AND NOT COALESCE(lp.login_disabled,false) AND encode(sha256(convert_to(trim(e.phone),'UTF8')),'hex')=$2 AND (SELECT count(*) FROM %[1]s.company_employees c WHERE c.active AND c.phone=e.phone AND c.account_type IN ('internal_employee','channel_customer','green_external'))=1`, r.schema)
 		}
 		var err error
 		if isWechatEmployee {
-			err = tx.QueryRow(ctx, query, employeeID, phoneHash).Scan(&employeeName, &securityUpdatedAt)
+			err = tx.QueryRow(ctx, query, employeeID, phoneHash).Scan(&employeeName, &accountType, &securityUpdatedAt)
 		} else {
-			err = tx.QueryRow(ctx, query, employeeID).Scan(&employeeName, &securityUpdatedAt)
+			err = tx.QueryRow(ctx, query, employeeID).Scan(&employeeName, &accountType, &securityUpdatedAt)
 		}
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && sessionCreatedAt.Before(securityUpdatedAt)) {
 			if err := r.expireMiniSessionTx(ctx, tx, token); err != nil {
@@ -575,7 +576,8 @@ func (r Repository) CurrentContextByToken(ctx context.Context, token string) (cu
 		if err != nil {
 			return customerportalapp.CurrentContext{}, err
 		}
-		if !canEnterEmployeeMini(roles, permissions) {
+		roles, permissions = greenAccess(accountType, roles, permissions)
+		if (accountType == "green_external") != strings.HasPrefix(token, "gx_") || !canEnterEmployeeMini(roles, permissions) {
 			if err := r.expireMiniSessionTx(ctx, tx, token); err != nil {
 				return customerportalapp.CurrentContext{}, err
 			}
@@ -588,7 +590,7 @@ func (r Repository) CurrentContextByToken(ctx context.Context, token string) (cu
 			return customerportalapp.CurrentContext{}, err
 		}
 		return customerportalapp.CurrentContext{
-			MiniUserID: miniUserID, AccountType: "employee", EmployeeID: employeeID,
+			MiniUserID: miniUserID, AccountType: miniStaffType(accountType), EmployeeID: employeeID,
 			EmployeeName: employeeName, Roles: roles, Permissions: permissions,
 			Bindings: []customerportalapp.CustomerBinding{}, Capabilities: []customerportalapp.Capability{},
 			ThemeKey: customerportalapp.PortalThemeCleanOps, MiniappEntryMode: customerportalapp.MiniappEntryModeServices,

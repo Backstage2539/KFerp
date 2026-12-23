@@ -27,6 +27,7 @@ type TagChange struct {
 	Previous string `json:"previous"`
 }
 type IssuedPart struct {
+	Tags []Tag `json:"tags,omitempty"`
 	RulePart
 	FieldName string `json:"field_name"`
 	Tag       *Tag   `json:"tag,omitempty"`
@@ -67,6 +68,9 @@ func (c *Config) toggleTags(id string, enabled bool) error {
 	f, ok := c.Active(id)
 	if !ok || f.Kind != "text" || f.ID == "fruit_date" {
 		return invalid("仅文本维度可启用标签")
+	}
+	if !enabled && f.Multiple {
+		return invalid("请先关闭多选")
 	}
 	if !enabled && c.Numbered(id) {
 		return invalid("请先从批次号规则中移除此维度")

@@ -1,5 +1,5 @@
 export type Kind = 'text' | 'number' | 'image' | 'link' | 'range' | 'table'
-export interface Field { value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
+export interface Field { multiple?:boolean; value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string
@@ -40,6 +40,16 @@ export function toggleField(selected: string[], id: string) {
 
 export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间', table:'表格' }
 export function detailPath(no: string) { return '/green/batch?no=' + encodeURIComponent(no) }
+
+export function matchingRangeValues(field: Field | undefined, query: string): string[] {
+  if (field?.kind !== 'range') return []
+  const values: string[] = []
+  const search = query.trim()
+  for (let n = field.min ?? 1; n <= (field.max ?? 100); n++) {
+    if (String(n).includes(search)) values.push(String(n))
+  }
+  return values
+}
 
 export function regularChoice(field: Field, value: string) {
   const n = Number(value)

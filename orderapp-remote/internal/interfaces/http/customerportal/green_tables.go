@@ -35,15 +35,15 @@ func greenPage(c echo.Context) int {
 	}
 	return page
 }
-func registerGreenTables(g *echo.Group, store greenTablesStore, route func(string, greenHandler) echo.HandlerFunc) {
+func registerGreenTables(g *echo.Group, route func(string, greenHandler) echo.HandlerFunc) {
 	list := func(scope string) echo.HandlerFunc {
-		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 			v, err := store.Tables(c.Request().Context(), scope)
 			return greenResult(c, 200, v, err)
 		})
 	}
 	read := func(scope string) echo.HandlerFunc {
-		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+		return route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 			v, err := store.Table(c.Request().Context(), c.Param("table"), scope)
 			return greenResult(c, 200, v, err)
 		})
@@ -53,7 +53,7 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	g.GET("/tables", list("archive"))
 	g.GET("/tables/:table", read("archive"))
 	table := func(create bool) echo.HandlerFunc {
-		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 			var cmd app.Table
 			if greenBody(c, &cmd) != nil {
 				return greenResult(c, 400, nil, app.ErrInvalid)
@@ -69,16 +69,16 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	}
 	g.POST("/templates", table(true))
 	g.PUT("/templates/:table", table(false))
-	g.GET("/tables/:table/rows", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/tables/:table/rows", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.Records(c.Request().Context(), c.Param("table"), greenPage(c))
 		return greenResult(c, 200, v, err)
 	}))
-	g.GET("/tables/:table/rows/:row/corrections", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/tables/:table/rows/:row/corrections", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.ArchiveCorrections(c.Request().Context(), c.Param("table"), c.Param("row"), greenPage(c))
 		return greenResult(c, 200, v, err)
 	}))
 	// Old clients may inspect the archive, but can no longer create shared business data.
-	obsolete := route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	obsolete := route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		return c.JSON(409, map[string]string{"error": "共用表已归档，请更新小程序后从批次卡片录入"})
 	})
 	g.POST("/tables", obsolete)
@@ -87,7 +87,7 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	g.PUT("/tables/:table/rows/:row", obsolete)
 	g.PUT("/dimensions/:field/table", obsolete)
 	const instance = "/batches/:no/tables/:field"
-	g.PUT(instance+"/column-order", route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+	g.PUT(instance+"/column-order", route(app.Write, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 		var layout app.ColumnLayout
 		if greenBody(c, &layout) != nil {
 			return greenResult(c, 400, nil, app.ErrInvalid)
@@ -95,11 +95,11 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 		rev, err := store.SetColumnOrder(c.Request().Context(), miniEmployeeActor(e), c.Param("no"), c.Param("field"), layout)
 		return greenResult(c, 200, map[string]int{"revision": rev}, err)
 	}))
-	g.GET(instance, route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET(instance, route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.Instance(c.Request().Context(), c.Param("no"), c.Param("field"), greenPage(c), c.QueryParam("order") == "position")
 		return greenResult(c, 200, v, err)
 	}))
-	g.PUT(instance, route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+	g.PUT(instance, route(app.Write, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 		var cmd app.TemplateChoice
 		if greenBody(c, &cmd) != nil {
 			return greenResult(c, 400, nil, app.ErrInvalid)
@@ -108,7 +108,7 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 		return greenResult(c, 200, map[string]bool{"saved": err == nil}, err)
 	}))
 	record := func(create bool) echo.HandlerFunc {
-		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+		return route(app.Write, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 			var cmd app.RecordSave
 			if greenBody(c, &cmd) != nil {
 				return greenResult(c, 400, nil, app.ErrInvalid)
@@ -122,7 +122,7 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 			return greenResult(c, status, v, err)
 		})
 	}
-	g.PUT(instance+"/rows/:row/position", route(app.Write, func(c echo.Context, e portalapp.CurrentContext) error {
+	g.PUT(instance+"/rows/:row/position", route(app.Write, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 		var cmd app.RowMove
 		if greenBody(c, &cmd) != nil || !app.ValidRecordID(cmd.TargetID) || cmd.Revision < 1 {
 			return greenResult(c, 400, nil, app.ErrInvalid)
@@ -132,11 +132,11 @@ func registerGreenTables(g *echo.Group, store greenTablesStore, route func(strin
 	}))
 	g.POST(instance+"/rows", record(true))
 	g.PUT(instance+"/rows/:row", record(false))
-	g.GET("/tags/deleted", route(app.Configure, func(c echo.Context, _ portalapp.CurrentContext) error {
+	g.GET("/tags/deleted", route(app.Configure, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
 		v, err := store.TagCandidates(c.Request().Context(), c.QueryParam("field"), c.QueryParam("q"), greenPage(c), true)
 		return greenResult(c, 200, v, err)
 	}))
-	g.PUT("/tags/visibility", route(app.Configure, func(c echo.Context, e portalapp.CurrentContext) error {
+	g.PUT("/tags/visibility", route(app.Configure, func(c echo.Context, e portalapp.CurrentContext, store GreenBatchStore) error {
 		var cmd app.TagVisibility
 		if greenBody(c, &cmd) != nil {
 			return greenResult(c, 400, nil, app.ErrInvalid)

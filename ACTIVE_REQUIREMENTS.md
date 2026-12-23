@@ -1,3 +1,10 @@
+### PR-813-GREEN-EXTERNAL-LEDGERS
+
+- Branch: codex/green-external-ledgers
+- DEV-PR813-LEDGERS：外部身份与台账隔离、多选编号、分页筛选及工作簿。
+- 验证：Go 数据库与 HTTP 测试、小程序交互测试及编译、ERP 前端构建。
+- 验收人：Van；业务验收待确认。
+
 ### PR-800-INTERMEDIATE-SUPPLY
 
 - 分支 `codex/pp37-intermediate-supply`，目标开发环境，验收人 Van。

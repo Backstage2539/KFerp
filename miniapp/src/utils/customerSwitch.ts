@@ -23,6 +23,7 @@ export function selectedCustomerID(bindings: CustomerBinding[] = [], index: numb
 }
 
 export function customerEntryRoute(context: { miniapp_entry_mode?: string; capabilities?: Capability[]; registration_complete?: boolean; current_customer_id?:number }): string {
+  if ((context as { account_type?: string }).account_type === 'green_external') return '/green/list'
   if ((context as { account_type?: string }).account_type === 'employee') return '/pages/home/home'
   if(context.registration_complete && !context.current_customer_id)return '/pages/index/index'
  return '/pages/home/home'
@@ -30,6 +31,7 @@ export function customerEntryRoute(context: { miniapp_entry_mode?: string; capab
 
 // Phone authorization identifies an account before returning to visitor browsing.
 export function phoneVerifiedDestination(context: { account_type?: string; current_customer_id?: number; bindings?: Array<{ customer_id: number; status?: string }> }, visitorReturn = ''): string {
+  if (context.account_type === 'green_external') return '/green/list'
   const safe = safeLoginReturn(visitorReturn)
   const employeeNotice = safe.startsWith('/pages/employee-order-detail/employee-order-detail?')
   const customerNotice = safe.startsWith('/pages/notification-detail/notification-detail?') || safe.startsWith('/pages/service/service?key=orders&source=notice&')

@@ -17,7 +17,7 @@ import { clientRender, renderer, settle, find, text, hasClass, type Node } from 
 import { localTime, type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
-const api = vi.hoisted(() => ({request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
+const api = vi.hoisted(() => ({request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),queryBatches:vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',employeeName:'王禾',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
@@ -128,7 +128,7 @@ it('copies only matching named text IDs from the source issuance',async()=>{
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
  const rows=['PW-01','PW-02'].map(no=>({no,version:4,display:[],values:{}}))
  api.getConfig.mockResolvedValue(config)
- api.findBatches.mockResolvedValue(rows)
+ api.queryBatches.mockResolvedValue({rows,next:""})
  api.deleteBatch.mockReset()
  const {root,app}=await mount(List)
  const card=(index:number)=>find(root,n=>hasClass(n,'swipe-card'))[index]
@@ -179,7 +179,7 @@ it('swipes a single card and confirms the exact batch before deleting',async()=>
   expect(api.deleteBatch).not.toHaveBeenCalled()
   await swipe(1,210,99)
   vi.mocked(uni.showModal).mockResolvedValueOnce({confirm:true,cancel:false} as any)
-  api.findBatches.mockResolvedValueOnce(rows.slice(0,1))
+  api.queryBatches.mockResolvedValueOnce({rows:rows.slice(0,1),next:""})
   await press(action('删除'))
   expect(uni.showModal).toHaveBeenLastCalledWith(expect.objectContaining({content:expect.stringContaining('PW-02')}))
   expect(api.deleteBatch).toHaveBeenCalledTimes(1)
@@ -450,4 +450,20 @@ it.each([true,false])('从表头拖动操作人到业务列前，只调整列序
   if(draft)expect(draftPayload(local).dry.column_order).toEqual(order)
   else expect(api.request).toHaveBeenCalledWith('/batches/A-01/tables/dry/column-order','PUT',{revision:7,column_order:order})
  }finally{app.unmount();close()}
+})
+
+it('multi-selects rack numbers without focusing an input or closing the card',async()=>{
+ const field={id:'rack',name:'晒架号',code:'B',kind:'range' as const,group:'鲜果信息',active:true,min:1,max:10,multiple:true}
+ api.getConfig.mockResolvedValue({...config,fields:[field]})
+ api.findTags.mockResolvedValue([])
+ const {root,app,tap}=await mount(Batch)
+ try{
+  await tap('晒架号')
+  expect(find(root,n=>n.type==='input').some(n=>n.props.focus===true)).toBe(false)
+  const rack=(value:string)=>find(root,n=>n.props.onTap && text(n)===value).at(-1)!
+  await rack('3').props.onTap();await settle();await rack('1').props.onTap();await settle()
+  expect(rack('3')).toBeDefined()
+  await tap('收起')
+  expect(text(root)).toContain('3、1')
+ }finally{app.unmount()}
 })

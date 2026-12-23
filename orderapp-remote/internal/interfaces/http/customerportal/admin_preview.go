@@ -25,6 +25,12 @@ func adminPreviewReadOnlyMiddleware(svc previewMe) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			token := miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization))
+			if strings.HasPrefix(token, "gx_") {
+				path := c.Path()
+				if !strings.HasPrefix(path, "/api/mini/employee/green/") && path != "/api/mini/me" && path != "/api/mini/employee/logout" {
+					return c.JSON(403, map[string]string{"error": "仅可访问生豆管理"})
+				}
+			}
 			if !portal.IsAdminPreviewToken(token) {
 				return next(c)
 			}

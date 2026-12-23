@@ -91,7 +91,7 @@ func isActiveInternalEmployee(ctx context.Context, pool *pgxpool.Pool, schema st
 		SELECT 1 FROM `+schema+`.company_employees
 		WHERE id=$1
 		  AND active=true
-		  AND COALESCE(NULLIF(TRIM(account_type),''),'internal_employee')='internal_employee'
+		  AND COALESCE(NULLIF(TRIM(account_type),''),'internal_employee') IN ('internal_employee','green_external')
 	)`, employeeID).Scan(&allowed)
 	return allowed, err
 }
@@ -114,9 +114,9 @@ func resolveEmployeeByPasswordLogin(ctx context.Context, pool *pgxpool.Pool, sch
 	var ename, phone string
 	var err error
 	if cnPhoneRe.MatchString(login) {
-		err = pool.QueryRow(ctx, "SELECT id,COALESCE(name,''),COALESCE(phone,'') FROM "+schema+".company_employees WHERE phone=$1 AND active=true LIMIT 1", login).Scan(&eid, &ename, &phone)
+		err = pool.QueryRow(ctx, "SELECT id,COALESCE(name,''),COALESCE(phone,'') FROM "+schema+".company_employees WHERE phone=$1 AND active=true AND account_type<>'green_external' LIMIT 1", login).Scan(&eid, &ename, &phone)
 	} else {
-		err = pool.QueryRow(ctx, "SELECT id,COALESCE(name,''),COALESCE(phone,'') FROM "+schema+".company_employees WHERE name=$1 AND active=true ORDER BY id LIMIT 1", login).Scan(&eid, &ename, &phone)
+		err = pool.QueryRow(ctx, "SELECT id,COALESCE(name,''),COALESCE(phone,'') FROM "+schema+".company_employees WHERE name=$1 AND active=true AND account_type<>'green_external' ORDER BY id LIMIT 1", login).Scan(&eid, &ename, &phone)
 	}
 	if err != nil {
 		return 0, "", "", fmt.Errorf("employee not found")
@@ -315,7 +315,7 @@ func registerMobileAuthAPI(e *echo.Echo, pool *pgxpool.Pool, schema string, auth
 			FROM %s.company_employees e
 			LEFT JOIN %s.company_departments d ON d.id=e.department_id
 			LEFT JOIN %s.employee_login_passwords p ON p.employee_id=e.id
-			WHERE e.active=true
+			WHERE e.active=true AND e.account_type<>'green_external'
 			ORDER BY e.id
 		`, schema, schema, schema))
 		if err != nil {
@@ -347,11 +347,16 @@ func registerMobileAuthAPI(e *echo.Echo, pool *pgxpool.Pool, schema string, auth
 		return c.JSON(200, map[string]any{"rows": out})
 	})
 
-	e.GET("/api/auth/internal-accounts", func(c echo.Context) error {
-		if err := requireCurrentPermission(c, authz, "auth.manage"); err != nil {
-			return err
-		}
-		rows, err := pool.Query(c.Request().Context(), fmt.Sprintf(`
+	for _, accountPath := range []string{"/api/auth/internal-accounts", "/api/auth/green-external-accounts"} {
+		e.GET(accountPath, func(c echo.Context) error {
+			if err := requireCurrentPermission(c, authz, "auth.manage"); err != nil {
+				return err
+			}
+			predicate := "(e.account_type='internal_employee' OR COALESCE(e.account_type,'')='')"
+			if accountPath == "/api/auth/green-external-accounts" {
+				predicate = "e.account_type='green_external'"
+			}
+			rows, err := pool.Query(c.Request().Context(), fmt.Sprintf(`
 			SELECT e.id,COALESCE(e.name,''),COALESCE(e.phone,''),COALESCE(d.name,''),
 			       COALESCE(p.password_hash,'') <> '' AS has_password,
 			       COALESCE(p.login_disabled,false) AS login_disabled,
@@ -359,36 +364,37 @@ func registerMobileAuthAPI(e *echo.Echo, pool *pgxpool.Pool, schema string, auth
 			FROM %s.company_employees e
 			LEFT JOIN %s.company_departments d ON d.id=e.department_id
 			LEFT JOIN %s.employee_login_passwords p ON p.employee_id=e.id
-			WHERE e.active=true AND (e.account_type='internal_employee' OR COALESCE(e.account_type,'')='')
+			WHERE e.active=true AND `+predicate+`
 			ORDER BY e.id
 		`, schema, schema, schema))
-		if err != nil {
-			return c.JSON(500, map[string]string{"error": err.Error()})
-		}
-		defer rows.Close()
-		out := make([]map[string]any, 0)
-		for rows.Next() {
-			var id int64
-			var name, phone, department string
-			var hasPassword, loginDisabled, mustReset bool
-			if err := rows.Scan(&id, &name, &phone, &department, &hasPassword, &loginDisabled, &mustReset); err != nil {
+			if err != nil {
 				return c.JSON(500, map[string]string{"error": err.Error()})
 			}
-			out = append(out, map[string]any{
-				"employee_id":         id,
-				"name":                name,
-				"phone":               phone,
-				"department":          department,
-				"has_password":        hasPassword,
-				"login_disabled":      loginDisabled,
-				"must_reset_password": mustReset,
-			})
-		}
-		if err := rows.Err(); err != nil {
-			return c.JSON(500, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(200, map[string]any{"rows": out})
-	})
+			defer rows.Close()
+			out := make([]map[string]any, 0)
+			for rows.Next() {
+				var id int64
+				var name, phone, department string
+				var hasPassword, loginDisabled, mustReset bool
+				if err := rows.Scan(&id, &name, &phone, &department, &hasPassword, &loginDisabled, &mustReset); err != nil {
+					return c.JSON(500, map[string]string{"error": err.Error()})
+				}
+				out = append(out, map[string]any{
+					"employee_id":         id,
+					"name":                name,
+					"phone":               phone,
+					"department":          department,
+					"has_password":        hasPassword,
+					"login_disabled":      loginDisabled,
+					"must_reset_password": mustReset,
+				})
+			}
+			if err := rows.Err(); err != nil {
+				return c.JSON(500, map[string]string{"error": err.Error()})
+			}
+			return c.JSON(200, map[string]any{"rows": out})
+		})
+	}
 
 	e.POST("/api/auth/account-type", func(c echo.Context) error {
 		if err := requireCurrentPermission(c, authz, "auth.manage"); err != nil {
@@ -416,6 +422,9 @@ func registerMobileAuthAPI(e *echo.Echo, pool *pgxpool.Pool, schema string, auth
 				return c.JSON(404, map[string]string{"error": "employee not found"})
 			}
 			return c.JSON(500, map[string]string{"error": err.Error()})
+		}
+		if oldAccountType == "green_external" {
+			return c.JSON(400, map[string]string{"error": "外部用户类型不能转换"})
 		}
 		if _, err := tx.Exec(requestCtx, fmt.Sprintf(`
 			UPDATE %s.company_employees
@@ -463,7 +472,7 @@ func registerMobileAuthAPI(e *echo.Echo, pool *pgxpool.Pool, schema string, auth
 			SELECT COALESCE(p.login_disabled,false)
 			FROM %s.company_employees e
 			LEFT JOIN %s.employee_login_passwords p ON p.employee_id=e.id
-			WHERE e.id=$1 AND e.active=true AND COALESCE(NULLIF(e.account_type,''),'internal_employee')='internal_employee'
+			WHERE e.id=$1 AND e.active=true AND COALESCE(NULLIF(e.account_type,''),'internal_employee') IN ('internal_employee','green_external')
 			FOR UPDATE OF e
 		`, schema, schema), req.EmployeeID).Scan(&oldLoginDisabled); err != nil {
 			if err == pgx.ErrNoRows {

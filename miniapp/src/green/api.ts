@@ -42,7 +42,7 @@ export async function choosePhoto() {
 }
 function photoOwner() {
   const session = useSessionStore()
-  return session.accountType === 'employee' && session.permissions.includes('green_batches.write') ? session.employeeID : 0
+  return ['employee','green_external'].includes(session.accountType) && session.permissions.includes('green_batches.write') ? session.employeeID : 0
 }
 
 const pendingPhotos = new Map<string, Promise<string>>()
@@ -76,4 +76,16 @@ export async function downloadPhoto(id: string, token: string): Promise<string> 
 }
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试'
+}
+
+export function queryBatches(q:string,sort:string,order:string,cursor:string,filters:Record<string,string>){
+ const parts=Object.entries({q,sort,order,cursor,filters:JSON.stringify(filters)}).map(([key,value])=>key+'='+encodeURIComponent(value))
+ return request<{rows:Batch[];next:string}>('/list?'+parts.join('&'))
+}
+export async function exportBatches(photos:boolean){
+ const session=useSessionStore(),token=session.token
+ const file=await uni.downloadFile({url:buildAPIURL(base+'/export?photos='+(photos?'1':'0')),header:{Authorization:'Bearer '+token}})
+ if(session.token!==token)throw new Error('登录已切换，请重新导出')
+ if(file.statusCode!==200)throw new Error('导出失败，请重试')
+ await uni.openDocument({filePath:file.tempFilePath,fileType:'xlsx',showMenu:true})
 }

@@ -61,6 +61,12 @@ watch(() => JSON.stringify([needsPreview.value, cfg.value?.version, revision.val
   invalidate(() => { current = false; clearTimeout(timer) })
 })
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
+function cardText(f:Field){
+ const value=values.value[f.id]
+ if(f.kind==='image')return '已选照片'
+ if(Array.isArray(value))return f.kind==='link'?value.length+' 个批次':value.join('、')
+ return f.id==='quantity'?value+' kg':value
+}
 function visible(f: Field) { return edit.value ? f.active : (f.kind==='table' && (f.active || !!batch.value?.table_fields?.includes(f.id))) || hasValue(batch.value?.values[f.id]) }
 function fieldsIn(group: string) { return cfg.value?.fields.filter(f => f.group === group && visible(f)) || [] }
 function openTable(field:string){
@@ -68,13 +74,16 @@ function openTable(field:string){
  uni.navigateTo({url:'/green/instance?'+context+'&field='+encodeURIComponent(field)})
 }
 async function openCard(id:string) {
- if(editingCard.value && editingCard.value!==id && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
+ if(editingCard.value && editingCard.value!==id && !cfg.value?.fields.find(f=>f.id===editingCard.value)?.multiple && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
  editingCard.value=id
 }
-function commitCard(id:string,value?:Value) {
+function updateCard(id:string,value?:Value) {
  if(value===undefined) delete values.value[id]
  else values.value[id]=value
  delete legacyHints.value[id]
+}
+function commitCard(id:string,value?:Value){
+ updateCard(id,value)
  editingCard.value=''
 }
 async function startDraft(source?: Batch) {
@@ -86,13 +95,18 @@ async function startDraft(source?: Batch) {
     for(const field of cfg.value?.fields || []) {
       if(field.kind==='table'){delete values.value[field.id];continue}
       if(!field.active || (field.kind!=='range' && !cfg.value?.tag_fields?.includes(field.id)) || !hasValue(values.value[field.id])) continue
-      const raw=String(values.value[field.id])
-      if(field.kind==='range' && regularChoice(field,raw)) continue
-      const matches=await findTags(field.id,raw.trim(),1)
-      if(!matches.some(tag=>tag.name===raw.trim())) {
-        legacyHints.value[field.id]=raw
-        delete values.value[field.id]
+      const original=values.value[field.id]
+      const names=Array.isArray(original)?original:[String(original)]
+      const kept:string[]=[],missing:string[]=[]
+      for(const name of names){
+        if(field.kind==='range' && regularChoice(field,name)){kept.push(name);continue}
+        const tags=await findTags(field.id,name.trim(),1)
+        if(tags.some(t=>t.name===name.trim()))kept.push(name)
+        else missing.push(name)
       }
+      if(missing.length)legacyHints.value[field.id]=missing.join('、')
+      if(!kept.length)delete values.value[field.id]
+      else values.value[field.id]=field.multiple?kept:kept[0]
     }
     for (const part of textParts.value) {
       const old = source.issued?.find(issued => issued.kind === 'text' && issued.field === part.field)
@@ -178,10 +192,10 @@ onShow(() => { void refreshMiniappShareMenu() })
             <view v-if="f.kind==='table' && (f.active || batch?.table_fields?.includes(f.id))" class="card-heading" @tap.stop="openTable(f.id)"><text class="card-name">{{ f.name }}</text><text class="batch-link">{{ !no && tableDrafts[f.id] ? tableDrafts[f.id].template.name+' · '+tableDrafts[f.id].rows.length+' 行' : '打开表格' }} ›</text></view>
             <view v-else-if="edit" class="card-heading" @tap="openCard(f.id)">
               <text class="card-name">{{ f.name }}</text>
-              <text v-if="hasValue(values[f.id])" class="card-content">{{ f.kind==='image' ? '已选照片' : f.kind==='link' ? (values[f.id] as string[]).length+' 个批次' : f.id==='quantity' ? values[f.id]+' kg' : values[f.id] }}</text>
+              <text v-if="hasValue(values[f.id])" class="card-content">{{ cardText(f) }}</text>
               <text v-if="legacyHints[f.id]" class="card-content">原值：{{ legacyHints[f.id] }} · 待选择</text>
             </view>
-            <CardEditor v-if="edit && editingCard===f.id" :field="f" :value="values[f.id]" :hint="legacyHints[f.id]" :tagged="!!cfg.tag_fields?.includes(f.id)" :current="no" @commit="commitCard(f.id,$event)" @cancel="editingCard=''" />
+            <CardEditor v-if="edit && editingCard===f.id" :field="f" :value="values[f.id]" :hint="legacyHints[f.id]" :tagged="!!cfg.tag_fields?.includes(f.id)" :current="no" @update="updateCard(f.id,$event)" @commit="commitCard(f.id,$event)" @cancel="editingCard=''" />
             <template v-if="!edit && batch && hasValue(batch.values[f.id])"><text class="card-name">{{ f.legacy_kind ? '历史值 · ' : '' }}{{ f.name }}{{ f.active ? '' : '（历史）' }}</text><BatchValue :field="f.legacy_kind ? {...f,kind:f.legacy_kind} : f" :value="batch.values[f.id]" /></template>
           </view>
         </view>

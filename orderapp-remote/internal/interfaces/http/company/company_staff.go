@@ -97,66 +97,69 @@ func registerCompanyStaffAPI(e *echo.Echo, companySvc *companyapp.Service) {
 		return c.JSON(http.StatusOK, map[string]any{"ok": true})
 	})
 
-	e.GET("/api/company/employees", func(c echo.Context) error {
-		departmentID := int64(0)
-		if v := strings.TrimSpace(c.QueryParam("department_id")); v != "" {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-				departmentID = n
+	for _, path := range []string{"/api/company/employees", "/api/company/external-users"} {
+		external := path == "/api/company/external-users"
+		e.GET(path, func(c echo.Context) error {
+			departmentID := int64(0)
+			if v := strings.TrimSpace(c.QueryParam("department_id")); v != "" {
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+					departmentID = n
+				}
 			}
-		}
-		rows, err := companySvc.ListEmployees(c.Request().Context(), departmentID)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(http.StatusOK, employeeItemsFromApp(rows))
-	})
-
-	e.POST("/api/company/employees", func(c echo.Context) error {
-		var req EmployeeUpsertReq
-		if err := c.Bind(&req); err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
-		}
-		id, err := companySvc.CreateEmployee(c.Request().Context(), companyapp.EmployeeCommand{
-			Name:         req.Name,
-			Phone:        req.Phone,
-			DepartmentID: req.DepartmentID,
-			Active:       activeOrDefault(req.Active),
+			rows, err := companySvc.ListEmployees(c.Request().Context(), departmentID, external)
+			if err != nil {
+				return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			}
+			return c.JSON(http.StatusOK, employeeItemsFromApp(rows))
 		})
-		if errors.Is(err, companyapp.ErrEmployeePhoneAlreadyUsed) {
-			return c.JSON(http.StatusConflict, map[string]string{"error": employeePhoneAlreadyUsedMessage})
-		}
-		if err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(http.StatusOK, map[string]any{"id": id})
-	})
 
-	e.PUT("/api/company/employees/:id", func(c echo.Context) error {
-		id, err := parseCompanyIDParam(c)
-		if err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-		}
-		var req EmployeeUpsertReq
-		if err := c.Bind(&req); err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
-		}
-		err = companySvc.UpdateEmployee(c.Request().Context(), id, companyapp.EmployeeCommand{
-			Name:         req.Name,
-			Phone:        req.Phone,
-			DepartmentID: req.DepartmentID,
-			Active:       activeOrDefault(req.Active),
+		e.POST(path, func(c echo.Context) error {
+			var req EmployeeUpsertReq
+			if err := c.Bind(&req); err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			}
+			id, err := companySvc.CreateEmployee(c.Request().Context(), companyapp.EmployeeCommand{External: external,
+				Name:         req.Name,
+				Phone:        req.Phone,
+				DepartmentID: req.DepartmentID,
+				Active:       activeOrDefault(req.Active),
+			})
+			if errors.Is(err, companyapp.ErrEmployeePhoneAlreadyUsed) {
+				return c.JSON(http.StatusConflict, map[string]string{"error": employeePhoneAlreadyUsedMessage})
+			}
+			if err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+			return c.JSON(http.StatusOK, map[string]any{"id": id})
 		})
-		if errors.Is(err, companyapp.ErrEmployeePhoneAlreadyUsed) {
-			return c.JSON(http.StatusConflict, map[string]string{"error": employeePhoneAlreadyUsedMessage})
-		}
-		if err != nil && strings.Contains(err.Error(), "not found") {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": err.Error()})
-		}
-		if err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(http.StatusOK, map[string]any{"ok": true})
-	})
+
+		e.PUT(path+"/:id", func(c echo.Context) error {
+			id, err := parseCompanyIDParam(c)
+			if err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+			var req EmployeeUpsertReq
+			if err := c.Bind(&req); err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			}
+			err = companySvc.UpdateEmployee(c.Request().Context(), id, companyapp.EmployeeCommand{External: external,
+				Name:         req.Name,
+				Phone:        req.Phone,
+				DepartmentID: req.DepartmentID,
+				Active:       activeOrDefault(req.Active),
+			})
+			if errors.Is(err, companyapp.ErrEmployeePhoneAlreadyUsed) {
+				return c.JSON(http.StatusConflict, map[string]string{"error": employeePhoneAlreadyUsedMessage})
+			}
+			if err != nil && strings.Contains(err.Error(), "not found") {
+				return c.JSON(http.StatusNotFound, map[string]string{"error": err.Error()})
+			}
+			if err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+			return c.JSON(http.StatusOK, map[string]any{"ok": true})
+		})
+	}
 }
 
 func activeOrDefault(v *bool) bool {

@@ -25,7 +25,7 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 	var id int64
 	var kind, name string
 	var disabled bool
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),COALESCE(min(e.id),0),COALESCE(min(e.account_type),''),COALESCE(min(e.name),''),COALESCE(bool_or(COALESCE(lp.login_disabled,false)),false) FROM %[1]s.company_employees e LEFT JOIN %[1]s.employee_login_passwords lp ON lp.employee_id=e.id WHERE e.active AND e.phone=$1 AND e.account_type IN ('internal_employee','channel_customer')`, r.schema), strings.TrimSpace(cmd.Phone)).Scan(&count, &id, &kind, &name, &disabled)
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),COALESCE(min(e.id),0),COALESCE(min(e.account_type),''),COALESCE(min(e.name),''),COALESCE(bool_or(COALESCE(lp.login_disabled,false) OR NOT e.active),false) FROM %[1]s.company_employees e LEFT JOIN %[1]s.employee_login_passwords lp ON lp.employee_id=e.id WHERE (e.active OR e.account_type='green_external') AND e.phone=$1 AND ($2 OR e.account_type='green_external') AND e.account_type IN ('internal_employee','channel_customer','green_external')`, r.schema), strings.TrimSpace(cmd.Phone), cmd.Identify || !cmd.Registration).Scan(&count, &id, &kind, &name, &disabled)
 	if err != nil {
 		return app.LoginResult{}, false, err
 	}
@@ -38,7 +38,7 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 	if disabled {
 		return app.LoginResult{}, false, app.ErrMiniAccountLoginDisabled
 	}
-	if kind != "internal_employee" {
+	if kind != "internal_employee" && kind != "green_external" {
 		return app.LoginResult{}, false, nil
 	}
 	if len(cmd.CredentialHash) != 64 {
@@ -48,7 +48,8 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 	if err != nil {
 		return app.LoginResult{}, false, err
 	}
-	if !canEnterEmployeeMini(roles,perms) {
+	roles, perms = greenAccess(kind, roles, perms)
+	if !canEnterEmployeeMini(roles, perms) {
 		return app.LoginResult{}, false, app.ErrCustomerBindingNotFound
 	}
 	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.mini_phone_credentials(credential_hash) VALUES($1) ON CONFLICT DO NOTHING`, r.schema), cmd.CredentialHash)
@@ -75,11 +76,11 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 			return app.LoginResult{}, false, err
 		}
 	}
-	result, err := r.createMiniSessionTx(ctx, tx, miniID, 0)
+	result, err := r.createStaffSession(ctx, tx, miniID, kind)
 	if err != nil {
 		return app.LoginResult{}, false, err
 	}
-	result.AccountType = "employee"
+	result.AccountType = miniStaffType(kind)
 	result.EmployeeID = id
 	result.EmployeeName = name
 	result.Roles = roles
@@ -88,4 +89,42 @@ func (r Repository) identifyWechatEmployeeTx(ctx context.Context, tx pgx.Tx, cmd
 		return app.LoginResult{}, false, err
 	}
 	return result, true, nil
+}
+
+func miniStaffType(kind string) string {
+	if kind == "green_external" {
+		return kind
+	}
+	return "employee"
+}
+func greenAccess(kind string, roles, permissions []string) ([]string, []string) {
+	if kind != "green_external" {
+		return roles, permissions
+	}
+	var r, p []string
+	for _, v := range roles {
+		if v == "green_batch_manager" || v == "green_batch_operator" {
+			r = append(r, v)
+		}
+	}
+	if len(r) > 0 {
+		for _, v := range permissions {
+			if v == "green_batches.write" || v == "green_batches.configure" {
+				p = append(p, v)
+			}
+		}
+	}
+	return r, p
+}
+func (r Repository) createStaffSession(ctx context.Context, tx pgx.Tx, id int64, kind string) (app.LoginResult, error) {
+	if kind != "green_external" {
+		return r.createMiniSessionTx(ctx, tx, id, 0)
+	}
+	token, err := randomToken(24)
+	if err != nil {
+		return app.LoginResult{}, err
+	}
+	token = "gx_" + token
+	_, err = tx.Exec(ctx, "INSERT INTO "+r.schema+".mini_sessions(token,mini_user_id,expire_at) VALUES($1,$2,'infinity')", token, id)
+	return app.LoginResult{MiniUserID: id, Token: token, AccountType: kind, Bindings: []app.CustomerBinding{}, Capabilities: []app.Capability{}}, err
 }

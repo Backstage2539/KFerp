@@ -43,6 +43,7 @@ type DepartmentCommand struct {
 }
 
 type EmployeeCommand struct {
+	External     bool
 	Name         string
 	Phone        string
 	DepartmentID int64
@@ -64,7 +65,7 @@ type Repository interface {
 	ListDepartments(ctx context.Context) ([]Department, error)
 	CreateDepartment(ctx context.Context, cmd DepartmentCommand) (int64, error)
 	UpdateDepartment(ctx context.Context, id int64, cmd DepartmentCommand) error
-	ListEmployees(ctx context.Context, departmentID int64) ([]Employee, error)
+	ListEmployees(ctx context.Context, departmentID int64, external ...bool) ([]Employee, error)
 	CreateEmployee(ctx context.Context, cmd EmployeeCommand) (int64, error)
 	UpdateEmployee(ctx context.Context, id int64, cmd EmployeeCommand) error
 	LoadCompanyProfile(ctx context.Context) (CompanyProfile, error)
@@ -102,8 +103,8 @@ func (s *Service) UpdateDepartment(ctx context.Context, id int64, cmd Department
 	return s.repo.UpdateDepartment(ctx, id, cmd)
 }
 
-func (s *Service) ListEmployees(ctx context.Context, departmentID int64) ([]Employee, error) {
-	return s.repo.ListEmployees(ctx, departmentID)
+func (s *Service) ListEmployees(ctx context.Context, departmentID int64, external ...bool) ([]Employee, error) {
+	return s.repo.ListEmployees(ctx, departmentID, external...)
 }
 
 func (s *Service) CreateEmployee(ctx context.Context, cmd EmployeeCommand) (int64, error) {

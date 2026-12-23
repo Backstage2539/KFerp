@@ -156,7 +156,7 @@ func (s *Service) LogoutPreviewEmployee(ctx context.Context, token string) error
 		return ErrAdminPreviewDenied
 	}
 	current, err := s.repo.CurrentContextByToken(ctx, token)
-	if err != nil || current.AccountType != "employee" || current.EmployeeID <= 0 {
+	if err != nil || (current.AccountType != "employee" && current.AccountType != "green_external") || current.EmployeeID <= 0 {
 		s.revokeEmployeePreviews(token, true)
 		return ErrAdminPreviewDenied
 	}

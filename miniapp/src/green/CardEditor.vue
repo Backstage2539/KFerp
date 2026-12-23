@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {hasValue,usesFieldValue,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
+import {hasValue,usesFieldValue,matchingRangeValues,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
 import {choosePhoto,errorText,findTags,saveTag} from './api'
 import BatchValue from './BatchValue.vue'
 import BatchLinks from './BatchLinks.vue'
 const props=defineProps<{field:Field;value?:Value;tagged:boolean;current:string;hint?:string}>()
-const emit=defineEmits<{commit:[value?:Value];cancel:[]}>()
+const emit=defineEmits<{commit:[value?:Value];cancel:[];update:[value?:Value]}>()
 const draft=ref<Value>(props.value ?? '')
 const query=ref('')
 const code=ref('')
@@ -17,23 +17,24 @@ const busy=ref(false)
 const error=ref('')
 const isRange=props.field.kind==='range'
 const direct=usesFieldValue(props.field)
-const choices=isRange || props.tagged
+const choices=isRange || props.tagged || !!props.field.multiple
+const selected=computed(()=>Array.isArray(props.value)?props.value:props.value===undefined?[]:[String(props.value)])
+function choose(name:string){
+ if(!props.field.multiple){emit('commit',name);return}
+ const next=selected.value.includes(name)?selected.value.filter(v=>v!==name):[...selected.value,name]
+ emit('update',next.length?next:undefined)
+ query.value=''
+}
+
 const exact=computed(()=>tags.value.find(t=>t.name===query.value.trim()))
 const needsConfirm=computed(()=>!!query.value.trim() && !loading.value && (isRange ? !regularChoice(props.field,query.value.trim()) && !exact.value : direct ? !exact.value : !exact.value?.code))
 function pick(tag:Tag) {
  if(busy.value) return
  if(!direct && !isRange && !tag.code) {query.value=tag.name;return}
- emit('commit',tag.name)
+ choose(tag.name)
 }
 const limit=ref(100)
-const regulars=computed(()=>{
- if (!isRange) return []
- const matches:string[]=[]
- for(let n=props.field.min ?? 1;n<=(props.field.max ?? 100);n++) {
-  if(String(n).includes(query.value.trim())) matches.push(String(n))
- }
- return matches
-})
+const regulars=computed(()=>matchingRangeValues(props.field,query.value))
 let generation=0
 async function search(next:number,token:number) {
  try {
@@ -72,7 +73,7 @@ async function commit(){
     if(!/^[A-Za-z0-9]{1,16}$/.test(code.value.trim())) throw new Error('请填写 1 至 16 位字母或数字作为标签代号')
     await saveTag(props.field.id,name,code.value.trim(),false,'')
    }
-   emit('commit',name)
+   choose(name)
   } else if(typeof draft.value==='string' && !draft.value.trim()) {
    emit('commit')
   } else if(props.field.kind==='number') {
@@ -87,11 +88,11 @@ async function commit(){
 <template>
  <view class="card-editor">
   <template v-if="choices">
-   <input v-model="query" :focus="true" :placeholder="isRange ? '搜索数字或输入特殊架位' : direct ? '输入'+field.name : '搜索或输入新标签'" />
+   <input v-model="query"  :placeholder="isRange ? '搜索数字或输入特殊架位' : direct ? '输入'+field.name : '搜索或输入新标签'" />
    <scroll-view scroll-y class="candidate-scroll">
     <view class="choice-grid">
-     <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:n===String(value)}" @tap="!busy && emit('commit',n)">{{ n }}</text>
-     <text v-for="tag in tags" :key="tag.id" class="candidate" :class="{chosen:tag.name===value}" @tap="pick(tag)">{{ tag.name }}</text>
+     <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:selected.includes(n)}" @tap="!busy && choose(n)">{{ n }}</text>
+     <text v-for="tag in tags" :key="tag.id" class="candidate" :class="{chosen:selected.includes(tag.name)}" @tap="pick(tag)">{{ tag.name }}</text>
     </view>
     <text v-if="limit<regulars.length" class="action" @tap="limit+=100">更多数字</text>
     <text v-if="more" class="action" @tap="moreTags">更多候选</text>
@@ -103,11 +104,11 @@ async function commit(){
   <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
   <template v-else-if="field.kind==='image'"><BatchValue v-if="draft" :field="field" :value="draft" /><button size="mini" :disabled="busy" @tap="photo">选择照片</button></template>
   <BatchLinks v-else-if="field.kind==='link'" :current="current" :selected="Array.isArray(draft)?draft:[]" @change="draft=$event" />
-  <input v-else :focus="true" :value="String(draft)" :type="field.id==='quantity'?'digit':'text'" :placeholder="'填写'+field.name" maxlength="4000" @input="input" />
+  <input v-else  :value="String(draft)" :type="field.id==='quantity'?'digit':'text'" :placeholder="'填写'+field.name" maxlength="4000" @input="input" />
   <text v-if="error" class="error">{{ error }}</text>
   <view class="edit-actions">
    <text v-if="hasValue(value)" class="action" @tap="!busy && emit('commit')">清除</text>
-   <button size="mini" :disabled="busy" @tap="emit('cancel')">取消</button>
+   <button size="mini" :disabled="busy" @tap="emit('cancel')">{{ field.multiple?'收起':'取消' }}</button>
    <button v-if="!choices || needsConfirm" size="mini" class="primary" :disabled="busy || loading" @tap="commit">{{ choices ? (exact ? '确定代号' : '确定新增') : '保存卡片' }}</button>
   </view>
  </view>

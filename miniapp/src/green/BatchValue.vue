@@ -37,6 +37,6 @@ function preview() { if (photo.value) uni.previewImage({ urls: [photo.value] }) 
     <text v-else class="muted">{{ failed ? '重试读取照片' : '读取照片中…' }}</text>
   </view>
   <view v-else-if="field.kind === 'link'"><text v-for="no in (value as string[])" :key="no" class="batch-link" @tap.stop="open(no)">{{ no }} ›</text></view>
-  <text v-else>{{ value }}{{ field.id === 'quantity' ? ' kg' : '' }}</text>
+  <text v-else>{{ Array.isArray(value) ? value.join('、') : value }}{{ field.id === 'quantity' ? ' kg' : '' }}</text>
 </template>
 <style src="./green.css"></style>

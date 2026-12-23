@@ -1,10 +1,13 @@
 package greenbatch
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -18,6 +21,7 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
+	Multiple   bool   `json:"multiple,omitempty"`
 	ValueMode  string `json:"value_mode,omitempty"`
 	TableID    string `json:"table_id,omitempty"` // Read during migration from shared table bindings.
 	LegacyKind string `json:"legacy_kind,omitempty"`
@@ -42,6 +46,7 @@ type Config struct {
 	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
+	Multiple  *bool  `json:"multiple,omitempty"`
 	ValueMode string `json:"value_mode,omitempty"`
 	Code      string `json:"code"`
 	Color     string `json:"color"`
@@ -174,6 +179,10 @@ func (c *Config) Apply(change Change, newID string) error {
 
 // References returned here are checked inside the same transaction as the batch.
 func (f Field) Validate(raw json.RawMessage) ([]string, error) {
+	if f.Multiple && len(raw) > 0 && raw[0] == '[' {
+		_, err := f.SelectionValues(raw)
+		return nil, err
+	}
 	switch f.Kind {
 	case "number":
 		var n float64
@@ -211,4 +220,57 @@ func (f Field) Validate(raw json.RawMessage) ([]string, error) {
 		}
 	}
 	return nil, invalid(f.Name + "的值无效")
+}
+
+// SelectionValues accepts historical scalar selections and gives new arrays a
+// deterministic order independent of the order of taps in the mini program.
+func (f Field) SelectionValues(raw json.RawMessage) ([]string, error) {
+	var names []string
+	if len(raw) > 0 && raw[0] == '[' {
+		if !f.Multiple || json.Unmarshal(raw, &names) != nil || len(names) == 0 || len(names) > 256 {
+			return nil, invalid(f.Name + "的多选值无效")
+		}
+	} else {
+		var name string
+		if json.Unmarshal(raw, &name) != nil {
+			return nil, invalid(f.Name + "的值无效")
+		}
+		names = []string{name}
+	}
+	seen := map[string]bool{}
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] || utf8.RuneCountInString(name) > 4000 {
+			return nil, invalid(f.Name + "的值为空、过长或重复")
+		}
+		seen[name] = true
+		names[i] = name
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		x, ex := strconv.ParseInt(a, 10, 64)
+		y, ey := strconv.ParseInt(b, 10, 64)
+		if ex == nil && ey == nil && x != y {
+			return cmp.Compare(x, y)
+		}
+		if ex == nil && ey != nil {
+			return -1
+		}
+		if ex != nil && ey == nil {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return names, nil
+}
+
+type BatchQuery struct {
+	Search  string
+	Sort    string
+	Order   string
+	Cursor  string
+	Filters map[string]string
+}
+type BatchPage struct {
+	Rows []Batch `json:"rows"`
+	Next string  `json:"next"`
 }

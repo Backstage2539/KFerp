@@ -366,6 +366,9 @@ func requiredPermissionForRequest(method, path string) string {
 		}
 		return "products.write"
 	}
+	if strings.HasPrefix(path, "/api/company/external-users") {
+		return "auth.manage"
+	}
 	if path == "/api/company/profile" {
 		return "settings.write"
 	}

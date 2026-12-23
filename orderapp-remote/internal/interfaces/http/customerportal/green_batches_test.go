@@ -31,3 +31,22 @@ func TestGreenBatchRoutesRequireEmployeeGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalLedgerSessionBoundary(t *testing.T) {
+	e := echo.New()
+	e.Use(adminPreviewReadOnlyMiddleware(nil))
+	for _, path := range []string{"/api/mini/me", "/api/mini/employee/green/config", "/api/mini/products", "/api/company/employees"} {
+		e.GET(path, func(c echo.Context) error { return c.NoContent(204) })
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer gx_test-session")
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		want := 403
+		if path == "/api/mini/me" || path == "/api/mini/employee/green/config" {
+			want = 204
+		}
+		if w.Code != want {
+			t.Errorf("%s: %d want %d", path, w.Code, want)
+		}
+	}
+}

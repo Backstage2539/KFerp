@@ -57,9 +57,12 @@ func (r Repository) UpdateDepartment(ctx context.Context, id int64, cmd companya
 	return nil
 }
 
-func (r Repository) ListEmployees(ctx context.Context, departmentID int64) ([]companyapp.Employee, error) {
+func (r Repository) ListEmployees(ctx context.Context, departmentID int64, external ...bool) ([]companyapp.Employee, error) {
 	args := []any{}
 	whereParts := []string{"(e.account_type='internal_employee' OR COALESCE(e.account_type,'')='')"}
+	if len(external) > 0 && external[0] {
+		whereParts = []string{"e.account_type='green_external'"}
+	}
 	if departmentID > 0 {
 		args = append(args, departmentID)
 		whereParts = append(whereParts, fmt.Sprintf("e.department_id=$%d", len(args)))
@@ -83,7 +86,11 @@ func (r Repository) ListEmployees(ctx context.Context, departmentID int64) ([]co
 
 func (r Repository) CreateEmployee(ctx context.Context, cmd companyapp.EmployeeCommand) (int64, error) {
 	var id int64
-	err := r.pool.QueryRow(ctx, "INSERT INTO "+r.schema+".company_employees(name,phone,department_id,active) VALUES($1,$2,$3,$4) RETURNING id", cmd.Name, cmd.Phone, cmd.DepartmentID, cmd.Active).Scan(&id)
+	kind := "internal_employee"
+	if cmd.External {
+		kind = "green_external"
+	}
+	err := r.pool.QueryRow(ctx, "INSERT INTO "+r.schema+".company_employees(name,phone,department_id,active,account_type) VALUES($1,$2,$3,$4,$5) RETURNING id", cmd.Name, cmd.Phone, cmd.DepartmentID, cmd.Active, kind).Scan(&id)
 	return id, mapEmployeeWriteError(err)
 }
 
@@ -96,7 +103,7 @@ func (r Repository) UpdateEmployee(ctx context.Context, id int64, cmd companyapp
 
 	var oldActive bool
 	var oldPhone string
-	if err := tx.QueryRow(ctx, "SELECT active,COALESCE(phone,'') FROM "+r.schema+".company_employees WHERE id=$1 FOR UPDATE", id).Scan(&oldActive, &oldPhone); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT active,COALESCE(phone,'') FROM "+r.schema+".company_employees WHERE id=$1 AND (account_type='green_external')=$2 FOR UPDATE", id, cmd.External).Scan(&oldActive, &oldPhone); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("employee not found")
 		}

@@ -60,7 +60,7 @@ export function useBeanRegistration(openEntry: (key: string) => void) {
       if (!result.token) throw new Error('身份验证未完成，请重新授权手机号')
       session.acceptLogin(result)
       close()
-      const identified = result.account_type === 'employee' || (result.bindings || []).some(binding => binding.status === 'approved')
+      const identified = ['employee','green_external'].includes(result.account_type || '') || (result.bindings || []).some(binding => binding.status === 'approved')
       if (identified) uni.reLaunch({ url: phoneVerifiedDestination(result) })
       else openEntry(key)
     } catch (cause) {

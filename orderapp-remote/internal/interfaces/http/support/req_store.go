@@ -325,6 +325,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-805-CUSTOMER-NOTES-RETAINED-WAREHOUSES", title: "客户同工序多条备注及购货留厂选客户仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md, docs/OP_MANUAL_ORDER_SALES.md"},
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
+		{table: "req_product", code: "PR-813-GREEN-EXTERNAL-LEDGERS", title: "生豆外部用户、多选编号、分页筛选与 Excel 导出", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR813-LEDGERS", title: "独立生豆台账、分段加载和按批次表格导出", status: "review", assignee: "Codex", evidence: "ledgers_test.go, green_batch_login_test.go, greenPages.test.ts"},
 		{table: "req_product", code: "PR-812-GREEN-PHOTO-CACHE", title: "生豆照片压缩和小程序缓存", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
 		{table: "req_dev", code: "DEV-PR812-PHOTOS", title: "照片压缩、历史图读取和员工本地缓存", status: "done", assignee: "Codex", evidence: "green_photo_test.go, photoCache.test.ts"},
 		{table: "req_product", code: "PR-811-GREEN-COLUMN-ORDER", title: "生豆表格列顺序与晒场号录入", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},

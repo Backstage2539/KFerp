@@ -160,6 +160,9 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		}); ok {
 			load = reader.MeWithWorkOrderHistory
 		}
+		if strings.HasPrefix(token, "gx_") {
+			load = svc.Me
+		}
 		result, err := load(c.Request().Context(), token)
 		if err != nil {
 			return miniSessionError(c, err)

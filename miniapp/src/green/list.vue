@@ -3,18 +3,32 @@ import { onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../utils/miniappShare'
 import { computed, ref } from 'vue'
 import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app'
+import { fetchMe,logoutEmployee } from '../api/customerPortal'
+import { isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
+import LedgerFilter from './LedgerFilter.vue'
 import BatchValue from './BatchValue.vue'
-import { deleteBatch, errorText, findBatches, getConfig } from './api'
+import { deleteBatch, errorText, queryBatches, exportBatches, getConfig } from './api'
 const session = useSessionStore()
 const canConfigure = computed(() => session.permissions.includes('green_batches.configure'))
+const external=computed(()=>session.accountType==='green_external' || session.token?.startsWith('gx_'))
+async function signOut(){try{await logoutEmployee(session.token)}catch(e){if(!isUnauthorizedRequestError(e)){error.value=errorText(e);return}}session.logout();uni.reLaunch({url:'/pages/login/login'})}
 const config = ref<Config>()
 const rows = ref<Batch[]>([])
 const query = ref('')
 let applied = ''
 let generation = 0
-let page = 0
+let cursor = ''
+const sortIndex=ref(0)
+const sorts=['添加日期 · 最新优先','添加日期 · 最早优先','更新日期 · 最新优先','更新日期 · 最早优先']
+const filters=ref<Record<string,string>>({})
+const showFilters=ref(false)
+const showExport=ref(false),photos=ref(false),exporting=ref(false)
+function setFilter(id:string,name:string){const next={...filters.value};if(name)next[id]=name;else delete next[id];filters.value=next;void load()}
+function setPhotos(event:unknown){photos.value=(event as {detail:{value:boolean}}).detail.value}
+async function doExport(){if(exporting.value)return;exporting.value=true;try{await exportBatches(photos.value);showExport.value=false}catch(e){error.value=errorText(e)}finally{exporting.value=false}}
+
 const more = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -116,13 +130,21 @@ async function remove(batch: Batch) {
 async function load(reset = true) {
   if (!reset && (loading.value || !more.value)) return
   const current = ++generation
-  if (reset) { resetSwipe(); rows.value = []; page = 0; config.value = undefined; applied = query.value.trim(); more.value = false }
+  if (reset) { resetSwipe(); rows.value = []; cursor = ''; applied = query.value.trim(); more.value = false }
   loading.value = true; error.value = ''
   try {
-    const [cfg, list] = await Promise.all([reset ? getConfig() : config.value!, findBatches(applied, page + 1)])
+    if(reset && external.value){
+      const token=session.token, me=await fetchMe(token)
+      if(current!==generation || session.token!==token)return
+      session.applyContext(me)
+    }
+    const [cfg, list] = await Promise.all([reset ? getConfig() : config.value!, queryBatches(applied,sortIndex.value<2?'created':'updated',sortIndex.value%2?'asc':'desc',cursor,filters.value)])
     if (current !== generation) return
-    config.value = cfg; rows.value = [...rows.value, ...list]; page++; more.value = list.length === 30
-  } catch (e) { if (current === generation) error.value = errorText(e) }
+    config.value = cfg; const seen=new Set(rows.value.map(row=>row.no)); rows.value = [...rows.value, ...list.rows.filter(row=>!seen.has(row.no))]; cursor=list.next; more.value=!!cursor
+  } catch (e) { if (current === generation) {
+    error.value=errorText(e)
+    if(external.value && isUnauthorizedRequestError(e)){session.clearSession(true);uni.reLaunch({url:'/pages/login/login'})}
+  } }
   finally { if (current === generation) loading.value = false }
 }
 function go(url: string) { uni.navigateTo({url}) }
@@ -134,7 +156,15 @@ onShow(() => { void refreshMiniappShareMenu() })
 </script>
 <template>
   <view class="green-page">
-    <view class="toolbar"><input v-model="query" placeholder="搜索批次号" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="config" class="action" @tap="go('/green/tables')">表格管理</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
+    <button v-if="config" class="primary" @tap="go('/green/batch')">＋ 新建批次</button>
+    <view class="toolbar"><input v-model="query" placeholder="搜索批次号、标签或文本" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="config" class="action" @tap="go('/green/tables')">表格管理</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
+    <view v-if="config" class="toolbar">
+      <picker :value="sortIndex" :range="sorts" @change="sortIndex=Number($event.detail.value);load()"><text class="action">{{ sorts[sortIndex] }} ▾</text></picker>
+      <text class="action" @tap="showFilters=!showFilters">筛选{{ Object.keys(filters).length || '' }}</text>
+      <text class="action" @tap="showExport=!showExport">导出 Excel</text>
+    </view>
+    <LedgerFilter v-if="config && showFilters" :config="config" :filters="filters" @change="setFilter" />
+    <view v-if="showExport" class="section"><text class="label">导出全部在册批次</text><label class="row">包含照片<switch :checked="photos" @change="setPhotos"/></label><button :loading="exporting" :disabled="exporting" @tap="doExport">导出 Excel</button></view>
     <view v-if="error" class="error" @tap="load()">{{ error }} · 重试</view>
     <template v-if="config">
       <view v-for="batch in rows" :key="batch.no" class="swipe-row"
@@ -153,9 +183,9 @@ onShow(() => { void refreshMiniappShareMenu() })
       </view>
       <view v-if="!rows.length && !loading" class="blank">{{ query ? '没有匹配的批次' : '暂无加工批次' }}</view>
       <button v-if="more" :loading="loading" @tap="load(false)">加载更多</button>
-      <button class="primary" @tap="go('/green/batch')">＋ 新建批次</button>
+
     </template>
-    <text v-if="loading" class="muted">正在读取批次…</text>
+    <text v-if="loading" class="muted">正在读取批次…</text><button v-if="external" @tap="signOut">退出登录</button>
   </view>
 </template>
 <style scoped>

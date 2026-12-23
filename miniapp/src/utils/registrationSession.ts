@@ -47,7 +47,7 @@ export async function restoreRegistrationSession(session: ReturnType<typeof useS
         session.clearSession()
         return
       }
-      if (result.account_type === 'employee' || result.registration_complete || (result.bindings || []).some(binding => binding.status === 'approved')) {
+      if (['employee','green_external'].includes(result.account_type || '') || result.registration_complete || (result.bindings || []).some(binding => binding.status === 'approved')) {
         session.setToken(result.token)
         session.applyContext(result)
       }

@@ -3,6 +3,7 @@
     <section class="panel">
       <div class="panel-head">
         <h2>{{ departmentMode ? '部门维护' : '员工维护' }}</h2>
+        <div v-if="!departmentMode" class="staff-tabs"><button v-for="tab in [{label:'员工',external:false},{label:'外部用户',external:true}]" :key="tab.label" :class="external===tab.external?'primary':'secondary'" :disabled="loading || saving" @click="switchUsers(tab.external)">{{tab.label}}</button></div>
         <button class="secondary" type="button" @click="load" :disabled="loading">刷新</button>
       </div>
       <div v-if="error" class="error">{{ error }}</div>
@@ -10,7 +11,7 @@
     </section>
 
     <section class="panel">
-      <div class="section-title">新增</div>
+      <div class="section-title">{{ external && !departmentMode ? '新增外部用户' : '新增' }}</div>
       <div v-if="departmentMode" class="form-grid dept">
         <label><span>部门名</span><input v-model.trim="departmentForm.name" /></label>
         <label class="checkline"><input v-model="departmentForm.active" type="checkbox" />启用</label>
@@ -45,7 +46,7 @@
           </tbody>
         </table>
         <table v-else>
-          <thead><tr><th>ID</th><th>姓名</th><th>电话</th><th>部门</th><th>状态</th><th>账号</th><th>内部权限</th><th>操作</th></tr></thead>
+          <thead><tr><th>ID</th><th>姓名</th><th>电话</th><th>部门</th><th>状态</th><th>账号</th><th>{{ external ? '生豆权限' : '内部权限' }}</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="row in employees" :key="row.id">
               <td>{{ row.id }}</td>
@@ -100,6 +101,8 @@ const props = defineProps({
   viewKey: { type: String, default: 'departments' },
 })
 
+const external=ref(false)
+const staffPath=computed(()=>external.value ? "/api/company/external-users" : "/api/company/employees")
 const departmentMode = computed(() => props.viewKey === 'departments')
 const departments = ref([])
 const employees = ref([])
@@ -148,6 +151,12 @@ function toggleRole(employeeId, roleCode, checked) {
   roleMap[key] = Array.from(current).sort()
 }
 
+function switchUsers(value){
+ if(value===external.value)return
+ external.value=value;employees.value=[];employeeForm.name='';employeeForm.phone='';ok.value=false
+ for(const key of Object.keys(passwordMap))delete passwordMap[key]
+ load()
+}
 async function load() {
   loading.value = true
   error.value = ''
@@ -156,15 +165,15 @@ async function load() {
     departments.value = deps
     if (!departmentMode.value) {
       const [employeeRows, roleRes, assignmentRes, accountRes, actorRes] = await Promise.all([
-        apiGet('/api/company/employees'),
+        apiGet(staffPath.value),
         fetchRoles(),
         fetchEmployeeRoles(),
-        fetchInternalAuthAccounts(),
+        external.value ? apiGet('/api/auth/green-external-accounts') : fetchInternalAuthAccounts(),
         fetchCurrentActor().catch(() => null),
       ])
       employees.value = Array.isArray(employeeRows) ? employeeRows : []
       currentEmployeeID.value = Number(actorRes?.employee_id) || 0
-      roles.value = (roleRes.roles || []).filter((role) => !String(role.code || '').startsWith('customer_'))
+      roles.value = external.value ? (roleRes.roles || []).filter(r=>['green_batch_manager','green_batch_operator'].includes(r.code)).map(r=>({...r,name:r.code==='green_batch_manager'?'生豆维度维护':r.name})) : (roleRes.roles || []).filter((role) => !String(role.code || '').startsWith('customer_'))
       for (const key of Object.keys(roleMap)) delete roleMap[key]
       const assignments = assignmentRes.assignments || {}
       for (const [employeeId, roleCodes] of Object.entries(assignments)) {
@@ -195,13 +204,13 @@ async function saveDepartment(row) {
 }
 
 async function createEmployee() {
-  await save('/api/company/employees', 'POST', employeeForm)
+  await save(staffPath.value, 'POST', employeeForm)
   employeeForm.name = ''
   employeeForm.phone = ''
 }
 
 async function saveEmployee(row) {
-  await save(`/api/company/employees/${row.id}`, 'PUT', row)
+  await save(staffPath.value+'/'+row.id, 'PUT', row)
 }
 
 async function setEnabled(employeeId, loginEnabled) {

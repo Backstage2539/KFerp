@@ -26,7 +26,7 @@ func (employeePhoneConflictRepo) UpdateDepartment(context.Context, int64, compan
 	return nil
 }
 
-func (employeePhoneConflictRepo) ListEmployees(context.Context, int64) ([]companyapp.Employee, error) {
+func (employeePhoneConflictRepo) ListEmployees(context.Context, int64, ...bool) ([]companyapp.Employee, error) {
 	return nil, nil
 }
 

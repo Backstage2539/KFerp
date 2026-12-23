@@ -114,6 +114,12 @@ func (c *Config) configureField(ch Change, newID string) error {
 		}
 		f = c.Fields[index]
 	}
+	if ch.Multiple != nil {
+		if *ch.Multiple && (f.Kind != "range" && f.Kind != "text" || f.ID == "fruit_date") {
+			return invalid("仅标签和区间可多选")
+		}
+		f.Multiple = *ch.Multiple
+	}
 	if ch.Name != "" || index < 0 {
 		f.Name = strings.TrimSpace(ch.Name)
 	}
@@ -163,6 +169,9 @@ func (c *Config) configureField(ch Change, newID string) error {
 		}
 	} else {
 		c.Fields[index] = f
+	}
+	if f.Multiple && f.Kind == "text" && !slices.Contains(c.TagFields, f.ID) {
+		c.TagFields = append(c.TagFields, f.ID)
 	}
 	if c.Numbered(f.ID) {
 		for i, p := range c.Rule {
