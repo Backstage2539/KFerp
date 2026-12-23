@@ -238,8 +238,8 @@ onShow(() => { void refreshMiniappShareMenu() })
     </template>
   </view>
 </template>
-<style src="./green.css"></style>
-<style scoped>
+<style>
+@import "./green.css";
 .batch-note-input {width:100%;min-height:80rpx;box-sizing:border-box}
 .batch-note-text {white-space:pre-wrap;overflow-wrap:anywhere}
 </style>

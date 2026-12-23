@@ -58,8 +58,8 @@ function open(no: string) { uni.navigateTo({ url: detailPath(no) }) }
   <view v-else-if="field.kind === 'link'"><text v-for="no in (value as string[])" :key="no" class="batch-link" @tap.stop="open(no)">{{ no }} ›</text></view>
   <text v-else>{{ Array.isArray(value) ? value.join('、') : value }}{{ field.id === 'quantity' ? ' kg' : '' }}</text>
 </template>
-<style src="./green.css"></style>
-<style scoped>
+<style>
+@import "./green.css";
 .photo-gallery {display:flex; flex-wrap:wrap; gap:12rpx}
 .photo-item {display:flex; flex-direction:column; align-items:center}
 </style>

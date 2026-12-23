@@ -106,6 +106,8 @@ if (pagesWithoutShareHooks.length > 0) {
 if (declaredPages.includes('green/list')) {
   const expectedClasses = {
     'green/list': ['green-page', 'toolbar', 'section', 'row', 'primary', 'swipe-card', 'swipe-actions'],
+    'green/batch': ['green-page', 'section', 'dimension-card', 'batch-note-input', 'batch-note-text'],
+    'green/BatchValue': ['thumbnail', 'batch-link', 'photo-gallery', 'photo-item'],
     'green/TagPicker': ['row', 'action', 'choices'],
     'green/NumberRule': ['section', 'label', 'rule-part'],
   }
