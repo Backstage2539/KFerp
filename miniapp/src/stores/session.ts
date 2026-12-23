@@ -1,3 +1,4 @@
+import { clearGreenPhotoFiles } from '../utils/greenPhotoFiles'
 import { clearHomeOrderEntry } from '../utils/homeOrderHandoff'
 import { employeeEntryCache } from '../utils/employeeEntryCache'
 import { currentLoginConsent, loginAccount, loginPolicyVersion, type LoginConsent } from '../utils/loginConsent'
@@ -106,6 +107,7 @@ export const useSessionStore = defineStore('session', {
       this.clearSession(true)
     },
     clearSession(preserveRegistrationHint = false) {
+      clearGreenPhotoFiles()
       employeeEntryCache.clear()
       clearHomeOrderEntry()
       if (this.previewEmployeeToken) {
@@ -155,6 +157,9 @@ export const useSessionStore = defineStore('session', {
       roles?: string[]
       permissions?: string[]
     }) {
+      if (this.employeeID && (this.employeeID !== context.employee_id || !context.permissions?.includes('green_batches.write'))) {
+        clearGreenPhotoFiles()
+      }
       if(context.registration_complete!==undefined){this.registrationComplete=context.registration_complete;this.registration=context.registration||null;this.registrationKnown=context.registration_complete;uni.setStorageSync(miniappStorageKey('registered',configuredMiniappEnvironment()),context.registration_complete)}
       if (context.fulfillment_modes !== undefined) this.fulfillmentModes = context.fulfillment_modes
       else if (this.currentCustomerID !== context.current_customer_id) this.fulfillmentModes = []

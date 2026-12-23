@@ -7083,3 +7083,10 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 分支 `codex/green-column-order`，验收人 Van。DEV-PR811-GREEN-COLUMNS。
 - 在微信开发者工具核对短值和长备注的列宽及行高，拖动表头后重新进入核对顺序。用隔离数据库核对模板顺序继承、草稿覆盖、批次独立保存、过期版本冲突和原有行排序。晒场号只输入 33F 即可发 Y33F-01，并保留前导零、大小写和历史原号。验收人 Van。
 - 开发库发布前备份 `/opt/stacks/erp/backups/pre-pr811-green-columns-20261222T155930Z.dump`。
+
+### PR-812-GREEN-PHOTO-CACHE
+
+- 分支 `codex/green-photo-cache`，验收人 Van，开发项 DEV-PR812-PHOTOS。
+- 生豆批次和表格共用照片压缩、历史图轻量读取和按照片 ID 复用的员工本地缓存。
+- 隔离 PostgreSQL/HTTP 用例通过。新传和历史样本从 5,604,818 字节压到 291,963 字节。小程序测试覆盖换图、并发下载、文件丢失、空间不足和登录切换。
+- 本机 HTTP 和文件系统测试中，20 张图各冷读、热读一次，重新加载模块再读最后一张，共 20 次下载。微信开发者工具自动化连接超时，真机待验收。

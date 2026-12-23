@@ -1,12 +1,8 @@
 package customerportal
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net/http"
 	"strconv"
@@ -174,17 +170,24 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		if err != nil || len(data) > limit {
 			return greenResult(c, 400, nil, app.ErrInvalid)
 		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || (format != "jpeg" && format != "png") || int64(cfg.Width)*int64(cfg.Height) > 50000000 {
-			return c.JSON(400, map[string]string{"error": "请选择有效的 JPG 或 PNG 照片"})
+		ctx := c.Request().Context()
+		mime, compact, err := compactGreenPhoto(ctx, data)
+		if err != nil {
+			return greenResult(c, 400, nil, err)
 		}
-		id, err := store.AddPhoto(c.Request().Context(), miniEmployeeActor(employee), "image/"+format, data)
+		id, err := store.AddPhoto(ctx, miniEmployeeActor(employee), mime, compact)
 		return greenResult(c, 201, map[string]string{"id": id}, err)
 	}))
 	g.GET("/photos/:id", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext) error {
 		mime, data, err := store.Photo(c.Request().Context(), c.Param("id"))
 		if err != nil {
 			return greenResult(c, 200, nil, err)
+		}
+		if c.QueryParam("view") == "compact" && len(data) >= greenPhotoLimit {
+			mime, data, err = compactGreenPhoto(c.Request().Context(), data)
+			if err != nil {
+				return greenResult(c, 400, nil, err)
+			}
 		}
 		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 		return c.Blob(200, mime, data)

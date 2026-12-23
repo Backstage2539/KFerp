@@ -1,6 +1,9 @@
-import { buildAPIURL, miniRequest, miniUpload } from '../api/client'
+import { buildAPIURL, miniRequest, miniUpload, isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import type { Batch, Config, Tag, Value } from '../utils/greenBatch'
+
+import { cachedGreenPhoto, clearGreenPhotoFiles, persistGreenPhoto, photoCacheGeneration } from '../utils/greenPhotoFiles'
+import { preparePhotoUpload } from './photoUpload'
 
 const base = '/api/mini/employee/green'
 export function request<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) {
@@ -12,7 +15,10 @@ export const saveTag = (field: string, name: string, code: string, manage: boole
   request<Tag>('/tags', manage ? 'PUT' : 'POST', { field, name, code, previous })
 export const previewNumber = (config_version: number, values: Record<string, Value>, text_values: Record<string, string>) =>
   request<{no: string}>('/preview', 'POST', { config_version, values, text_values })
-export const getConfig = () => request<Config>('/config')
+export const getConfig = () => request<Config>('/config').catch(error => {
+  if (isUnauthorizedRequestError(error)) clearGreenPhotoFiles()
+  throw error
+})
 export const getSettings = () => request<Config>('/settings')
 export const changeConfig = (data: object) => request<Config>('/config', 'PUT', data)
 export const findBatches = (q: string, page: number) => request<Batch[]>('/batches?q=' + encodeURIComponent(q) + '&page=' + page)
@@ -20,18 +26,53 @@ export const getBatch = (no: string) => request<Batch>('/batches/' + encodeURICo
 export const deleteBatch = (no: string, version: number) => request<{deleted: boolean}>('/batches/' + encodeURIComponent(no) + '?version=' + version, 'DELETE')
 export const saveBatch = (no: string, data: object) => request<Batch>(no ? '/batches/' + encodeURIComponent(no) : '/batches', no ? 'PUT' : 'POST', data)
 export async function choosePhoto() {
+  const session = useSessionStore()
+  const token = session.token
+  const owner = photoOwner()
+  const generation = photoCacheGeneration
   const chosen = await uni.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
   const path = chosen.tempFilePaths[0]
   if (!path) throw new Error('未选择照片')
-  return miniUpload<{id: string}>(base + '/photos', path, useSessionStore().token)
+  const uploadPath = await preparePhotoUpload(path)
+  if (session.token !== token) throw new Error('登录已切换，请重新选择照片')
+  const photo = await miniUpload<{id: string}>(base + '/photos', uploadPath, token)
+  if (session.token !== token) throw new Error('登录已切换，请重新选择照片')
+  if (generation === photoCacheGeneration && owner && owner === photoOwner()) persistGreenPhoto(owner, photo.id, uploadPath)
+  return photo
 }
-export function downloadPhoto(id: string, token: string): Promise<string> {
-  return new Promise((resolve, reject) => uni.downloadFile({
-    url: buildAPIURL(base + '/photos/' + encodeURIComponent(id)),
+function photoOwner() {
+  const session = useSessionStore()
+  return session.accountType === 'employee' && session.permissions.includes('green_batches.write') ? session.employeeID : 0
+}
+
+const pendingPhotos = new Map<string, Promise<string>>()
+export async function downloadPhoto(id: string, token: string): Promise<string> {
+  const session = useSessionStore()
+  if (!token || token !== session.token) throw new Error('请重新登录')
+  const owner = photoOwner()
+  const cached = cachedGreenPhoto(owner, id)
+  if (cached) return cached
+  const generation = photoCacheGeneration
+  const key = JSON.stringify([generation, token, owner, id])
+  const pending = pendingPhotos.get(key)
+  if (pending) return pending
+  const work = new Promise<string>((resolve, reject) => uni.downloadFile({
+    url: buildAPIURL(base + '/photos/' + encodeURIComponent(id) + '?view=compact'),
     header: { Authorization: 'Bearer ' + token },
-    success: r => r.statusCode === 200 ? resolve(r.tempFilePath) : reject(new Error('照片读取失败')),
+    success: res => {
+      if (res.statusCode === 200) resolve(res.tempFilePath)
+      else {
+        if (session.token === token && (res.statusCode === 401 || res.statusCode === 403)) clearGreenPhotoFiles()
+        reject(new Error('照片读取失败'))
+      }
+    },
     fail: reject,
-  }))
+  })).then(path => {
+    if (generation !== photoCacheGeneration || token !== session.token || owner !== photoOwner()) throw new Error('登录或权限已变更，请重新打开')
+    return persistGreenPhoto(owner, id, path)
+  }).finally(() => pendingPhotos.delete(key))
+  pendingPhotos.set(key, work)
+  return work
 }
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试'

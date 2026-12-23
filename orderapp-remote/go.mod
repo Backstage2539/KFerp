@@ -3,6 +3,7 @@ module orderapp
 go 1.22
 
 require (
+	github.com/disintegration/imaging v1.6.2
 	github.com/jackc/pgx/v5 v5.7.2
 	github.com/labstack/echo/v4 v4.12.0
 	github.com/mozillazg/go-pinyin v0.20.0
