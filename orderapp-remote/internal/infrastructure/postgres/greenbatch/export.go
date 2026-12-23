@@ -17,11 +17,12 @@ import (
 )
 
 type workbook struct {
-	file   *excelize.File
-	store  Store
-	tx     pgx.Tx
-	photos bool
-	used   map[string]bool
+	photoRow int
+	file     *excelize.File
+	store    Store
+	tx       pgx.Tx
+	photos   bool
+	used     map[string]bool
 }
 
 func (w *workbook) sheet(no, name string) (string, error) {
@@ -94,6 +95,51 @@ func (w *workbook) value(ctx context.Context, sheet string, col, row int, kind s
 		return w.file.SetCellStr(sheet, cell, strings.Join(names, "、"))
 	}
 	return w.file.SetCellStr(sheet, cell, rawText(raw))
+}
+
+// Keep the summary one row per batch. Galleries get one picture per row on a detail sheet.
+func (w *workbook) batchValue(ctx context.Context, sheet string, col, row int, no, name, kind string, raw json.RawMessage) error {
+	if kind != "image" || len(raw) == 0 || raw[0] != '[' {
+		return w.value(ctx, sheet, col, row, kind, raw)
+	}
+	var photos []json.RawMessage
+	if err := json.Unmarshal(raw, &photos); err != nil {
+		return err
+	}
+	if len(photos) == 1 {
+		return w.value(ctx, sheet, col, row, kind, photos[0])
+	}
+	cell, err := excelize.CoordinatesToCellName(col, row)
+	if err != nil {
+		return err
+	}
+	if err = w.file.SetCellStr(sheet, cell, fmt.Sprintf("%d 张照片", len(photos))); err != nil || !w.photos || len(photos) == 0 {
+		return err
+	}
+	const gallery = "批次照片"
+	if w.photoRow == 0 {
+		if _, err = w.file.NewSheet(gallery); err != nil {
+			return err
+		}
+		if err = w.header(gallery, []string{"批次号", "维度", "序号", "照片"}); err != nil {
+			return err
+		}
+		w.photoRow = 1
+	}
+	if err = w.file.SetCellHyperLink(sheet, cell, fmt.Sprintf("'%s'!A%d", gallery, w.photoRow+1), "Location"); err != nil {
+		return err
+	}
+	for i, photo := range photos {
+		w.photoRow++
+		data := []interface{}{no, name, i + 1}
+		if err = w.file.SetSheetRow(gallery, fmt.Sprintf("A%d", w.photoRow), &data); err != nil {
+			return err
+		}
+		if err = w.value(ctx, gallery, 4, w.photoRow, "image", photo); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (w *workbook) header(sheet string, labels []string) error {
 	for i, label := range labels {
@@ -217,6 +263,7 @@ func (s Store) Export(ctx context.Context, photos bool) ([]byte, error) {
 				}
 			}
 		}
+		labels = append(labels, "批次备注")
 		if err = w.header(summary, labels); err != nil {
 			return err
 		}
@@ -226,6 +273,13 @@ func (s Store) Export(ctx context.Context, photos bool) ([]byte, error) {
 			}
 			row := i + 2
 			if err = file.SetCellStr(summary, fmt.Sprintf("A%d", row), b.No); err != nil {
+				return err
+			}
+			noteCell, e := excelize.CoordinatesToCellName(len(labels), row)
+			if e != nil {
+				return e
+			}
+			if err = file.SetCellStr(summary, noteCell, b.Note); err != nil {
 				return err
 			}
 			for j, f := range cfg.Fields {
@@ -253,7 +307,7 @@ func (s Store) Export(ctx context.Context, photos bool) ([]byte, error) {
 				if kind == "table" {
 					kind = f.LegacyKind
 				}
-				if err = w.value(ctx, summary, j+2, row, kind, b.Values[f.ID]); err != nil {
+				if err = w.batchValue(ctx, summary, j+2, row, b.No, f.Name, kind, b.Values[f.ID]); err != nil {
 					return err
 				}
 			}

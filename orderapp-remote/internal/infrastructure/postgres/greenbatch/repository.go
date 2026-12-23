@@ -40,7 +40,7 @@ func (s Store) install(ctx context.Context, tx pgx.Tx) error {
  CREATE TABLE IF NOT EXISTS @.green_batch_config(singleton boolean PRIMARY KEY CHECK(singleton), config jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batch_numbers(day text PRIMARY KEY, last_no bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batches(id bigserial PRIMARY KEY, no text UNIQUE NOT NULL, employee_id bigint NOT NULL, request_id text NOT NULL, version integer NOT NULL DEFAULT 1, vals jsonb NOT NULL, display text[], UNIQUE(employee_id,request_id));
- ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT '';
  CREATE TABLE IF NOT EXISTS @.green_batch_photos(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mime text NOT NULL, content bytea NOT NULL);
  `))
 	if err != nil {
@@ -103,11 +103,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 	return cfg, err
 }
 
-const columns = "no,version,vals,display,issued,corrections,number_fields,ARRAY(SELECT t.field_id FROM @.green_record_tables t WHERE t.batch_no=green_batches.no ORDER BY t.field_id)"
+const columns = "no,note,version,vals,display,issued,corrections,number_fields,ARRAY(SELECT t.field_id FROM @.green_record_tables t WHERE t.batch_no=green_batches.no ORDER BY t.field_id)"
 
 func scanBatch(row pgx.Row) (app.Batch, error) {
 	var b app.Batch
-	err := row.Scan(&b.No, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields)
+	err := row.Scan(&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = app.ErrMissing
 	}
@@ -166,14 +166,14 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		if cmd.ConfigVersion != cfg.Version {
 			return app.ErrConflict
 		}
+		var source app.Batch
 		if no == "" && cmd.CopyFrom != "" {
-			var active bool
-			err = tx.QueryRow(ctx, s.sql("SELECT EXISTS(SELECT 1 FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL)"), cmd.CopyFrom).Scan(&active)
+			source, err = s.get(ctx, tx, cmd.CopyFrom)
+			if errors.Is(err, app.ErrMissing) {
+				return bad("被复制的原批次已不存在")
+			}
 			if err != nil {
 				return err
-			}
-			if !active {
-				return bad("被复制的原批次已不存在")
 			}
 		}
 		if err = cfg.Selection(cmd.Display); err != nil {
@@ -216,6 +216,10 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				values[id] = existing.Values[id]
 				continue
 			}
+			// Retain the ordered gallery after the dimension switches back to single-photo mode.
+			if field.Kind == "image" && !field.Multiple && len(value) > 0 && value[0] == '[' && (sameSelection(existing.Values[id], value) || sameSelection(source.Values[id], value)) {
+				field.Multiple = true
+			}
 			refs, err := field.Validate(value)
 			if err != nil {
 				return err
@@ -223,7 +227,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			if err = s.checkRefs(ctx, tx, field.Kind, no, refs); err != nil {
 				return err
 			}
-			if (field.Kind == "range" || slices.Contains(cfg.TagFields, id) || field.Multiple) && (no == "" || string(existing.Values[id]) != string(value)) {
+			if (field.Kind == "range" || slices.Contains(cfg.TagFields, id)) && (no == "" || string(existing.Values[id]) != string(value)) {
 				names, err := field.SelectionValues(value)
 				if err != nil {
 					return err
@@ -256,6 +260,10 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 			}
 			values[id] = value
 		}
+		saved.Note = existing.Note
+		if cmd.Note != nil {
+			saved.Note = *cmd.Note
+		}
 		saved.Issued = existing.Issued
 		saved.Corrections = existing.Corrections
 		var id int64
@@ -276,7 +284,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				return err
 			}
 
-			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued,number_fields) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued, saved.NumberFields).Scan(&id, &saved.Version)
+			err = tx.QueryRow(ctx, s.sql("INSERT INTO @.green_batches(no,employee_id,request_id,vals,display,issued,number_fields,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,version"), no, employee, cmd.RequestID, values, cmd.Display, saved.Issued, saved.NumberFields, saved.Note).Scan(&id, &saved.Version)
 		} else {
 			// Older batches only recorded the parts printed on the label.
 			names := map[string]string{}
@@ -303,7 +311,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				}
 				saved.Corrections = append(saved.Corrections, app.Correction{Field: field.ID, Name: name, Before: before, After: after, Actor: actor, At: time.Now().UTC()})
 			}
-			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, updated_at=now(), version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections).Scan(&id, &saved.Version)
+			err = tx.QueryRow(ctx, s.sql("UPDATE @.green_batches SET vals=$2, display=$3, corrections=$4, note=$5, updated_at=now(), version=version+1 WHERE no=$1 RETURNING id,version"), no, values, cmd.Display, saved.Corrections, saved.Note).Scan(&id, &saved.Version)
 		}
 		if err != nil {
 			return err
@@ -385,8 +393,8 @@ func (s Store) checkRefs(ctx context.Context, tx pgx.Tx, kind, no string, refs [
 	query := "SELECT count(*) FROM @.green_batches WHERE deleted_at IS NULL AND no=ANY($1) AND no<>$2"
 	args := []any{refs, no}
 	if kind == "image" {
-		query = "SELECT count(*) FROM @.green_batch_photos WHERE id::text=$1"
-		args = []any{refs[0]}
+		query = "SELECT count(*) FROM @.green_batch_photos WHERE id::text=ANY($1)"
+		args = []any{refs}
 	}
 	if err := tx.QueryRow(ctx, s.sql(query), args...).Scan(&count); err != nil {
 		return err

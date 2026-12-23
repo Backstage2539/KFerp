@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {hasValue,usesFieldValue,matchingRangeValues,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
-import {choosePhoto,errorText,findTags,saveTag} from './api'
+import {hasValue,photoIDs,usesFieldValue,matchingRangeValues,regularChoice,type Field,type Tag,type Value} from '../utils/greenBatch'
+import {choosePhotos,errorText,findTags,saveTag} from './api'
 import BatchValue from './BatchValue.vue'
 import BatchLinks from './BatchLinks.vue'
 import { scanRack } from './rackScan'
@@ -18,7 +18,7 @@ const busy=ref(false)
 const error=ref('')
 const isRange=props.field.kind==='range'
 const direct=usesFieldValue(props.field)
-const choices=isRange || props.tagged || !!props.field.multiple
+const choices=isRange || props.field.kind==='text' && (props.tagged || !!props.field.multiple)
 const selected=computed(()=>Array.isArray(props.value)?props.value:props.value===undefined?[]:[String(props.value)])
 function choose(name:string){
  if(!props.field.multiple){emit('commit',name);return}
@@ -70,10 +70,18 @@ watch(query,(_,__,cleanup)=>{
 },{immediate:true})
 async function moreTags() {if(!loading.value){loading.value=true;await search(page.value+1,generation)}}
 async function photo() {
- busy.value=true
- try {draft.value=(await choosePhoto()).id}
+ if(busy.value) return
+ busy.value=true; error.value=''
+ try {
+  await choosePhotos(props.field.multiple ? 9 : 1, ({id})=>{
+   draft.value=props.field.multiple ? [...photoIDs(draft.value),id] : id
+  })
+ }
  catch(e) {if(!String((e as {errMsg?:string})?.errMsg).includes('cancel')) error.value=errorText(e)}
  finally {busy.value=false}
+}
+function removePhoto(id:string) {
+ if(!busy.value) draft.value=photoIDs(draft.value).filter(photo=>photo!==id)
 }
 function input(event:unknown){draft.value=(event as {detail:{value:string}}).detail.value}
 async function commit(){
@@ -122,13 +130,16 @@ async function commit(){
    <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">{{ field.id==='rack' && field.scan_qr ? '保存批次后加入特殊架位' : '保存后加入特殊架位' }}</text>
   </template>
   <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
-  <template v-else-if="field.kind==='image'"><BatchValue v-if="draft" :field="field" :value="draft" /><button size="mini" :disabled="busy" @tap="photo">选择照片</button></template>
+  <template v-else-if="field.kind==='image'">
+   <BatchValue v-if="hasValue(draft)" :field="field" :value="draft" :removable="field.multiple && !busy" @remove="removePhoto" />
+   <button size="mini" :loading="busy" :disabled="busy" @tap="photo">{{ field.multiple ? '添加照片' : '选择照片' }}</button>
+  </template>
   <BatchLinks v-else-if="field.kind==='link'" :current="current" :selected="Array.isArray(draft)?draft:[]" @change="draft=$event" />
   <input v-else  :value="String(draft)" :type="field.id==='quantity'?'digit':'text'" :placeholder="'填写'+field.name" maxlength="4000" @input="input" />
   <text v-if="error" class="error">{{ error }}</text>
   <view class="edit-actions">
    <text v-if="hasValue(value)" class="action" @tap="!busy && emit('commit')">清除</text>
-   <button size="mini" :disabled="busy" @tap="emit('cancel')">{{ field.multiple?'收起':'取消' }}</button>
+   <button size="mini" :disabled="busy" @tap="emit('cancel')">{{ field.multiple && choices?'收起':'取消' }}</button>
    <button v-if="!choices || needsConfirm" size="mini" class="primary" :disabled="busy || loading" @tap="commit">{{ choices ? (exact ? '确定代号' : '确定新增') : '保存卡片' }}</button>
   </view>
  </view>

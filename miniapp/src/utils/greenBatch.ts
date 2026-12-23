@@ -17,7 +17,11 @@ export interface IssuedPart extends RulePart {
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
 export interface Config { groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
-export interface Batch { table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
+export function photoIDs(value?: Value): string[] {
+  if (Array.isArray(value)) return value
+  return typeof value === 'string' && value ? [value] : []
+}
+export interface Batch { updated_at?: string; note?: string; table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
 
 export function usesFieldValue(field:Field) {
   return field.kind==='text' && (field.value_mode==='value' || (!field.value_mode && field.id==='yard'))
@@ -33,9 +37,11 @@ export function cardFields(config: Config, batch: Batch) {
   return config.fields.filter(field => field.active && selected.includes(field.id) && (field.kind==='table' || hasValue(batch.values[field.id])))
 }
 
+export const maxDisplayFields = 10
+
 export function toggleField(selected: string[], id: string) {
   if (selected.includes(id)) return selected.filter(value => value !== id)
-  return selected.length < 5 ? [...selected, id] : selected
+  return selected.length < maxDisplayFields ? [...selected, id] : selected
 }
 
 export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间', table:'表格' }

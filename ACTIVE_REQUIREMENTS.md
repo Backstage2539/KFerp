@@ -1,3 +1,8 @@
+### PR-815-GREEN-NOTES-PHOTOS
+
+- 分支 `codex/green-notes-photos`，DEV-PR815-NOTES-PHOTOS。生豆备注、图片多选、列表更新时间、十个展示维度及编号维度选择页，开发环境验收人 Van。
+- 验证覆盖 Go、隔离 PostgreSQL、HTTP、小程序全量测试和微信开发者工具模拟相册与上传的编辑流程。真机相册及拍照待验收。
+
 ### PR-814-GREEN-RACK-QR
 
 - 分支 `codex/green-rack-qr`。DEV-PR814-RACK-SCAN：晒架扫码录入、候选事务保存和精确筛选。

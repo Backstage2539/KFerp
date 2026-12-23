@@ -11,19 +11,33 @@ watch(() => props.config.rule, rule => {
   parts.value = (rule || []).map(part => ({ ...part }))
 }, { immediate: true })
 
-const available = computed(() => props.config.fields.filter(field =>
-  field.active && field.kind!=='table' && (field.kind==="range" || field.kind==="number" || props.config.tag_fields?.includes(field.id)) && !parts.value.some(part => part.field === field.id)))
-const names = computed(() => available.value.map(field => field.name))
-const canAddDate = computed(() => props.config.fields.some(field => field.id === 'fruit_date' && field.active && field.kind!=='table')
-  && !parts.value.some(part => part.field === 'fruit_date'))
+const eligible = computed(() => props.config.fields.filter(field => field.active && (
+  field.kind === 'range' || field.kind === 'number' ||
+  field.kind === 'text' && (field.id === 'fruit_date' || props.config.tag_fields?.includes(field.id))
+)))
 const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.length) && parts.value.every(part => {
   if (part.kind === 'date') return !!part.format
   if (part.kind === 'text') return !!part.name?.trim()
   return !!part.code?.trim()
 }))
-function addField(index: number) {
-  const field = available.value[index]
-  if (field) parts.value.push({field:field.id,code:field.code,...(field.kind==='range'||field.kind==='number'?{kind:field.kind}:{})})
+function addField(id: string) {
+  const field = eligible.value.find(f => f.id === id)
+  if (!field || parts.value.some(part => part.field === id)) return
+  if (id === 'fruit_date') {
+    parts.value.push({kind:'date',field:id,format:'YMD'})
+  } else {
+    parts.value.push({field:id,code:field.code,...(field.kind==='range'||field.kind==='number'?{kind:field.kind}:{})})
+  }
+}
+function chooseField() {
+  uni.navigateTo({
+    url:'/green/rule-fields',
+    events:{selectField:addField},
+    success:({eventChannel}) => eventChannel.emit('choices',{
+      fields:eligible.value, selected:parts.value.map(part => part.field),
+    }),
+    fail:() => uni.showToast({title:'无法打开维度选择页，请重试',icon:'none'}),
+  })
 }
 function addText() {
   const id = 'text_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
@@ -72,8 +86,7 @@ function fieldName(id: string) { return props.config.fields.find(field => field.
     </view>
     <text v-if="config.rule?.length && !parts.length" class="muted">保存后，新批次将恢复使用 GB-日期-流水号。</text>
     <view class="add-parts">
-      <picker v-if="available.length" :range="names" @change="addField(Number($event.detail.value))"><view class="action">＋ 选择编号维度</view></picker>
-      <text v-if="canAddDate" class="action" @tap="parts.push({kind:'date',field:'fruit_date',format:'YMD'})">＋ 添加鲜果日期</text>
+      <button size="mini" :disabled="busy" @tap="chooseField">＋ 选择编号维度</button>
       <text class="action" @tap="addText">＋ 添加自定义文本</text>
     </view>
     <button class="primary" :disabled="busy || !canSave" @tap="emit('save',parts)">保存默认规则</button>

@@ -12,7 +12,8 @@ it('inherits current defaults, retains zero, and respects empty overrides and re
  expect(cardFields({...config, defaults: []}, {...batch, display: ['a']})).toHaveLength(1)
 })
 it('allows deselecting at the limit', () => {
- const selected = ['a', 'b', 'c', 'd', 'e']
- expect(toggleField(selected, 'f')).toEqual(selected)
- expect(toggleField(selected, 'b')).toEqual(['a', 'c', 'd', 'e'])
+ const selected = Array.from({length:10}, (_,i)=>String(i))
+ expect(toggleField(selected.slice(0,9), '9')).toEqual(selected)
+ expect(toggleField(selected, '10')).toEqual(selected)
+ expect(toggleField(selected, '0')).toEqual(selected.slice(1))
 })

@@ -170,6 +170,7 @@
         {"path":"list","style":{"navigationBarTitleText":"生豆管理"}},
         {"path":"batch","style":{"navigationBarTitleText":"批次详情"}},
         {"path":"settings","style":{"navigationBarTitleText":"列表与维度设置"}},
+        {"path":"rule-fields","style":{"navigationBarTitleText":"选择编号维度"}},
         {"path":"tables","style":{"navigationBarTitleText":"生豆表格"}},
         {"path":"table","style":{"navigationBarTitleText":"表格模板"}},
         {"path":"instance","style":{"navigationBarTitleText":"批次记录表"}}

@@ -15,12 +15,21 @@ const selected = ref<string[]>([])
 const busy = ref(false)
 const error = ref('')
 function apply(next: Config) { cfg.value = next; selected.value = [...next.defaults] }
+let owner = ''
+let request = 0
 async function reload() {
-  cfg.value = undefined; error.value = ''
+  const current = ++request
+  if (owner !== session.token) cfg.value = undefined
+  owner = session.token
+  error.value = ''
   try {
     if (!session.permissions.includes('green_batches.configure')) throw new Error('需要生豆维度设置权限')
-    apply(await getSettings())
-  } catch (e) { error.value = errorText(e) }
+    const next = await getSettings()
+    // Returning from the chooser must keep the unsaved rule and its order.
+    if (current === request && owner === session.token && cfg.value?.version !== next.version) apply(next)
+  } catch (e) {
+    if (current === request) { cfg.value = undefined; error.value = errorText(e) }
+  }
 }
 onShow(reload)
 async function refreshCodes() {

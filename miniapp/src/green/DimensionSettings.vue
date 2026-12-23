@@ -43,7 +43,7 @@ function setDirect(event:unknown){direct.value=(event as {detail:{value:boolean}
 function toggleTags(id:string,event:unknown){emit('change',{action:'tagging',id,enabled:(event as {detail:{value:boolean}}).detail.value})}
 function save(){
  if(!canSave.value)return
- emit('change',{action:edit.value==='+'?'add':'field',id:current.value?.id,...(current.value?.id==='rack' && kind.value==='range' ? {scan_qr:scanQR.value} : {}),multiple:multiple.value && (kind.value==="range" || kind.value==="text" && current.value?.id!=="fruit_date"),name:name.value,group:group.value,kind:kind.value,code:code.value,color:color.value,...(kind.value==='text' && current.value?.id!=='fruit_date'?{value_mode:direct.value?'value':'tag'}:{}),...(kind.value==='range'?{min:Number(min.value),max:Number(max.value)}:{})})
+ emit('change',{action:edit.value==='+'?'add':'field',id:current.value?.id,...(current.value?.id==='rack' && kind.value==='range' ? {scan_qr:scanQR.value} : {}),multiple:multiple.value && (kind.value==="image" || kind.value==="range" || kind.value==="text" && current.value?.id!=="fruit_date"),name:name.value,group:group.value,kind:kind.value,code:code.value,color:color.value,...(kind.value==='text' && current.value?.id!=='fruit_date'?{value_mode:direct.value?'value':'tag'}:{}),...(kind.value==='range'?{min:Number(min.value),max:Number(max.value)}:{})})
 }
 </script>
 <template>
@@ -60,7 +60,7 @@ function save(){
   <text class="muted">维度代号</text><input v-model="code" placeholder="字母或数字，如 B" maxlength="16" />
   <view v-if="kind==='range'" class="row"><input v-model="min" placeholder="最小整数" /><text>至</text><input v-model="max" placeholder="最大整数" /></view>
   <label v-if="kind==='text' && current?.id!=='fruit_date'" class="row">用录入值直接编号<switch :checked="direct" @change="setDirect" /></label>
-  <label v-if="kind==='range' || kind==='text' && current?.id!=='fruit_date'" class="row">允许多选<switch :checked="multiple" @change="setMultiple" /></label>
+  <label v-if="kind==='image' || kind==='range' || kind==='text' && current?.id!=='fruit_date'" class="row">允许多选<switch :checked="multiple" @change="setMultiple" /></label>
   <label v-if="current?.id==='rack' && kind==='range'" class="row">支持扫描二维码<switch :checked="scanQR" @change="setScanQR" /></label>
   <text class="muted">卡片颜色</text>
   <view class="dimension-grid"><text v-for="c in colors" :key="c" class="swatch" :style="{backgroundColor:c}" @tap="color=c">{{ color.toUpperCase()===c?'✓':'' }}</text></view>

@@ -66,8 +66,10 @@ type Change struct {
 	Fields  []string   `json:"fields"`
 }
 type Batch struct {
-	TableFields  []string `json:"table_fields,omitempty"`
-	NumberFields []string `json:"-"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
+	Note         string     `json:"note,omitempty"`
+	TableFields  []string   `json:"table_fields,omitempty"`
+	NumberFields []string   `json:"-"`
 
 	Issued      []IssuedPart               `json:"issued,omitempty"`
 	Corrections []Correction               `json:"corrections,omitempty"`
@@ -77,6 +79,8 @@ type Batch struct {
 	Display     []string                   `json:"display"` // nil inherits, an empty list explicitly shows only the number.
 }
 type Save struct {
+	// Omitted by older clients. An explicit empty note clears the saved text.
+	Note   *string               `json:"note,omitempty"`
 	Tables map[string]DraftTable `json:"tables,omitempty"`
 	Batch
 	TextValues    map[string]string `json:"text_values,omitempty"`
@@ -110,8 +114,8 @@ func (c Config) Active(id string) (Field, bool) {
 	return Field{}, false
 }
 func (c Config) Selection(ids []string) error {
-	if len(ids) > 5 {
-		return invalid("最多选择五个展示字段")
+	if len(ids) > 10 {
+		return invalid("最多选择十个展示字段")
 	}
 	for i, id := range ids {
 		if _, ok := c.Active(id); !ok || slices.Contains(ids[:i], id) {
@@ -181,6 +185,20 @@ func (c *Config) Apply(change Change, newID string) error {
 
 // References returned here are checked inside the same transaction as the batch.
 func (f Field) Validate(raw json.RawMessage) ([]string, error) {
+	if f.Kind == "image" && len(raw) > 0 && raw[0] == '[' {
+		var ids []string
+		if !f.Multiple || json.Unmarshal(raw, &ids) != nil || len(ids) == 0 {
+			return nil, invalid(f.Name + "的照片无效")
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if id == "" || seen[id] {
+				return nil, invalid(f.Name + "的照片为空或重复")
+			}
+			seen[id] = true
+		}
+		return ids, nil
+	}
 	if f.Multiple && len(raw) > 0 && raw[0] == '[' {
 		_, err := f.SelectionValues(raw)
 		return nil, err

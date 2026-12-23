@@ -325,6 +325,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-805-CUSTOMER-NOTES-RETAINED-WAREHOUSES", title: "客户同工序多条备注及购货留厂选客户仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md, docs/OP_MANUAL_ORDER_SALES.md"},
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
+		{table: "req_product", code: "PR-815-GREEN-NOTES-PHOTOS", title: "生豆备注、多图、列表展示与编号维度选择", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR815-NOTES-PHOTOS", title: "备注与有序照片录入、追溯和导出", status: "review", assignee: "Codex", evidence: "notes_photos_test.go, greenPages.test.ts"},
 		{table: "req_product", code: "PR-814-GREEN-RACK-QR", title: "晒架扫码录入与批次筛选", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
 		{table: "req_dev", code: "DEV-PR814-RACK-SCAN", title: "晒架扫码、候选事务保存和精确筛选", status: "review", assignee: "Codex", evidence: "rack_scan_test.go, greenPages.test.ts"},
 		{table: "req_product", code: "PR-813-GREEN-EXTERNAL-LEDGERS", title: "生豆外部用户、多选编号、分页筛选与 Excel 导出", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},

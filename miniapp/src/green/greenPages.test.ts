@@ -17,7 +17,7 @@ import { clientRender, renderer, settle, find, text, hasClass, type Node } from 
 import { localTime, type Config } from '../utils/greenBatch'
 
 const hooks = vi.hoisted(() => ({load: [] as Function[], show: [] as Function[]}))
-const api = vi.hoisted(() => ({request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),queryBatches:vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
+const api = vi.hoisted(() => ({choosePhotos:vi.fn(),request:vi.fn(),getBatch: vi.fn(), downloadPhoto: vi.fn(), findBatches: vi.fn(),queryBatches:vi.fn(),deleteBatch: vi.fn(),findTags: vi.fn(), saveTag: vi.fn(), previewNumber: vi.fn(), getConfig: vi.fn(),getSettings: vi.fn(),saveBatch: vi.fn(),changeConfig: vi.fn(),errorText: String}))
 vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',employeeName:'王禾',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
@@ -46,6 +46,30 @@ async function mount(component:any, options:Record<string,string>={}) {
  }
  return {root,app,tap}
 }
+it('edits the batch note and appends and removes individual gallery photos',async()=>{
+ const photo={id:'photo',kind:'image',name:'入库照片',group:'入库记录',active:true,multiple:true}
+ const prior={no:'GB-01',version:1,display:null,note:'摊薄翻晒',values:{photo:'first'}}
+ api.getConfig.mockResolvedValue({...config,fields:[photo]})
+ api.getBatch.mockResolvedValue(prior)
+ api.saveBatch.mockResolvedValue({...prior,note:'晚班复查',values:{photo:['second','third']}})
+ api.downloadPhoto.mockImplementation(async(id:string)=>'wxfile://'+id)
+ api.choosePhotos.mockImplementation(async(count:number,uploaded:Function)=>{expect(count).toBe(9);uploaded({id:'second'});uploaded({id:'third'})})
+ const {root,app,tap}=await mount(Batch,{no:'GB-01'})
+ try{
+  expect(text(root)).toContain('摊薄翻晒')
+  await tap('编辑批次')
+  const note=find(root,n=>n.type==='textarea')[0]
+  expect(note.props.value).toBe('摊薄翻晒')
+  note.props.onInput({detail:{value:'晚班复查'}})
+  await tap('入库照片');await tap('添加照片')
+  const remove=find(root,n=>n.props['aria-label']==='移除第1张照片')[0]
+  expect(remove).toBeDefined()
+  await remove.props.onTap({stopPropagation(){}});await settle()
+  await tap('保存卡片');await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenLastCalledWith('GB-01',expect.objectContaining({note:'晚班复查',values:{photo:['second','third']}}))
+  expect(find(root,n=>n.type==='image').map(n=>n.props.src)).toEqual(['wxfile://second','wxfile://third'])
+ }finally{app.unmount()}
+})
 it('copies into an editable new batch and issues only on save',async()=>{
  api.getConfig.mockResolvedValue(config)
  api.getBatch.mockResolvedValue({no:'PW-08',version:8,display:['quantity','retired'],values:{quantity:0,farmer:'李禾',retired:'历史'},issued:[{field:'plot'}]})
@@ -258,13 +282,21 @@ it('orders required rule parts without choosing default business values',async()
  const {root,app,tap}=await mount(Settings)
  try {
   await tap('批次号管理')
-  const picker=find(root,n=>n.type==='picker')[0]
-  picker.props.onChange({detail:{value:String(picker.props.range.indexOf('处理法'))}});await settle()
+  const choose = async (id:string) => {
+   await tap('选择编号维度')
+   const opts=vi.mocked(uni.navigateTo).mock.lastCall?.[0]!
+   expect(opts.url).toBe('/green/rule-fields')
+   opts.events!.selectField(id)
+   for(const cb of hooks.show)await cb()
+   await settle()
+  }
+  expect(text(root)).not.toContain('添加鲜果日期')
+  await choose('process')
   expect(text(root)).not.toContain('选择或维护标签')
   await tap('添加自定义文本')
   const name=find(root,n=>n.props.placeholder==='名称，如 编号')[0]
   name.props['onUpdate:modelValue']('编号');await settle()
-  await tap('添加鲜果日期')
+  await choose('fruit_date')
   const dates=find(root,n=>n.type==='checkbox-group')[0]
   dates.props.onChange({detail:{value:['D','M']}});await settle()
   await tap('上移')
@@ -276,14 +308,14 @@ it('orders required rule parts without choosing default business values',async()
   ]})
  } finally {app.unmount()}
 })
-it('enforces five default fields and saves an explicit empty default',async()=>{
+it('allows a sixth default field and saves an explicit empty default',async()=>{
  api.getSettings.mockResolvedValue(config)
  api.changeConfig.mockResolvedValue({...config,version:2,defaults:[]})
  const {root,app,tap}=await mount(Settings)
  try {
-  await tap('晒场号');expect(text(root)).toContain('5/5')
-  for (const name of names.slice(0,5)) await tap(name)
-  expect(text(root)).toContain('0/5');await tap('保存默认展示字段')
+  await tap('晒场号');expect(text(root)).toContain('6/10')
+  for (const name of names) await tap(name)
+  expect(text(root)).toContain('0/10');await tap('保存默认展示字段')
   expect(api.changeConfig).toHaveBeenCalledWith({action:'defaults',fields:[],version:1})
  } finally {app.unmount()}
 })

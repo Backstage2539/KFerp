@@ -16,6 +16,7 @@ const copyFrom = ref('')
 const draftTitle = computed(() => copyFrom.value ? '复制批次' : '新建批次')
 const cfg = ref<Config>()
 const batch = ref<Batch>()
+const note=ref('')
 const values = ref<Record<string,Value>>({})
 const textValues = ref<Record<string,string>>({})
 const display = ref<string[] | null>(null)
@@ -63,7 +64,7 @@ watch(() => JSON.stringify([needsPreview.value, cfg.value?.version, revision.val
 const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
 function cardText(f:Field){
  const value=values.value[f.id]
- if(f.kind==='image')return '已选照片'
+ if(f.kind==='image')return (Array.isArray(value)?value.length:1)+' 张照片'
  if(Array.isArray(value))return f.kind==='link'?value.length+' 个批次':value.join('、')
  return f.id==='quantity'?value+' kg':value
 }
@@ -74,7 +75,8 @@ function openTable(field:string){
  uni.navigateTo({url:'/green/instance?'+context+'&field='+encodeURIComponent(field)})
 }
 async function openCard(id:string) {
- if(editingCard.value && editingCard.value!==id && !cfg.value?.fields.find(f=>f.id===editingCard.value)?.multiple && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
+ const previous=cfg.value?.fields.find(f=>f.id===editingCard.value)
+ if(editingCard.value && editingCard.value!==id && (!previous?.multiple || previous.kind==='image') && !(await uni.showModal({title:'切换维度？',content:'当前卡片的修改尚未保存。',confirmText:'切换'})).confirm) return
  editingCard.value=id
 }
 function updateCard(id:string,value?:Value) {
@@ -89,6 +91,7 @@ function commitCard(id:string,value?:Value){
 async function startDraft(source?: Batch) {
   legacyHints.value={};editingCard.value=''
   for(const key of Object.keys(tableDrafts)) delete tableDrafts[key]
+  note.value = source?.note ?? ''
   values.value = {...source?.values}
   textValues.value = {}
   if (!no.value && source) {
@@ -157,7 +160,7 @@ async function save() {
       if (field.kind === 'number' && (String(v).trim() === '' || !Number.isFinite(Number(v)))) throw new Error('请填写有效数字：' + field.name)
       active[field.id] = field.kind === 'number' ? Number(v) : v
     }
-    batch.value = await saveBatch(no.value,{ version:batch.value?.version || 0, config_version:cfg.value.version, copy_from:copyFrom.value || undefined, request_id:requestID, ...(!no.value ? {tables:draftPayload(tableDrafts)} : {}), values:active, ...(!no.value && textParts.value.length ? {text_values:{...textValues.value}} : {}), display:display.value })
+    batch.value = await saveBatch(no.value,{ note:note.value, version:batch.value?.version || 0, config_version:cfg.value.version, copy_from:copyFrom.value || undefined, request_id:requestID, ...(!no.value ? {tables:draftPayload(tableDrafts)} : {}), values:active, ...(!no.value && textParts.value.length ? {text_values:{...textValues.value}} : {}), display:display.value })
     no.value = batch.value.no; copyFrom.value = ''; edit.value = false
     uni.setNavigationBarTitle({title:'批次详情'}); uni.showToast({title:'已保存'})
   } catch(e) { error.value = errorText(e) }
@@ -201,6 +204,11 @@ onShow(() => { void refreshMiniappShareMenu() })
           </view>
         </view>
       </view>
+      <view v-if="edit || batch?.note" class="section">
+        <text class="label">批次备注</text>
+        <textarea v-if="edit" class="batch-note-input" :value="note" :maxlength="-1" auto-height placeholder="填写备注（选填）" @input="note=inputValue($event)" />
+        <text v-else class="batch-note-text">{{ batch?.note }}</text>
+      </view>
       <view v-if="issuedParts.length" class="section">
         <text class="label">发号时的编号明细</text>
         <view v-for="part in issuedParts" :key="part.field" class="row">
@@ -231,3 +239,7 @@ onShow(() => { void refreshMiniappShareMenu() })
   </view>
 </template>
 <style src="./green.css"></style>
+<style scoped>
+.batch-note-input {width:100%;min-height:80rpx;box-sizing:border-box}
+.batch-note-text {white-space:pre-wrap;overflow-wrap:anywhere}
+</style>

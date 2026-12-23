@@ -125,8 +125,8 @@ func (c *Config) configureField(ch Change, newID string) error {
 		f.ScanQR = *ch.ScanQR
 	}
 	if ch.Multiple != nil {
-		if *ch.Multiple && (f.Kind != "range" && f.Kind != "text" || f.ID == "fruit_date") {
-			return invalid("仅标签和区间可多选")
+		if *ch.Multiple && (f.Kind != "range" && f.Kind != "text" && f.Kind != "image" || f.ID == "fruit_date") {
+			return invalid("仅标签、区间和图片可多选")
 		}
 		f.Multiple = *ch.Multiple
 	}

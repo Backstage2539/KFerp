@@ -6,7 +6,7 @@ import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app'
 import { fetchMe,logoutEmployee } from '../api/customerPortal'
 import { isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
-import { cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
+import { localTime, cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
 import LedgerFilter from './LedgerFilter.vue'
 import { scanRack } from './rackScan'
 import BatchValue from './BatchValue.vue'
@@ -219,6 +219,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <view class="section swipe-card" :class="{dragging:dragging===batch.no}"
           :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}">
           <text class="title">{{ batch.no }} ›</text>
+          <text class="muted batch-updated">最后更新　{{ batch.updated_at ? localTime(batch.updated_at) : '时间未记录' }}</text>
           <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.kind==='table' ? field.id : undefined"><template v-if="field.kind==='table'"><text class="card-name" :data-table="field.kind==='table' ? field.id : undefined">{{ field.name }}</text><text class="batch-link" :data-table="field.kind==='table' ? field.id : undefined">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
         </view>
@@ -246,4 +247,5 @@ onShow(() => { void refreshMiniappShareMenu() })
 .swipe-actions button { flex:1; margin:0; display:flex; align-items:center; justify-content:center; border:0; border-radius:0; color:white; }
 .swipe-actions .copy { background:#28624a; }
 .swipe-actions .delete { background:#a63631; }
+.batch-updated {display:block; margin:4rpx 0 10rpx}
 </style>

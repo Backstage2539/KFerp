@@ -25,20 +25,29 @@ export const findBatches = (q: string, page: number) => request<Batch[]>('/batch
 export const getBatch = (no: string) => request<Batch>('/batches/' + encodeURIComponent(no))
 export const deleteBatch = (no: string, version: number) => request<{deleted: boolean}>('/batches/' + encodeURIComponent(no) + '?version=' + version, 'DELETE')
 export const saveBatch = (no: string, data: object) => request<Batch>(no ? '/batches/' + encodeURIComponent(no) : '/batches', no ? 'PUT' : 'POST', data)
-export async function choosePhoto() {
+export async function choosePhotos(count: number, uploaded: (photo: {id: string}) => void) {
   const session = useSessionStore()
   const token = session.token
   const owner = photoOwner()
   const generation = photoCacheGeneration
-  const chosen = await uni.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
-  const path = chosen.tempFilePaths[0]
-  if (!path) throw new Error('未选择照片')
-  const uploadPath = await preparePhotoUpload(path)
-  if (session.token !== token) throw new Error('登录已切换，请重新选择照片')
-  const photo = await miniUpload<{id: string}>(base + '/photos', uploadPath, token)
-  if (session.token !== token) throw new Error('登录已切换，请重新选择照片')
-  if (generation === photoCacheGeneration && owner && owner === photoOwner()) persistGreenPhoto(owner, photo.id, uploadPath)
-  return photo
+  const chosen = await uni.chooseImage({ count, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
+  const paths = Array.isArray(chosen.tempFilePaths) ? chosen.tempFilePaths : [chosen.tempFilePaths]
+  if (!paths[0]) throw new Error('未选择照片')
+  for (const path of paths) {
+    const uploadPath = await preparePhotoUpload(path)
+    if (session.token !== token) throw new Error('登录已切换，请重新选择照片')
+    const photo = await miniUpload<{id: string}>(base + '/photos', uploadPath, token)
+    if (session.token !== token || generation !== photoCacheGeneration) throw new Error('登录已切换，请重新选择照片')
+    if (owner && owner === photoOwner()) persistGreenPhoto(owner, photo.id, uploadPath)
+    uploaded(photo)
+  }
+}
+
+export async function choosePhoto() {
+  let selected: {id: string} | undefined
+  await choosePhotos(1, photo => { selected = photo })
+  if (!selected) throw new Error('未选择照片')
+  return selected
 }
 function photoOwner() {
   const session = useSessionStore()

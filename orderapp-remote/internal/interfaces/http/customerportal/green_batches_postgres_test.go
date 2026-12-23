@@ -79,7 +79,12 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatal(list)
 	}
-	call("PUT", "/config", app.Change{Version: cfg.Version, Action: "defaults", Fields: []string{"farmer", "plot", "variety", "quantity", "process", "yard"}}, 400, nil)
+	var ids []string
+	for _, f := range cfg.Fields {
+		ids = append(ids, f.ID)
+	}
+	call("PUT", "/config", app.Change{Version: cfg.Version, Action: "defaults", Fields: ids[:10]}, 200, &cfg)
+	call("PUT", "/config", app.Change{Version: cfg.Version, Action: "defaults", Fields: ids[:11]}, 400, nil)
 	call("PUT", "/config", app.Change{Version: cfg.Version, Action: "add", Name: "来源", Kind: "link"}, 200, &cfg)
 	link := cfg.Fields[len(cfg.Fields)-1].ID
 	var source1, source2, target app.Batch

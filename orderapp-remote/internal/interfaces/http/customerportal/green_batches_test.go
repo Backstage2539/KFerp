@@ -55,6 +55,41 @@ func TestExternalLedgerSessionBoundary(t *testing.T) {
 	}
 }
 
+type batchSaveRecorder struct {
+	GreenBatchStore
+	cmd app.Save
+}
+
+func (s *batchSaveRecorder) Save(_ context.Context, _ string, _ int64, _ string, cmd app.Save) (app.Batch, error) {
+	s.cmd = cmd
+	return cmd.Batch, nil
+}
+
+func TestGreenBatchNoteAndPhotosWireFormat(t *testing.T) {
+	portal := employeePortalService()
+	portal.me.Permissions = []string{app.Write}
+	store := &batchSaveRecorder{}
+	e := echo.New()
+	registerGreenBatches(e, portal, store)
+	for _, tc := range []struct {
+		body, want string
+		supplied   bool
+	}{
+		{`{"note":"翻晒","values":{"photo":["b","a"]}}`, "翻晒", true},
+		{`{"note":"","values":{"photo":["b","a"]}}`, "", true},
+		{`{"values":{"photo":["b","a"]}}`, "", false},
+	} {
+		req := httptest.NewRequest("PUT", "/api/mini/employee/green/batches/GB-01", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer token")
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != 200 || (store.cmd.Note != nil) != tc.supplied || tc.supplied && *store.cmd.Note != tc.want || string(store.cmd.Values["photo"]) != `["b","a"]` {
+			t.Fatalf("status %d payload %#v", rec.Code, store.cmd)
+		}
+	}
+}
+
 type rackConfigAPI struct {
 	GreenBatchStore
 	config app.Config
