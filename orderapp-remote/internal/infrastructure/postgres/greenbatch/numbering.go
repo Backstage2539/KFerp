@@ -55,7 +55,7 @@ func (s Store) checkPrefixes(ctx context.Context, tx pgx.Tx, cfg app.Config) err
 	return bad("「" + strings.Join(names, "、") + "」的编号前缀 " + conflict + " 已被其他组合或日期编号使用，请调整代表值")
 }
 
-func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd app.Save) ([]app.IssuedPart, error) {
+func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd app.Save, preview bool) ([]app.IssuedPart, error) {
 	parts := make([]app.IssuedPart, 0, len(cfg.Rule))
 	for key := range cmd.TextValues {
 		if !slices.ContainsFunc(cfg.Rule, func(p app.RulePart) bool { return p.Kind == "text" && p.Field == key }) {
@@ -100,7 +100,16 @@ func (s Store) issueParts(ctx context.Context, tx pgx.Tx, cfg app.Config, cmd ap
 			var segments []string
 			for _, name := range names {
 				var tag app.Tag
-				if p.Kind == "range" {
+				if preview && field.IsRack() && field.ScanQR && !field.Regular(name) {
+					if !field.ValidChoice(name) {
+						return nil, bad("晒架号无效")
+					}
+					tag, err = s.findTag(ctx, tx, field.ID, name)
+					if errors.Is(err, pgx.ErrNoRows) {
+						// A new rack has no issued series. Use a non-persistent ID only for the read-only preview.
+						tag, err = app.Tag{ID: -1, Name: name}, nil
+					}
+				} else if p.Kind == "range" {
 					tag, err = s.rangeTag(ctx, tx, field, name)
 				} else {
 					tag, err = s.findTag(ctx, tx, p.Field, name)
@@ -198,7 +207,7 @@ func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
 		if len(cfg.Rule) == 0 {
 			return nil
 		}
-		parts, err := s.issueParts(ctx, tx, cfg, cmd)
+		parts, err := s.issueParts(ctx, tx, cfg, cmd, true)
 		if err != nil {
 			return err
 		}

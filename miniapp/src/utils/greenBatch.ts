@@ -1,5 +1,5 @@
 export type Kind = 'text' | 'number' | 'image' | 'link' | 'range' | 'table'
-export interface Field { multiple?:boolean; value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
+export interface Field { scan_qr?: boolean; multiple?:boolean; value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
   field: string

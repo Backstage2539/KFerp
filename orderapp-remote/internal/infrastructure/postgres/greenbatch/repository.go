@@ -76,11 +76,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 			return err
 		}
 		// A version is consumed exactly once, including when a removed name is reused.
-		wasTagged:=slices.Contains(cfg.TagFields,cmd.ID)
+		wasTagged := slices.Contains(cfg.TagFields, cmd.ID)
 		if err = cfg.Apply(cmd, fmt.Sprintf("field_%d", cfg.Version)); err != nil {
 			return err
 		}
-		if (cmd.Action == "tagging" && cmd.Enabled) || (cmd.Action == "field" && !wasTagged && slices.Contains(cfg.TagFields,cmd.ID)) {
+		if (cmd.Action == "tagging" && cmd.Enabled) || (cmd.Action == "field" && !wasTagged && slices.Contains(cfg.TagFields, cmd.ID)) {
 			if err = s.importTags(ctx, tx, []string{cmd.ID}); err != nil {
 				return err
 			}
@@ -230,7 +230,12 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 				}
 				for _, name := range names {
 					if field.Kind == "range" {
-						if _, err = s.rangeTag(ctx, tx, field, name); err != nil {
+						if field.IsRack() && field.ScanQR && !field.Regular(name) {
+							_, err = s.saveRangeChoice(ctx, tx, actor, field, name)
+						} else {
+							_, err = s.rangeTag(ctx, tx, field, name)
+						}
+						if err != nil {
 							return err
 						}
 					} else if slices.Contains(cfg.TagFields, id) {
@@ -262,7 +267,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 					saved.NumberFields = append(saved.NumberFields, p.Field)
 				}
 			}
-			saved.Issued, err = s.issueParts(ctx, tx, cfg, cmd)
+			saved.Issued, err = s.issueParts(ctx, tx, cfg, cmd, false)
 			if err != nil {
 				return err
 			}

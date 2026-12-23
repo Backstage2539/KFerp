@@ -132,18 +132,8 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 		}
 		if active && field.Kind == "range" {
 			name := strings.TrimSpace(cmd.Name)
-			if !field.ValidChoice(name) {
-				return bad("请选择区间内的数字，或输入有效的特殊架位")
-			}
-			tag, _, err = s.ensureTag(ctx, tx, field.ID, name)
-			if err != nil || field.Regular(name) {
-				return err
-			}
-			res, err := tx.Exec(ctx, s.sql("UPDATE @.green_batch_tags SET range_special=true WHERE id=$1 AND NOT range_special"), tag.ID)
-			if err != nil || res.RowsAffected() == 0 {
-				return err
-			}
-			return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_tag", &tag.ID, "add_range_choice", nil, nil, nil, pg.AuditMeta{"field": field.ID, "name": name})
+			tag, err = s.saveRangeChoice(ctx, tx, actor, field, name)
+			return err
 		}
 		if !active || !slices.Contains(cfg.TagFields, cmd.Field) {
 			return bad("该维度未启用标签")
@@ -219,6 +209,22 @@ func (s Store) SetTag(ctx context.Context, actor string, cmd app.TagChange, mana
 	})
 	return tag, err
 }
+func (s Store) saveRangeChoice(ctx context.Context, tx pgx.Tx, actor string, field app.Field, name string) (app.Tag, error) {
+	if !field.ValidChoice(name) {
+		return app.Tag{}, bad("请选择区间内的数字，或输入有效的特殊架位")
+	}
+	tag, _, err := s.ensureTag(ctx, tx, field.ID, name)
+	if err != nil || field.Regular(name) {
+		return tag, err
+	}
+	res, err := tx.Exec(ctx, s.sql("UPDATE @.green_batch_tags SET range_special=true WHERE id=$1 AND NOT range_special"), tag.ID)
+	if err != nil || res.RowsAffected() == 0 {
+		return tag, err
+	}
+	err = pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_tag", &tag.ID, "add_range_choice", nil, nil, nil, pg.AuditMeta{"field": field.ID, "name": name})
+	return tag, err
+}
+
 func (s Store) seedRanges(ctx context.Context, tx pgx.Tx, cfg app.Config) error {
 	for _, f := range cfg.Fields {
 		if f.Active && f.Kind == "range" {

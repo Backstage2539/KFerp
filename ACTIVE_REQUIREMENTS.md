@@ -1,3 +1,8 @@
+### PR-814-GREEN-RACK-QR
+
+- 分支 `codex/green-rack-qr`。DEV-PR814-RACK-SCAN：晒架扫码录入、候选事务保存和精确筛选。
+- 验证：Go 全量、隔离 PostgreSQL、扫码设置 API、小程序 708 项测试及构建。开发者工具以模拟扫码结果验证实际列表筛选和多选卡片追加。部署目标为开发环境，真实贴纸和手机相机待 Van 验收。
+
 ### PR-813-GREEN-EXTERNAL-LEDGERS
 
 - Branch: codex/green-external-ledgers

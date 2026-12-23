@@ -4,6 +4,7 @@ import {hasValue,usesFieldValue,matchingRangeValues,regularChoice,type Field,typ
 import {choosePhoto,errorText,findTags,saveTag} from './api'
 import BatchValue from './BatchValue.vue'
 import BatchLinks from './BatchLinks.vue'
+import { scanRack } from './rackScan'
 const props=defineProps<{field:Field;value?:Value;tagged:boolean;current:string;hint?:string}>()
 const emit=defineEmits<{commit:[value?:Value];cancel:[];update:[value?:Value]}>()
 const draft=ref<Value>(props.value ?? '')
@@ -24,6 +25,21 @@ function choose(name:string){
  const next=selected.value.includes(name)?selected.value.filter(v=>v!==name):[...selected.value,name]
  emit('update',next.length?next:undefined)
  query.value=''
+}
+
+async function scan() {
+ if (busy.value) return
+ busy.value=true
+ error.value=''
+ try {
+  const rack=await scanRack(props.field)
+  if (rack===undefined) return
+  query.value=''
+  if (!props.field.multiple) { emit('commit',rack); return }
+  if (!selected.value.includes(rack)) emit('update',[...selected.value,rack])
+  else uni.showToast({title:'已选此晒架',icon:'none'})
+ } catch(e) { error.value=errorText(e) }
+ finally {busy.value=false}
 }
 
 const exact=computed(()=>tags.value.find(t=>t.name===query.value.trim()))
@@ -68,7 +84,10 @@ async function commit(){
    const name=query.value.trim()
    if(!name){emit('commit');return}
    if((direct || isRange && !regularChoice(props.field,name)) && !exact.value) {
-    await saveTag(props.field.id,name,'',false,'')
+    // A scanned rack may already be selected in this draft. Register it only when the batch saves.
+    if (!(props.field.id==='rack' && isRange && props.field.scan_qr)) {
+     await saveTag(props.field.id,name,'',false,'')
+    }
    } else if(!direct && !isRange && !exact.value?.code) {
     if(!/^[A-Za-z0-9]{1,16}$/.test(code.value.trim())) throw new Error('请填写 1 至 16 位字母或数字作为标签代号')
     await saveTag(props.field.id,name,code.value.trim(),false,'')
@@ -89,6 +108,7 @@ async function commit(){
  <view class="card-editor">
   <template v-if="choices">
    <input v-model="query"  :placeholder="isRange ? '搜索数字或输入特殊架位' : direct ? '输入'+field.name : '搜索或输入新标签'" />
+   <button v-if="field.id==='rack' && isRange && field.scan_qr" size="mini" :disabled="busy" @tap="scan">扫码录入</button>
    <scroll-view scroll-y class="candidate-scroll">
     <view class="choice-grid">
      <text v-for="n in regulars.slice(0,limit)" :key="n" class="candidate" :class="{chosen:selected.includes(n)}" @tap="!busy && choose(n)">{{ n }}</text>
@@ -99,7 +119,7 @@ async function commit(){
    </scroll-view>
    <text v-if="loading" class="muted">读取候选…</text>
    <input v-if="!direct && !isRange && !loading && query.trim() && !exact?.code" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
-   <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">保存后加入特殊架位</text>
+   <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">{{ field.id==='rack' && field.scan_qr ? '保存批次后加入特殊架位' : '保存后加入特殊架位' }}</text>
   </template>
   <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
   <template v-else-if="field.kind==='image'"><BatchValue v-if="draft" :field="field" :value="draft" /><button size="mini" :disabled="busy" @tap="photo">选择照片</button></template>

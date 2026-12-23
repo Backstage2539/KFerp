@@ -19,6 +19,10 @@ func (f Field) UsesValue() bool {
 	return f.Kind == "text" && (f.ValueMode == "value" || (f.ValueMode == "" && f.ID == "yard"))
 }
 
+func (f Field) IsRack() bool {
+	return f.ID == "rack" && f.Kind == "range"
+}
+
 func (f Field) Regular(value string) bool {
 	n, err := strconv.Atoi(value)
 	return err == nil && strconv.Itoa(n) == value && n >= f.Min && n <= f.Max
@@ -113,6 +117,12 @@ func (c *Config) configureField(ch Change, newID string) error {
 			return ErrMissing
 		}
 		f = c.Fields[index]
+	}
+	if ch.ScanQR != nil {
+		if !f.IsRack() {
+			return invalid("只有晒架号支持扫码")
+		}
+		f.ScanQR = *ch.ScanQR
 	}
 	if ch.Multiple != nil {
 		if *ch.Multiple && (f.Kind != "range" && f.Kind != "text" || f.ID == "fruit_date") {

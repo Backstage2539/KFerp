@@ -21,6 +21,7 @@ var ErrReferenced = errors.New("其他批次仍引用此批次")
 var ErrMissing = errors.New("记录不存在")
 
 type Field struct {
+	ScanQR     bool   `json:"scan_qr,omitempty"`
 	Multiple   bool   `json:"multiple,omitempty"`
 	ValueMode  string `json:"value_mode,omitempty"`
 	TableID    string `json:"table_id,omitempty"` // Read during migration from shared table bindings.
@@ -46,6 +47,7 @@ type Config struct {
 	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
+	ScanQR    *bool  `json:"scan_qr,omitempty"`
 	Multiple  *bool  `json:"multiple,omitempty"`
 	ValueMode string `json:"value_mode,omitempty"`
 	Code      string `json:"code"`

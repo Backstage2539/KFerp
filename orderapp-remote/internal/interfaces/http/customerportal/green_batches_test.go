@@ -1,8 +1,12 @@
 package customerportal
 
 import (
+	"context"
+	"encoding/json"
 	"github.com/labstack/echo/v4"
 	"net/http/httptest"
+	app "orderapp/internal/application/greenbatch"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +51,38 @@ func TestExternalLedgerSessionBoundary(t *testing.T) {
 		}
 		if w.Code != want {
 			t.Errorf("%s: %d want %d", path, w.Code, want)
+		}
+	}
+}
+
+type rackConfigAPI struct {
+	GreenBatchStore
+	config app.Config
+}
+
+func (s *rackConfigAPI) Change(_ context.Context, _ string, cmd app.Change) (app.Config, error) {
+	err := s.config.Apply(cmd, "unused")
+	return s.config, err
+}
+
+func TestRackScanConfigurationAPI(t *testing.T) {
+	portal := employeePortalService()
+	portal.me.Permissions = []string{app.Write, app.Configure}
+	e := echo.New()
+	store := &rackConfigAPI{config: app.Initial()}
+	registerGreenBatches(e, portal, store)
+	req := httptest.NewRequest("PUT", "/api/mini/employee/green/config", strings.NewReader(`{"version":1,"id":"rack","action":"field","scan_qr":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	var cfg app.Config
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &cfg) != nil {
+		t.Fatalf("config status %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, f := range cfg.Fields {
+		if f.ScanQR != (f.ID == "rack") {
+			t.Fatal("unexpected scan switch", f)
 		}
 	}
 }

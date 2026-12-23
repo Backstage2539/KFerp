@@ -8,6 +8,7 @@ import { isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
 import LedgerFilter from './LedgerFilter.vue'
+import { scanRack } from './rackScan'
 import BatchValue from './BatchValue.vue'
 import { deleteBatch, errorText, queryBatches, exportBatches, getConfig } from './api'
 const session = useSessionStore()
@@ -28,6 +29,27 @@ const showExport=ref(false),photos=ref(false),exporting=ref(false)
 function setFilter(id:string,name:string){const next={...filters.value};if(name)next[id]=name;else delete next[id];filters.value=next;void load()}
 function setPhotos(event:unknown){photos.value=(event as {detail:{value:boolean}}).detail.value}
 async function doExport(){if(exporting.value)return;exporting.value=true;try{await exportBatches(photos.value);showExport.value=false}catch(e){error.value=errorText(e)}finally{exporting.value=false}}
+
+const scanning = ref(false)
+let cameraSession: string | undefined
+let returningFromCamera = false
+
+async function scanFilter() {
+  if (scanning.value) return
+  scanning.value = true
+  const token = session.token
+  cameraSession = token
+  try {
+    const rack = await scanRack()
+    if (rack === undefined || session.token !== token) return
+    filters.value = {...filters.value, rack}
+    await load(true, true)
+  } catch (e) {
+    if (session.token === token) uni.showToast({title:errorText(e),icon:'none'})
+  } finally {
+    scanning.value = false
+  }
+}
 
 const more = ref(false)
 const loading = ref(false)
@@ -127,10 +149,10 @@ async function remove(batch: Batch) {
   } catch (e) { error.value = errorText(e) }
   finally { removing.value = false }
 }
-async function load(reset = true) {
+async function load(reset = true, keepSearch = false) {
   if (!reset && (loading.value || !more.value)) return
   const current = ++generation
-  if (reset) { resetSwipe(); rows.value = []; cursor = ''; applied = query.value.trim(); more.value = false }
+  if (reset) { resetSwipe(); rows.value = []; cursor = ''; if (!keepSearch) applied = query.value.trim(); more.value = false }
   loading.value = true; error.value = ''
   try {
     if(reset && external.value){
@@ -148,15 +170,35 @@ async function load(reset = true) {
   finally { if (current === generation) loading.value = false }
 }
 function go(url: string) { uni.navigateTo({url}) }
-onShow(() => load()); onReachBottom(() => load(false))
-onHide(() => { resetSwipe(); generation++; rows.value = []; config.value = undefined })
+onShow(async () => {
+  if (returningFromCamera && cameraSession === session.token) {
+    returningFromCamera = false
+    try { await getConfig() }
+    catch (e) { if (isUnauthorizedRequestError(e)) await load() }
+    return
+  }
+  returningFromCamera = false
+  await load()
+})
+onReachBottom(() => load(false))
+onHide(() => {
+  if (scanning.value && cameraSession === session.token) { returningFromCamera = true; return }
+  resetSwipe(); generation++; rows.value = []; config.value = undefined
+})
 onShareAppMessage(defaultMiniappShare)
 onShareTimeline(defaultMiniappTimelineShare)
 onShow(() => { void refreshMiniappShareMenu() })
 </script>
 <template>
   <view class="green-page">
-    <button v-if="config" class="primary" @tap="go('/green/batch')">＋ 新建批次</button>
+    <view v-if="config" class="list-actions">
+      <button class="primary" @tap="go('/green/batch')">＋ 新建批次</button>
+      <button class="scan-button" :disabled="scanning" @tap="scanFilter">扫一扫</button>
+    </view>
+    <view v-if="filters.rack && config" class="rack-filter">
+      <text>{{ config.fields.find(f=>f.id==='rack')?.name || '晒架号' }} · {{ filters.rack }}</text>
+      <text class="action" @tap="setFilter('rack','')">清除</text>
+    </view>
     <view class="toolbar"><input v-model="query" placeholder="搜索批次号、标签或文本" confirm-type="search" @confirm="load()" /><text class="action" @tap="load()">搜索</text><text v-if="config" class="action" @tap="go('/green/tables')">表格管理</text><text v-if="canConfigure && config" class="action" @tap="go('/green/settings')">列表与维度设置</text></view>
     <view v-if="config" class="toolbar">
       <picker :value="sortIndex" :range="sorts" @change="sortIndex=Number($event.detail.value);load()"><text class="action">{{ sorts[sortIndex] }} ▾</text></picker>
@@ -191,6 +233,11 @@ onShow(() => { void refreshMiniappShareMenu() })
 <style scoped>
 @import "./green.css";
 
+.list-actions {display:flex; align-items:stretch; gap:16rpx; margin-bottom:16rpx}
+.list-actions button {margin:0}
+.list-actions .primary {flex:1}
+.scan-button {color:#28624a; background:white}
+.rack-filter {display:flex; align-items:center; gap:16rpx; margin:12rpx 0; overflow-wrap:anywhere}
 .swipe-row { position:relative; overflow:hidden; margin-bottom:20rpx; border-radius:16rpx; touch-action:pan-y; }
 .swipe-card { position:relative; margin:0; min-height:88rpx; box-sizing:border-box; transition:transform .18s ease-out; }
 .swipe-card.dragging { transition:none; }

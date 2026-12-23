@@ -146,7 +146,8 @@ function inputValue(event: unknown) {
 }
 async function save() {
   if (!cfg.value || busy.value || (needsPreview.value && !preview.value)) return
-  if(editingCard.value) {error.value='请先保存或取消正在编辑的卡片';return}
+  const openField=cfg.value.fields.find(f=>f.id===editingCard.value)
+  if(editingCard.value && !(openField?.id==='rack' && openField.scan_qr && openField.multiple)) {error.value='请先保存或取消正在编辑的卡片';return}
   error.value = ''; busy.value = true
   try {
     const active: Record<string,Value> = {}

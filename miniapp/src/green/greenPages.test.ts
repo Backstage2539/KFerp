@@ -467,3 +467,57 @@ it('multi-selects rack numbers without focusing an input or closing the card',as
   expect(text(root)).toContain('3、1')
  }finally{app.unmount()}
 })
+
+it('scans into the current rack draft without toggling duplicates or writing candidates',async()=>{
+ const field={id:'rack',name:'加工架',code:'B',kind:'range',min:1,max:100,active:true,group:'加工',multiple:true,scan_qr:true}
+ api.getConfig.mockResolvedValue({...config,rule:[],fields:[field]})
+ api.findTags.mockResolvedValue([])
+ api.getBatch.mockResolvedValue({no:'A-01',version:1,display:null,values:{rack:['1','2']}})
+ api.saveBatch.mockClear().mockResolvedValue({no:'A-01',version:2,values:{},display:[]})
+ api.saveTag.mockClear()
+ const {root,app,tap}=await mount(Batch,{no:'A-01'})
+ try{
+  const camera=vi.fn().mockResolvedValueOnce({result:'0001'}).mockResolvedValueOnce({result:'0001'}).mockResolvedValueOnce({result:'00001'})
+  Object.assign(uni,{scanCode:camera})
+  await tap('编辑批次'); await tap('加工架')
+  await tap('扫码'); await tap('扫码'); await tap('扫码')
+  expect(text(root)).toContain('1、2、0001、00001')
+  expect(camera).toHaveBeenCalledWith(expect.objectContaining({scanType:['qrCode']}))
+  expect(api.saveTag).not.toHaveBeenCalled()
+  expect(api.saveBatch).not.toHaveBeenCalled()
+  await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenCalledWith('A-01',expect.objectContaining({values:{rack:['1','2','0001','00001']}}))
+ }finally{app.unmount()}
+})
+it('scans the exact rack filter from the list with card scanning disabled',async()=>{
+ api.getConfig.mockResolvedValue({...config,fields:[{id:'rack',kind:'range',name:'晒架号',active:true,group:'加工'}]})
+ api.queryBatches.mockClear().mockResolvedValue({rows:[],next:''})
+ const {root,app,tap}=await mount(List)
+ try{
+  const camera=vi.fn().mockResolvedValueOnce({result:'00001'}).mockRejectedValueOnce({errMsg:'scanCode:fail cancel'})
+  Object.assign(uni,{scanCode:camera})
+  await tap('扫一扫')
+  expect(api.queryBatches).toHaveBeenLastCalledWith('','created','desc','',{rack:'00001'})
+  expect(text(root)).toContain('00001')
+  const calls=api.queryBatches.mock.calls.length
+  await tap('扫一扫')
+  expect(api.queryBatches.mock.calls).toHaveLength(calls)
+ }finally{app.unmount()}
+})
+
+it('leaves single rack unchanged on cancellation or denied access, then replaces with raw scan', async()=>{
+ const field={id:'rack',kind:'range',name:'晒架号',group:'加工',min:1,max:100,active:true,scan_qr:true}
+ api.getConfig.mockResolvedValue({...config,rule:[],fields:[field]})
+ api.getBatch.mockResolvedValue({no:'A-01',display:[],version:1,values:{rack:'2'}})
+ api.findTags.mockResolvedValue([])
+ const {root,app,tap}=await mount(Batch,{no:'A-01'})
+ try{
+  Object.assign(uni,{scanCode:vi.fn().mockRejectedValueOnce({errMsg:'scanCode:fail cancel'})
+   .mockRejectedValueOnce({errMsg:'scanCode:fail auth deny'}).mockResolvedValueOnce({result:'00001'})})
+  await tap('编辑批次');await tap('晒架号');await tap('扫码')
+  expect(text(find(root,n=>hasClass(n,'card-content'))[0])).toBe('2')
+  await tap('扫码');expect(text(root)).toContain('请允许使用相机')
+  await tap('扫码');expect(text(find(root,n=>hasClass(n,'card-content'))[0])).toBe('00001')
+  expect(find(root,n=>hasClass(n,'card-editor'))).toHaveLength(0)
+ }finally{app.unmount()}
+})
