@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../utils/miniappShare'
 import type { Field } from '../utils/greenBatch'
+
+onShareAppMessage(defaultMiniappShare)
+onShareTimeline(defaultMiniappTimelineShare)
+onShow(() => { void refreshMiniappShareMenu() })
 
 const page = getCurrentInstance()?.proxy as {getOpenerEventChannel?: () => UniApp.EventChannel} | undefined
 const fields = ref<Field[]>([])

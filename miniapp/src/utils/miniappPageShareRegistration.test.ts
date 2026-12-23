@@ -12,7 +12,13 @@ function readSource(path: string): string {
 
 describe('miniapp page share registration', () => {
   it('registers share menu refresh and WeChat share hooks on every declared page', () => {
-    const pages = (JSON.parse(readSource('src/pages.json')) as { pages: MiniappPageConfig[] }).pages
+    const manifest = JSON.parse(readSource('src/pages.json')) as {
+      pages: MiniappPageConfig[]
+      subPackages?: {root: string; pages: MiniappPageConfig[]}[]
+    }
+    const pages = [...manifest.pages, ...(manifest.subPackages || []).flatMap(pkg =>
+      pkg.pages.map(page => ({path: pkg.root + '/' + page.path})),
+    )]
 
     for (const page of pages) {
       const sourcePath = `src/${page.path}.vue`
