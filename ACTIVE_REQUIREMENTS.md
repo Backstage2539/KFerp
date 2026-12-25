@@ -1,3 +1,9 @@
+### PR-817-GREEN-MILESTONES
+
+- 分支 `codex/green-milestones`，DEV-PR817-MILESTONES。分类顺序、跨分类拖动和按本批次实填内容计算的里程碑。目标开发环境，验收人 Van。
+- 验证通过 `scripts/verify_kferp.sh` 的 changed、backend、frontend-build，隔离 PostgreSQL 与 HTTP，小程序 728 项测试、类型检查、开发构建和 36 页微信产物校验。
+- 微信开发者工具使用模拟批次，验证了把晒架拖入空分类、分类上移、里程碑重算和进度线上左滑展开、右滑收起。真机长按拖动与跨屏滚动待验收。
+
 ### PR-816-CUSTOMER-STOCK-PHYSICAL-PENDING
 
 - 分支 `codex/customer-stock-physical-and-pending`，目标开发环境，业务验收人 Van。

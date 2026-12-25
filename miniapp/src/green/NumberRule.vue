@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Config, RulePart } from '../utils/greenBatch'
+import { orderedGroups, type Config, type RulePart } from '../utils/greenBatch'
 
 const props = defineProps<{ config: Config; busy: boolean }>()
 const emit = defineEmits<{ save: [parts: RulePart[]] }>()
@@ -34,7 +34,8 @@ function chooseField() {
     url:'/green/rule-fields',
     events:{selectField:addField},
     success:({eventChannel}) => eventChannel.emit('choices',{
-      fields:eligible.value, selected:parts.value.map(part => part.field),
+      fields:orderedGroups(props.config).flatMap(group => eligible.value.filter(field => field.group === group)),
+      selected:parts.value.map(part => part.field),
     }),
     fail:() => uni.showToast({title:'无法打开维度选择页，请重试',icon:'none'}),
   })

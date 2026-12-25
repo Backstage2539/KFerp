@@ -38,6 +38,23 @@ const batchDatesDDL = `
  CREATE INDEX IF NOT EXISTS green_batch_updated_idx ON @.green_batches(updated_at,id) WHERE deleted_at IS NULL;
 `
 
+// Keep template presence (table_fields) separate from saved readings. Only
+// instance columns are business fields. The lateral lookup can stop on the
+// first row with a reading, even when the first few columns are blank.
+const filledTableFields = `ARRAY(
+ SELECT t.field_id FROM @.green_record_tables t
+ CROSS JOIN LATERAL (
+  SELECT FROM @.green_record_rows r
+  WHERE r.table_id=t.id AND r.vals <> '{}'::jsonb AND EXISTS (
+   SELECT FROM jsonb_array_elements(t.cols) c
+   WHERE NOT coalesce((c->>'deleted')::boolean,false)
+    AND (r.vals->>(c->>'id')) ~ U&'[^[:space:]\00A0\3000]'
+  )
+  LIMIT 1
+ ) filled
+ WHERE t.batch_no=b.no AND t.scope='instance'
+ ORDER BY t.field_id)`
+
 func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, error) {
 	out := app.BatchPage{Rows: []app.Batch{}}
 	col, order, op := "created_at", "DESC", "<"
@@ -57,7 +74,8 @@ func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, erro
 	args := []any{strings.TrimSpace(q.Search), q.Filters}
 	// Use scalar membership, so rack 1 cannot match 10. Keys come from the
 	// filter object while values are expanded only inside their own dimension.
-	sql := `SELECT ` + strings.ReplaceAll(columns, "green_batches.no", "b.no") + `, NULLIF(b.updated_at,'epoch'::timestamptz), ` + col + `,id FROM @.green_batches b WHERE deleted_at IS NULL AND
+	sql := `SELECT ` + strings.ReplaceAll(columns, "green_batches.no", "b.no") + `, ` + filledTableFields + `,
+ NULLIF(b.updated_at,'epoch'::timestamptz), ` + col + `,id FROM @.green_batches b WHERE deleted_at IS NULL AND
  ($1='' OR strpos(lower(no),lower($1))>0 OR strpos(lower(note),lower($1))>0 OR EXISTS (SELECT 1 FROM jsonb_each(vals) v JOIN jsonb_array_elements((SELECT config->'fields' FROM @.green_batch_config WHERE singleton)) f
   ON f->>'id'=v.key AND coalesce(f->>'legacy_kind',f->>'kind') IN ('text','range','number','link') CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(v.value)='array' THEN v.value ELSE jsonb_build_array(v.value) END) x WHERE strpos(lower(x),lower($1))>0)
  OR EXISTS(SELECT FROM jsonb_array_elements(issued) i WHERE i->>'kind'='text' AND strpos(lower(i->>'value'),lower($1))>0)
@@ -94,7 +112,7 @@ func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, erro
 		var b app.Batch
 		var at time.Time
 		var id int64
-		if err = rows.Scan(&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields, &b.UpdatedAt, &at, &id); err != nil {
+		if err = rows.Scan(&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields, &b.FilledTableFields, &b.UpdatedAt, &at, &id); err != nil {
 			return out, err
 		}
 		cursor = fmt.Sprintf("%s|%d", at.UTC().Format(time.RFC3339Nano), id)

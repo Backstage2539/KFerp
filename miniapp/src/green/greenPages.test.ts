@@ -5,6 +5,7 @@ import RecordGrid from './RecordGrid.vue'
 import TableRowEditor from './TableRowEditor.vue'
 import {registerTableDraft,lookupTableDraft,draftPayload,type LocalTable} from './records'
 import List from './list.vue'
+import MilestoneTrack from './MilestoneTrack.vue'
 import Batch from './batch.vue'
 import CardEditor from './CardEditor.vue'
 import DimensionSettings from './DimensionSettings.vue'
@@ -22,10 +23,10 @@ vi.mock('./api', () => api)
 vi.mock('../stores/session', () => ({useSessionStore: () => ({token:'test',employeeName:'王禾',permissions:['green_batches.configure']})}))
 vi.mock('../utils/miniappShare', () => ({defaultMiniappShare:vi.fn(),defaultMiniappTimelineShare:vi.fn(),refreshMiniappShareMenu:vi.fn()}))
 vi.mock('@dcloudio/uni-app', () => ({
- onReachBottom:vi.fn(),onHide:vi.fn(),onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
+ onReachBottom:vi.fn(),onPageScroll:vi.fn(),onHide:vi.fn(),onLoad:(f: Function) => hooks.load.push(f), onShow:(f: Function) => hooks.show.push(f),
  onShareAppMessage:vi.fn(),onShareTimeline:vi.fn(),
 }))
-for (const [component,path] of [[InstancePage,'instance'],[RecordGrid,'RecordGrid'],[TableRowEditor,'TableRowEditor'],[List,'list'],[Batch,'batch'],[Settings,'settings'],[CardEditor,'CardEditor'],[DimensionSettings,'DimensionSettings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
+for (const [component,path] of [[InstancePage,'instance'],[RecordGrid,'RecordGrid'],[TableRowEditor,'TableRowEditor'],[List,'list'],[MilestoneTrack,'MilestoneTrack'],[Batch,'batch'],[Settings,'settings'],[CardEditor,'CardEditor'],[DimensionSettings,'DimensionSettings'],[Selection,'FieldSelection'],[Value,'BatchValue'],[TagPicker,'TagPicker'],[NumberRule,'NumberRule']] as const) {
  clientRender(component,'../green/'+path+'.vue')
 }
 const ids = ['farmer','plot','variety','quantity','process','yard']
@@ -147,6 +148,29 @@ it('copies only matching named text IDs from the source issuance',async()=>{
   expect(find(root,n=>n.props.placeholder==='填写现名')[0].props.value).toBe('00a')
   expect(find(root,n=>n.props.placeholder==='填写同名旧项')[0].props.value || '').toBe('')
   expect(text(root)).not.toContain('必填')
+ } finally {app.unmount()}
+})
+it('refreshes the same batch milestone on return from settings without changing its number or date',async()=>{
+ const rack={id:'rack',kind:'range',name:'晒架号',active:true,group:'加工'}
+ const process={...config.fields[4],group:'加工'}
+ const groups=['鲜果信息','加工','干燥']
+ const row={no:'B1-01',updated_at:'2026-12-18T10:00:00Z',version:4,display:['farmer'],values:{farmer:'王禾',rack:['0001']}}
+ api.getConfig.mockResolvedValue({...config,groups,fields:[config.fields[0],process,rack]})
+ api.queryBatches.mockResolvedValue({rows:[row],next:''})
+ const {root,app}=await mount(List)
+ const nodes=()=>find(root,n=>hasClass(n,'milestone-node'))
+ try {
+  expect(nodes().map(text)).toEqual(['鲜果信息','加工'])
+  expect(text(root)).toMatch(/B1-01.*最后更新.*鲜果信息.*加工.*王禾/s)
+  expect(text(root)).not.toContain('0001')
+  api.getConfig.mockResolvedValue({...config,version:2,groups,fields:[config.fields[0],process,{...rack,group:'干燥'}]})
+  for (const show of hooks.show) await show()
+  await settle()
+  expect(nodes().map(text)).toEqual(groups)
+  expect(nodes().map(n=>hasClass(n,'milestone-filled'))).toEqual([true,false,true])
+  expect(hasClass(nodes()[2],'milestone-current')).toBe(true)
+  expect(text(root)).toContain('B1-01')
+  expect(text(root)).toContain(localTime(row.updated_at))
  } finally {app.unmount()}
 })
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
@@ -275,6 +299,38 @@ it('opens the batch and field instance while preserving historical values',async
   button.props.onTap({stopPropagation(){}})
   expect(uni.navigateTo).toHaveBeenCalledWith({url:'/green/instance?batch=PW-01&field=yard'})
  }finally{app.unmount()}
+})
+it('uses configured group order for detail, edit and creation while retaining historical values',async()=>{
+ const fields=[config.fields[0],{...config.fields[3],group:'称重'},{...config.fields[4],active:false,group:'旧分类'}]
+ api.getConfig.mockResolvedValue({...config,groups:['称重','空分类','鲜果信息'],fields})
+ api.getBatch.mockResolvedValue({no:'GB-1',version:1,display:[],values:{farmer:'王禾',quantity:0,process:'日晒'}})
+ const {root,app,tap}=await mount(Batch,{no:'GB-1'})
+ try {
+  expect(text(root)).toMatch(/称重.*鲜果信息.*旧分类.*日晒/s)
+  expect(text(root)).not.toContain('空分类')
+  await tap('编辑批次')
+  expect(text(root)).toMatch(/称重.*鲜果信息/s)
+  expect(text(root)).not.toContain('旧分类')
+ } finally {app.unmount()}
+ const create=await mount(Batch)
+ try {
+  expect(text(create.root)).toMatch(/称重.*鲜果信息/s)
+  expect(text(create.root)).not.toContain('空分类')
+ } finally {create.app.unmount()}
+})
+it('orders the numbering chooser by group without modifying existing rule parts',async()=>{
+ const fields=[config.fields[4],{...config.fields[3],group:'称重'}]
+ const rule=[{field:'process',code:'P'},{field:'quantity',kind:'number',code:'Q'}]
+ api.getSettings.mockResolvedValue({...config,groups:['称重','鲜果信息'],fields,rule,tag_fields:['process']})
+ const {app,tap}=await mount(Settings)
+ try {
+  await tap('批次号管理')
+  await tap('选择编号维度')
+  const opts=vi.mocked(uni.navigateTo).mock.lastCall?.[0]!
+  const emit=vi.fn()
+  opts.success!({eventChannel:{emit}} as unknown as Parameters<NonNullable<typeof opts.success>>[0])
+  expect(emit).toHaveBeenCalledWith('choices',{fields:[fields[1],fields[0]],selected:['process','quantity']})
+ } finally {app.unmount()}
 })
 it('orders required rule parts without choosing default business values',async()=>{
  api.getSettings.mockResolvedValue({...config,fields:[...config.fields,{id:'fruit_date',name:'鲜果日期',kind:'text',group:'鲜果信息',active:true}],tag_fields:['process']})

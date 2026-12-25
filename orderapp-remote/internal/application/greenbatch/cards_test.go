@@ -1,6 +1,54 @@
 package greenbatch
 
-import "testing"
+import (
+	"errors"
+	"slices"
+	"testing"
+)
+
+func TestMoveGroup(t *testing.T) {
+	cfg := Initial()
+	if err := cfg.Apply(Change{Version: cfg.Version, Action: "rule", Rule: []RulePart{{Field: "rack"}, {Field: "quantity"}}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	original := slices.Clone(cfg.Groups)
+	fields, rule, defaults := slices.Clone(cfg.Fields), slices.Clone(cfg.Rule), slices.Clone(cfg.Defaults)
+	move := func(id string, delta, version int) error {
+		return cfg.Apply(Change{Action: "move_group", ID: id, Delta: delta, Version: version}, "")
+	}
+	version := cfg.Version
+	last := original[len(original)-1]
+	for _, test := range []struct {
+		id    string
+		delta int
+		want  error
+	}{{original[0], -1, ErrInvalid}, {last, 1, ErrInvalid}, {original[1], 0, ErrInvalid}, {original[0], 2, ErrInvalid}, {"不存在", -1, ErrMissing}} {
+		if err := move(test.id, test.delta, version); !errors.Is(err, test.want) || cfg.Version != version || !slices.Equal(cfg.Groups, original) {
+			t.Fatalf("accepted invalid move: %v %v", test, err)
+		}
+	}
+	// An empty category can be moved into place before dragging a card into it.
+	if err := move(last, -1, version); err != nil || cfg.Groups[len(original)-2] != last || cfg.Version != version+1 {
+		t.Fatal(cfg.Groups, err)
+	}
+	if err := move(last, 1, version); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale move", err)
+	}
+	if err := move(last, 1, version+1); err != nil || !slices.Equal(cfg.Groups, original) || !slices.Equal(cfg.Fields, fields) {
+		t.Fatal(cfg, err)
+	}
+	if err := cfg.Apply(Change{Version: cfg.Version, Action: "field", ID: "rack", Group: last}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range fields {
+		if f.ID == "rack" {
+			fields[i].Group = last
+		}
+	}
+	if !slices.Equal(cfg.Fields, fields) || !slices.Equal(cfg.Rule, rule) || !slices.Equal(cfg.Defaults, defaults) {
+		t.Fatal("drag changed more than the group", cfg)
+	}
+}
 
 func TestCardConfiguration(t *testing.T) {
 	cfg := Initial()

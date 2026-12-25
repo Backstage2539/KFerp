@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {cardStyle,usesFieldValue,kindLabels,type Config,type Field,type Kind} from '../utils/greenBatch'
+import {cardStyle,usesFieldValue,kindLabels,orderedGroups,type Config,type Field,type Kind} from '../utils/greenBatch'
+import {useDimensionDrag} from './dimensionDrag'
 import TagPicker from './TagPicker.vue'
-const props=defineProps<{config:Config;busy:boolean}>()
-const emit=defineEmits<{change:[command:object];remove:[field:Field];refresh:[]}>()
-const groups=computed(()=>props.config.groups || [...new Set(props.config.fields.map(f=>f.group))])
+const props=defineProps<{config:Config;busy:boolean;scrollTop:number}>()
+const emit=defineEmits<{change:[command:object];remove:[field:Field];refresh:[];dragging:[active:boolean]}>()
+const groups=computed(()=>orderedGroups(props.config))
+const {source,target,preview,touchStart,allowTap,startDrag,track,drop,cancelDrag}=useDimensionDrag(
+ props,groups,active=>emit('dragging',active),(id,group)=>emit('change',{action:'field',id,group}),
+)
+function moveGroup(index:number,delta:-1|1) {
+ if(props.busy || source.value || !groups.value[index+delta])return
+ emit('change',{action:'move_group',id:groups.value[index],delta})
+}
 const groupEdit=ref('')
 const groupName=ref('')
 const edit=ref('')
@@ -55,7 +63,7 @@ function save(){
  <view v-else-if="edit" class="section">
   <text class="label">{{ current?'编辑维度':'新增维度' }}</text>
   <input v-model="name" placeholder="维度名称" maxlength="60" />
-  <picker :range="groups" @change="group=groups[Number($event.detail.value)]"><view class="row">所属分类　{{ group }} ›</view></picker>
+  <picker :range="groups" :value="groups.indexOf(group)" @change="group=groups[Number($event.detail.value)]"><view class="row">所属分类　{{ group }} ›</view></picker>
   <picker v-if="!current" :range="labels" @change="kind=kinds[Number($event.detail.value)]"><view class="row">数据类型　{{ kindLabels[kind] }} ›</view></picker>
   <text class="muted">维度代号</text><input v-model="code" placeholder="字母或数字，如 B" maxlength="16" />
   <view v-if="kind==='range'" class="row"><input v-model="min" placeholder="最小整数" /><text>至</text><input v-model="max" placeholder="最大整数" /></view>
@@ -75,12 +83,26 @@ function save(){
   <button v-if="current && !config.rule?.some(p=>p.field===current?.id)" :disabled="busy" @tap="emit('remove',current)">移除维度</button>
  </view>
  <template v-else>
-  <view v-for="g in groups" :key="g" class="section">
-   <view class="row"><text class="label">{{ g }}</text><text class="action" @tap="startGroup(g)">重命名</text></view>
-   <view class="dimension-grid"><view v-for="f in config.fields.filter(f=>f.active && f.group===g)" :key="f.id" class="dimension-card" :style="cardStyle(f)" @tap="begin(g,f)">{{ f.name }} · {{ f.code }}</view></view>
+  <text class="muted">点按卡片编辑，长按拖到其他分类。分类顺序决定里程碑顺序。</text>
+  <view v-for="(g,i) in groups" :key="g" class="section dimension-group" :class="{'drop-target':target===g}">
+   <view class="row">
+    <text class="label group-title">{{ g }}</text>
+    <view class="group-controls">
+     <text class="action" @tap="startGroup(g)">重命名</text>
+     <button class="move-group" :aria-label="'上移'+g" :disabled="busy || i===0 || !!source" @tap="moveGroup(i,-1)">上移</button>
+     <button class="move-group" :aria-label="'下移'+g" :disabled="busy || i===groups.length-1 || !!source" @tap="moveGroup(i,1)">下移</button>
+    </view>
+   </view>
+   <view class="dimension-grid">
+    <view v-for="f in config.fields.filter(f=>f.active && f.group===g)" :key="f.id"
+     class="dimension-card" :class="{'drag-source':source?.id===f.id}" :style="cardStyle(f)"
+     @tap="allowTap() && begin(g,f)" @touchstart="touchStart" @longpress="startDrag(f,$event)"
+     @touchmove="track" @touchend="drop" @touchcancel="cancelDrag">{{ f.name }} · {{ f.code }}</view>
+   </view>
    <text class="action add-field" @tap="begin(g)">＋ 添加维度</text>
   </view>
   <button @tap="startGroup()">＋ 新增分类</button>
+  <view v-if="source" class="drag-preview" :style="preview">{{ source.name }}</view>
  </template>
 </template>
 <style scoped>
@@ -88,4 +110,12 @@ function save(){
 .swatch {width:48rpx;height:48rpx;line-height:48rpx;text-align:center;border-radius:10rpx;color:#19291c}
 .dimension-grid {margin:16rpx 0}
 .add-field {display:inline-block}
+.group-title {min-width:0;word-break:break-all}
+.group-controls {display:flex;flex:none;gap:12rpx;align-items:center;font-size:26rpx}
+.group-controls .move-group {margin:0;padding:0 18rpx;line-height:64rpx;font-size:26rpx;background:#eef5f0;color:#28624a}
+.move-group::after {border:none}
+.group-controls .move-group[disabled] {background:#f5f7f6;color:#a3aea7}
+.dimension-group.drop-target {background:#effaf1;border-color:#27724c;box-shadow:inset 0 0 0 2rpx #27724c}
+.drag-source {opacity:.35}
+.drag-preview {position:fixed;z-index:20;pointer-events:none;transform:translateX(-50%);max-width:110px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:8px 12px;border-radius:10px;background:#28624a;color:#fff;font-size:15px;box-shadow:0 3px 12px #22432c33}
 </style>

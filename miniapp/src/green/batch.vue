@@ -4,7 +4,7 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref, watch, reactive, onUnmounted } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
-import { type Batch, type Config, type Field, type Value, hasValue, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
+import { type Batch, type Config, type Field, type Value, hasValue, orderedGroups, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
 import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
 import { registerTableDraft, type LocalTable, draftPayload } from './records'
 import { useSessionStore } from '../stores/session'
@@ -61,7 +61,11 @@ watch(() => JSON.stringify([needsPreview.value, cfg.value?.version, revision.val
   }, 100)
   invalidate(() => { current = false; clearTimeout(timer) })
 })
-const groups = computed(() => [...new Set((cfg.value?.fields || []).filter(visible).map(f => f.group))])
+const groups = computed(() => {
+  if (!cfg.value) return []
+  const visibleGroups = new Set(cfg.value.fields.filter(visible).map(f => f.group))
+  return orderedGroups(cfg.value).filter(group => visibleGroups.has(group))
+})
 function cardText(f:Field){
  const value=values.value[f.id]
  if(f.kind==='image')return (Array.isArray(value)?value.length:1)+' 张照片'

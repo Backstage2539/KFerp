@@ -21,15 +21,20 @@ export function photoIDs(value?: Value): string[] {
   if (Array.isArray(value)) return value
   return typeof value === 'string' && value ? [value] : []
 }
-export interface Batch { updated_at?: string; note?: string; table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
+export interface Batch { updated_at?: string; note?: string; table_fields?:string[]; filled_table_fields?:string[]; no: string; version: number; values: Record<string, Value>; display: string[] | null; issued?: IssuedPart[]; corrections?: Correction[] }
+
+// Legacy ledgers may list a group only on its fields, including historical ones.
+export function orderedGroups(config: Config): string[] {
+  return [...new Set([...(config.groups ?? []), ...config.fields.map(field => field.group)])]
+}
 
 export function usesFieldValue(field:Field) {
   return field.kind==='text' && (field.value_mode==='value' || (!field.value_mode && field.id==='yard'))
 }
 
 export function hasValue(value: Value | undefined) {
-  if (Array.isArray(value)) return value.length > 0
-  return value !== '' && value !== undefined && value !== null
+  if (Array.isArray(value)) return value.some(item => !!item?.trim())
+  return typeof value === 'number' ? Number.isFinite(value) : !!value?.trim()
 }
 
 export function cardFields(config: Config, batch: Batch) {

@@ -30,7 +30,7 @@ export function clientRender(component: any, relative: string) {
   const template = compileTemplate({ id: relative, filename: filename.pathname, source: descriptor.template!.content, compilerOptions: {
     bindingMetadata: script.bindings,
     hoistStatic: false,
-    isCustomElement: tag => ['view', 'text', 'image', 'picker', 'radio-group', 'radio', 'switch', 'scroll-view', 'page-container', 'checkbox'].includes(tag),
+    isCustomElement: tag => ['view', 'text', 'image', 'picker', 'radio-group', 'radio', 'switch', 'scroll-view', 'page-container', 'page-meta', 'checkbox-group', 'checkbox'].includes(tag),
   } })
   expect(template.errors).toEqual([])
   const javascript = ts.transpileModule(template.code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText

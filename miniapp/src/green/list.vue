@@ -10,6 +10,8 @@ import { localTime, cardStyle, cardFields, detailPath, type Batch, type Config }
 import LedgerFilter from './LedgerFilter.vue'
 import { scanRack } from './rackScan'
 import BatchValue from './BatchValue.vue'
+import MilestoneTrack from './MilestoneTrack.vue'
+import { milestoneTracks } from './milestones'
 import { deleteBatch, errorText, queryBatches, exportBatches, getConfig } from './api'
 const session = useSessionStore()
 const canConfigure = computed(() => session.permissions.includes('green_batches.configure'))
@@ -17,6 +19,7 @@ const external=computed(()=>session.accountType==='green_external' || session.to
 async function signOut(){try{await logoutEmployee(session.token)}catch(e){if(!isUnauthorizedRequestError(e)){error.value=errorText(e);return}}session.logout();uni.reLaunch({url:'/pages/login/login'})}
 const config = ref<Config>()
 const rows = ref<Batch[]>([])
+const tracks = computed(() => config.value ? milestoneTracks(config.value, rows.value) : [])
 const query = ref('')
 let applied = ''
 let generation = 0
@@ -209,7 +212,7 @@ onShow(() => { void refreshMiniappShareMenu() })
     <view v-if="showExport" class="section"><text class="label">导出全部在册批次</text><label class="row">包含照片<switch :checked="photos" @change="setPhotos"/></label><button :loading="exporting" :disabled="exporting" @tap="doExport">导出 Excel</button></view>
     <view v-if="error" class="error" @tap="load()">{{ error }} · 重试</view>
     <template v-if="config">
-      <view v-for="batch in rows" :key="batch.no" class="swipe-row"
+      <view v-for="(batch, index) in rows" :key="batch.no" class="swipe-row"
         @touchstart="touchStart(batch.no,$event)" @touchmove="track(batch.no,$event.touches[0])"
         @touchend="touchEnd(batch.no,$event)" @touchcancel="cancelTouch" @tap="tapRow(batch,$event)">
         <view v-if="openNo===batch.no || dragging===batch.no" class="swipe-actions" :style="{width: actionWidth+'px'}">
@@ -220,6 +223,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           :style="{transform:'translateX('+(dragging===batch.no ? offset : openNo===batch.no ? -actionWidth : 0)+'px)'}">
           <text class="title">{{ batch.no }} ›</text>
           <text class="muted batch-updated">最后更新　{{ batch.updated_at ? localTime(batch.updated_at) : '时间未记录' }}</text>
+          <MilestoneTrack :track="tracks[index]" />
           <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.kind==='table' ? field.id : undefined"><template v-if="field.kind==='table'"><text class="card-name" :data-table="field.kind==='table' ? field.id : undefined">{{ field.name }}</text><text class="batch-link" :data-table="field.kind==='table' ? field.id : undefined">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
         </view>

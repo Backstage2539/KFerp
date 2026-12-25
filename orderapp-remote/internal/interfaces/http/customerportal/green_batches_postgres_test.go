@@ -253,6 +253,9 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	testArchivedGreenTags(t, call)
 	testInstanceMigration(t, pool, schema, store, call, asset.ID)
 	testGreenInstances(t, store, call, asset.ID, func() { portal.me.EmployeeID++; portal.me.Permissions = []string{app.Write} })
+	call("PUT", "/config", greenObj{"action": "move_group", "id": "鲜果信息", "delta": 1}, 403, nil)
+	portal.me.Permissions = []string{app.Write, app.Configure}
+	testGreenMilestones(t, pool, schema, call, asset.ID)
 
 	portal.me.Permissions = []string{app.Write}
 	call("GET", "/tables", nil, 200, nil)

@@ -12,6 +12,7 @@ import (
 	"image/png"
 	app "orderapp/internal/application/greenbatch"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -110,6 +111,9 @@ func TestIsolatedExternalLedgerExportAndCursor(t *testing.T) {
 	if err != nil || other.No != batches[0].No {
 		t.Fatalf("independent sequence: %s %v", other.No, err)
 	}
+	if page, err := b.Query(ctx, app.BatchQuery{}); err != nil || len(page.Rows) != 1 || len(page.Rows[0].FilledTableFields) != 0 {
+		t.Fatal("same batch number inherited another ledger's readings", page, err)
+	}
 	data, err := b.Export(ctx, true)
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +144,13 @@ func TestIsolatedExternalLedgerExportAndCursor(t *testing.T) {
 					t.Fatalf("page: %d %v", len(page.Rows), err)
 				}
 				for _, batch := range page.Rows {
+					var want []string
+					if batch.No == batches[0].No || batch.No == batches[1].No {
+						want = []string{field}
+					}
+					if !slices.Equal(batch.FilledTableFields, want) {
+						t.Fatal("wrong table milestone in paginated list", batch.No, batch.FilledTableFields)
+					}
 					if seen[batch.No] {
 						t.Fatal("duplicate")
 					}

@@ -55,6 +55,7 @@ type Change struct {
 	Min       *int   `json:"min"`
 	Max       *int   `json:"max"`
 	Group     string `json:"group"`
+	Delta     int    `json:"delta,omitempty"`
 
 	Enabled bool       `json:"enabled"`
 	Rule    []RulePart `json:"rule"`
@@ -66,10 +67,11 @@ type Change struct {
 	Fields  []string   `json:"fields"`
 }
 type Batch struct {
-	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
-	Note         string     `json:"note,omitempty"`
-	TableFields  []string   `json:"table_fields,omitempty"`
-	NumberFields []string   `json:"-"`
+	UpdatedAt         *time.Time `json:"updated_at,omitempty"`
+	Note              string     `json:"note,omitempty"`
+	TableFields       []string   `json:"table_fields,omitempty"`
+	FilledTableFields []string   `json:"filled_table_fields,omitempty"`
+	NumberFields      []string   `json:"-"`
 
 	Issued      []IssuedPart               `json:"issued,omitempty"`
 	Corrections []Correction               `json:"corrections,omitempty"`
@@ -157,6 +159,16 @@ func (c *Config) Apply(change Change, newID string) error {
 		if err := c.configureField(change, newID); err != nil {
 			return err
 		}
+	case "move_group":
+		i := slices.Index(c.Groups, change.ID)
+		if i < 0 {
+			return ErrMissing
+		}
+		j := i + change.Delta
+		if (change.Delta != -1 && change.Delta != 1) || j < 0 || j >= len(c.Groups) {
+			return invalid("分类只能向上或向下移动一位")
+		}
+		c.Groups[i], c.Groups[j] = c.Groups[j], c.Groups[i]
 	case "rename_group", "add_group":
 		if err := c.configureGroup(change); err != nil {
 			return err

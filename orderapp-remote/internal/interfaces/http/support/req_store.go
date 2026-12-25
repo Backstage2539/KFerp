@@ -325,6 +325,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-805-CUSTOMER-NOTES-RETAINED-WAREHOUSES", title: "客户同工序多条备注及购货留厂选客户仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md, docs/OP_MANUAL_ORDER_SALES.md"},
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
+		{table: "req_product", code: "PR-817-GREEN-MILESTONES", title: "生豆分类排序、跨分类移动与批次里程碑", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR817-MILESTONES", title: "分类顺序同步、维度拖动和批次表格进度判定", status: "review", assignee: "Codex", evidence: "cards_test.go, milestones.test.ts, greenPages.test.ts"},
 		{table: "req_product", code: "PR-816-CUSTOMER-STOCK-PHYSICAL-PENDING", title: "实物库存、待入库代发与客户生豆转仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
 		{table: "req_dev", code: "DEV-PR816-INVENTORY", title: "实际仓余额与已购待入库分开查询", status: "review", assignee: "Codex", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
 		{table: "req_dev", code: "DEV-PR816-RECEIPT", title: "散装和跨仓实收及代发预订分配", status: "review", assignee: "Codex", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
