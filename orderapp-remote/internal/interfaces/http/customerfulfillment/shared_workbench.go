@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,6 +47,10 @@ func (a api) portalWorkbenchOverview(c echo.Context) error {
 	result := app.Overview{CustomerID: bound.CustomerID, CustomerName: bound.CustomerName, Capabilities: bound.Capabilities, HasProcessingHistory: o.HasProcessingHistory, HasPurchaseProcessing: o.HasPurchaseProcessing}
 	if portalHasCapability(bound, "inventory_custody") || portalHasCapability(bound, "direct_ship") {
 		result.Assets = o.Assets
+		result.PendingInbound = o.PendingInbound
+		if !portalHasCapability(bound, "direct_ship") {
+			app.DisablePendingInboundDispatch(result.PendingInbound)
+		}
 	}
 	if o.HasProcessingHistory || portalHasCapability(bound, "processing") {
 		result.ProcessingOrders = o.ProcessingOrders
@@ -66,6 +71,58 @@ func (a api) portalWorkbenchOverview(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, result)
 }
+func (a api) inventoryLedger(portal bool) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		var customerID int64
+		if portal {
+			bound, err := a.portalWorkbenchScope(c, "")
+			if err != nil {
+				return err
+			}
+			if !portalHasCapability(bound, "inventory_custody") && !portalHasCapability(bound, "direct_ship") {
+				return echo.NewHTTPError(http.StatusForbidden, "无库存查看权限")
+			}
+			customerID = bound.CustomerID
+		} else {
+			id, err := parseID(c.Param("customer_id"), "customer")
+			if err != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, "客户无效")
+			}
+			customerID = id
+		}
+		item, err := parseID(c.QueryParam("item_id"), "item")
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "库存项目无效")
+		}
+		query := app.CustomerAssetInventoryLedgerQuery{CustomerID: customerID, ItemID: item, InventoryType: c.QueryParam("inventory_type")}
+		for key, field := range map[string]*int64{"bom_spec_id": &query.BomSpecID, "spec_g": &query.SpecG} {
+			if raw := c.QueryParam(key); raw != "" {
+				*field, err = strconv.ParseInt(raw, 10, 64)
+				if err != nil || *field < 0 {
+					return echo.NewHTTPError(http.StatusBadRequest, "库存规格无效")
+				}
+			}
+		}
+		if raw := c.QueryParam("limit"); raw != "" {
+			query.Limit, err = strconv.Atoi(raw)
+			if err != nil || query.Limit < 1 {
+				return echo.NewHTTPError(http.StatusBadRequest, "条数无效")
+			}
+		}
+		reader, ok := a.svc.(interface {
+			ListCustomerAssetInventoryLedger(context.Context, app.CustomerAssetInventoryLedgerQuery) ([]app.CustomerAssetInventoryLedgerEntry, error)
+		})
+		if !ok {
+			return echo.NewHTTPError(http.StatusInternalServerError, "库存流水不可用")
+		}
+		rows, err := reader.ListCustomerAssetInventoryLedger(c.Request().Context(), query)
+		if err != nil {
+			return customerFulfillmentError(c, http.StatusBadRequest, err)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
+	}
+}
+
 func (a api) portalWorkbenchBilling(handler echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		bound, err := a.portalWorkbenchScope(c, "settlement")

@@ -2536,13 +2536,20 @@ func (r Repository) postFinishedItemTx(ctx context.Context, tx pgx.Tx, detail st
 		if err != nil {
 			return err
 		}
-		if err := validateFinishedTransferBatchTx(ctx, tx, r.schema, *item, processingItem); err != nil {
+		convertGreen, err := isCustomerGreenTransferTx(ctx, tx, r.schema, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.ToWarehouse)
+		if err != nil {
+			return err
+		}
+		if err := validateFinishedTransferBatchTx(ctx, tx, r.schema, *item, convertGreen, processingItem); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "SELECT set_config('kferp.stock_transfer_item_id', $1, true)", fmt.Sprint(item.ID)); err != nil {
 			return err
 		}
 		defer func() { _, _ = tx.Exec(ctx, "SELECT set_config('kferp.stock_transfer_item_id', '', true)") }()
+		if convertGreen {
+			return r.postGreenTransferTx(ctx, tx, detail, item, actor)
+		}
 	}
 	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
 		return r.postSelectedProductTransferTx(ctx, tx, detail, item, actor, 1)
@@ -3430,6 +3437,12 @@ func (r Repository) reverseFinishedStockDocumentItemTx(ctx context.Context, tx p
 	if err := postgresinfra.LockFinishedInventoryIdentityTx(ctx, tx, r.schema, item.ProductID, item.BomSpecID, item.SpecG); err != nil {
 		return err
 	}
+	if detail.Purpose == stockapp.PurposeMaterialTransfer {
+		handled, err := r.reverseGreenTransferTx(ctx, tx, detail, item, actor)
+		if err != nil || handled {
+			return err
+		}
+	}
 	if detail.Purpose == stockapp.PurposeMaterialTransfer && canonical && stockWeightUnitGrams(item.InventoryUnit) > 0 {
 		return r.postSelectedProductTransferTx(ctx, tx, detail, &item, actor, -1)
 	}
@@ -3630,6 +3643,9 @@ func lockStockDocumentFinishedIdentitiesTx(ctx context.Context, tx pgx.Tx, schem
 }
 
 func lockStockDocumentWorkOrderAndFinishedIdentitiesTx(ctx context.Context, tx pgx.Tx, schema string, detail stockapp.StockDocumentDetail) error {
+	if err := lockGreenTransferCustomersTx(ctx, tx, detail); err != nil {
+		return err
+	}
 	if detail.WorkOrderID > 0 {
 		if err := lockStockDocumentWorkOrderMaterialsTx(ctx, tx, schema, detail.WorkOrderID, nil); err != nil {
 			return err

@@ -754,9 +754,13 @@ BEGIN
 			   AND move.bom_spec_id=business_bom_spec_id AND move.bom_variant_id=business_bom_variant_id
 			   AND item.owner_customer_id=source.owner_customer_id AND target.owner_customer_id=COALESCE(NULLIF(item.target_owner_customer_id,0),source.owner_customer_id)
 			   AND (item.target_owner_customer_id=0 OR (source.owner_customer_id=0 AND EXISTS (SELECT 1 FROM %[1]s.warehouses destination WHERE destination.code=item.to_warehouse AND destination.customer_id=item.target_owner_customer_id)))
-			   AND target.item_type='finished_product' AND target.item_id=business_product_id
-			   AND target.bom_spec_id=business_bom_spec_id AND target.bom_variant_id=business_bom_variant_id
-			   AND source.spec_g=move.spec_g AND target.spec_g=move.spec_g
+			   AND source.spec_g=move.spec_g
+               AND ((target.item_type='finished_product' AND target.item_id=business_product_id
+                     AND target.bom_spec_id=business_bom_spec_id AND target.bom_variant_id=business_bom_variant_id AND target.spec_g=move.spec_g)
+                 OR (target.item_type='material' AND target.source_doc_type='green_material_transfer' AND target.source_doc_id=item.id
+                     AND item.target_owner_customer_id=0 AND source.owner_customer_id>0 AND target.source_batch_id=source.batch_code
+                     AND to_jsonb(NEW)->>'source_batch_code'=source.batch_code AND to_jsonb(NEW)->>'warehouse'=item.from_warehouse
+                     AND EXISTS (SELECT 1 FROM %[1]s.materials material WHERE material.id=target.item_id AND material.owner_customer_id=source.owner_customer_id AND to_jsonb(material)->>'kind' IN ('bean','raw_bean','raw-bean','green_bean','green-bean'))))
 			   AND COALESCE((to_jsonb(NEW)->>'owner_customer_id')::bigint,0)=CASE WHEN to_jsonb(NEW)->>'source_batch_code'=move.source_batch_code THEN source.owner_customer_id ELSE target.owner_customer_id END
 			   AND COALESCE((to_jsonb(NEW)->>'spec_g')::bigint,0)=move.spec_g
 			   AND (CASE WHEN to_jsonb(NEW)->>'source_doc_type'='stock_entry' THEN

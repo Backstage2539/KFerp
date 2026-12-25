@@ -30,7 +30,7 @@ func (r *Repository) ListCustomerAssetInventory(ctx context.Context, query app.C
 	codes := customerInventoryWarehouseCodes(scope)
 	states := make([]*customerAssetState, 0)
 	if query.InventoryType == "" || query.InventoryType == "finished_product" {
-		finished, err := r.customerFinishedAssetInventory(ctx, query.CustomerID, codes)
+		finished, err := r.customerFinishedAssetInventory(ctx, query.CustomerID, codes, query.PhysicalOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -76,13 +76,13 @@ func (r *Repository) ListCustomerAssetInventory(ctx context.Context, query app.C
 	return out, nil
 }
 
-func (r *Repository) customerFinishedAssetInventory(ctx context.Context, customerID int64, codes []string) ([]*customerAssetState, error) {
-	snapshot, err := r.loadMiniCustomerFinishedStock(ctx, r.pool, customerID, false, customerInventoryWarehouseSet(codes))
+func (r *Repository) customerFinishedAssetInventory(ctx context.Context, customerID int64, codes []string, physicalOnly bool) ([]*customerAssetState, error) {
+	snapshot, err := r.loadCustomerFinishedStock(ctx, r.pool, customerID, false, 0, physicalOnly, customerInventoryWarehouseSet(codes))
 	if err != nil {
 		return nil, err
 	}
 	inProduction := map[string]float64{}
-	if relationExists(ctx, r.pool, fmt.Sprintf("%s.processing_job_request_items", r.schema)) {
+	if !physicalOnly && relationExists(ctx, r.pool, fmt.Sprintf("%s.processing_job_request_items", r.schema)) {
 		rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 			SELECT i.product_id,COALESCE(i.bom_spec_id,0),i.spec_g,
 			       SUM(GREATEST(i.target_qty-COALESCE(receipt.actual_inbound_qty,0),0))::float8
@@ -180,6 +180,7 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 			state.warehouses[inventory.Warehouse] = idx
 			state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: inventory.Warehouse, WarehouseName: inventory.WarehouseName})
 		}
+		state.row.Warehouses[idx].TotalQty += total
 		state.row.Warehouses[idx].AvailableQty += available
 		state.row.Warehouses[idx].OccupiedQty += reserved
 	}
@@ -190,43 +191,45 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 			state.row.BomVariantID = variant
 		}
 	}
-	supplies, e := customerstock.ListSupply(ctx, r.pool, r.schema, customerID, "", false)
-	if e != nil {
-		return nil, e
-	}
-	allowed := customerInventoryWarehouseSet(codes)
-	for _, s := range supplies {
-		if !allowed[s.Warehouse] {
-			continue
+	if !physicalOnly {
+		supplies, e := customerstock.ListSupply(ctx, r.pool, r.schema, customerID, "", false)
+		if e != nil {
+			return nil, e
 		}
-		key := miniStockKey(s.ProductID, s.BomSpecID, s.SpecG)
-		state := byKey[key]
-		if state == nil {
-			unit := s.InventoryUnit
-			if unit == "" {
-				unit = "件"
+		allowed := customerInventoryWarehouseSet(codes)
+		for _, s := range supplies {
+			if !allowed[s.Warehouse] {
+				continue
 			}
-			spec := s.BomSpecName
-			if spec == "" && s.SpecG > 0 {
-				spec = fmt.Sprintf("%dg", s.SpecG)
+			key := miniStockKey(s.ProductID, s.BomSpecID, s.SpecG)
+			state := byKey[key]
+			if state == nil {
+				unit := s.InventoryUnit
+				if unit == "" {
+					unit = "件"
+				}
+				spec := s.BomSpecName
+				if spec == "" && s.SpecG > 0 {
+					spec = fmt.Sprintf("%dg", s.SpecG)
+				}
+				state = &customerAssetState{row: app.CustomerAssetInventory{InventoryType: "finished_product", ItemID: s.ProductID, ProductID: s.ProductID, BomSpecID: s.BomSpecID, BomVariantID: s.BomVariantID, SpecG: s.SpecG, ItemCode: s.SKUCode, ItemName: s.ProductName, Spec: spec, Unit: unit, QualityStatus: "pending_receipt", Warehouses: []app.CustomerAssetWarehouseBalance{}, Batches: []app.CustomerAssetInventoryBatch{}}, warehouses: map[string]int{}}
+				byKey[key] = state
+				states = append(states, state)
 			}
-			state = &customerAssetState{row: app.CustomerAssetInventory{InventoryType: "finished_product", ItemID: s.ProductID, ProductID: s.ProductID, BomSpecID: s.BomSpecID, BomVariantID: s.BomVariantID, SpecG: s.SpecG, ItemCode: s.SKUCode, ItemName: s.ProductName, Spec: spec, Unit: unit, QualityStatus: "pending_receipt", Warehouses: []app.CustomerAssetWarehouseBalance{}, Batches: []app.CustomerAssetInventoryBatch{}}, warehouses: map[string]int{}}
-			byKey[key] = state
-			states = append(states, state)
+			state.row.PendingInboundQty += float64(s.PendingQty)
+			state.row.PendingReservedQty += float64(s.ReservedQty)
+			state.row.TotalQty += float64(s.PendingQty)
+			state.row.AvailableQty += float64(s.AvailableQty)
+			state.row.OccupiedQty += float64(s.ReservedQty)
+			idx, ok := state.warehouses[s.Warehouse]
+			if !ok {
+				idx = len(state.row.Warehouses)
+				state.warehouses[s.Warehouse] = idx
+				state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: s.Warehouse, WarehouseName: s.Warehouse})
+			}
+			state.row.Warehouses[idx].AvailableQty += float64(s.AvailableQty)
+			state.row.Warehouses[idx].OccupiedQty += float64(s.ReservedQty)
 		}
-		state.row.PendingInboundQty += float64(s.PendingQty)
-		state.row.PendingReservedQty += float64(s.ReservedQty)
-		state.row.TotalQty += float64(s.PendingQty)
-		state.row.AvailableQty += float64(s.AvailableQty)
-		state.row.OccupiedQty += float64(s.ReservedQty)
-		idx, ok := state.warehouses[s.Warehouse]
-		if !ok {
-			idx = len(state.row.Warehouses)
-			state.warehouses[s.Warehouse] = idx
-			state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: s.Warehouse, WarehouseName: s.Warehouse})
-		}
-		state.row.Warehouses[idx].AvailableQty += float64(s.AvailableQty)
-		state.row.Warehouses[idx].OccupiedQty += float64(s.ReservedQty)
 	}
 	for _, batch := range snapshot.Batches {
 		key := miniStockKey(batch.ProductID, batch.BomSpecID, batch.SpecG)
@@ -254,13 +257,15 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 	}
 	// A stock row may mix many orders and untraceable stock. Add only the
 	// retained-order entitlements whose product, spec and warehouse are known.
-	orderSources, err := r.customerInventoryOrderSources(ctx, customerID, codes)
-	if err != nil {
-		return nil, err
-	}
-	for key, sources := range orderSources {
-		if state := byKey[key]; state != nil {
-			state.row.OrderSources = sources
+	if !physicalOnly {
+		orderSources, err := r.customerInventoryOrderSources(ctx, customerID, codes)
+		if err != nil {
+			return nil, err
+		}
+		for key, sources := range orderSources {
+			if state := byKey[key]; state != nil {
+				state.row.OrderSources = sources
+			}
 		}
 	}
 	productIDs := make([]int64, 0, len(states))
@@ -318,26 +323,31 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 	if !relationExists(ctx, r.pool, fmt.Sprintf("%s.material_batches", r.schema)) || !relationExists(ctx, r.pool, fmt.Sprintf("%s.material_batch_locations", r.schema)) {
 		return []*customerAssetState{}, nil
 	}
-	reserved := map[int64][2]int64{}
+	type materialWarehouse struct {
+		material  int64
+		warehouse string
+	}
+	reserved := map[materialWarehouse][2]int64{}
 	if relationExists(ctx, r.pool, fmt.Sprintf("%s.customer_processing_material_reservations", r.schema)) {
 		rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-			SELECT material_id,
+			SELECT material_id,source_warehouse_code,
 			       SUM(GREATEST(reserved_g-consumed_g-returned_g,0))::bigint,
 			       SUM(GREATEST(reserved_units-consumed_units-returned_units,0))::bigint
 			FROM %s.customer_processing_material_reservations
 			WHERE source_customer_id=$1 AND status='reserved' AND component_type='material' AND source_warehouse_code=ANY($2::text[])
-			GROUP BY material_id
+			GROUP BY material_id,source_warehouse_code
 		`, r.schema), customerID, codes)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var id, qtyG, qtyUnits int64
-			if err := rows.Scan(&id, &qtyG, &qtyUnits); err != nil {
+			var k materialWarehouse
+			var qtyG, qtyUnits int64
+			if err := rows.Scan(&k.material, &k.warehouse, &qtyG, &qtyUnits); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			reserved[id] = [2]int64{qtyG, qtyUnits}
+			reserved[k] = [2]int64{qtyG, qtyUnits}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -360,12 +370,8 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		if err != nil {
 			return nil, err
 		}
-		type key struct {
-			material  int64
-			warehouse string
-		}
-		keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (key, error) {
-			var k key
+		keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (materialWarehouse, error) {
+			var k materialWarehouse
 			err := row.Scan(&k.material, &k.warehouse)
 			return k, err
 		})
@@ -377,12 +383,12 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 			if err != nil {
 				return nil, err
 			}
-			v := reserved[k.material]
+			v := reserved[k]
 			for _, h := range holds {
 				v[0] += h.G
 				v[1] += h.Units
 			}
-			reserved[k.material] = v
+			reserved[k] = v
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
@@ -448,6 +454,7 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 			state.warehouses[warehouse] = idx
 			state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: warehouse, WarehouseName: warehouseName})
 		}
+		state.row.Warehouses[idx].TotalQty += qty
 		state.row.Warehouses[idx].AvailableQty += available
 		state.row.Warehouses[idx].InProductionQty += inProduction
 		state.row.Batches = append(state.row.Batches, app.CustomerAssetInventoryBatch{
@@ -462,33 +469,26 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		return nil, err
 	}
 	for materialID, state := range byID {
-		reservedRaw := reserved[materialID]
-		occupied := customerAssetQuantity(state.row.Unit, reservedRaw[0], reservedRaw[1])
-		if occupied > state.row.AvailableQty {
-			occupied = state.row.AvailableQty
-		}
-		state.row.OccupiedQty = occupied
-		state.row.AvailableQty -= occupied
-		state.row.PhysicalAvailableQty = state.row.AvailableQty
-		remaining := occupied
-		for idx := range state.row.Batches {
-			if remaining <= 0 || state.row.Batches[idx].AvailableQty <= 0 {
-				continue
-			}
-			take := min(remaining, state.row.Batches[idx].AvailableQty)
-			state.row.Batches[idx].AvailableQty -= take
-			state.row.Batches[idx].OccupiedQty += take
-			remaining -= take
-			for warehouseIdx := range state.row.Warehouses {
-				warehouse := &state.row.Warehouses[warehouseIdx]
-				if warehouse.WarehouseCode != state.row.Batches[idx].WarehouseCode {
+		for i := range state.row.Warehouses {
+			warehouse := &state.row.Warehouses[i]
+			held := reserved[materialWarehouse{materialID, warehouse.WarehouseCode}]
+			remaining := min(warehouse.AvailableQty, customerAssetQuantity(state.row.Unit, held[0], held[1]))
+			warehouse.OccupiedQty = remaining
+			warehouse.AvailableQty -= remaining
+			state.row.OccupiedQty += remaining
+			for n := range state.row.Batches {
+				batch := &state.row.Batches[n]
+				if batch.WarehouseCode != warehouse.WarehouseCode || remaining <= 0 {
 					continue
 				}
-				warehouse.AvailableQty -= take
-				warehouse.OccupiedQty += take
-				break
+				take := min(remaining, batch.AvailableQty)
+				batch.AvailableQty -= take
+				batch.OccupiedQty += take
+				remaining -= take
 			}
 		}
+		state.row.AvailableQty -= state.row.OccupiedQty
+		state.row.PhysicalAvailableQty = state.row.AvailableQty
 	}
 	return states, nil
 }

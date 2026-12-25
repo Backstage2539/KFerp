@@ -21,36 +21,45 @@ test('库存表将现货占用显示为待发订单占用，数量仍不包含�
   const app = createApp({render:()=>h(component,{rows})})
   try {
     app.mount('#app'); await nextTick()
-    const headers = [...document.querySelectorAll('.inventory-table-wrap thead th')].map(th=>th.textContent.trim())
-    assert.deepEqual(headers, ['商品 / 规格', '所在仓库', '实物库存', '待发订单占用', '可立即发货', '已购待入库', '操作'])
-    const cells = [...document.querySelectorAll('.inventory-table-wrap tbody tr:first-child td')]
-    assert.equal(cells[3].textContent.trim(), '3')
+    const headers = [...document.querySelector('.inventory-table-wrap').querySelectorAll('thead th')].map(th=>th.textContent.trim())
+    assert.deepEqual(headers, ['商品 / 规格', '所在仓库', '实物库存', '待发订单占用', '实物可用', '操作'])
+    const cells = [...document.querySelector('.inventory-table-wrap').querySelectorAll('tbody tr:first-child td')]
+    assert.equal(cells[3].textContent.trim(), '5')
     assert.equal(cells[4].textContent.trim(), '7')
-    assert.match(cells[5].textContent, /10.*其中已预订 2/s)
+    assert.equal(cells[2].textContent.trim(), '20 袋')
     for (const button of [...document.querySelectorAll('.inventory-tabs button')].slice(1)) {
       button.click(); await nextTick()
-      assert.equal(document.querySelectorAll('.inventory-table-wrap thead th')[3].textContent.trim(), '现货占用')
-      assert.equal(document.querySelectorAll('.inventory-table-wrap tbody tr:first-child td')[3].textContent.trim(), '3')
+      assert.equal(document.querySelector('.inventory-table-wrap').querySelectorAll('thead th')[3].textContent.trim(), '现货占用')
+      assert.equal(document.querySelector('.inventory-table-wrap').querySelectorAll('tbody tr:first-child td')[3].textContent.trim(), '5')
     }
   } finally { app.unmount() }
 })
-test('库存明细显示各留厂订单付款状态并在数据刷新后更新，不混淆库存余量', async () => {
-  const rows = ref([stock([{order_id:1,order_no:'SO-PAID',pay_status:'已付款',pending_inbound_qty:2,received_qty:4,returned_qty:2},{order_id:2,order_no:'SO-DUE',pay_status:'未付款',pending_inbound_qty:6,received_qty:0}])])
-  const app = createApp({render:()=>h(component,{rows:rows.value})})
+test('实物抽屉只展示实际仓库和批次，刷新后同步实际余额', async () => {
+  const raw = {...stock([{order_no:'SO-HIDDEN', pending_inbound_qty:60}]), total_qty:60, physical_available_qty:60, warehouses:[{warehouse_code:'raw',warehouse_name:'客户原料仓',total_qty:60,available_qty:60,occupied_qty:0}]}
+  const rows=ref([raw])
+  const app=createApp({render:()=>h(component,{rows:rows.value})})
   try {
     app.mount('#app'); await nextTick()
     document.querySelector('.text-button').click(); await nextTick()
-    let drawer=document.querySelector('.inventory-drawer')
-    assert.match(drawer.textContent,/SO-PAID.*已付款.*2.*4/s)
-    assert.match(drawer.textContent,/SO-DUE.*未付款.*6.*0/s)
-    assert.match(drawer.textContent,/累计入库不是当前库存余量/)
-    assert.match(drawer.textContent,/货权已退回/)
-    assert.match(drawer.textContent,/SO-PAID.*4.*2/s)
-    rows.value=[stock([{order_id:1,order_no:'SO-PAID',pay_status:'已付款',pending_inbound_qty:2,received_qty:4,returned_qty:2},{order_id:2,order_no:'SO-DUE',pay_status:'已付款',pending_inbound_qty:6,received_qty:0}])]
+    const drawer=document.querySelector('.inventory-drawer')
+    assert.match(drawer.textContent,/客户原料仓 · 实物 60/)
+    assert.doesNotMatch(drawer.textContent,/SO-HIDDEN|关联留厂订单/)
+    rows.value=[{...raw,total_qty:40,physical_available_qty:40,warehouses:[{...raw.warehouses[0],total_qty:40,available_qty:40}]}]
     await nextTick(); await nextTick()
-    drawer=document.querySelector('.inventory-drawer')
-    assert.match(drawer.textContent,/SO-DUE.*已付款/)
-    rows.value=[stock()]; await nextTick(); await nextTick()
-    assert.match(document.querySelector('.inventory-drawer').textContent,/无可关联订单/)
-  } finally { app.unmount() }
+    assert.match(drawer.textContent,/客户原料仓 · 实物 40/)
+  } finally {app.unmount()}
+})
+
+test('纯待入库展示原单、预订余量和可新下量，可以指定该销售权益预订', async () => {
+  const source = {entitlement_id:37,item_name:'生豆',order_no:'SO-5',unit:'kg',warehouse_name:'客户仓',pending_inbound_qty:60,pending_reserved_qty:12,available_to_reserve_qty:48,orderable_qty:48,can_reserve_dispatch:true}
+  let chosen
+  const app = createApp({render:()=>h(component,{rows:[],pendingInbound:[source],canReserve:true,onReserve:row=>{chosen=row}})})
+  try {
+    app.mount('#app'); await nextTick()
+    assert.match(document.querySelector('.inventory-table-wrap').textContent,/暂无这类库存/)
+    const pending = document.querySelector('.pending-inbound')
+    assert.match(pending.textContent,/SO-5.*客户仓.*60.*12.*48/s)
+    pending.querySelector('button').click()
+    assert.equal(chosen.entitlement_id,37)
+  } finally {app.unmount()}
 })

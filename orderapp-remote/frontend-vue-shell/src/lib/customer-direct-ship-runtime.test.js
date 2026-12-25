@@ -237,3 +237,18 @@ test('重新选择地址只清除旧地区错误，保留其他错误及已录�
   editor.selectRecipient(snapshot,row)
   assert.equal(editor.error.value,'商品加载失败')
 })
+
+test('指定已购待入库权益预订无需现货候选，预览和提交保留原来源', async () => {
+  let editor
+  const source = {source_entitlement_id:37,product_id:105,bom_spec_id:303,bom_variant_id:1855,spec_g:0,output_unit:'kg',orderable_qty:48}
+  await renderToString(createSSRApp({setup(){editor = View.setup({customerId:251,processingProduct:source},{expose(){},emit(){}});return ()=>h('div')}}))
+  editor.mode.value='stock'
+  editor.lines.value[0].qty=12
+  assert.equal(editor.productAvailable.value,48)
+  const cmd=editor.command()
+  assert.equal(cmd.fulfillment_mode,'stock')
+  assert.equal(cmd.source_entitlement_id,37)
+  assert.equal(cmd.physical_stock_only,undefined)
+  assert.equal(cmd.items[0].product_id,105)
+  assert.equal(cmd.items[0].qty,12)
+})

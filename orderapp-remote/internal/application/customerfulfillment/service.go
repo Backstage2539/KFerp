@@ -649,6 +649,7 @@ type FulfillmentOperations struct {
 var ErrPurchaseProcessingFeesDisabled = errors.New("客户未开通费用查看")
 
 type Overview struct {
+	PendingInbound        []CustomerPendingInbound `json:"pending_inbound"`
 	HasPurchaseProcessing bool                     `json:"has_purchase_processing,omitempty"`
 	HasProcessingHistory  bool                     `json:"has_processing_history"`
 	Operations            FulfillmentOperations    `json:"operations"`

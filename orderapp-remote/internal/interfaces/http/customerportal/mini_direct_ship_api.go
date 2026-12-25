@@ -29,6 +29,7 @@ type MiniCustomerFulfillment interface {
 	CancelMiniDirectShipRequest(context.Context, int64, int64, string) (customerfulfillmentapp.MiniDirectShipRequest, error)
 	ListCustomerCentralInventory(context.Context, customerfulfillmentapp.CustomerInventoryListQuery) (customerfulfillmentapp.CustomerInventoryListResult, error)
 	ListCustomerCentralInventoryBatches(context.Context, customerfulfillmentapp.CustomerInventoryBatchQuery) ([]customerfulfillmentapp.CustomerInventoryBatch, error)
+	ListCustomerPendingInbound(context.Context, int64) ([]customerfulfillmentapp.CustomerPendingInbound, error)
 	ListCustomerAssetInventory(context.Context, customerfulfillmentapp.CustomerAssetInventoryQuery) ([]customerfulfillmentapp.CustomerAssetInventory, error)
 	ListCustomerAssetInventoryLedger(context.Context, customerfulfillmentapp.CustomerAssetInventoryLedgerQuery) ([]customerfulfillmentapp.CustomerAssetInventoryLedgerEntry, error)
 	CustomerAccount(context.Context, customerfulfillmentapp.AccountQuery) (customerfulfillmentapp.AccountData, error)
@@ -494,7 +495,7 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 			inventoryType = "" // Some older loose roasted beans are stored as finished-product rows.
 		}
 		rows, err := fulfillment.ListCustomerAssetInventory(c.Request().Context(), customerfulfillmentapp.CustomerAssetInventoryQuery{
-			CustomerID: current.CurrentCustomerID, InventoryType: inventoryType, Q: c.QueryParam("q"),
+			CustomerID: current.CurrentCustomerID, InventoryType: inventoryType, Q: c.QueryParam("q"), PhysicalOnly: true,
 		})
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
@@ -540,7 +541,14 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 			}
 			return rank(a) - rank(b)
 		})
-		return c.JSON(http.StatusOK, map[string]any{"rows": cards, "inventory_types": types, "warehouses": scope.Warehouses})
+		pending, err := fulfillment.ListCustomerPendingInbound(c.Request().Context(), current.CurrentCustomerID)
+		if err != nil {
+			return miniCustomerFulfillmentError(c, err)
+		}
+		if !current.HasCapability(customerportalapp.CapabilityDirectShip) {
+			customerfulfillmentapp.DisablePendingInboundDispatch(pending)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"pending_inbound": pending, "rows": cards, "inventory_types": types, "warehouses": scope.Warehouses})
 	})
 
 	e.GET("/api/mini/customer-inventory/assets/:inventory_type/:item_id/ledger", func(c echo.Context) error {

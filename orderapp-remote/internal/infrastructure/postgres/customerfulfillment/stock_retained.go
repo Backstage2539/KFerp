@@ -68,13 +68,29 @@ func (r *Repository) stockModePlan(ctx context.Context, q miniDirectShipQuerier,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	processing, err := r.loadMiniProcessingOutputCandidates(ctx, q, cmd.CustomerID, lock)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	for _, candidate := range processing {
-		if candidate.Warehouse == warehouse && candidate.AvailableQty > 0 {
-			outputs = append(outputs, candidate)
+	if cmd.SourceEntitlementID > 0 {
+		if len(cmd.Items) != 1 {
+			return nil, nil, nil, fmt.Errorf("待入库预订须指定单项商品")
+		}
+		var selected []miniProcessingOutputCandidate
+		for _, v := range outputs {
+			if v.EntitlementID == cmd.SourceEntitlementID && v.ProductID == cmd.Items[0].ProductID && v.BomSpecID == cmd.Items[0].BomSpecID && v.SpecG == cmd.Items[0].SpecG {
+				selected = append(selected, v)
+			}
+		}
+		if len(selected) == 0 {
+			return nil, nil, nil, fmt.Errorf("所选留厂购货权益已无可预订余额或与当前客户、仓库、商品规格不符")
+		}
+		outputs = selected
+	} else {
+		processing, err := r.loadMiniProcessingOutputCandidates(ctx, q, cmd.CustomerID, lock)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, candidate := range processing {
+			if candidate.Warehouse == warehouse && candidate.AvailableQty > 0 {
+				outputs = append(outputs, candidate)
+			}
 		}
 	}
 	for i := range cmd.Items {

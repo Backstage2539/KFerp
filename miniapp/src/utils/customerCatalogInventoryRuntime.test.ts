@@ -642,3 +642,37 @@ it('leaving preview restores the customer draft recipient', async () => {
     expect(text(root)).toContain('保留收件人')
   } finally { app.unmount() }
 })
+
+it('纯待入库的代发预订沿用库存代发预览和提交，并指定原购货权益', async () => {
+  vi.useFakeTimers()
+  const source = {entitlement_id:37,order_no:'SO-5',product_id:105,bom_spec_id:303,bom_variant_id:1855,spec_g:0,item_name:'生豆',spec:'1kg',unit:'kg',pending_inbound_qty:60,pending_reserved_qty:12,available_to_reserve_qty:48,orderable_qty:48,can_reserve_dispatch:true}
+  api.assets.mockResolvedValue({rows:[],pending_inbound:[source]})
+  const inventory = mount(Inventory,{})
+  try {
+    await settle()
+    expect(text(inventory.root)).toContain('可新下代发量 48 kg')
+    const reserve = find(inventory.root, node => node.type === 'button' && text(node)==='预订代发')[0]
+    await reserve.props.onTap()
+    expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:expect.stringContaining('reserve_inbound=1')}))
+  } finally {inventory.app.unmount()}
+  api.recipients.mockResolvedValue({rows:[{id:11,recipient_name:'客户',phone:'13900000000',province:'云南省',city:'昆明市',district:'五华区',detail_address:'测试地址',is_default:true}]})
+  api.previewDirectShip.mockResolvedValue({can_submit:true,stock_ready:false,price_quote_token:'p',fee_quote_token:'f',fees:{service_fee_cents:0}})
+  api.createDirectShip.mockResolvedValue({id:55})
+  const selection = {product_id:105,bom_spec_id:303,bom_variant_id:1855,spec_g:0,product_name:'生豆',spec_label:'1kg',inventory_unit:'kg',available_qty:48,source_entitlement_id:37,order_no:'SO-5'}
+  const {app,root} = mount(DirectShip,{entryMode:'stock',inventorySelection:selection,recipientAccess:true})
+  try {
+    await settle()
+    expect(api.availability).not.toHaveBeenCalled()
+    expect(text(root)).toContain('可新下代发量 48 kg')
+    const quantity = find(root,node=>node.type==='input' && node.props.type==='number')[0]
+    await quantity.props.onInput({detail:{value:'12'}})
+    await vi.advanceTimersByTimeAsync(350); await settle()
+    const command = api.previewDirectShip.mock.calls.at(-1)?.[1]
+    expect(command).toMatchObject({fulfillment_mode:'stock',source_entitlement_id:37,items:[{product_id:105,bom_spec_id:303,qty:12}]})
+    expect(command.physical_stock_only).toBeUndefined()
+    const submit = find(root,node=>node.type==='button' && text(node)==='提交代发申请')[0]
+    expect(submit.props.disabled).toBe(false)
+    await submit.props.onTap(); await settle()
+    expect(api.createDirectShip.mock.calls.at(-1)?.[1]).toMatchObject({...command,price_quote_token:'p'})
+  } finally {app.unmount(); vi.useRealTimers()}
+})

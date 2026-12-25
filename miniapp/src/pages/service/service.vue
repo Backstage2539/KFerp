@@ -145,7 +145,7 @@ const officialOrders = ref(false)
 const directShipEntryMode = ref<'stock' | 'on_demand'>()
 const stockPurchase = ref(false)
 const title = computed(() => {
-  if (inventoryDispatch.value) return '寄给收件人'
+  if (inventoryDispatch.value) return inventoryShipSelection.value?.source_entitlement_id ? '预订代发' : '寄给收件人'
   if (serviceKey.value === 'inventory') return '我的库存'
   if (serviceKey.value === 'directShip' && directShipEntryMode.value === 'on_demand') return '无库存代发'
   if (serviceKey.value === 'orders') return customerDestinations.orders.label
@@ -919,7 +919,7 @@ onLoad((query) => {
   orderProgress.value = ['accepted','in_production','shipped'].includes(String(query?.progress || '')) ? String(query?.progress) : ''
   billInitialStatus.value = String(query?.status || '')
   directShipEntryMode.value = query?.fulfillment_mode === 'stock' || query?.fulfillment_mode === 'on_demand' ? query.fulfillment_mode : undefined
-  inventoryDispatch.value = serviceKey.value === 'directShip' && directShipEntryMode.value === 'stock' && query?.inventory_dispatch === '1'
+  inventoryDispatch.value = serviceKey.value === 'directShip' && directShipEntryMode.value === 'stock' && (query?.inventory_dispatch === '1' || query?.reserve_inbound === '1')
   if (inventoryDispatch.value) inventoryShipSelection.value = inventoryShipPrefill.consume(session.currentCustomerID)
   if (inventoryDispatch.value || serviceKey.value === 'inventory') uni.setNavigationBarTitle({ title: title.value })
   stockPurchase.value = serviceKey.value === 'productOrder' && query?.stock_purchase === '1'

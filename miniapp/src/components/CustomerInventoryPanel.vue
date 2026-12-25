@@ -5,6 +5,7 @@ import {
   fetchCustomerAssetInventoryLedger,
   type CustomerAssetInventory,
   type CustomerAssetInventoryLedgerEntry,
+  type CustomerPendingInbound,
   type CustomerAssetInventoryScopeWarehouse,
 } from '../api/customerPortal'
 import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
@@ -15,6 +16,7 @@ const inventoryShipPrefill = useInventoryShipPrefillStore()
 const loading = ref(false)
 const errorMessage = ref('')
 const rows = ref<CustomerAssetInventory[]>([])
+const pendingInbound = ref<CustomerPendingInbound[]>([])
 const authorizedTypes = ref<string[] | undefined>()
 const authorizedWarehouses = ref<CustomerAssetInventoryScopeWarehouse[]>([])
 const queryInput = ref('')
@@ -73,6 +75,7 @@ async function load() {
     authorizedTypes.value = result.inventory_types
     authorizedWarehouses.value = result.warehouses || []
     rows.value = result.rows || []
+    pendingInbound.value = result.pending_inbound || []
     if (detailKey.value && !rows.value.some(row => itemKey(row) === detailKey.value)) {
       ledgerVersion++
       detailKey.value = ''
@@ -80,6 +83,7 @@ async function load() {
   } catch (error) {
     if (version !== loadVersion) return
     rows.value = []
+    pendingInbound.value = []
     detailKey.value = ''
     errorMessage.value = error instanceof Error ? error.message : '库存加载失败'
   } finally {
@@ -130,6 +134,16 @@ function goTo(url: string, clear?: () => void) {
   })
 }
 
+function reserveInbound(item: CustomerPendingInbound) {
+  if (navigating.value || props.readOnly || !props.customerId || !item.can_reserve_dispatch) return
+  inventoryShipPrefill.stage(props.customerId, {
+    product_id: item.product_id, bom_spec_id: item.bom_spec_id, bom_variant_id: item.bom_variant_id,
+    spec_g: item.spec_g, inventory_unit: item.unit, product_name: item.item_name, spec_label: item.spec,
+    source_entitlement_id: item.entitlement_id, order_no: item.order_no, available_qty: item.orderable_qty,
+  })
+  goTo('/pages/service/service?key=directShip&fulfillment_mode=stock&reserve_inbound=1', () => inventoryShipPrefill.clear())
+}
+
 function shipFromStock(item: CustomerAssetInventory) {
   if (navigating.value || !item.stock_actions?.includes('dispatch') || props.readOnly || !props.customerId) return
   inventoryShipPrefill.stage(props.customerId, {
@@ -167,6 +181,7 @@ onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
 
     <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
     <text v-if="loading && !rows.length" class="hint empty-state">库存加载中...</text>
+    <text v-if="rows.length" class="section-label">实物库存</text>
     <view v-for="item in rows" :key="itemKey(item)" class="stock-card">
       <view class="inventory-main" @tap="openInventoryDetail(item)">
         <image v-if="thumbnail(item)" :src="thumbnail(item)" class="thumb" mode="aspectFit" />
@@ -186,10 +201,8 @@ onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
       </view>
       <view v-if="detailKey === itemKey(item)" class="stock-details">
         <view class="detail-summary"><text>总库存 {{ quantity(item.total_qty, item.unit) }}</text><text>已占用 {{ quantity(item.occupied_qty, item.unit) }}</text><text>生产中 {{ quantity(item.in_production_qty, item.unit) }}</text></view>
-        <text v-if="item.pending_inbound_qty">待入库 {{ quantity(item.pending_inbound_qty, item.unit) }}</text>
-        <text v-if="item.pending_reserved_qty">待入库已预订 {{ quantity(item.pending_reserved_qty, item.unit) }}</text>
         <view v-for="warehouse in item.warehouses" :key="warehouse.warehouse_code" class="detail-row">
-          <text>{{ warehouse.warehouse_name || warehouse.warehouse_code }}</text><text>{{ quantity(warehouse.available_qty, item.unit) }}</text>
+          <text>{{ warehouse.warehouse_name || warehouse.warehouse_code }}</text><text>实物 {{ quantity(warehouse.total_qty ?? warehouse.available_qty + warehouse.occupied_qty, item.unit) }} · 可用 {{ quantity(warehouse.available_qty, item.unit) }}</text>
         </view>
         <text class="section-label">批次</text>
         <view v-for="batch in item.batches" :key="`${batch.batch_id}:${batch.warehouse_code}`" class="detail-row">
@@ -208,7 +221,15 @@ onBeforeUnmount(() => { loadVersion++; ledgerVersion++ })
           @tap="goTo(customerInventoryDetailPath({ ...item, product_id: item.product_id, spec_g: item.spec_g || 0, inventory_unit: item.unit }))">查看生产及关联单据 ›</button>
       </view>
     </view>
-    <text v-if="!loading && !rows.length && !errorMessage" class="hint empty-state">{{ query ? '没有找到匹配库存' : '当前分类暂无库存' }}</text>
+    <text v-if="pendingInbound.length" class="section-label">已购待入库</text>
+    <view v-for="item in pendingInbound" :key="item.entitlement_id" class="stock-card">
+      <text class="product-name">{{ item.item_name }} · {{ item.spec }}</text>
+      <text class="hint">{{ item.order_no }} · {{ item.warehouse_name || item.warehouse_code }}</text>
+      <text>已购待入库 {{ quantity(item.pending_inbound_qty, item.unit) }} · 已预订 {{ quantity(item.pending_reserved_qty, item.unit) }}</text>
+      <text>可预订余量 {{ quantity(item.available_to_reserve_qty, item.unit) }} · 可新下代发量 {{ quantity(item.orderable_qty, item.unit) }}</text>
+      <button v-if="!readOnly && item.can_reserve_dispatch" class="stock-action main" :disabled="loading || navigating" @tap="reserveInbound(item)">预订代发</button>
+    </view>
+    <text v-if="!loading && !rows.length && !pendingInbound.length && !errorMessage" class="hint empty-state">{{ query ? '没有找到匹配库存' : '当前分类暂无库存' }}</text>
   </view>
 </template>
 

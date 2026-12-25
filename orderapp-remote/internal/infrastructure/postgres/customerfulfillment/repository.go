@@ -5535,8 +5535,14 @@ func (r *Repository) Overview(ctx context.Context, query app.OverviewQuery) (app
 	if overview.Operations, err = r.fulfillmentOperations(ctx, query.CustomerID); err != nil {
 		return app.Overview{}, err
 	}
-	if overview.Assets, err = r.ListCustomerAssetInventory(ctx, app.CustomerAssetInventoryQuery{CustomerID: query.CustomerID}); err != nil {
+	if overview.Assets, err = r.ListCustomerAssetInventory(ctx, app.CustomerAssetInventoryQuery{CustomerID: query.CustomerID, PhysicalOnly: true}); err != nil {
 		return app.Overview{}, err
+	}
+	if overview.PendingInbound, err = r.ListCustomerPendingInbound(ctx, query.CustomerID); err != nil {
+		return app.Overview{}, err
+	}
+	if !slices.Contains(overview.Capabilities, "direct_ship") {
+		app.DisablePendingInboundDispatch(overview.PendingInbound)
 	}
 	return overview, nil
 }

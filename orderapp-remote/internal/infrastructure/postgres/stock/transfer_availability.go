@@ -299,7 +299,7 @@ func validateTransferOwnersTx(ctx context.Context, tx pgx.Tx, schema string, ite
 	return target, nil
 }
 
-func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow, processingItemID ...int64) error {
+func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema string, item stockapp.StockDocumentItemRow, convertGreen bool, processingItemID ...int64) error {
 	targetOwner, err := validateTransferOwnersTx(ctx, tx, schema, item)
 	if err != nil {
 		return err
@@ -312,12 +312,14 @@ func validateFinishedTransferBatchTx(ctx context.Context, tx pgx.Tx, schema stri
 	if !matched {
 		return fmt.Errorf("来源仓成品库存与批次汇总不一致，请先核对")
 	}
-	matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse, bulk)
-	if err != nil {
-		return err
-	}
-	if !matched {
-		return fmt.Errorf("目标仓成品库存与批次汇总不一致，请先核对")
+	if !convertGreen {
+		matched, err = finishedTransferBalancesMatchTx(ctx, tx, schema, item.ProductID, item.BomSpecID, item.SpecG, targetOwner, item.ToWarehouse, bulk)
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return fmt.Errorf("目标仓成品库存与批次汇总不一致，请先核对")
+		}
 	}
 	var id, g, n int64
 	var quality string
@@ -350,7 +352,7 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	if err != nil {
 		return err
 	}
-	if retained {
+	if retained && !convertGreen {
 		return fmt.Errorf("来源批次包含客户寄存库存，不能普通转仓")
 	}
 	rg, rn, err := transferReservedTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, true, processingItemID...)
@@ -360,6 +362,12 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 	protected, err := finishedProtectedWeightTx(ctx, tx, schema, id, item.ProductID, item.OwnerCustomerID, item.FromWarehouse, item.SpecG, processingItemID...)
 	if err != nil {
 		return err
+	}
+	if convertGreen {
+		rg, rn, err = greenTransferReservedTx(ctx, tx, schema, id, rg, rn, bulk)
+		if err != nil {
+			return err
+		}
 	}
 	availableG, availableN, reason := finishedTransferAvailable(g, n, item.SpecG, rg, rn, protected, bulk)
 	if reason != "" {

@@ -1,3 +1,10 @@
+### PR-816-CUSTOMER-STOCK-PHYSICAL-PENDING
+
+- 分支 `codex/customer-stock-physical-and-pending`，目标开发环境，业务验收人 Van。
+- DEV-PR816-INVENTORY 实物与购货待入库分开；DEV-PR816-RECEIPT 分批实收和预订分配；DEV-PR816-TRANSFER 同货主生豆改记原料、重试与撤销；DEV-PR816-UI 两端查看和直接代发。
+
+- 回归覆盖 20 个一磅规格提前代发、两次实收、60 kg 客户生豆整转及分转、重试、撤销与商品创建器检索。[验收用例](orderapp-remote/docs/acceptance/2026-12-25-customer-stock-transfer.md)
+
 ### PR-815-GREEN-NOTES-PHOTOS
 
 - 分支 `codex/green-notes-photos`，DEV-PR815-NOTES-PHOTOS。生豆备注、图片多选、列表更新时间、十个展示维度及编号维度选择页，开发环境验收人 Van。

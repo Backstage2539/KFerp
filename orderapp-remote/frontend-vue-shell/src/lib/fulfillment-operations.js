@@ -13,7 +13,11 @@ export function fulfillmentInventoryTab(row) {
  return row.inventory_type
 }
 export function fulfillmentStockQuantities(row) {
- return { physical: Math.max(0, Number(row.total_qty || 0) - Number(row.pending_inbound_qty || 0)), reserved: Math.max(0, Number(row.occupied_qty || 0) - Number(row.pending_reserved_qty || 0)), shippable: Number(row.physical_available_qty ?? row.available_qty ?? 0), pending: Number(row.pending_inbound_qty || 0), pendingReserved: Number(row.pending_reserved_qty || 0) }
+ return {
+   physical: Number(row.total_qty || 0),
+   reserved: Number(row.occupied_qty || 0),
+   shippable: Number(row.physical_available_qty ?? row.available_qty ?? 0),
+ }
 }
 export function fulfillmentTodoCards(totals = {}) {
  return [

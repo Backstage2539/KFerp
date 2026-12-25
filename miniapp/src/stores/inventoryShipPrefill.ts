@@ -11,6 +11,8 @@ export type InventoryShipSelection = {
   inventory_unit: string
   available_qty: number
   image_url?: string
+  source_entitlement_id?: number
+  order_no?: string
 }
 
 export const useInventoryShipPrefillStore = defineStore('inventory-ship-prefill', {

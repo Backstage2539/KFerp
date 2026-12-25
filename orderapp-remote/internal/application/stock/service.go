@@ -326,9 +326,9 @@ type WarehouseInventoryResult struct {
 }
 
 type TransferOptionsQuery struct {
-	Warehouse, ItemType, Q   string
-	ItemID, BomSpecID, SpecG int64
-	Limit, Offset            int
+	Warehouse, ToWarehouse, ItemType, Q string
+	ItemID, BomSpecID, SpecG            int64
+	Limit, Offset                       int
 }
 
 type TransferOptionRow struct {
@@ -354,6 +354,8 @@ type TransferOptionRow struct {
 	AvailableG        int64  `json:"available_g"`
 	AvailableUnits    int64  `json:"available_units"`
 	UnavailableReason string `json:"unavailable_reason,omitempty"`
+
+	ConvertsToCustomerMaterial bool `json:"converts_to_customer_material,omitempty"`
 }
 
 type TransferOptionsResult struct {

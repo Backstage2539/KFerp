@@ -29,7 +29,7 @@
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
-      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :receipt-focus="receiptFocus" />
+      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" :receipt-focus="receiptFocus" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
         <p v-else-if="!processingProducts.length">暂无已发布的客户专属商品。</p>
@@ -529,6 +529,15 @@ const canDispatchProduct = computed(() => workbenchSections.value.directShip &&
   dispatchOptions.value.some(option => option.mode === 'stock' && option.enabled) &&
   (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
 function openDirectShip(mode, product = null) { dispatchProduct.value = product; dispatchMode.value = mode; activeAction.value = 'directShip' }
+function openPendingDispatch(row) {
+  if (!row.can_reserve_dispatch) return
+  openProductDispatch({
+    id: `entitlement-${row.entitlement_id}`, source_entitlement_id: row.entitlement_id,
+    product_id: row.product_id, bom_spec_id: row.bom_spec_id, bom_variant_id: row.bom_variant_id, spec_g: row.spec_g,
+    product_name: row.item_name, spec_name: row.spec, output_unit: row.unit,
+    available_to_reserve_qty: row.available_to_reserve_qty, orderable_qty: row.orderable_qty, order_no: row.order_no,
+  })
+}
 function openProductDispatch(product) {
   if (!canDispatchProduct.value) return
   changeTab('dispatch')

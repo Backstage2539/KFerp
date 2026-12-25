@@ -657,6 +657,7 @@ export type ProcessingRequestPreview = {
 }
 
 export type DirectShipRequestPayload = {
+  source_entitlement_id?: number
   physical_stock_only?: boolean
 	delivery_mode?: 'ship' | 'customer_stock'
 	delivery_warehouse_code?: string
@@ -905,6 +906,7 @@ export type CustomerInventoryBatch = {
 }
 
 export type CustomerAssetWarehouseBalance = {
+  total_qty?: number
   warehouse_code: string
   warehouse_name: string
   available_qty: number
@@ -918,7 +920,28 @@ export type CustomerAssetInventoryScopeWarehouse = {
   kind: string
 }
 
+export type CustomerPendingInbound = {
+  entitlement_id: number
+  order_id: number
+  order_no: string
+  product_id: number
+  item_name: string
+  bom_spec_id: number
+  bom_variant_id: number
+  spec_g: number
+  spec: string
+  unit: string
+  warehouse_code: string
+  warehouse_name: string
+  pending_inbound_qty: number
+  pending_reserved_qty: number
+  available_to_reserve_qty: number
+  orderable_qty: number
+  can_reserve_dispatch: boolean
+}
+
 export type CustomerAssetInventoryResponse = {
+  pending_inbound?: CustomerPendingInbound[]
   rows: CustomerAssetInventory[]
   inventory_types?: Array<CustomerAssetInventory['inventory_type']>
   warehouses?: CustomerAssetInventoryScopeWarehouse[]

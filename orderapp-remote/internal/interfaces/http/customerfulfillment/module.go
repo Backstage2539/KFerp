@@ -85,6 +85,8 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	api.registerProcessingParcels(e)
 	e.GET("/api/customer-fulfillment/customers", api.listCustomers)
 	e.GET("/api/customer-fulfillment/:customer_id/overview", api.overview)
+	e.GET("/api/customer-fulfillment/:customer_id/inventory/ledger", api.inventoryLedger(false))
+	e.GET("/api/customer-processing/portal/inventory/ledger", api.inventoryLedger(true))
 	e.GET("/api/customer-fulfillment/:customer_id/options", api.options)
 	e.POST("/api/customer-fulfillment/:customer_id/settlements", api.createSettlement)
 	e.GET("/api/customer-fulfillment/:customer_id/billing/summary", api.billingSummary)

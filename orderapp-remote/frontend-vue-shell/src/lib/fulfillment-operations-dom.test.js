@@ -76,7 +76,7 @@ test('operations opens on todos, keeps five historical modules and gates only ne
   const tabs=[...document.querySelectorAll('[role="tab"]')];assert.deepEqual(tabs.map(t=>t.textContent.trim()),['概览','库存','订单','代发','费用'])
   assert.equal(tabs[0].getAttribute('aria-selected'),'true');assert.equal(document.querySelector('.fulfillment-orders-table'),null)
   assert.match(document.body.textContent,/131/);assert.equal(document.querySelector('input[type="file"]'),null)
-  button('库存').click();await flush();assert.match(document.body.textContent,/可立即发货/);assert.equal(button('调整库存').disabled,true)
+  button('库存').click();await flush();assert.match(document.body.textContent,/实物可用/);assert.equal(button('调整库存').disabled,true)
   button('订单').click();await flush();assert.ok(document.querySelector('.fulfillment-orders-table'))
   button('概览').click();await flush();document.querySelector('[data-todo="pending_shipment"]').click();await flush();assert.ok(calls.some(u=>u.includes('fulfillment_queue=pending_shipment')))
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}

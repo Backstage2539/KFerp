@@ -249,14 +249,15 @@
             <template v-if="isDraft && isOrdinaryTransfer()">
               <label><span>类型</span><select v-model="item.item_type" @change="resetTransferSelection(item)"><option value="material">物料</option><option value="finished_product">商品 / SKU</option></select></label>
               <label><span>出库仓</span><select v-model="item.from_warehouse" @change="changeTransferWarehouse(item)"><option value="">请选择</option><option v-for="warehouse in warehouses" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name }}</option></select></label>
+              <label><span>入库仓</span><select v-model="item.to_warehouse" @change="changeTransferTarget(item)"><option value="">请选择</option><option v-for="warehouse in warehouses" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name }}</option></select></label>
               <label class="wide"><span>{{ item.item_type === 'material' ? '物料' : '商品 / SKU' }}</span>
-                <SearchableSelect :model-value="selectedObjectID(item)" :options="transferObjectOptions(item)" :option-label="itemOptionLabel" :max-options="100000" :empty-text="transferChoiceEmptyText(item)" placeholder="输入名称 / 编号" @focus="ensureChoiceInventory(item.from_warehouse)" @open="ensureChoiceInventory(item.from_warehouse)" @update:model-value="selectTransferObject(item, $event)" />
-                <button v-if="transferChoices[item.from_warehouse]?.error" class="secondary" type="button" @click="ensureChoiceInventory(item.from_warehouse)">重试加载库存</button>
+                <SearchableSelect :model-value="selectedObjectID(item)" :options="transferObjectOptions(item)" :option-label="itemOptionLabel" :max-options="100000" :empty-text="transferChoiceEmptyText(item)" placeholder="输入名称 / 编号" @focus="ensureChoiceInventory(item)" @open="ensureChoiceInventory(item)" @update:model-value="selectTransferObject(item, $event)" />
+                <button v-if="transferChoices[choiceKey(item)]?.error" class="secondary" type="button" @click="ensureChoiceInventory(item)">重试加载库存</button>
               </label>
               <label><span>规格</span><select v-model="item.transfer_spec" @change="changeTransferSpec(item)"><option value="">请选择</option><option v-for="spec in transferItemSpecs(item)" :key="spec.key" :value="spec.key">{{ spec.label }}</option></select><small v-if="selectedTransferSpec(item)" class="source-balance">该规格库存 {{ transferSpecBalance(item, false) }}；可转 {{ transferSpecBalance(item, true) }}</small></label>
               <label class="wide"><span>来源批次（必选）</span><select v-model="item.batch_code" @change="changeTransferBatch(item)"><option value="">请选择批次</option><option v-for="row in transferItemBatches(item)" :key="row.batch_id" :value="row.batch_code" :disabled="Boolean(row.unavailable_reason) || transferRowAmount(row, item, true) <= 0">{{ row.batch_code }} · 可转 {{ transferRowAmount(row, item, true) }} {{ selectedTransferSpec(item)?.unit }}{{ row.unavailable_reason ? ` · ${row.unavailable_reason}` : '' }}</option></select><small v-if="selectedTransferBatch(item)" class="source-balance">该批次库存 {{ transferRowAmount(selectedTransferBatch(item), item, false) }}；本行最多可转 {{ remainingTransferBatch(item) }} {{ selectedTransferSpec(item)?.unit }}</small></label>
               <label><span>数量（{{ selectedTransferSpec(item)?.unit || '件' }}）</span><input v-model.number="item.quantity" type="number" min="0" :step="selectedTransferSpec(item)?.mode === 'weight' ? 'any' : 1" /><small v-if="selectedTransferSpec(item)?.mode === 'loose'" class="source-balance">当前按克计量，填写 100 即转 100 克</small><small v-else-if="selectedTransferSpec(item)?.mode === 'canonical_weight'" class="source-balance">当前按 {{ selectedTransferSpec(item)?.unit }} 计量</small></label>
-              <label><span>入库仓</span><select v-model="item.to_warehouse" @change="item.target_owner_customer_id = 0"><option value="">请选择</option><option v-for="warehouse in warehouses" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name }}</option></select></label>
+              <p v-if="selectedTransferBatch(item)?.converts_to_customer_material" class="production-issue-hint wide">过账后，所选数量将作为同一客户的生豆原料入库。</p>
               <label v-if="ownerTransferCustomerID(item)" class="wide"><span>货权变更</span><span><input type="checkbox" :checked="Number(item.target_owner_customer_id || 0) === ownerTransferCustomerID(item)" @change="item.target_owner_customer_id = $event.target.checked ? ownerTransferCustomerID(item) : 0" /> 确认将本次转入的公司成品变更为{{ warehouseName(item.to_warehouse) }}所属客户的库存</span></label>
             </template>
             <template v-else>
@@ -441,6 +442,7 @@ const completionResultLoading = ref(false)
 const filters = reactive({ q: '', purpose: '', status: '', work_order_id: 0 })
 let localKey = 0
 const form = reactive(emptyDocument())
+let uncertainTransferID = 0
 let materialBalanceRequest = 0
 const baseOptionsLoading = ref(false)
 const baseOptionsLoaded = ref(false)
@@ -512,7 +514,7 @@ function emptyItem() {
 
 function emptyDocument() {
   return {
-    id: 0, entry_no: '', status: 'draft', purpose_key: 'material_transfer',
+    id: 0, entry_no: '', status: 'draft', idempotency_key: '', purpose_key: 'material_transfer',
     work_order_id: 0, work_order_no: '', job_card_id: 0, running_item_id: 0, source_type: '', source_id: 0,
     return_source: '', note: '', items: [emptyItem()],
   }
@@ -797,7 +799,7 @@ function addItem() {
   const item = emptyItem()
   form.items.push(item)
   applyItemDefaults(item)
-  if (isOrdinaryTransfer()) void ensureChoiceInventory(item.from_warehouse)
+  if (isOrdinaryTransfer()) void ensureChoiceInventory(item)
 }
 
 function applyItemDefaults(item) {
@@ -816,7 +818,7 @@ function applyItemDefaults(item) {
 
 function applyEntryDefaults() {
   form.items.forEach(applyItemDefaults)
-  if (isOrdinaryTransfer()) for (const item of form.items) void ensureChoiceInventory(item.from_warehouse)
+  if (isOrdinaryTransfer()) for (const item of form.items) void ensureChoiceInventory(item)
 }
 
 function openNewDrawer(purpose = '') {
@@ -832,7 +834,7 @@ function openNewDrawer(purpose = '') {
   Object.assign(stockPreviewState, { availability: '', message: '' })
   drawerOpen.value = true
   void loadOptions().catch(() => {})
-  if (isOrdinaryTransfer()) for (const item of form.items) void ensureChoiceInventory(item.from_warehouse)
+  if (isOrdinaryTransfer()) for (const item of form.items) void ensureChoiceInventory(item)
 }
 
 function closeDrawer() {
@@ -850,6 +852,7 @@ function requestBody() {
   if (isOrdinaryTransfer()) for (const [index, item] of form.items.entries()) {
     if (!selectedObjectID(item) || !selectedTransferSpec(item) || !item.batch_code || !selectedTransferBatch(item)) throw new Error(`第 ${index + 1} 行请选择来源商品、规格和批次`)
     if (!item.from_warehouse || !item.to_warehouse || item.from_warehouse === item.to_warehouse) throw new Error(`第 ${index + 1} 行请选择不同的出库仓和入库仓`)
+    if (selectedTransferBatch(item).unavailable_reason) throw new Error(`第 ${index + 1} 行：${selectedTransferBatch(item).unavailable_reason}`)
     if (!(Number(item.quantity) > 0) || Number(item.quantity) > remainingTransferBatch(item)) throw new Error(`第 ${index + 1} 行数量无效或超过批次可转库存`)
     if (ownerTransferCustomerID(item) && Number(item.target_owner_customer_id || 0) !== ownerTransferCustomerID(item)) throw new Error(`第 ${index + 1} 行请确认本次货权转移`)
   }
@@ -858,7 +861,11 @@ function requestBody() {
       ? canonicalQuantity(item)
       : { qty_g: Number(item.qty_g || 0), qty_units: Number(item.qty_units || 0) }
   ))
+  if (isOrdinaryTransfer() && !form.id && !form.idempotency_key) {
+    form.idempotency_key = `transfer-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`
+  }
   return {
+    ...(isOrdinaryTransfer() && form.idempotency_key ? { idempotency_key: form.idempotency_key } : {}),
     purpose: normalizedPurpose(form.purpose_key),
     is_return: form.purpose_key === 'material_return_from_manufacture',
     work_order_id: Number(form.work_order_id || 0),
@@ -912,13 +919,33 @@ async function saveDraft() {
 
 async function submitDocument() {
   if (saving.value) return
+  if (isOrdinaryTransfer() && form.id && uncertainTransferID === form.id) {
+    saving.value = true
+    try {
+      const current = await apiGet(`${stockEntryEndpoint()}/${form.id}`)
+      if (current.status !== 'draft') {
+        applyDocument(current)
+        await load()
+        return
+      }
+      uncertainTransferID = 0
+    } catch (err) {
+      drawerError.value = err.message || '请重试核对上一笔转仓的过账结果'
+      return
+    } finally {
+      saving.value = false
+    }
+  }
   const receiptOptions = isMaterialProductionReceipt.value ? { completion_mode: receiptMode.value, consumed_input_g: Math.round(Number(receiptInputKg.value || 0) * 1000) } : {}
-  const draft = isPlanMaterialTransfer.value && form.id ? { id: form.id } : await saveDraft()
-  if (!draft?.id) return
+  const reuseDraft = form.id && (isPlanMaterialTransfer.value || (isOrdinaryTransfer() && savedDraftFingerprint.value === draftFingerprint()))
+  const draft = reuseDraft ? { id: form.id } : await saveDraft()
+  if (!draft?.id || draft.status === 'submitted') return
   saving.value = true
   drawerError.value = ''
   try {
+    if (isOrdinaryTransfer()) uncertainTransferID = draft.id
     const data = await apiSend(`${stockEntryEndpoint()}/${draft.id}/submit`, { body: receiptOptions })
+    uncertainTransferID = 0
     applyDocument(data)
     await loadCompletionResult(data)
     await load()
@@ -1011,7 +1038,7 @@ function applyDocument(data = {}, warnings = [], previewState = {}) {
   drawerOpen.value = true
   for (const item of form.items) {
     if (isPlanMaterialTransfer.value) continue
-    if (isOrdinaryTransfer()) { if (data.status === 'draft') void ensureChoiceInventory(item.from_warehouse); continue }
+    if (isOrdinaryTransfer()) { if (data.status === 'draft') void ensureChoiceInventory(item); continue }
     if (item.item_type === 'finished_product' && Number(item.product_id || 0) > 0) {
       if (isFinishedTransfer(item)) void ensureTransferInventory(item.from_warehouse)
       void ensureProductDetailForItem(item)
@@ -1168,24 +1195,33 @@ function clearTransferChoices() {
   transferChoiceRequests.clear()
   for (const key of Object.keys(transferChoices)) delete transferChoices[key]
 }
-async function ensureChoiceInventory(warehouse) {
-  if (!warehouse || transferChoices[warehouse]?.loaded) return
-  if (transferChoiceRequests.has(warehouse)) return transferChoiceRequests.get(warehouse)
+function choiceKey(item) { return JSON.stringify([item.from_warehouse, item.to_warehouse || '']) }
+async function ensureChoiceInventory(item) {
+  const { from_warehouse: warehouse, to_warehouse: destination } = item
+  const key = choiceKey(item)
+  if (!warehouse || transferChoices[key]?.loaded) return
+  if (transferChoiceRequests.has(key)) return transferChoiceRequests.get(key)
   const generation = transferChoiceGeneration
-  transferChoices[warehouse] = { rows: [], loading: true, loaded: false, error: false }
-  const request = loadTransferOptions(warehouse, apiGet).then(rows => {
+  transferChoices[key] = { rows: [], loading: true, loaded: false, error: false }
+  const request = loadTransferOptions(warehouse, apiGet, destination).then(rows => {
     if (generation !== transferChoiceGeneration) return
-    transferChoices[warehouse] = { rows, loading: false, loaded: true, error: false }
-    for (const item of form.items) if (item.from_warehouse === warehouse && item.batch_code && !item.transfer_spec) hydrateTransferDraft(item)
+    transferChoices[key] = { rows, loading: false, loaded: true, error: false }
+    for (const line of form.items) if (choiceKey(line) === key && line.batch_code && !line.transfer_spec) hydrateTransferDraft(line)
   }).catch(err => {
     if (generation !== transferChoiceGeneration) return
-    transferChoices[warehouse] = { rows: [], loading: false, loaded: false, error: true }
+    transferChoices[key] = { rows: [], loading: false, loaded: false, error: true }
     drawerError.value = err.message || '来源仓库存加载失败'
-  }).finally(() => { if (transferChoiceRequests.get(warehouse) === request) transferChoiceRequests.delete(warehouse) })
-  transferChoiceRequests.set(warehouse, request)
+  }).finally(() => { if (transferChoiceRequests.get(key) === request) transferChoiceRequests.delete(key) })
+  transferChoiceRequests.set(key, request)
   return request
 }
-function transferChoiceRows(item) { return transferChoices[item.from_warehouse]?.rows || [] }
+function transferChoiceRows(item) { return transferChoices[choiceKey(item)]?.rows || [] }
+async function changeTransferTarget(item) {
+  item.target_owner_customer_id = 0
+  const key = choiceKey(item)
+  await ensureChoiceInventory(item)
+  if (choiceKey(item) === key && transferChoices[key]?.loaded && item.batch_code && !selectedTransferBatch(item)) resetTransferSelection(item)
+}
 function transferObjectOptions(item) {
   const map = new Map()
   for (const row of transferChoiceRows(item)) if (row.item_type === item.item_type && !map.has(row.item_id)) map.set(row.item_id, { id: row.item_id, name: row.item_name, code: row.item_code || String(row.item_id) })
@@ -1193,7 +1229,7 @@ function transferObjectOptions(item) {
 }
 function transferChoiceEmptyText(item) {
   if (!item.from_warehouse) return '请先选择出库仓'
-  const state = transferChoices[item.from_warehouse]
+  const state = transferChoices[choiceKey(item)]
   if (state?.loading) return '正在加载来源仓库存…'
   if (state?.error) return '库存加载失败，请重试'
   return '来源仓没有匹配库存'
@@ -1222,7 +1258,7 @@ function resetTransferSelection(item) {
   resetItemObject(item)
   item.transfer_spec = ''; item.batch_code = ''; item.quantity = 0; item.owner_customer_id = 0; item.target_owner_customer_id = 0
 }
-function changeTransferWarehouse(item) { resetTransferSelection(item); void ensureChoiceInventory(item.from_warehouse) }
+function changeTransferWarehouse(item) { resetTransferSelection(item); void ensureChoiceInventory(item) }
 function selectTransferObject(item, id) {
   const selected = transferObjectOptions(item).find(row => Number(row.id) === Number(id))
   resetTransferSelection(item)
@@ -1240,7 +1276,8 @@ function changeTransferSpec(item) {
 }
 function changeTransferBatch(item) { item.quantity = 0; item.owner_customer_id = Number(selectedTransferBatch(item)?.owner_customer_id || 0); item.target_owner_customer_id = 0 }
 function hydrateTransferDraft(item) {
-  const specs = transferItemSpecs(item)
+  const batch = transferChoiceRows(item).find(row => row.batch_code === item.batch_code && row.item_type === item.item_type && Number(row.item_id) === selectedObjectID(item))
+  const specs = batch ? transferSpecs([batch], item.item_type, selectedObjectID(item)) : []
   const spec = specs.find(s => item.bom_spec_id > 0 ? s.bomSpecID === Number(item.bom_spec_id) && s.variantID === Number(item.bom_variant_id) : item.item_type === 'material' ? true : s.specG === Number(item.spec_g) && s.mode === (Number(item.qty_units) > 0 ? 'count' : 'loose'))
   if (!spec) return
   item.transfer_spec = spec.key

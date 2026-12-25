@@ -57,6 +57,7 @@ type MiniDirectShipItemCommand struct {
 }
 
 type MiniDirectShipCommand struct {
+	SourceEntitlementID   int64                       `json:"source_entitlement_id,omitempty"`
 	PhysicalStockOnly     bool                        `json:"physical_stock_only,omitempty"`
 	FreightOverride       *freightdomain.Override     `json:"freight_override,omitempty"`
 	EmployeeAdjustment    bool                        `json:"-"`
@@ -382,6 +383,7 @@ type CustomerInventoryBatchQuery struct {
 }
 
 type CustomerAssetWarehouseBalance struct {
+	TotalQty        float64 `json:"total_qty"`
 	WarehouseCode   string  `json:"warehouse_code"`
 	WarehouseName   string  `json:"warehouse_name"`
 	AvailableQty    float64 `json:"available_qty"`
@@ -440,7 +442,37 @@ type CustomerAssetInventory struct {
 	OrderSources               []CustomerAssetOrderSource      `json:"order_sources"`
 }
 
+// CustomerPendingInbound is a sales entitlement in its original warehouse and sales unit.
+type CustomerPendingInbound struct {
+	EntitlementID         int64   `json:"entitlement_id"`
+	OrderID               int64   `json:"order_id"`
+	OrderNo               string  `json:"order_no"`
+	ProductID             int64   `json:"product_id"`
+	ItemName              string  `json:"item_name"`
+	BomSpecID             int64   `json:"bom_spec_id"`
+	BomVariantID          int64   `json:"bom_variant_id"`
+	SpecG                 int64   `json:"spec_g"`
+	Spec                  string  `json:"spec"`
+	Unit                  string  `json:"unit"`
+	WarehouseCode         string  `json:"warehouse_code"`
+	WarehouseName         string  `json:"warehouse_name"`
+	PendingInboundQty     float64 `json:"pending_inbound_qty"`
+	PendingReservedQty    float64 `json:"pending_reserved_qty"`
+	AvailableToReserveQty int64   `json:"available_to_reserve_qty"`
+	OrderableQty          int64   `json:"orderable_qty"`
+	CanReserveDispatch    bool    `json:"can_reserve_dispatch"`
+}
+
+func DisablePendingInboundDispatch(rows []CustomerPendingInbound) {
+	for i := range rows {
+		rows[i].CanReserveDispatch = false
+		rows[i].AvailableToReserveQty = 0
+		rows[i].OrderableQty = 0
+	}
+}
+
 type CustomerAssetInventoryQuery struct {
+	PhysicalOnly  bool
 	CustomerID    int64
 	InventoryType string
 	Q             string
@@ -1415,6 +1447,19 @@ func (s *Service) ListCustomerAssetInventory(ctx context.Context, query Customer
 	return assets.ListCustomerAssetInventory(ctx, query)
 }
 
+func (s *Service) ListCustomerPendingInbound(ctx context.Context, customerID int64) ([]CustomerPendingInbound, error) {
+	if customerID <= 0 {
+		return nil, fmt.Errorf("customer required")
+	}
+	reader, ok := s.repo.(interface {
+		ListCustomerPendingInbound(context.Context, int64) ([]CustomerPendingInbound, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("customer pending receipts unavailable")
+	}
+	return reader.ListCustomerPendingInbound(ctx, customerID)
+}
+
 func (s *Service) ListCustomerAssetInventoryLedger(ctx context.Context, query CustomerAssetInventoryLedgerQuery) ([]CustomerAssetInventoryLedgerEntry, error) {
 	if query.CustomerID <= 0 || query.ItemID <= 0 {
 		return nil, fmt.Errorf("customer and item required")
@@ -1463,6 +1508,9 @@ func normalizeMiniDirectShipCommand(cmd MiniDirectShipCommand, requireIdempotenc
 	}
 	if cmd.UsageCode == "direct_ship" && (cmd.DeliveryMode != "" || cmd.DeliveryWarehouseCode != "") {
 		return MiniDirectShipCommand{}, fmt.Errorf("代发不能设置销售留厂交付方式")
+	}
+	if cmd.SourceEntitlementID < 0 || cmd.SourceEntitlementID > 0 && (cmd.PhysicalStockOnly || cmd.FulfillmentMode != "stock" || cmd.UsageCode != "direct_ship" || len(cmd.Items) != 1) {
+		return MiniDirectShipCommand{}, fmt.Errorf("待入库预订须使用一项库存代发商品")
 	}
 	if cmd.PhysicalStockOnly && (cmd.FulfillmentMode != "stock" || cmd.UsageCode != "direct_ship" || len(cmd.Items) != 1 || cmd.Items[0].BomSpecID <= 0) {
 		return MiniDirectShipCommand{}, fmt.Errorf("从库存发起的代发场景只支持一个成品规格")

@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"context"
 	"github.com/labstack/echo/v4"
 	"net/http"
 	"net/http/httptest"
@@ -143,5 +144,45 @@ func TestUnbilledDripRowsRequireFinancialAccessAndBoundCustomer(t *testing.T) {
 		if rec.Code != tc.status || svc.unbilledQuery.IncludePurchaseProcessing != tc.include || tc.status == 200 && svc.unbilledQuery.CustomerID != 149 {
 			t.Fatalf("%s: status=%d query=%+v", tc.path, rec.Code, svc.unbilledQuery)
 		}
+	}
+}
+
+type inventoryLedgerTestService struct {
+	fakeCustomerFulfillmentService
+	query app.CustomerAssetInventoryLedgerQuery
+}
+
+func (s *inventoryLedgerTestService) ListCustomerAssetInventoryLedger(_ context.Context, query app.CustomerAssetInventoryLedgerQuery) ([]app.CustomerAssetInventoryLedgerEntry, error) {
+	s.query = query
+	return []app.CustomerAssetInventoryLedgerEntry{{SourceNo: "SE-WAREHOUSE", QuantityDelta: 2}}, nil
+}
+
+func TestInventoryLedgerScopedWebAndPortalRoutes(t *testing.T) {
+	svc := &inventoryLedgerTestService{}
+	svc.customerOverviewResult = app.CustomerPortalOverview{CustomerID: 149, Capabilities: []string{"inventory_custody"}}
+	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error { c.Set("employee_id", int64(23)); return next(c) }
+	})
+	RegisterRoutes(e, Dependencies{CustomerFulfillment: svc})
+	const query = "?customer_id=999&inventory_type=green_bean&item_id=11&bom_spec_id=98&limit=5"
+	for _, tc := range []struct {
+		path string
+		id   int64
+	}{
+		{"/api/customer-fulfillment/181/inventory/ledger", 181},
+		{"/api/customer-processing/portal/inventory/ledger", 149},
+	} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest("GET", tc.path+query, nil))
+		if rec.Code != http.StatusOK || svc.query.CustomerID != tc.id || svc.query.ItemID != 11 || svc.query.BomSpecID != 98 || svc.query.Limit != 5 || svc.query.InventoryType != "green_bean" || !strings.Contains(rec.Body.String(), "SE-WAREHOUSE") {
+			t.Fatalf("%s: %d %+v %s", tc.path, rec.Code, svc.query, rec.Body.String())
+		}
+	}
+	svc.customerOverviewResult.Capabilities = nil
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/customer-processing/portal/inventory/ledger"+query, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("portal without inventory permission: %d", rec.Code)
 	}
 }

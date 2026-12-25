@@ -36,6 +36,7 @@ const addressURL = computed(() => props.customerPortal ? `${baseURL.value}/recip
 const modes = computed(() => enabledFulfillmentModes(settings.value))
 const activeMode = computed(() => modes.value.find(row => row.mode === mode.value))
 const families = computed(() => catalog.value.product_families || [])
+const pendingSource = computed(() => props.processingProduct?.source_entitlement_id ? props.processingProduct : null)
 const selectedProductSpec = computed(() => {
   const selected = props.processingProduct
   if (!selected) return null
@@ -52,7 +53,7 @@ const selectedProductSpec = computed(() => {
 const productSupply = computed(() => stockSupplySummary(selectedProductSpec.value?.spec))
 const productUnit = computed(() => selectedProductSpec.value?.spec.inventory_unit || props.processingProduct?.output_unit || '件')
 const expectedAvailable = computed(() => Math.max(0, productSupply.value.pending - productSupply.value.reserved))
-const productAvailable = computed(() => productSupply.value.physical + (allowExpected.value ? expectedAvailable.value : 0))
+const productAvailable = computed(() => pendingSource.value ? Number(pendingSource.value.orderable_qty || 0) : productSupply.value.physical + (allowExpected.value ? expectedAvailable.value : 0))
 const recipientLine = computed(() => [form.receiver_name, form.receiver_phone, form.receiver_company, [form.province, form.city, form.district, form.receiver_address].filter(Boolean).join('')].filter(Boolean).join(' · '))
 const goodsAmount = computed(() => Number(preview.value?.total_amount || 0))
 const serviceAmount = computed(() => Number(preview.value?.fees?.service_fee_cents || 0) / 100)
@@ -73,7 +74,7 @@ function quantityFor(line) { return stockSupplySummary(specFor(line), line.qty) 
 function purchasedFor(line) { return stockPurchaseSummary(specFor(line)) }
 function stockIdentity(spec) { const product = Number(spec?.sku_id || spec?.product_id || 0), id = Number(spec?.bom_spec_id || 0); return `${product}:${id}:${id ? 0 : Number(spec?.spec_g || spec?.unit_bean_g || 0)}` }
 function shortageFor(line) { const key = stockIdentity(specFor(line)); return stockGroupShortage(specFor(line), lines.value.filter(other => stockIdentity(specFor(other)) === key).map(other => other.qty)) }
-function draftKey(customerID = props.customerId, scenario = mode.value) { return `customer-direct-ship:${Number(customerID)}:${scenario || 'unselected'}${props.processingProduct ? ':product:' + props.processingProduct.product_id + ':' + props.processingProduct.bom_spec_id + ':' + props.processingProduct.bom_variant_id : ''}` }
+function draftKey(customerID = props.customerId, scenario = mode.value) { return `customer-direct-ship:${Number(customerID)}:${scenario || 'unselected'}${pendingSource.value ? ':entitlement:' + pendingSource.value.source_entitlement_id : props.processingProduct ? ':product:' + props.processingProduct.product_id + ':' + props.processingProduct.bom_spec_id + ':' + props.processingProduct.bom_variant_id : ''}` }
 function saveDraft(customerID = props.customerId, scenario = mode.value) { if (Number(customerID) > 0) { saveFormDraft(draftKey(customerID, scenario), { form: { ...form }, lines: lines.value, request_id: requestID.value, recipient_selected: recipientSelected.value }); if (scenario && !props.processingProduct) saveFormDraft(`customer-direct-ship:${Number(customerID)}:selection`, { mode: scenario }) } }
 function restoreDraft() { const draft = readFormDraft(draftKey()); if (draft) { Object.assign(form, draft.form || {}); lines.value = draft.lines?.length ? draft.lines : [newLine()]; requestID.value = draft.request_id || newRequestID(); recipientSelected.value = Boolean(draft.recipient_selected) } }
 function invalidate() { previewVersion += 1; preview.value = null; saveDraft() }
@@ -106,8 +107,13 @@ async function load() {
   finally { if (cycle === loadCycle) loading.value = false }
 }
 async function changeMode(next) { if (saving.value || mode.value === next) return; saveDraft(); mode.value = next; lines.value = [newLine()]; requestID.value = newRequestID(); preview.value = null; error.value = ''; restoreDraft(); await loadCatalog() }
-function buildItems() { return lines.value.map(line => { const spec = specFor(line); return { product_id: Number(spec?.sku_id || spec?.product_id || 0), bom_spec_id: Number(spec?.bom_spec_id || 0), bom_variant_id: Number(spec?.bom_variant_id || 0), inventory_unit: spec?.inventory_unit || '', sales_unit: spec?.sales_unit || '', spec_g: Number(spec?.bom_spec_id || 0) > 0 ? 0 : Number(spec?.spec_g || spec?.unit_bean_g || (spec?.net_content_unit === 'kg' ? Number(spec?.net_content_qty) * 1000 : spec?.net_content_qty) || 0), qty: Number(line.qty) } }) }
-function command() { return { ...(override.enabled?{freight_override:{surcharge_cents:explicitMoneyCents(override.surcharge),free_shipping:override.free,reason:override.reason}}:{}), ...(props.processingProduct ? { physical_stock_only: !allowExpected.value } : {}), fulfillment_mode: mode.value, idempotency_key: requestID.value, order_date: form.order_date, recipient_name: form.receiver_name.trim(), recipient_phone: form.receiver_phone.trim(), province: form.province.trim(), city: form.city.trim(), district: form.district.trim(), detail_address: form.receiver_address.trim(), recipient_company: form.receiver_company.trim(), items: buildItems(), note: form.note.trim() } }
+function buildItems() {
+  if (pendingSource.value) {
+    const row = pendingSource.value
+    return [{ product_id: row.product_id, bom_spec_id: row.bom_spec_id, bom_variant_id: row.bom_variant_id, spec_g: row.spec_g, inventory_unit: row.output_unit, qty: Number(lines.value[0].qty) }]
+  }
+  return lines.value.map(line => { const spec = specFor(line); return { product_id: Number(spec?.sku_id || spec?.product_id || 0), bom_spec_id: Number(spec?.bom_spec_id || 0), bom_variant_id: Number(spec?.bom_variant_id || 0), inventory_unit: spec?.inventory_unit || '', sales_unit: spec?.sales_unit || '', spec_g: Number(spec?.bom_spec_id || 0) > 0 ? 0 : Number(spec?.spec_g || spec?.unit_bean_g || (spec?.net_content_unit === 'kg' ? Number(spec?.net_content_qty) * 1000 : spec?.net_content_qty) || 0), qty: Number(line.qty) } }) }
+function command() { return { ...(override.enabled?{freight_override:{surcharge_cents:explicitMoneyCents(override.surcharge),free_shipping:override.free,reason:override.reason}}:{}), ...(pendingSource.value ? { source_entitlement_id: pendingSource.value.source_entitlement_id } : props.processingProduct ? { physical_stock_only: !allowExpected.value } : {}), fulfillment_mode: mode.value, idempotency_key: requestID.value, order_date: form.order_date, recipient_name: form.receiver_name.trim(), recipient_phone: form.receiver_phone.trim(), province: form.province.trim(), city: form.city.trim(), district: form.district.trim(), detail_address: form.receiver_address.trim(), recipient_company: form.receiver_company.trim(), items: buildItems(), note: form.note.trim() } }
 function validation() { if (!activeMode.value) return modes.value.length ? '请选择库存代发或无库存代发场景' : '请先在履约设置中启用代发场景'; if (!recipientSelected.value) return '请从地址簿选择已保存的收件地址'; if (!form.receiver_name.trim() || !form.receiver_phone.trim() || !form.receiver_address.trim()) return '请填写完整收件信息'; if (!lines.value.length || buildItems().some(item => !item.product_id || !Number.isInteger(item.qty) || item.qty <= 0)) return '请完整选择商品规格，数量须为正整数'; return '' }
 async function previewForSubmit() {
   const problem = validation(); if (problem) { error.value = problem; return null }
@@ -168,11 +174,12 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
         <div class="wide"><CustomerRecipientPicker ref="recipientPicker" :customer-id="customerId" :current-recipient="form" :api-base="addressURL" :require-saved="true" :require-valid-region="true" :customer-portal="customerPortal" @select="selectRecipient" /><p class="recipient-line" :title="recipientLine">{{ recipientSelected ? recipientLine : '请选择地址簿中的收件地址' }}</p></div>
         <div v-if="processingProduct" class="wide">
           <strong>{{ processingProduct.product_name }} · {{ processingProduct.spec_name }}</strong>
-          <p>实物可发 {{ productSupply.physical }} {{ productUnit }}</p>
-          <p v-if="!loading && !selectedProductSpec">当前规格暂无可发库存。</p>
-          <label v-if="expectedAvailable > 0 && selectedProductSpec?.spec.allow_expected !== false"><span><input v-model="allowExpected" type="checkbox" @change="invalidate" /> 预约在制产出（{{ expectedAvailable }} {{ productUnit }}）</span></label>
-          <label>寄出数量<input v-model.number="lines[0].qty" :disabled="loading || !selectedProductSpec" type="number" min="1" step="1" @input="invalidate" /></label>
-          <p v-if="selectedProductSpec && lines[0].qty <= productAvailable">寄出后剩余 {{ productAvailable - Number(lines[0].qty || 0) }} {{ productUnit }}</p>
+          <p v-if="pendingSource">{{ pendingSource.order_no }} · 可预订余量 {{ pendingSource.available_to_reserve_qty }} {{ productUnit }} · 可新下代发量 {{ productAvailable }} {{ productUnit }}</p>
+          <p v-else>实物可发 {{ productSupply.physical }} {{ productUnit }}</p>
+          <p v-if="!pendingSource && !loading && !selectedProductSpec">当前规格暂无可发库存。</p>
+          <label v-if="!pendingSource && expectedAvailable > 0 && selectedProductSpec?.spec.allow_expected !== false"><span><input v-model="allowExpected" type="checkbox" @change="invalidate" /> 预约在制产出（{{ expectedAvailable }} {{ productUnit }}）</span></label>
+          <label>{{ pendingSource ? '预订代发数量' : '寄出数量' }}<input v-model.number="lines[0].qty" :disabled="loading || (!pendingSource && !selectedProductSpec)" type="number" min="1" step="1" @input="invalidate" /></label>
+          <p v-if="(pendingSource || selectedProductSpec) && lines[0].qty <= productAvailable">寄出后剩余 {{ productAvailable - Number(lines[0].qty || 0) }} {{ productUnit }}</p>
           <p v-else-if="selectedProductSpec" class="shortage">当前缺 {{ Number(lines[0].qty || 0) - productAvailable }} {{ productUnit }}</p>
         </div>
         <template v-else>
@@ -181,9 +188,9 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
         </template>
         <label class="wide">备注<textarea v-model.trim="form.note" rows="2" @input="invalidate" /></label>
         <details v-if="!props.customerPortal" class="wide"><summary>本单运费调整</summary><label><input v-model="override.enabled" type="checkbox" @change="invalidate" />本单调整附加运费／包邮</label><template v-if="override.enabled"><label>附加运费（元）<input v-model="override.surcharge" type="number" min="0" step="0.01" @input="invalidate" /></label><label><input v-model="override.free" type="checkbox" @change="invalidate" />本单包邮</label><label>调整原因<input v-model.trim="override.reason" @input="invalidate" /></label></template></details>
-        <div v-if="(processingProduct ? canReadProcessingCharges : customerPortal) && preview" class="quote wide"><span v-if="!processingProduct">商品货款 ¥{{ money(goodsAmount) }}</span><span>代发服务费 ¥{{ money(serviceAmount) }}</span><span>{{preview.fees?.freight?freightLabel(preview.fees.freight):`运费 ¥${money(freightAmount)}`}}</span><span v-if="preview.fees?.freight">预估不计当前应付，实际运费出账后另收</span><strong>本次应付 ¥{{ money(totalAmount) }}</strong><span v-if="mode === 'stock' && !preview.stock_ready && preview.can_submit" class="wide">{{ processingProduct ? '预约产出实际入库后才能发货。' : '已购待入库商品将预订权益，实际入库后才能发货。' }}</span></div>
+        <div v-if="(processingProduct ? canReadProcessingCharges : customerPortal) && preview" class="quote wide"><span v-if="!processingProduct">商品货款 ¥{{ money(goodsAmount) }}</span><span>代发服务费 ¥{{ money(serviceAmount) }}</span><span>{{preview.fees?.freight?freightLabel(preview.fees.freight):`运费 ¥${money(freightAmount)}`}}</span><span v-if="preview.fees?.freight">预估不计当前应付，实际运费出账后另收</span><strong>本次应付 ¥{{ money(totalAmount) }}</strong><span v-if="mode === 'stock' && !preview.stock_ready && preview.can_submit" class="wide">{{ pendingSource ? '已购商品实际入库后可发货。' : processingProduct ? '预约产出实际入库后才能发货。' : '已购待入库商品将预订权益，实际入库后才能发货。' }}</span></div>
         <div v-if="!processingProduct && preview?.needs_topup" class="shortage wide">超出已购权益，待补购 {{ preview.purchase_gap_qty || 0 }} 件。<button type="button" class="secondary" @click="startTopup">保存草稿并补购</button></div>
-        <div class="form-actions wide"><button v-if="processingProduct ? canReadProcessingCharges : customerPortal" type="button" class="secondary" :disabled="loading || saving" @click="previewForSubmit">预览费用</button><button type="button" class="primary" :disabled="loading || saving || Boolean(preview && !preview.can_submit) || Boolean(processingProduct && (lines[0].qty > productAvailable || !selectedProductSpec))" @click="submit">{{ saving ? '提交中…' : '提交代发订单' }}</button></div>
+        <div class="form-actions wide"><button v-if="processingProduct ? canReadProcessingCharges : customerPortal" type="button" class="secondary" :disabled="loading || saving" @click="previewForSubmit">预览费用</button><button type="button" class="primary" :disabled="loading || saving || Boolean(preview && !preview.can_submit) || Boolean(processingProduct && (lines[0].qty > productAvailable || (!pendingSource && !selectedProductSpec)))" @click="submit">{{ saving ? '提交中…' : '提交代发订单' }}</button></div>
       </fieldset>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }} <button v-if="isRecipientRegionError(error)" type="button" @click="editRecipientRegion">编辑地址，选择省市区</button></p><p v-if="notice" class="notice">{{ notice }}</p>

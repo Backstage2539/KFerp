@@ -12,6 +12,7 @@ import {
   fetchCustomerInventoryBatches,
   fetchProcessingRequests,
   type CustomerAssetInventory,
+  type CustomerPendingInbound,
   type CustomerInventoryBatch,
   type CustomerInventorySummary,
   type ProcessingRequest,
@@ -43,6 +44,7 @@ const inventoryUnit = ref('')
 const loading = ref(false)
 const errorMessage = ref('')
 const navigating = ref(false)
+const pendingInbound = ref<CustomerPendingInbound[]>([])
 const summary = ref<CustomerInventorySummary | null>(null)
 const batches = ref<CustomerInventoryBatch[]>([])
 const processingRequests = ref<ProcessingRequest[]>([])
@@ -52,7 +54,7 @@ let loadVersion = 0
 const firstBatch = computed(() => batches.value[0])
 const productName = computed(() => summary.value?.product_name || firstBatch.value?.product_name || `商品 ${productID.value}`)
 const skuCode = computed(() => summary.value?.sku_code || firstBatch.value?.sku_code || `SKU ${productID.value}`)
-const warehouses = computed(() => summary.value?.warehouses || Array.from(new Set(batches.value.map((item) => item.warehouse))))
+const warehouses = computed(() => asset.value?.warehouses?.map(row => row.warehouse_name || row.warehouse_code) || Array.from(new Set(batches.value.map(item => item.warehouse))))
 const canonicalIdentity = computed(() => bomSpecID.value > 0)
 const specLabel = computed(() => {
   if (canonicalIdentity.value) {
@@ -126,6 +128,7 @@ async function load() {
       bom_variant_id: requestedBomVariantID,
       spec_g: requestedSpecG,
     }
+    pendingInbound.value = (assetResponse.pending_inbound || []).filter(row => matchesCustomerInventoryIdentity(row, requestedIdentity))
     const currentSummary = (inventoryResponse.rows || []).find((item) => matchesCustomerInventoryIdentity(item, requestedIdentity)) || null
     if (!currentSummary) {
       summary.value = null
@@ -226,15 +229,12 @@ onShow(() => { void refreshMiniappShareMenu() })
             <text class="title">{{ productName }}</text>
             <text class="hint">{{ skuCode }} · 规格 {{ specLabel }}</text>
           </view>
-          <text class="available">可用 {{ asset?.physical_available_qty ?? summary?.available_qty ?? 0 }}</text>
+          <text class="available">可用 {{ asset?.physical_available_qty ?? asset?.available_qty ?? 0 }}</text>
         </view>
         <view class="summary-grid">
-          <view><text class="label">库存总数</text><text>{{ asset?.total_qty ?? summary?.total_qty ?? 0 }}</text></view>
-          <view><text class="label">订单占用</text><text>{{ summary?.reserved_qty || 0 }}</text></view>
-          <view><text class="label">实物可用</text><text>{{ asset?.physical_available_qty ?? summary?.physical_available_qty ?? summary?.available_qty ?? 0 }}</text></view>
-          <view><text class="label">购货待入库</text><text>{{ summary?.pending_inbound_qty || 0 }}</text></view>
-          <view><text class="label">待入库已预订</text><text>{{ summary?.pending_reserved_qty || 0 }}</text></view>
-          <view><text class="label">加工未入库可预订</text><text>{{ incompleteReservableQty }}</text></view>
+          <view><text class="label">库存总数</text><text>{{ asset?.total_qty ?? 0 }}</text></view>
+          <view><text class="label">订单占用</text><text>{{ asset?.occupied_qty ?? 0 }}</text></view>
+          <view><text class="label">实物可用</text><text>{{ asset?.physical_available_qty ?? asset?.available_qty ?? 0 }}</text></view>
           <view class="wide"><text class="label">所在仓库</text><text>{{ warehouses.join('、') || '暂无记录' }}</text></view>
         </view>
         <view v-if="asset?.stock_actions?.includes('dispatch')" class="action-row">
@@ -242,8 +242,18 @@ onShow(() => { void refreshMiniappShareMenu() })
         </view>
       </view>
 
+      <view v-if="pendingInbound.length" class="section">
+        <text class="section-title">购货待入库</text>
+        <view v-for="row in pendingInbound" :key="row.entitlement_id" class="source">
+          <view><text>{{ row.order_no }} · {{ row.warehouse_name || row.warehouse_code }}</text>
+            <text class="hint">待入库 {{ row.pending_inbound_qty }} {{ row.unit }} · 待入库已预订 {{ row.pending_reserved_qty }} {{ row.unit }} · 可新下代发量 {{ row.orderable_qty }} {{ row.unit }}</text>
+          </view>
+        </view>
+      </view>
+
       <view class="section">
         <text class="section-title">生产完成与来源工单</text>
+        <text v-if="incompleteReservableQty" class="hint">加工未入库可预订 {{ incompleteReservableQty }}</text>
         <view v-for="row in sourceRequestLines" :key="`${row.request.id}:${row.item.id || row.item.line_no}`" class="source" @tap="openProcessingRequest(row.request.id)">
           <view><text class="batch-no">{{ row.request.request_no }}</text><text class="hint">{{ productionStatusLabel(row.item.status || row.request.status) }}{{ row.item.completed_at ? ` ${row.item.completed_at}` : '' }} · 本规格申请 {{ row.progress.requestedQty }} · 入库 {{ row.progress.inboundQty }} · 剩余可预订 {{ row.progress.remainingReservableQty }}</text></view><text class="available">查看 ›</text>
         </view>

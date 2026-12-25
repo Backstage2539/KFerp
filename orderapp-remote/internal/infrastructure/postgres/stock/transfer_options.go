@@ -207,7 +207,11 @@ WHERE fi.warehouse=$1 AND (fi.onhand_units>0 OR fi.onhand_loose_g>0)`, productCo
 			if err != nil {
 				return stockapp.TransferOptionsResult{}, err
 			}
-			if retained && !allowRetained {
+			row.ConvertsToCustomerMaterial, err = isCustomerGreenTransferTx(ctx, tx, r.schema, row.ItemID, row.OwnerCustomerID, q.Warehouse, q.ToWarehouse)
+			if err != nil {
+				return stockapp.TransferOptionsResult{}, err
+			}
+			if retained && !allowRetained && !row.ConvertsToCustomerMaterial {
 				row.UnavailableReason = "客户寄存库存不能普通转仓"
 			}
 		}
@@ -218,6 +222,12 @@ WHERE fi.warehouse=$1 AND (fi.onhand_units>0 OR fi.onhand_loose_g>0)`, productCo
 		}
 		if e != nil {
 			return stockapp.TransferOptionsResult{}, e
+		}
+		if row.ConvertsToCustomerMaterial {
+			rg, rn, e = greenTransferReservedTx(ctx, tx, r.schema, row.BatchID, rg, rn, row.BomSpecID > 0 && stockWeightUnitGrams(row.InventoryUnit) > 0)
+			if e != nil {
+				return stockapp.TransferOptionsResult{}, e
+			}
 		}
 		if !unbound && row.BatchID > 0 {
 			row.ReservedG, row.ReservedUnits = &rg, &rn

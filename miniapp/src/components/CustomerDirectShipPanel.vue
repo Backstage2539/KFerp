@@ -10,6 +10,7 @@ import {
   createProductOrder,
   fetchDirectShipCatalog,
   fetchInventoryDispatchAvailability,
+  fetchCustomerAssetInventory,
   fetchDirectShipRequests,
   fetchProductOrderCatalog,
   fetchRecipientAddresses,
@@ -76,6 +77,7 @@ function initialLines(): DirectShipDraftLine[] {
   return [props.inventorySelection ? inventoryDispatchLine(props.inventorySelection) : createDirectShipDraftLine()]
 }
 const lines = ref<DirectShipDraftLine[]>(initialLines())
+const reservingInbound = computed(() => Boolean(props.inventorySelection?.source_entitlement_id))
 const inventoryAvailable = ref(props.inventorySelection?.available_qty || 0)
 const inventoryRemaining = computed(() => inventoryDispatchRemaining(inventoryAvailable.value, Number(lines.value[0]?.qty || 0)))
 const inventoryQuantityTooHigh = computed(() => Number(lines.value[0]?.qty || 0) > inventoryAvailable.value)
@@ -142,9 +144,9 @@ const quoteFlow = useCustomerOrderQuote<DirectShipPreview>({
   clear: () => { preview.value = null; errorMessage.value = '' },
   apply: checked => {
     preview.value = checked
-    if (props.inventorySelection && checked.physical_available_qty !== undefined) inventoryAvailable.value = checked.physical_available_qty
+    if (props.inventorySelection && !reservingInbound.value && checked.physical_available_qty !== undefined) inventoryAvailable.value = checked.physical_available_qty
     if (props.inventorySelection) {
-      errorMessage.value = checked.can_submit ? '' : `当前可发 ${inventoryAvailable.value} ${props.inventorySelection.inventory_unit}，请调整数量`
+      errorMessage.value = checked.can_submit ? '' : `当前${reservingInbound.value ? '可新下代发' : '可发'} ${inventoryAvailable.value} ${props.inventorySelection.inventory_unit}，请调整数量`
     } else {
       errorMessage.value = checked.can_submit || (stockScenario.value && checked.needs_topup) ? '' : '当前可履约数量不足，请核对商品数量'
     }
@@ -244,6 +246,13 @@ async function loadCatalog(current: () => boolean) {
       if (current()) loading.value = false
     }
 }
+async function selectionAvailability(token: string, selection: InventoryShipSelection) {
+  if (!selection.source_entitlement_id) return fetchInventoryDispatchAvailability(token, selection)
+  const inventory = await fetchCustomerAssetInventory(token)
+  const source = inventory.pending_inbound?.find(row => row.entitlement_id === selection.source_entitlement_id)
+  return { available_qty: source?.can_reserve_dispatch ? source.orderable_qty : 0 }
+}
+
 async function load() {
   if (props.inventorySelection) {
     const selection = props.inventorySelection
@@ -252,7 +261,7 @@ async function load() {
       loading.value = true
       try {
         const [stock, addresses] = await Promise.all([
-          fetchInventoryDispatchAvailability(token, selection),
+          selectionAvailability(token, selection),
           props.recipientAccess ? fetchRecipientAddresses(token) : null,
         ])
         if (!current()) return
@@ -437,7 +446,8 @@ function setOrderDate(event: PickerChangeEvent) { if (props.readOnly) return; or
 function payload() {
   const recipient = props.recipientAccess && !retainedPurchase.value ? selectedRecipient.value : null
   return {
-    physical_stock_only: props.inventorySelection ? true : undefined,
+    source_entitlement_id: props.inventorySelection?.source_entitlement_id,
+    physical_stock_only: props.inventorySelection && !reservingInbound.value ? true : undefined,
     fulfillment_mode: isProductOrder.value ? undefined : fulfillmentMode.value || undefined,
     delivery_mode: isProductOrder.value ? deliveryMode.value : undefined,
     delivery_warehouse_code: isProductOrder.value && deliveryMode.value === 'customer_stock' ? purchaseWarehouse.value : undefined,
@@ -515,9 +525,9 @@ async function submitRequest() {
   } catch (error) {
     if (!current()) return
     errorMessage.value = error instanceof Error ? error.message : '订单提交失败'
-    if (props.inventorySelection && error instanceof MiniRequestError && error.code === 'physical_stock_changed') {
+    if (props.inventorySelection && error instanceof MiniRequestError && (error.code === 'physical_stock_changed' || reservingInbound.value)) {
       try {
-        const stock = await fetchInventoryDispatchAvailability(token, props.inventorySelection)
+        const stock = await selectionAvailability(token, props.inventorySelection)
         if (current()) inventoryAvailable.value = stock.available_qty
       } catch {
         // Keep the stock change message from the write and allow another preview.
@@ -598,18 +608,19 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <view class="inventory-ship-copy">
           <text class="inventory-ship-name">{{ inventorySelection.product_name }}</text>
           <text class="muted">{{ inventorySelection.spec_label }}</text>
-          <text class="inventory-ship-stock">可发 {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
+          <text v-if="reservingInbound" class="muted">{{ inventorySelection.order_no }} · 已购待入库</text>
+          <text class="inventory-ship-stock">{{ reservingInbound ? '可新下代发量' : '可发' }} {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
         </view>
       </view>
       <template v-if="orderFormAvailable">
         <view class="inventory-ship-card">
-          <text class="field-label">寄出数量</text>
+          <text class="field-label">{{ reservingInbound ? '预订代发数量' : '寄出数量' }}</text>
           <view class="quantity-field inventory-ship-quantity">
             <input :value="lines[0].qty || ''" type="number" :disabled="readOnly || submitting" placeholder="填写数量" @input="setInventoryShipQuantity" />
             <text>{{ inventorySelection.inventory_unit }}</text>
           </view>
-          <text v-if="inventoryRemaining !== null" class="muted">寄出后剩余 {{ inventoryRemaining }} {{ inventorySelection.inventory_unit }}</text>
-          <text v-else-if="inventoryQuantityTooHigh" class="shortage">最多可发 {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
+          <text v-if="inventoryRemaining !== null" class="muted">{{ reservingInbound ? '下单后剩余' : '寄出后剩余' }} {{ inventoryRemaining }} {{ inventorySelection.inventory_unit }}</text>
+          <text v-else-if="inventoryQuantityTooHigh" class="shortage">{{ reservingInbound ? '最多可新下代发' : '最多可发' }} {{ inventoryAvailable }} {{ inventorySelection.inventory_unit }}</text>
         </view>
         <view class="inventory-ship-card">
           <text class="field-label">收件人</text>

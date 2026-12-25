@@ -32,7 +32,8 @@ func TestBusinessIdentityGuardRequiresCurrentVariantForNewIdentityPostgres(t *te
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE") })
 
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
-		CREATE TABLE %[1]s.products(
+		CREATE TABLE %[1]s.order_resolution_stock_returns(id bigint PRIMARY KEY, source_kind text NOT NULL);
+        CREATE TABLE %[1]s.products(
 			id BIGINT PRIMARY KEY,active BOOLEAN NOT NULL DEFAULT true,
 			parent_product_id BIGINT NOT NULL DEFAULT 0,auto_derived_sku BOOLEAN NOT NULL DEFAULT false
 		);

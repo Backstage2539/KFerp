@@ -776,6 +776,12 @@ func (r *Repository) loadMiniCustomerFinishedStock(ctx context.Context, q miniDi
 }
 
 func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, q miniDirectShipQuerier, customerID int64, lock bool, excludeOrder int64, warehouseScope ...map[string]bool) (miniStockSnapshot, error) {
+	return r.loadCustomerFinishedStock(ctx, q, customerID, lock, excludeOrder, false, warehouseScope...)
+}
+
+// Inventory follows the customer's actual warehouse. Dispatch candidates must
+// stay within the warehouses eligible for shipping.
+func (r *Repository) loadCustomerFinishedStock(ctx context.Context, q miniDirectShipQuerier, customerID int64, lock bool, excludeOrder int64, allCustomerWarehouses bool, warehouseScope ...map[string]bool) (miniStockSnapshot, error) {
 	var allowed map[string]bool
 	if len(warehouseScope) > 0 {
 		allowed = warehouseScope[0]
@@ -800,7 +806,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 		       GREATEST(COALESCE(fi.onhand_units,0),0), GREATEST(COALESCE(fi.onhand_loose_g,0),0), fi.updated_at
 		FROM %s.finished_inventory fi
 		JOIN %s.warehouses w ON w.code=fi.warehouse AND w.active=true
-		  AND w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished')
+		  AND (w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished') OR ($2 AND w.customer_id=$1 AND w.is_virtual AND fi.owner_customer_id=$1))
 		  AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual AND fi.owner_customer_id=$1))
 		LEFT JOIN %s.products p ON p.id=fi.product_id
 		LEFT JOIN %s.production_bom_specs spec ON spec.id=fi.bom_spec_id
@@ -808,7 +814,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 		WHERE (COALESCE(fi.onhand_units,0)>0 OR COALESCE(fi.onhand_loose_g,0)>0)
 		  AND fi.owner_customer_id IN (0,$1)
 		ORDER BY fi.product_id, fi.spec_g, w.sort_order, fi.warehouse%s
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID, allCustomerWarehouses)
 	if err != nil {
 		return miniStockSnapshot{}, err
 	}
@@ -871,7 +877,7 @@ func (r *Repository) loadMiniCustomerFinishedStockForOrder(ctx context.Context, 
 		inventory[idx].ReservedQty = allReservations[miniWarehouseStockKey(inventory[idx].ProductID, inventory[idx].BomSpecID, inventory[idx].SpecG, inventory[idx].Warehouse)]
 	}
 
-	batches, err := r.loadMiniFinishedBatches(ctx, q, customerID, batchReservations, lock)
+	batches, err := r.loadMiniFinishedBatches(ctx, q, customerID, batchReservations, lock, allCustomerWarehouses)
 	if err != nil {
 		return miniStockSnapshot{}, err
 	}
@@ -1121,7 +1127,7 @@ func (r *Repository) loadMiniStockReservations(ctx context.Context, q miniDirect
 		FROM %s.order_stock_batch_allocations a
 		JOIN %s.orders o ON o.id=a.order_id AND o.customer_id=$1
 		JOIN %s.warehouses w ON w.code=COALESCE(NULLIF(a.warehouse,''), NULLIF(o.source_warehouse,''), 'finished_goods')
-		  AND w.active=true AND w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished')
+		  AND w.active=true AND (w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished') OR (w.customer_id=$1 AND w.is_virtual))
 		  AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual AND o.customer_id=$1))
  LEFT JOIN %s.production_bom_specs bspec ON bspec.id=a.bom_spec_id
  LEFT JOIN %s.production_bom_version_variants bvar ON bvar.id=a.bom_variant_id AND bvar.bom_spec_id=a.bom_spec_id
@@ -1182,7 +1188,7 @@ func (r *Repository) loadMiniStockReservations(ctx context.Context, q miniDirect
 	return all, legacy, byBatch, nil
 }
 
-func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectShipQuerier, customerID int64, reservations map[int64]int64, lock bool) ([]miniFinishedBatchRow, error) {
+func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectShipQuerier, customerID int64, reservations map[int64]int64, lock, allCustomerWarehouses bool) ([]miniFinishedBatchRow, error) {
 	if !relationExists(ctx, q, fmt.Sprintf("%s.stock_batches", r.schema)) || !relationExists(ctx, q, fmt.Sprintf("%s.stock_ledger_entries", r.schema)) {
 		return []miniFinishedBatchRow{}, nil
 	}
@@ -1213,7 +1219,7 @@ func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectSh
 			ORDER BY l.id DESC LIMIT 1
 		) latest ON true
 		JOIN %s.warehouses w ON w.code=latest.warehouse AND w.active=true
-		  AND w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished')
+		  AND (w.kind IN ('finished','customer_processing','customer_finished','customer','shared_finished') OR ($2 AND w.customer_id=$1 AND w.is_virtual AND b.owner_customer_id=$1))
 		  AND (w.customer_id=$1 OR (w.customer_id=0 AND NOT w.is_virtual AND b.owner_customer_id=$1))
 		LEFT JOIN %s.products p ON p.id=b.item_id
 		LEFT JOIN %s.production_bom_specs spec ON spec.id=b.bom_spec_id
@@ -1227,7 +1233,7 @@ func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectSh
 		WHERE b.item_type='finished_product' AND b.owner_customer_id IN (0,$1)
 		  AND (COALESCE(b.qty_units,0)>0 OR COALESCE(b.qty_g,0)>0 OR COALESCE(b.remaining_units,0)>0 OR COALESCE(b.remaining_g,0)>0)
 		ORDER BY b.created_at, b.id%s
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause), customerID, allCustomerWarehouses)
 	if err != nil {
 		return nil, err
 	}
@@ -1249,14 +1255,7 @@ func (r *Repository) loadMiniFinishedBatches(ctx context.Context, q miniDirectSh
 	return out, rows.Err()
 }
 
-func miniDirectShipQualityAvailable(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "hold", "held", "frozen", "blocked", "rejected", "reject", "failed", "冻结", "冻结批次", "不合格", "拒收":
-		return false
-	default:
-		return true
-	}
-}
+func miniDirectShipQualityAvailable(status string) bool { return inventorydomain.DispatchQualityAvailable(status) }
 
 func miniStockKey(productID, bomSpecID, specG int64) string {
 	if bomSpecID > 0 {
@@ -1304,8 +1303,9 @@ func miniDirectShipRequestHash(cmd app.MiniDirectShipCommand) (string, error) {
 		RecipientCompany      string                  `json:"recipient_company"`
 		Items                 []itemHash              `json:"items"`
 		Note                  string                  `json:"note"`
+		SourceEntitlementID   int64                   `json:"source_entitlement_id,omitempty"`
 		PhysicalStockOnly     bool                    `json:"physical_stock_only,omitempty"`
-	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note, cmd.PhysicalStockOnly}
+	}{cmd.FreightOverride, cmd.FulfillmentMode, cmd.DeliveryMode, cmd.DeliveryWarehouseCode, cmd.UsageCode, cmd.OrderDate, cmd.RecipientName, cmd.RecipientPhone, cmd.Province, cmd.City, cmd.District, cmd.DetailAddress, cmd.RecipientCompany, items, cmd.Note, cmd.SourceEntitlementID, cmd.PhysicalStockOnly}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", err

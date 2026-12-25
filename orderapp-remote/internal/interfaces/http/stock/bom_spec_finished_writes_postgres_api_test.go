@@ -36,7 +36,8 @@ CREATE TABLE %[1]s.materials (
 	onhand_g BIGINT NOT NULL DEFAULT 0,onhand_units BIGINT NOT NULL DEFAULT 0,
 	min_level_g BIGINT NOT NULL DEFAULT 0,min_level_units BIGINT NOT NULL DEFAULT 0,updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE TABLE %[1]s.products (id BIGINT PRIMARY KEY,name TEXT NOT NULL,customer_id BIGINT NOT NULL DEFAULT 0, parent_product_id BIGINT NOT NULL DEFAULT 0,auto_derived_sku BOOLEAN NOT NULL DEFAULT false,active BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE %[1]s.order_resolution_stock_returns(id bigint PRIMARY KEY, source_kind text NOT NULL);
+        CREATE TABLE %[1]s.products (id BIGINT PRIMARY KEY,name TEXT NOT NULL,customer_id BIGINT NOT NULL DEFAULT 0, parent_product_id BIGINT NOT NULL DEFAULT 0,auto_derived_sku BOOLEAN NOT NULL DEFAULT false,active BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE %[1]s.work_orders (id BIGINT PRIMARY KEY,work_order_no TEXT NOT NULL DEFAULT '',product_id BIGINT NOT NULL DEFAULT 0,bom_spec_id BIGINT NOT NULL DEFAULT 0,bom_variant_id BIGINT NOT NULL DEFAULT 0,bom_version_id BIGINT NOT NULL DEFAULT 0);
 CREATE TABLE %[1]s.produce_running_items(id BIGINT PRIMARY KEY,product_id BIGINT,bom_spec_id BIGINT,bom_variant_id BIGINT);
 CREATE TABLE %[1]s.finished_inventory (
@@ -285,6 +286,38 @@ UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=42 WHERE output_t
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT (SELECT remaining_units FROM %[1]s.stock_batches WHERE batch_code=$1),(SELECT onhand_units FROM %[1]s.finished_inventory WHERE product_id=7 AND bom_spec_id=91 AND warehouse='customer_74' AND owner_customer_id=74)`, schema), sourceBatch).Scan(&sourceUnits, &destinationUnits); err != nil || sourceUnits != 8 || destinationUnits != 4 {
 		t.Fatalf("page submit must be idempotent: source=%d target=%d error=%v", sourceUnits, destinationUnits, err)
 	}
+	t.Run("frozen customer green batch can transfer to its mapped raw material", func(t *testing.T) {
+		mustExecStockHTTPPostgres(t, ctx, pool, fmt.Sprintf(`
+ALTER TABLE %[1]s.products ADD COLUMN product_kind text NOT NULL DEFAULT 'green_bean';
+ALTER TABLE %[1]s.materials ADD COLUMN IF NOT EXISTS deprecated_at timestamptz, ADD COLUMN IF NOT EXISTS is_semi_finished boolean DEFAULT false;
+INSERT INTO %[1]s.materials(id,code,name,kind,unit,owner_customer_id) VALUES(210,'CSTM-0000000210','客户生豆','bean','kg',74);
+INSERT INTO %[1]s.customer_green_sale_materials VALUES(74,7,210);
+INSERT INTO %[1]s.warehouses(code,name,kind,active,customer_id) VALUES('customer_74_raw','客户原料仓','raw',true,74);
+CREATE TABLE %[1]s.customer_stock_entitlements(id bigint PRIMARY KEY, source_order_item_id bigint,status text);
+CREATE TABLE %[1]s.customer_stock_entitlement_receipts(entitlement_id bigint,stock_batch_id bigint);
+CREATE TABLE %[1]s.order_items(id bigint PRIMARY KEY,material_unit_weight_g numeric);
+INSERT INTO %[1]s.order_items VALUES(788,227);
+INSERT INTO %[1]s.customer_stock_entitlements VALUES(37,788,'active');
+INSERT INTO %[1]s.customer_stock_entitlement_receipts
+ SELECT 37,id FROM %[1]s.stock_batches WHERE item_type='finished_product' AND owner_customer_id=74 AND remaining_units>0;
+`, schema))
+		var batch string
+		if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT batch_code FROM %s.stock_batches WHERE item_type='finished_product' AND owner_customer_id=74 AND remaining_units>0`, schema)).Scan(&batch); err != nil {
+			t.Fatal(err)
+		}
+		reply := pagePost("/api/stock-entries", fmt.Sprintf(`{"purpose":"material_transfer","items":[{"item_type":"finished_product","batch_code":%q,"product_id":7,"bom_spec_id":91,"bom_variant_id":191,"owner_customer_id":74,"inventory_unit":"袋","from_warehouse":"customer_74","to_warehouse":"customer_74_raw","qty_units":1}]}`, batch))
+		var converted struct{ ID int64 }
+		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &converted) != nil {
+			t.Fatalf("frozen conversion = %d %s", reply.Code, reply.Body.String())
+		}
+		var grams int64
+		if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT qty_g FROM %s.material_batch_locations WHERE material_id=210 AND warehouse='customer_74_raw'`, schema)).Scan(&grams); err != nil || grams != 227 {
+			t.Fatalf("raw grams=%d err=%v", grams, err)
+		}
+		if rev := pagePost(fmt.Sprintf("/api/stock-documents/%d/cancel", converted.ID), "{}"); rev.Code != http.StatusOK {
+			t.Fatalf("frozen reversal=%d %s", rev.Code, rev.Body.String())
+		}
+	})
 	cancelled := pagePost(fmt.Sprintf("/api/stock-documents/%d/cancel", doc.ID), `{}`)
 	if cancelled.Code != http.StatusOK {
 		t.Fatalf("page cancel: %d %s", cancelled.Code, cancelled.Body.String())

@@ -251,7 +251,8 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	e.GET("/api/stock/transfer-options", func(c echo.Context) error {
 		limit := stockLimit(c)
 		result, err := stockSvc.ListTransferOptions(c.Request().Context(), stockapp.TransferOptionsQuery{
-			Warehouse: c.QueryParam("warehouse"), ItemType: c.QueryParam("item_type"), Q: c.QueryParam("q"),
+			ToWarehouse: strings.TrimSpace(c.QueryParam("to_warehouse")),
+			Warehouse:   c.QueryParam("warehouse"), ItemType: c.QueryParam("item_type"), Q: c.QueryParam("q"),
 			ItemID: int64(support.IntParam(c, "item_id", 0)), BomSpecID: int64(support.IntParam(c, "bom_spec_id", 0)),
 			SpecG: int64(support.IntParam(c, "spec_g", 0)), Limit: limit, Offset: stockOffsetForLimit(c, limit),
 		})

@@ -16,6 +16,7 @@ import (
 )
 
 type miniCustomerFulfillmentFake struct {
+	pendingInbound    []customerfulfillmentapp.CustomerPendingInbound
 	assetRows         []customerfulfillmentapp.CustomerAssetInventory
 	scopeCustomerID   int64
 	calls             int
@@ -157,6 +158,10 @@ func (f *miniCustomerFulfillmentFake) CustomerAssetInventoryScope(_ context.Cont
 	f.scopeCustomerID = id
 	return customerfulfillmentapp.CustomerInventoryScope{InventoryTypes: []string{"finished_product"}, Warehouses: []customerfulfillmentapp.CustomerInventoryWarehouse{{WarehouseCode: "bound_9", WarehouseName: "客户成品仓", Kind: "finished"}}}, nil
 }
+func (f *miniCustomerFulfillmentFake) ListCustomerPendingInbound(ctx context.Context, id int64) ([]customerfulfillmentapp.CustomerPendingInbound, error) {
+	return f.pendingInbound, nil
+}
+
 func (f *miniCustomerFulfillmentFake) ListCustomerAssetInventory(_ context.Context, query customerfulfillmentapp.CustomerAssetInventoryQuery) ([]customerfulfillmentapp.CustomerAssetInventory, error) {
 	f.calls++
 	if f.assetRows != nil {

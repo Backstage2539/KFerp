@@ -14,6 +14,9 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 	if err := ensureStockLedgerTables(ctx, pool, schema); err != nil {
 		return err
 	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.customer_green_sale_materials(customer_id bigint NOT NULL,product_id bigint NOT NULL,material_id bigint NOT NULL,PRIMARY KEY(customer_id,product_id))`, schema)); err != nil {
+		return err
+	}
 	if err := ensureMaterialBatchTables(ctx, pool, schema); err != nil {
 		return err
 	}

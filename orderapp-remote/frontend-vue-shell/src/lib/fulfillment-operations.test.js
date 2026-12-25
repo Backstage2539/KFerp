@@ -8,7 +8,7 @@ test('stable modules preserve read access regardless of capabilities', () => {
  assert.equal(fulfillmentBusinessLabel('on_demand'), '现做现发')
 })
 test('physical available never includes purchased pending inbound', () => {
- assert.deepEqual(fulfillmentStockQuantities({total_qty:20,available_qty:15,occupied_qty:5,physical_available_qty:7,pending_inbound_qty:10,pending_reserved_qty:2}), {physical:10,reserved:3,shippable:7,pending:10,pendingReserved:2})
+ assert.deepEqual(fulfillmentStockQuantities({total_qty:20,available_qty:15,occupied_qty:5,physical_available_qty:7,pending_inbound_qty:10,pending_reserved_qty:2}), {physical:20,reserved:5,shippable:7})
 })
 test('todo counts use authoritative totals and route to the exact server queue', () => {
  const cards=fulfillmentTodoCards({pending_shipment:131,stock_waiting:4,pending_payment:7,unsettled_fee_count:5})

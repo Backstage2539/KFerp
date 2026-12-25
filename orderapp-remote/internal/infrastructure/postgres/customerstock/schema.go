@@ -36,6 +36,15 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  receipt_key TEXT NOT NULL,running_item_id BIGINT NOT NULL,stock_batch_id BIGINT NOT NULL,batch_code TEXT NOT NULL,
  warehouse_code TEXT NOT NULL,quantity BIGINT NOT NULL CHECK(quantity>0),created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  UNIQUE(entitlement_id,receipt_key));
+ ALTER TABLE %[1]s.customer_stock_entitlements ADD COLUMN IF NOT EXISTS receipt_unit_g bigint NOT NULL DEFAULT 0 CHECK(receipt_unit_g>=0);
+ ALTER TABLE %[1]s.customer_stock_entitlements ADD COLUMN IF NOT EXISTS receipt_remainder_g bigint NOT NULL DEFAULT 0 CHECK(receipt_remainder_g>=0);
+ ALTER TABLE %[1]s.customer_stock_supply_reservations ADD COLUMN IF NOT EXISTS allocated_remainder_g bigint NOT NULL DEFAULT 0 CHECK(allocated_remainder_g>=0);
+ ALTER TABLE %[1]s.customer_stock_entitlement_receipts ADD COLUMN IF NOT EXISTS loose_g bigint NOT NULL DEFAULT 0 CHECK(loose_g>=0);
+ DO $migrate_receipt$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='%[1]s.customer_stock_entitlement_receipts'::regclass AND conname='retained_receipt_has_quantity') THEN
+   ALTER TABLE %[1]s.customer_stock_entitlement_receipts DROP CONSTRAINT IF EXISTS customer_stock_entitlement_receipts_quantity_check;
+   ALTER TABLE %[1]s.customer_stock_entitlement_receipts ADD CONSTRAINT retained_receipt_has_quantity CHECK(quantity>=0 AND (quantity>0 OR loose_g>0));
+ END IF; END $migrate_receipt$;
  CREATE OR REPLACE FUNCTION %[1]s.customer_stock_guard_return_counter() RETURNS trigger LANGUAGE plpgsql AS $fn$
  DECLARE actual BIGINT:=0;
  BEGIN
@@ -66,7 +75,7 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  DECLARE depended BOOLEAN; nos TEXT;
  BEGIN
  SELECT EXISTS(SELECT 1 FROM %[1]s.customer_stock_entitlements e WHERE e.source_order_id=target AND
-  (e.received_qty>0 OR EXISTS(SELECT 1 FROM %[1]s.customer_stock_supply_reservations r WHERE r.entitlement_id=e.id AND r.reserved_qty>r.released_qty))) INTO depended;
+  (e.received_qty>0 OR e.receipt_remainder_g>0 OR EXISTS(SELECT 1 FROM %[1]s.customer_stock_supply_reservations r WHERE r.entitlement_id=e.id AND r.reserved_qty>r.released_qty))) INTO depended;
  IF depended THEN RETURN true; END IF;
  SELECT order_no INTO nos FROM %[1]s.orders WHERE id=target;
  IF to_regclass('%[1]s.work_orders') IS NOT NULL THEN

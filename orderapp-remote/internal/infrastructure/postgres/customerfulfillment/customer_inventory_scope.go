@@ -39,6 +39,16 @@ func (r *Repository) CustomerAssetInventoryScope(ctx context.Context, customerID
 			scope.Warehouses = append(scope.Warehouses, w)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return scope, err
+	}
+	if !types["finished_product"] && len(scope.Warehouses) > 0 {
+		var finished bool
+		if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.finished_inventory WHERE warehouse=ANY($1) AND owner_customer_id=$2 AND (onhand_units>0 OR onhand_loose_g>0))`, r.schema), customerInventoryWarehouseCodes(scope), customerID).Scan(&finished); err != nil {
+			return scope, err
+		}
+		types["finished_product"] = finished
+	}
 	for _, key := range []string{"finished_product", "green_bean", "packaging", "semi_finished"} {
 		if types[key] {
 			scope.InventoryTypes = append(scope.InventoryTypes, key)
