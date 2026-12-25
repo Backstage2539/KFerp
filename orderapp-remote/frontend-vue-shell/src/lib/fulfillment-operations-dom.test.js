@@ -593,6 +593,25 @@ test('客户烘焙选档后直接装满，改为指定袋数时重算余量，�
   } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 
+test('同批混装只显示一次待计划，保留不同计划、工单和各规格进度', async () => {
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const original=globalThis.fetch
+  const rows = [
+    {id:81,request_no:'PJ-MIX',items:['500 g','227 g','10 g','10 袋/盒'].map((spec_name,i)=>({id:i+1,spec_name,qty:i+1,inventory_unit:i===3?'盒':'袋'}))},
+    {id:82,request_no:'PJ-PLANS',items:[{production_plan_id:71},{production_plan_id:71},{production_plan_id:72},{work_order_no:'WO-77',production_plan_id:72},{},{}].map((item,i)=>({...item,id:i+10}))},
+  ].map(row=>({...row,roast_batch:{input_g:4000,lines:[]}}))
+  globalThis.fetch=async()=>response({rows})
+  const app=createApp(component,{customerContextId:8,embedded:true,portalPage:'customerProcessing'})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const cells = no => button(no).closest('tr').cells
+    assert.equal(cells('PJ-MIX')[5].textContent.trim(),'待计划')
+    assert.equal(cells('PJ-MIX')[4].children.length,4)
+    assert.match(cells('PJ-MIX')[4].textContent,/10 袋\/盒/)
+    assert.equal(cells('PJ-PLANS')[5].textContent.trim(),'计划 #71、计划 #72、WO-77、2 项待计划')
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
 test('烘焙工单按规格显示实际进度，修改整单时原单编号参与试算和提交',async()=>{
   const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
   const original=globalThis.fetch

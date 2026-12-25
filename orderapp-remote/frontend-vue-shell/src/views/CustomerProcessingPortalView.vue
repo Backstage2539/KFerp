@@ -250,18 +250,21 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in processingRequests" :key="row.id" class="clickable-row" @click="selectProcessingRequest(row.id)">
+            <tr v-for="row in processingRequests" :key="row.id" class="clickable-row" :class="{ 'roast-row': row.roast_batch }" @click="selectProcessingRequest(row.id)">
               <td><button class="number-link" @click.stop="selectProcessingRequest(row.id)">{{ row.request_no }}</button><small>{{ row.created_at }}</small></td>
               <td v-if="row.roast_batch">咖啡烘焙 · {{ roastWeight(row.roast_batch.input_g) }}<small>{{ row.customer_name || data.customer_name }}</small></td>
               <td v-else>{{ row.work_order_type_name || '历史代加工' }}<small>{{ row.customer_name || data.customer_name }}</small></td>
-              <td v-if="row.roast_batch">{{ roastSummary(row.roast_batch) }}</td>
+              <td v-if="row.roast_batch">
+                <div v-for="(line,index) in roastResults(row.roast_batch)" :key="index">{{ line.title }} × {{ line.amount }}</div>
+              </td>
               <td v-else>{{ (row.items || []).map((item) => `${item.product_name} ${item.spec_name || ''}`).join('、') }}</td>
               <td>{{ processingStatusLabel(row.status, row.work_order_type_name) }}</td>
               <td v-if="row.roast_batch">
                 <div v-for="item in row.items" :key="item.id">{{ item.spec_name || item.product_name }} · {{ item.qty }} / {{ item.actual_inbound_qty || 0 }} / {{ customerProcessingProgress(item).remainingReservableQty }} {{ item.inventory_unit }}</div>
               </td>
               <td v-else>{{ row.requested_qty || 0 }} / {{ row.actual_inbound_qty || 0 }} / {{ row.remaining_reservable_qty || 0 }}</td>
-              <td>{{ (row.items || []).map((item) => item.work_order_no || (item.production_plan_id ? `计划 #${item.production_plan_id}` : '待计划')).join('、') }}</td>
+              <td v-if="row.roast_batch">{{ roastPlanSummary(row.items) }}</td>
+              <td v-else>{{ (row.items || []).map((item) => item.work_order_no || (item.production_plan_id ? `计划 #${item.production_plan_id}` : '待计划')).join('、') }}</td>
             </tr>
             <tr v-if="!processingRequests.length"><td colspan="6">暂无工单</td></tr>
           </tbody>
@@ -434,7 +437,7 @@ import { capabilityCodes, customerWorkspaceMenu, customerWorkspaceCapability, cu
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
 import RoastOrderForm from '../components/RoastOrderForm.vue'
-import { replacementProducts, roastResults, roastSummary, roastWeight } from '../lib/roast-order'
+import { replacementProducts, roastResults, roastWeight } from '../lib/roast-order'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { increasedQuantity, processingMaterialQuantities, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
@@ -541,6 +544,19 @@ function processingEndpointBase() {
     ? '/api/customer-processing/portal'
     : `/api/customer-processing/internal/${data.value.customer_id}`
 }
+function roastPlanSummary(items) {
+  const references = new Set()
+  let pending = 0
+  for (const item of items || []) {
+    if (item.work_order_no) references.add(item.work_order_no)
+    else if (item.production_plan_id) references.add(`计划 #${item.production_plan_id}`)
+    else pending++
+  }
+  if (!references.size) return pending ? '待计划' : '—'
+  if (pending) references.add(`${pending} 项待计划`)
+  return [...references].join('、')
+}
+
 function processingStatusLabel(status, typeName) {
   if (typeName && ['submitted', 'awaiting_schedule', 'planned'].includes(status)) return '待排产'
   return (
@@ -921,6 +937,12 @@ select {
 .price-preview {
   background: #f8faf8;
 }
+.roast-row .number-link,
+.roast-row td:nth-child(4) { white-space: nowrap; }
+.roast-row td:nth-child(3) { min-width: 14em; }
+.roast-row td:nth-child(5) { min-width: 13em; }
+.roast-row td:nth-child(3) div + div,
+.roast-row td:nth-child(5) div + div { margin-top: 4px; }
 .clickable-row{cursor:pointer}.clickable-row:hover{background:#f5faf6}.processing-detail-drawer{width:min(960px,96vw)}.processing-timeline{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:18px;margin:18px 0;border:1px solid #e4e8e5;border-radius:10px}.processing-timeline article{display:grid;justify-items:center;gap:6px;text-align:center}.processing-timeline article>span{width:14px;height:14px;border-radius:50%;background:#cfd7d2}.processing-timeline article.done>span,.processing-timeline article.current>span{background:#2f7a50}.processing-timeline article.current strong{color:#2f7a50}.processing-detail-metrics{margin-bottom:16px}.processing-detail-item{display:grid;gap:12px;padding:16px;margin-bottom:12px;border:1px solid #e2e8e4;border-radius:10px}.processing-detail-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.processing-detail-grid span{display:grid;gap:5px;color:#66736c}.related-order{display:flex;justify-content:space-between;gap:12px;padding:10px;border-radius:7px;background:#f7f5f1}@media(max-width:720px){.processing-timeline,.processing-detail-grid{grid-template-columns:repeat(2,1fr)}}
 .links {
   justify-content: flex-start;
