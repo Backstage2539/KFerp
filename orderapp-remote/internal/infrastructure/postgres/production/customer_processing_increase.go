@@ -25,6 +25,10 @@ func IncreaseProcessingWorkOrderPlanTx(ctx context.Context, tx pgx.Tx, schema st
 	if oldQty <= 0 || newQty <= oldQty {
 		return fmt.Errorf("新数量必须大于原数量")
 	}
+	return resizeProcessingPlanTx(ctx, tx, schema, planItemID, workID, requestItemID, oldQty, newQty, previousSupplyID...)
+}
+
+func resizeProcessingPlanTx(ctx context.Context, tx pgx.Tx, schema string, planItemID, workID, requestItemID int64, oldQty, newQty float64, previousSupplyID ...int64) error {
 	if planItemID <= 0 {
 		if workID > 0 {
 			return fmt.Errorf("工单缺少生产计划关联，请核对")
@@ -95,11 +99,26 @@ func IncreaseProcessingWorkOrderPlanTx(ctx context.Context, tx pgx.Tx, schema st
 			s.PlannedQty = float64(s.PlannedBatchCount) * s.BatchSizeQty
 		}
 		s.PlannedQty *= factor
+		if newQty < oldQty && s.SchedulingMode == "batch" && s.CustomBatchSizeQty != nil {
+			s.BatchSizeQty = roundProductionPlanQuantity(s.BatchSizeQty * factor)
+			s.CustomBatchSizeQty = &s.BatchSizeQty
+			if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.production_plan_operation_splits SET custom_batch_size_qty=$2 WHERE id=$1", schema), s.ID, s.BatchSizeQty); err != nil {
+				return err
+			}
+		}
 		s = plannedCapacitySplitMetricsWithBasis(s, item.SpecG, item.SalesSpecCount, item.PlannedOutputG)
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_operation_splits SET planned_qty=$2,planned_qty_g=$3,planned_batch_count=$4,planned_minutes=$5,planned_seconds=$6,planned_operation_cost=$7,updated_at=now() WHERE id=$1`, schema), s.ID, s.PlannedQty, s.PlannedQtyG, s.PlannedBatchCount, s.PlannedMinutes, s.PlannedSeconds, s.PlannedOperationCost); err != nil {
 			return err
 		}
 		itemSplits = append(itemSplits, s)
+	}
+	if newQty < oldQty {
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT processing_minimums_json,process_route_snapshot_json::text,planned_inventory_qty::float8,inventory_unit FROM %s.production_plan_items WHERE id=$1`, schema), item.ID).Scan(&item.ProcessingMinimums, &item.ProcessSnapshotJSON, &item.PlannedInventoryQty, &item.InventoryUnit); err != nil {
+			return err
+		}
+		if err = validateProcessingAllocations(item, itemSplits, true); err != nil {
+			return err
+		}
 	}
 	if len(previousSupplyID) > 0 && requestItemID > 0 {
 		if err = attachIncreasedProcessingSupplyTx(ctx, tx, schema, planID, planItemID, workID, requestItemID, previousSupplyID[0]); err != nil {
@@ -180,6 +199,11 @@ func resizeProcessingJobCards(ctx context.Context, tx pgx.Tx, schema string, wor
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.job_cards SET planned_input_qty=$2,planned_batch_count=$3,planned_minutes=$4,planned_operation_cost=$5,planned_seconds=$6 WHERE id=$1`, schema), c.id, nextInput, s.PlannedBatchCount, s.PlannedMinutes, s.PlannedOperationCost, s.PlannedSeconds); err != nil {
 			return err
+		}
+		if factor < 1 && s.CustomBatchSizeQty != nil {
+			if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.job_cards SET custom_batch_size_qty=$2 WHERE id=$1", schema), c.id, *s.CustomBatchSizeQty); err != nil {
+				return err
+			}
 		}
 		if err := resizeProcessingBatches(ctx, tx, schema, c.id, *s, nextInput, prior[c.seq], item); err != nil {
 			return err

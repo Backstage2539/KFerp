@@ -1680,6 +1680,7 @@ func (r Repository) ListWorkOrders(ctx context.Context, query productionapp.Work
 		       wo.batch_id,wo.product_id,wo.parent_product_id,wo.bom_spec_id,wo.bom_variant_id,wo.bom_source_product_id,wo.product_name,wo.spec_g,
 		       wo.sales_spec_count::float8,wo.inventory_qty_per_sales_unit::float8,wo.inventory_unit,
 		       wo.planned_inventory_qty::float8,COALESCE(wo.sales_spec_snapshot_json,'{}'::jsonb)::text,wo.bom_inherited,
+		       COALESCE((SELECT pi.processing_minimums_json FROM %s.production_plan_items pi WHERE pi.id=wo.production_plan_item_id),'[]'::jsonb),
 		       wo.planned_g,COALESCE(NULLIF(wo.planned_output_g,0),wo.planned_g),wo.status,
 		       COALESCE(wo.actual_cost,0),to_char(wo.created_at,'YYYY-MM-DD HH24:MI'),COALESCE(to_char(wo.completed_at,'YYYY-MM-DD HH24:MI'),''),
 		       COALESCE(NULLIF(wo.production_config_snapshot_json->'fields'->0->>'value_text',''), NULLIF(bound_bv.special_attrs_json->>'roast_level',''), COALESCE(p.roast_level,'')),
@@ -1786,7 +1787,7 @@ func (r Repository) ListWorkOrders(ctx context.Context, query productionapp.Work
 		WHERE %s
 		ORDER BY wo.created_at DESC, wo.id DESC
 		LIMIT $%d
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, where, limitArg), args...)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, where, limitArg), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1799,7 +1800,7 @@ func (r Repository) ListWorkOrders(ctx context.Context, query productionapp.Work
 			&row.OutputType, &row.OutputProductID, &row.OutputMaterialID, &row.OutputName, &row.OutputQty, &row.OutputUnit,
 			&row.BatchID, &row.ProductID, &row.ParentProductID, &row.BomSpecID, &row.BomVariantID, &row.BomSourceProductID, &row.ProductName, &row.SpecG,
 			&row.SalesSpecCount, &row.InventoryQtyPerSalesUnit, &row.InventoryUnit, &row.PlannedInventoryQty,
-			&row.SalesSpecSnapshotJSON, &row.BomInherited,
+			&row.SalesSpecSnapshotJSON, &row.BomInherited, &row.ProcessingMinimums,
 			&row.PlannedG, &row.PlannedOutputG, &row.Status, &row.ActualCost, &row.CreatedAt, &row.CompletedAt,
 			&row.RoastLevel, &row.YieldRate, &row.SuggestedInputG, &row.PlannedUnits, &row.PlannedLooseG, &row.OrderNos, &snapshotText, &row.WIPReservedG, &row.WIPConsumedG, &row.WIPRemainingReservedG, &row.BomVersionID, &row.ProcessTemplateID, &row.ProcessTemplateName, &row.ProcessSnapshotJSON, &row.OperationSummaryJSON,
 			&row.PlannedStartAt, &row.PlannedEndAt, &row.ShiftCode, &row.AssignedTo, &row.Priority, &row.SchedulingNote, &row.WorkCenter, &fallbackMaterialSummary,
@@ -2479,6 +2480,9 @@ func (r Repository) CancelWorkOrder(ctx context.Context, cmd productionapp.WorkO
 			return productionapp.WorkOrderRow{}, err
 		}
 	} else if err := releaseMaterialReservationsForWorkOrderTx(ctx, tx, r.schema, cmd.ID); err != nil {
+		return productionapp.WorkOrderRow{}, err
+	}
+	if err := refreshRoastActualsTx(ctx, tx, r.schema, cmd.ID, true); err != nil {
 		return productionapp.WorkOrderRow{}, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "work_order", &cmd.ID, "cancel", postgresinfra.StrPtr("status"), postgresinfra.StrPtr(status), postgresinfra.StrPtr("cancelled"), postgresinfra.AuditMeta{"note": cmd.Note, "running_item_id": runningItemID}); err != nil {

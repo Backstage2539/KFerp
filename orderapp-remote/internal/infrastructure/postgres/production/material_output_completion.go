@@ -359,6 +359,11 @@ func (r Repository) completeMaterialOutputWorkOrder(ctx context.Context, known p
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.production_material_receipts(id,work_order_id,running_item_id,material_batch_id,stock_entry_id,finished_g,finished_units,input_g,material_cost,operation_cost,completion_mode) VALUES($11,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, r.schema), wo.ID, run.ID, materialBatchID, entry.ID, finishedG, finishedUnits, actualInputG, materialCost, operationCost, cmd.CompletionMode, receiptID); err != nil {
 		return productionapp.WorkOrderCompleteResult{}, err
 	}
+	if partial && strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+		if err := refreshRoastActualsTx(ctx, tx, r.schema, wo.ID, false); err != nil {
+			return productionapp.WorkOrderCompleteResult{}, err
+		}
+	}
 	var cumulativeCost float64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(material_cost+operation_cost),0)::float8 FROM %s.production_material_receipts WHERE work_order_id=$1`, r.schema), wo.ID).Scan(&cumulativeCost); err != nil {
 		return productionapp.WorkOrderCompleteResult{}, err
@@ -456,9 +461,9 @@ func allocateMaterialOutputToDownstreamReservationsTx(ctx context.Context, tx pg
 		      WHERE consumer.id=dependency.work_order_id AND consumer.customer_id=$3
 		    )
 		  ))
-		ORDER BY dependency.work_order_id,reservation.id
+		ORDER BY (SELECT (to_jsonb(w)->'sales_spec_snapshot_json'->>'roast_priority')::bigint FROM %s.work_orders w WHERE w.id=dependency.work_order_id),dependency.work_order_id,reservation.id
 		FOR UPDATE OF reservation
-	`, schema, schema, schema), upstreamWorkOrderID, materialID, ownerCustomerID)
+	`, schema, schema, schema, schema), upstreamWorkOrderID, materialID, ownerCustomerID)
 	if err != nil {
 		return err
 	}

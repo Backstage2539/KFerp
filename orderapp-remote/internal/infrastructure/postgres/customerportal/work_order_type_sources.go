@@ -169,6 +169,16 @@ func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context,
 		return nil, rows.Err()
 	}
 	if len(types) > 0 {
+		edges, e := r.roastCatalogTx(ctx, tx, customerID)
+		if e != nil {
+			return nil, e
+		}
+		for i, p := range types {
+			if edge, found := edges[p.ID]; found {
+				types[i].RoastRequired = edge.Kind == "bean"
+				types[i].RoastDownstream = !types[i].RoastRequired
+			}
+		}
 		sources, e := r.workOrderSourceCandidates(ctx, tx, customerID, 0)
 		if e != nil {
 			return nil, e

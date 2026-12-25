@@ -755,7 +755,7 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 			}
 			return miniBusinessError(c, err)
 		}
-		return c.JSON(http.StatusOK, result)
+		return c.JSON(http.StatusOK, result.WithRoastReviewVisibility(false))
 	})
 
 	e.POST("/api/mini/processing-requests/preview", func(c echo.Context) error {
@@ -816,13 +816,16 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 				rows = rows[:limit]
 			}
 			for i := range rows {
-				rows[i] = rows[i].WithFeeVisibility(current.HasCapability(customerportalapp.CapabilitySettlement))
+				rows[i] = rows[i].WithFeeVisibility(current.HasCapability(customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(false)
 			}
 			return c.JSON(http.StatusOK, map[string]any{"rows": rows, "has_next": more})
 		}
 		rows, err := processingSvc.ListProcessingRequests(c.Request().Context(), token, limit)
 		if err != nil {
 			return miniBusinessError(c, err)
+		}
+		for i := range rows {
+			rows[i] = rows[i].WithRoastReviewVisibility(false)
 		}
 		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
 	})
@@ -847,7 +850,7 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		if err != nil {
 			return miniProcessingIncreaseError(c, err)
 		}
-		return c.JSON(http.StatusOK, map[string]any{"request": row})
+		return c.JSON(http.StatusOK, map[string]any{"request": row.WithRoastReviewVisibility(false)})
 	})
 	e.GET("/api/mini/processing-requests/:id", func(c echo.Context) error {
 		processingSvc, ok := svc.(miniProcessingRequestService)
@@ -866,7 +869,7 @@ func registerMiniAPIWithFees(e *echo.Echo, svc Service, messages MessagePublishe
 		if err != nil {
 			return miniBusinessError(c, err)
 		}
-		return c.JSON(http.StatusOK, map[string]any{"request": row})
+		return c.JSON(http.StatusOK, map[string]any{"request": row.WithRoastReviewVisibility(false)})
 	})
 
 	e.POST("/api/mini/fulfillment-orders", func(c echo.Context) error {

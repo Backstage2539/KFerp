@@ -232,7 +232,7 @@ func (a api) increaseSharedProcessingRequest(c echo.Context) error {
 	if err != nil {
 		return customerPortalError(c, customerportalapp.ProcessingResultError(err, portalHasCapability(scope, customerportalapp.CapabilitySettlement)))
 	}
-	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(strings.TrimSpace(c.Param("customer_id")) != "")})
 }
 
 func (a api) processingRequestByWorkOrder(c echo.Context) error {
@@ -254,7 +254,7 @@ func (a api) processingRequestByWorkOrder(c echo.Context) error {
 	if row == nil {
 		return c.JSON(http.StatusOK, map[string]any{"request": nil})
 	}
-	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+	return c.JSON(http.StatusOK, map[string]any{"request": row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(strings.TrimSpace(c.Param("customer_id")) != "")})
 }
 
 func (a api) getSharedProcessingRequest(c echo.Context) error {
@@ -276,7 +276,7 @@ func (a api) getSharedProcessingRequest(c echo.Context) error {
 		}
 		return customerPortalError(c, err)
 	}
-	return c.JSON(http.StatusOK, map[string]any{"request": result.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))})
+	return c.JSON(http.StatusOK, map[string]any{"request": result.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(strings.TrimSpace(c.Param("customer_id")) != "")})
 }
 
 func (a api) listSharedProcessingRequests(c echo.Context) error {
@@ -338,7 +338,7 @@ func (a api) listSharedProcessingRequests(c echo.Context) error {
 		return customerPortalError(c, err)
 	}
 	for i := range rows {
-		rows[i] = rows[i].WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement))
+		rows[i] = rows[i].WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(strings.TrimSpace(c.Param("customer_id")) != "")
 	}
 	return c.JSON(http.StatusOK, map[string]any{"rows": rows, "has_next": hasNext})
 }
@@ -387,7 +387,7 @@ func (a api) submitSharedProcessingRequest(c echo.Context) error {
 		}
 		return customerPortalError(c, err)
 	}
-	return c.JSON(http.StatusOK, row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)))
+	return c.JSON(http.StatusOK, row.WithFeeVisibility(portalHasCapability(scope, customerportalapp.CapabilitySettlement)).WithRoastReviewVisibility(strings.TrimSpace(c.Param("customer_id")) != ""))
 }
 
 func (a api) submitCustomerProcessingWorkOrder(c echo.Context) error {

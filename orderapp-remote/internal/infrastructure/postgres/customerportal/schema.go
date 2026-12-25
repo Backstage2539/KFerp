@@ -94,7 +94,7 @@ ALTER TABLE %s.customer_portal_profiles
 	if err := ensureBusinessSchema(ctx, pool, schema); err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.processing_job_requests ADD COLUMN IF NOT EXISTS pricing_quote JSONB", schema)); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.processing_job_requests ADD COLUMN IF NOT EXISTS pricing_quote JSONB, ADD COLUMN IF NOT EXISTS roast_batch JSONB, ADD COLUMN IF NOT EXISTS roast_plan JSONB, ADD COLUMN IF NOT EXISTS replaces_request_id BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS replaced_by_request_id BIGINT NOT NULL DEFAULT 0", schema)); err != nil {
 		return err
 	}
 	if err := ensureSettlementSourceLineSchema(ctx, pool, schema); err != nil {

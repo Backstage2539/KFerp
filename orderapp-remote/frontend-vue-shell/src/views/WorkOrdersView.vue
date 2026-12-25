@@ -60,7 +60,7 @@
             <td class="row-actions" data-label="快捷操作">
               <button class="primary compact" type="button" :disabled="loading || receiptBusy" @click="openPrimaryAction(row)">{{ receiptBusy && receivingWorkOrderID === Number(row.id) ? '正在入库…' : primaryActionLabel(row) }}</button>
               <button
-                v-for="source in workOrderLinkedReplenishmentSources(row)"
+                v-for="source in roastShortfall(row) ? [] : workOrderLinkedReplenishmentSources(row)"
                 :key="`replenish-${row.id}-${source.source_work_order_id}-${source.material_id}`"
                 class="secondary compact"
                 type="button"
@@ -68,7 +68,7 @@
                 @click="openLinkedReplenishment(row, source)"
               >关联补产</button>
               <button class="secondary compact" type="button" @click="openExecutionHub(row, 'summary')">查看工单</button>
-              <button v-if="canEditWorkOrderSplits(row)" class="secondary compact" type="button" @click="openWorkOrderSplitDrawer(row)">编辑拆分</button>
+              <button v-if="canEditWorkOrderSplits(row) && !roastShortfall(row)" class="secondary compact" type="button" @click="openWorkOrderSplitDrawer(row)">编辑拆分</button>
               <button v-if="canCancelWorkOrder(row)" class="secondary compact danger-text" type="button" @click="cancelWorkOrder(row)">取消工单</button>
             </td>
           </tr>
@@ -77,6 +77,43 @@
         </tbody>
       </table>
     </section>
+
+    <div v-if="shortfallReview" class="drawer-backdrop no-print" @click.self="closeShortfall">
+      <aside ref="shortfallDrawer" class="shortfall-review" role="dialog" aria-modal="true" aria-label="核对少产差额" tabindex="-1">
+        <header class="panel-head">
+          <h2>核对少产差额</h2>
+          <button class="secondary compact" type="button" :disabled="shortfallReview.busy" @click="closeShortfall">关闭</button>
+        </header>
+        <strong>{{ shortfallReview.row.work_order_no }} · {{ shortfallReview.row.output_name || shortfallReview.row.product_name }}</strong>
+        <p>{{ shortfallReview.info.detail }}</p>
+        <section class="shortfall-metrics">
+          <div><span>原计划</span><strong>{{ shortfallReview.info.planned }} {{ shortfallReview.info.output_unit }}</strong></div>
+          <div><span>按实收可做</span><strong>{{ shortfallReview.info.suggested }} {{ shortfallReview.info.output_unit }}</strong></div>
+          <div><span>最低生产量</span><strong>{{ shortfallReview.info.minimum }} {{ shortfallReview.info.output_unit }}</strong></div>
+        </section>
+        <section v-if="shortfallReview.info.downstream.length">
+          <h3>下游预计产量</h3>
+          <small>本次只调整当前工单。下游在收到实际产出后再核对。</small>
+          <p v-for="(task,i) in shortfallReview.info.downstream" :key="i"
+             :class="{ 'danger-text': task.suggested <= 0 || task.suggested < task.minimum }">
+            {{ task.name || '下游工单' }}　{{ task.planned }} → {{ task.suggested }} {{ task.output_unit }}，最低 {{ task.minimum }} {{ task.output_unit }}
+          </p>
+        </section>
+        <p v-if="!shortfallReview.info.canConfirm" class="error" role="alert">
+          本单或下游可做数量不足，不能开工。可关闭此窗口后通过「取消工单」释放余料。如有关联的下游工单，请从最后一道工序开始依次取消。
+        </p>
+        <p v-else-if="!canConfirmShortfall" class="muted">请有生产操作权限的员工核对并确认。</p>
+        <form v-else @submit.prevent="confirmShortfall">
+          <label><span>调整原因</span>
+            <textarea v-model="shortfallReview.note" :disabled="shortfallReview.busy" rows="3" required placeholder="填写本批实际交付情况及调整原因"></textarea>
+          </label>
+          <p v-if="shortfallReview.error" class="error" role="alert">{{ shortfallReview.error }}</p>
+          <button type="submit" class="primary" :disabled="shortfallReview.busy || !shortfallReview.note.trim()">
+            {{ shortfallReview.busy ? '正在确认…' : '确认调整为 ' + shortfallReview.info.suggested + ' ' + shortfallReview.info.output_unit }}
+          </button>
+        </form>
+      </aside>
+    </div>
 
     <div v-if="workOrderSplitRow" class="drawer-backdrop no-print" @click.self="closeWorkOrderSplitDrawer">
       <aside class="work-order-split-drawer" aria-label="工单工序产能拆分">
@@ -95,8 +132,8 @@
           <div class="split-operation-head">
             <strong>{{ operation.seq || operation.sequence_no || '-' }}. {{ operation.operation || '工序' }}</strong>
             <span>{{ operation.workstation || '工位待定' }}</span>
-            <button class="secondary compact" type="button" @click="autoSplitWorkOrderOperation(operation)" :disabled="!applicableOperationCapacities(operation, activeWorkstationCapacities).length">自动拆分</button>
-            <button class="secondary compact" type="button" @click="addWorkOrderOperationSplit(operation)">添加拆分</button>
+            <button class="secondary compact" type="button" @click="autoSplitWorkOrderOperation(operation)" :disabled="!applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow).length">自动拆分</button>
+            <button class="secondary compact" type="button" :disabled="!!processingRoastGrams(workOrderSplitRow, operation) && workOrderSplitRowsForOperation(operation).length > 0" @click="addWorkOrderOperationSplit(operation)">添加拆分</button>
           </div>
           <p class="split-variance">{{ workOrderVarianceLabel(operation) }}。产能少安排或超安排仅作提示，不阻止保存。</p>
           <div class="split-row" v-for="(split, splitIndex) in workOrderSplitRowsForOperation(operation)" :key="split.local_key || split.id || `${operation.seq}-${splitIndex}`">
@@ -104,7 +141,7 @@
               <span>工位产能</span>
               <select v-model.number="split.workstation_capacity_id" @change="applyWorkOrderSplitCapacity(split)">
                 <option value="0">选择工位产能，例如 布勒 18kg / 智烘 4kg</option>
-                <option v-for="capacity in applicableOperationCapacities(operation, activeWorkstationCapacities)" :key="capacity.id" :value="capacity.id">{{ capacityOptionLabel(capacity) }}</option>
+                <option v-for="capacity in applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow)" :key="capacity.id" :value="capacity.id">{{ capacityOptionLabel(capacity) }}</option>
               </select>
             </label>
             <label v-if="split.scheduling_mode === 'quantity'">
@@ -125,7 +162,7 @@
               <strong>{{ plannedCapacitySplitMetrics(split).planned_operation_cost ?? '未配置参考速度' }}</strong>
             </div>
             <button class="secondary compact danger-text" type="button" @click="removeWorkOrderOperationSplit(split)">删除</button>
-            <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id" :split="split" :rows="workOrderSplitRowsForOperation(operation)" :item="workOrderSplitRow" :capacities="workstationCapacities" :disabled="workOrderSplitSaving" :can-save-preset="canSaveCapacityPreset" @update="Object.assign(split, $event)" @preset-saved="addWorkOrderCapacityPreset" />
+            <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id && !processingRoastGrams(workOrderSplitRow, operation)" :split="split" :rows="workOrderSplitRowsForOperation(operation)" :item="workOrderSplitRow" :capacities="workstationCapacities" :disabled="workOrderSplitSaving" :can-save-preset="canSaveCapacityPreset" @update="Object.assign(split, $event)" @preset-saved="addWorkOrderCapacityPreset" />
             <p v-if="workOrderSplitInputError(split)" class="split-validation" role="alert">{{ workOrderSplitInputError(split) }}</p>
             <div v-if="splitBatchCards(split).length" class="split-batch-cards" aria-label="自动批次卡片">
               <div
@@ -217,6 +254,7 @@ import OperationReportingRecheck from '../components/OperationReportingRecheck.v
 import CapacityBatchEditor from '../components/CapacityBatchEditor.vue'
 import WorkOrderMaterialShortages from '../components/WorkOrderMaterialShortages.vue'
 import { fetchCurrentActor } from '../api/auth'
+import { useDialogFocus } from '../lib/dialog-focus'
 import { actorHasFullViewAccess } from '../lib/menu-permissions'
 import { weightUnit } from '../lib/operation-completion.js'
 import { formatPercent } from '../lib/manufacturing-loss'
@@ -225,6 +263,7 @@ import { clearRecordedOutputReceiptAttempt, readRecordedOutputReceiptAttempt, re
 import { loadProductionPlanWorkOrders } from '../lib/production-plan-work-orders'
 import {
   applicableOperationCapacities,
+  processingRoastGrams,
   applyCapacityBatchSnapshot,
   workOrderCapacitySummary,
   capacitySplitAvailabilityError,
@@ -252,6 +291,7 @@ import {
   workOrderHasUpstreamBlocker,
   workOrderOperationSplitsEndpoint,
   workOrderCancelEndpoint,
+  roastShortfall,
   workOrderStatusOptions,
   workOrderUpstreamBlockerLabel,
   workOrderUpstreamSupplyText,
@@ -450,7 +490,40 @@ function operationCurrentText(row) {
   return `${current.operation || '工序'} · ${state}${output > 0 ? ` · 已完成 ${formatWorkOrderQuantity(output, current.output_unit)}` : ''} · ${current.workstation || current.work_center || '待分配工位'}`
 }
 
+const shortfallReview = ref(null)
+const shortfallDrawer = ref(null)
+const canConfirmShortfall = computed(() => actorHasFullViewAccess(actor.value) ||
+  (actor.value?.permissions || []).some(code => code === '*' || code === 'production.run'))
+useDialogFocus(shortfallReview, shortfallDrawer, closeShortfall)
+function closeShortfall() {
+  if (!shortfallReview.value?.busy) shortfallReview.value = null
+}
+async function confirmShortfall() {
+  const review = shortfallReview.value
+  if (!review?.info.canConfirm || review.busy || !canConfirmShortfall.value || !review.note.trim()) return
+  review.busy = true
+  review.error = ''
+  try {
+    const result = await apiSend(`/api/produce/work-orders/${review.row.id}/confirm-roast-shortfall`, {
+      body: { suggested: review.info.suggested, note: review.note.trim() },
+    })
+    if (!result?.ok) throw new Error('尚未确认调整，请刷新工单核对。')
+    shortfallReview.value = null
+    receiptMessage.value = `${review.row.work_order_no} 已按本批实收调整为 ${review.info.suggested} ${review.info.output_unit}`
+    await load()
+  } catch (err) {
+    review.error = err.message || '少产调整未确认，请刷新工单核对。'
+  } finally {
+    review.busy = false
+  }
+}
+
 function workOrderTodo(row) {
+  const shortfall = roastShortfall(row)
+  if (shortfall) return {
+    title: shortfall.canConfirm ? '前道少产，待核对' : '数量不足，不能开工',
+    detail: shortfall.detail, action: 'shortfall', shortfall,
+  }
   if (row.status === 'completed') return { title: '查看记录', detail: '工单已完成，查看工序、耗料和入库记录', action: 'records' }
   if (row.status === 'stopped') return { title: '查看停工记录', detail: '剩余生产已停止，原扣料、在制品及产出保留；重新开启订单不会恢复工单', action: 'records' }
   if (row.status === 'cancelled') return { title: '已取消', detail: '工单已结束', action: 'summary' }
@@ -496,12 +569,17 @@ function workOrderTodo(row) {
 }
 
 function primaryActionLabel(row) {
-  return { receipt: '确认数量并入库', workstation: workOrderTodo(row).title, records: '查看记录' }[workOrderTodo(row).action] || '查看工单'
+  const todo = workOrderTodo(row)
+  return { shortfall: '核对少产差额', receipt: '确认数量并入库', workstation: todo.title, records: '查看记录' }[todo.action] || '查看工单'
 }
 
 async function openPrimaryAction(row) {
   const todo = workOrderTodo(row)
   const action = todo.action
+  if (action === 'shortfall') {
+    shortfallReview.value = { row, info:todo.shortfall, note:'', busy:false, error:'' }
+    return
+  }
   if (action === 'retry') return load()
   if (action === 'receipt') { await receiveRecordedOutput(row); return }
   if (action === 'records') return openExecutionHub(row, 'summary')
@@ -861,6 +939,7 @@ function autoSplitWorkOrderOperation(operation) {
   if (!workOrderSplitRow.value) return
   workOrderSplitError.value = ''
   const target = {
+    ...workOrderSplitRow.value,
     id: Number(workOrderSplitRow.value.production_plan_item_id || 0),
     planned_g: Number(workOrderSplitRow.value.planned_g || 0),
     planned_output_g: Number(workOrderSplitRow.value.planned_output_g || 0),
@@ -886,6 +965,7 @@ function withAutoWorkOrderSplits(rows) {
   for (const operation of workOrderSplitOperations.value) {
     if (nextRows.some((split) => splitMatchesOperation(split, operation))) continue
     const autoRows = buildOperationCapacityAutoSplits({
+      ...workOrderSplitRow.value,
       id: Number(workOrderSplitRow.value?.production_plan_item_id || 0),
       planned_g: Number(workOrderSplitRow.value?.planned_g || 0),
       planned_output_g: Number(workOrderSplitRow.value?.planned_output_g || 0),
@@ -965,6 +1045,15 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.shortfall-review{width:min(520px,100vw);height:100%;overflow:auto;background:#fff;box-sizing:border-box;padding:22px;line-height:1.65}
+.shortfall-review .panel-head{margin-bottom:22px}
+.shortfall-review section{margin:20px 0}
+.shortfall-metrics{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));padding:14px;background:#f6f8fb;border-radius:10px}
+.shortfall-metrics span,.shortfall-metrics strong{display:block}
+.shortfall-metrics span{color:#5b6875;font-size:13px}
+.shortfall-review textarea{box-sizing:border-box;display:block;width:100%;padding:10px;border:1px solid #b7c1cd;border-radius:8px;font:inherit}
+.shortfall-review button[type=submit]{margin-top:16px}
+.shortfall-review button:disabled{opacity:.5;cursor:default}
 .split-variance{margin:0;font-size:12px;line-height:1.6;color:#677772}.split-validation{grid-column:1/-1;margin:0;color:#a54022;font-size:12px}.split-row{grid-template-columns:minmax(190px,1.3fr) repeat(3,minmax(90px,.5fr)) auto!important}.split-metric small{display:block;color:#92580b;font-size:11px;margin-top:4px}@media(max-width:760px){.split-row{grid-template-columns:1fr!important}.work-order-split-drawer{box-sizing:border-box;width:100vw}}
 .receipt-success{padding:12px;color:#21824b;background:#edf7f0;border-radius:8px}
 .page{padding:16px;display:grid;gap:16px}.panel{border:1px solid #e5e7eb;border-radius:8px;padding:12px;background:#fff}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}h2{margin:0;font-size:18px}h3{margin:0;font-size:16px}.filters{display:grid;grid-template-columns:160px 90px;gap:10px;align-items:end}label span{display:block;color:#666;font-size:12px;margin-bottom:5px}select,input,button{font:inherit;min-height:36px;border-radius:6px}select,input{width:100%;border:1px solid #ddd;padding:7px 9px}button{padding:8px 12px;cursor:pointer}.primary{border:1px solid #111;background:#111;color:#fff}.secondary{border:1px solid #9ca3af;background:#fff;color:#111}.compact{min-height:30px;padding:5px 10px}.danger-text{color:#b91c1c}.link-button{border:0;background:transparent;color:#1d4ed8;padding:0;min-height:0;text-decoration:underline}.work-order-link{font-weight:700}.row-actions{display:flex;gap:6px;flex-wrap:wrap}.table-wrap{overflow:auto}table{width:100%;min-width:1260px;border-collapse:collapse}th,td{border-bottom:1px solid #f0f0f0;padding:8px;text-align:left;font-size:13px;vertical-align:top}th{background:#fbfbfb}td small{display:block;color:#6b7280;margin-top:3px}.advice strong{display:block}.summary{max-width:220px;line-height:1.45}.status{display:inline-flex;border:1px solid #d1d5db;border-radius:999px;padding:2px 8px;background:#f9fafb}.status.info{border-color:#93c5fd;background:#eff6ff;color:#1d4ed8}.status.warning{border-color:#fed7aa;background:#fff7ed;color:#c2410c}.status.success{border-color:#bbf7d0;background:#f0fdf4;color:#15803d}.status.danger{border-color:#fecaca;background:#fef2f2;color:#b91c1c}.status.neutral{border-color:#d1d5db;background:#f9fafb;color:#374151}.muted{color:#666;text-align:center}.text-left{text-align:left}.error{background:#ffecec;border:1px solid #ffb9b9;border-radius:8px;padding:10px}.drawer-backdrop{position:fixed;inset:0;background:rgba(17,24,39,.28);z-index:40;display:flex;justify-content:flex-end}.work-order-split-drawer{width:min(900px,92vw);height:100%;overflow:auto;background:#fff;padding:18px;box-shadow:-12px 0 28px rgba(15,23,42,.18);display:grid;align-content:start;gap:14px}.drawer-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #e5e7eb;padding-bottom:12px}.drawer-head p{margin:6px 0 0;color:#666}.split-operation-block{border-top:1px solid #e5e7eb;padding-top:14px;display:grid;gap:10px}.split-operation-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.split-operation-head span{color:#666}.split-row{display:grid;grid-template-columns:minmax(220px,1.2fr) minmax(130px,.6fr) repeat(3,minmax(92px,.4fr)) auto;gap:10px;align-items:end;border:1px solid #eef2f7;border-radius:8px;padding:10px}.split-metric{border:1px solid #e5e7eb;border-radius:6px;padding:7px 9px;background:#fbfbfb}.split-metric span{display:block;font-size:12px;color:#666}.split-metric strong{font-size:14px}.split-batch-cards{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}.split-batch-card{border:1px solid #dbeafe;border-radius:6px;background:#eff6ff;padding:8px;display:grid;gap:3px}.split-batch-card small,.split-batch-card span{color:#374151}.split-batch-card.underfilled{border-color:#fed7aa;background:#fff7ed}.split-batch-card em{color:#c2410c;font-style:normal;font-size:12px}.section-hint{padding:8px 0}.drawer-actions{display:flex;gap:10px;justify-content:flex-end;border-top:1px solid #e5e7eb;padding-top:12px}

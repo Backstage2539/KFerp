@@ -123,6 +123,9 @@ func closeCustomerProcessingSupplyTx(ctx context.Context, tx pgx.Tx, schema stri
 	if err != nil || !has {
 		return err
 	}
+	if err = refreshRoastActualsTx(ctx, tx, schema, workID, true); err != nil {
+		return err
+	}
 	if err = refreshCustomerProcessingMaterialSupplyTx(ctx, tx, schema, workID, true); err != nil {
 		return err
 	}

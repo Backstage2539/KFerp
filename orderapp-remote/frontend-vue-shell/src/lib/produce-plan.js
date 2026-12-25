@@ -1086,6 +1086,8 @@ export function capacitySplitAvailabilityError(split, item, operation, capacitie
   if (capacity.status !== 'active' || capacity.workstation_status === 'inactive') return '工位或产能已停用，请重新选择'
   const frozenOperation = productionPlanItemOperations(item).find(op => capacitySplitMatchesOperation(split, op)) || operation
   if (!capacityAppliesToOperation(capacity, frozenOperation)) return '工位已不适用于当前工序，请重新选择'
+  const issue = processingCapacityError(item, frozenOperation, capacity, split)
+  if (issue) return issue
   const basis = capacityBaseQty(capacity, item)
   if (!(basis.batchBaseQty > 0 && basis.targetBaseQty > 0)) return '当前产能单位无法换算本任务数量'
   return ''
@@ -1209,17 +1211,48 @@ export function capacityAppliesToOperation(capacity = {}, operation = {}) {
   return false
 }
 
-export function applicableOperationCapacities(operation = {}, capacities = []) {
+export function processingRoastGrams(item = {}, operation = {}) {
+  const snapshot = parsedProductionPlanSnapshot(item?.sales_spec_snapshot_json)
+  return Number(snapshot.roast_operation_id) === operationIDOf(operation) ? Number(snapshot.roast_input_g || 0) : 0
+}
+
+function processingCapacityError(item, operation, capacity, split) {
+  const grams = processingRoastGrams(item, operation)
+  if (grams) {
+    const preset = plannedCapacitySplitQtyG(capacity.batch_size_qty, capacity.batch_size_unit)
+    if ((capacity.scheduling_mode || 'batch') !== 'batch' || !isWeightCapacityUnit(capacity.batch_size_unit) || preset !== grams ||
+        (split && (split.custom_batch_size_qty != null || Number(split.planned_qty) !== Number(capacity.batch_size_qty) || Number(split.planned_batch_count || 1) !== 1))) {
+      return `须选择 ${grams} g 对应的烘焙产能，整批安排 1 批`
+    }
+  }
+  const rules = item?.processing_minimums?.filter(row => Number(row.operation_id) === operationIDOf(operation))
+  if (!rules?.length) return ''
+  const rule = rules.find(row => Number(row.workstation_id) === Number(capacity.workstation_id))
+  const unit = normalizedCapacityUnit(capacity.batch_size_unit)
+  if (!rule || capacity.scheduling_mode !== 'quantity' || !isCountCapacityUnit(unit) || (['袋', '包', '条', '盒'].includes(unit) && rule.unit !== unit)) {
+    return '该工位产能不适用于本次代加工规格'
+  }
+  const target = Number(item.sales_spec_count || item.planned_inventory_qty || item.output_qty || 0)
+  const qty = Number(split?.planned_qty ?? target)
+  if (!Number.isSafeInteger(qty) || qty < rule.minimum_qty) return `该工位每次最低生产量为 ${rule.minimum_qty} ${rule.unit}，请整件安排`
+  if (qty > target) return `本次代加工已确认 ${target} ${rule.unit}，请按确认数量安排`
+  return ''
+}
+
+export function applicableOperationCapacities(operation = {}, capacities = [], item = {}) {
   return (capacities || [])
     .filter((capacity) => String(capacity?.status || 'active').trim() === 'active')
     .filter((capacity) => capacity?.workstation_status !== 'inactive')
-    .filter((capacity) => Number(capacity?.batch_size_qty || 0) > 0)
+    .filter((capacity) => capacity?.scheduling_mode === 'quantity' || Number(capacity?.batch_size_qty || 0) > 0)
     .filter((capacity) => capacityAppliesToOperation(capacity, operation))
+    .filter((capacity) => !processingCapacityError(item, operation, capacity))
 }
 
 export function operationCapacityAutoSplitError(item = {}, operation = {}, capacities = []) {
   if (productionPlanItemTargetG(item) <= 0 && Number(item.sales_spec_count || 0) <= 0) return '当前计划行缺少计划产量，无法自动拆分'
-  if (!applicableOperationCapacities(operation, capacities).length) {
+  if (!applicableOperationCapacities(operation, capacities, item).length) {
+    if (processingRoastGrams(item, operation)) return '没有匹配客户烘焙档的启用产能，请检查工位设置'
+    if (item.processing_minimums?.some(row => Number(row.operation_id) === operationIDOf(operation))) return '当前数量没有满足最低生产量的可用工位，请检查工位设置'
     return '当前工序没有可用的工位产能，或工位产能未绑定该工序'
   }
   return ''
@@ -1304,8 +1337,9 @@ export function buildOperationCapacityAutoSplits(item = {}, operation = {}, capa
   const outputTargetG = productionPlanItemOutputTargetG(item)
   if (inputTargetG <= 0 && Number(item.sales_spec_count || 0) <= 0) return []
   const candidates = []
-  for (const capacity of applicableOperationCapacities(operation, capacities)) {
-    const { batchBaseQty, targetBaseQty } = capacityBaseQty(capacity, item)
+  for (const capacity of applicableOperationCapacities(operation, capacities, item)) {
+    const { batchBaseQty, targetBaseQty: base } = capacityBaseQty(capacity, item)
+    const targetBaseQty = processingRoastGrams(item, operation) || base
     if (!(batchBaseQty > 0 && targetBaseQty > 0)) continue
     const byQuantity = capacity.scheduling_mode === 'quantity'
     const batches = byQuantity ? 1 : Math.ceil(targetBaseQty / batchBaseQty)

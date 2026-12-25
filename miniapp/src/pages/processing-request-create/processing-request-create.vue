@@ -2,6 +2,7 @@
 import { onLoad, onShareAppMessage, onShareTimeline, onShow } from '@dcloudio/uni-app'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { fetchWorkOrderTypes } from '../../api/customerPortal'
+import CustomerRoastOrder from '../../components/CustomerRoastOrder.vue'
 import CustomerWorkOrderForm from '../../components/CustomerWorkOrderForm.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
@@ -16,6 +17,7 @@ const session = useSessionStore()
 const start = useProcessingProductStartStore()
 const product = ref<WorkOrderProduct | null>(null)
 const specifications = ref<WorkOrderProduct[]>([])
+const roastOnly = computed(() => specifications.value.every(row => row.roast_required))
 const formBusy = ref(false)
 const submitted = ref(false)
 const loading = ref(true)
@@ -58,7 +60,7 @@ async function load() {
       openProductList()
       return
     }
-    const available = (rows || []).filter(isWorkOrderProduct)
+    const available = (rows || []).filter(isWorkOrderProduct).filter(row => !row.roast_downstream)
     const requestedProduct = available.find(item => sameWorkOrderProduct(item, prefill))
     specifications.value = available.filter(item => item.product_id === prefill.productID)
     if (!requestedProduct) openProductList()
@@ -95,13 +97,16 @@ onBeforeUnmount(() => { active = false })
       <button size="mini" @tap="load">重试</button>
     </view>
     <template v-else-if="specifications.length && mayProduce && requestCustomer === session.currentCustomerID">
-      <view v-if="specifications.length > 1 && !submitted" class="specification">
+      <view v-if="!roastOnly && specifications.length > 1 && !submitted" class="specification">
         <text>生产规格</text>
         <picker :range="specifications.map(item => item.spec_name || item.output_unit)" :disabled="formBusy" @change="selectSpecification">
           <view class="spec-picker">{{ product ? (product.spec_name || product.output_unit) : '请选择规格' }} ▾</view>
         </picker>
       </view>
-      <CustomerWorkOrderForm v-if="product" :token="session.token" :product="product" :show-fees="showFees" @busy="formBusy = $event" @submitted="submitted = true" />
+      <CustomerRoastOrder v-if="roastOnly || product?.roast_required" :key="roastOnly ? 0 : product?.id" :token="session.token"
+        :products="roastOnly || !product ? specifications : [product]" :show-fees="showFees"
+        @busy="formBusy = $event" @submitted="submitted = true" />
+      <CustomerWorkOrderForm v-else-if="product" :token="session.token" :product="product" :show-fees="showFees" @busy="formBusy = $event" @submitted="submitted = true" />
     </template>
     <view v-else-if="redirected" class="state">
       <text>请从代加工工单选择要生产的商品。</text>

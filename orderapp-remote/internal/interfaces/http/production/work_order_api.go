@@ -393,6 +393,19 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		return c.JSON(http.StatusOK, result)
 	})
 	e.POST("/api/produce/work-orders/:id/cancel", cancelWorkOrder)
+	e.POST("/api/produce/work-orders/:id/confirm-roast-shortfall", func(c echo.Context) error {
+		id, err := workOrderID(c)
+		var cmd productionapp.ConfirmRoastShortfallCommand
+		if err != nil || c.Bind(&cmd) != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "请核对工单与生产量"})
+		}
+		cmd.ID = id
+		cmd.Operator = support.ActorOf(c)
+		if err = productionSvc.ConfirmRoastShortfall(c.Request().Context(), cmd); err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, map[string]any{"ok": true})
+	})
 	e.POST("/api/produce/work-orders/:id/stock-document-preview", previewStockDocument)
 	e.POST("/api/work-orders/:id/operation-splits", func(c echo.Context) error {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)

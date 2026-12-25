@@ -23,12 +23,13 @@ type pendingMaterialSupply struct {
 	G, Units                int64
 }
 type manufacturingExpansion struct {
-	Plan     domain.ManufacturingPlan
-	Bases    map[string]manufacturingOutputBOMPlanBasis
-	Roots    map[string]app.ProductionPlanItem
-	Specs    map[string]int64
-	Supplies map[string][]pendingMaterialSupply
-	Owners   map[string]int64
+	RoastItems map[string]roastPlanItem
+	Plan       domain.ManufacturingPlan
+	Bases      map[string]manufacturingOutputBOMPlanBasis
+	Roots      map[string]app.ProductionPlanItem
+	Specs      map[string]int64
+	Supplies   map[string][]pendingMaterialSupply
+	Owners     map[string]int64
 }
 
 const supplyRecheckMarker = "[[SUPPLY_RECHECK_REQUIRED]]"
@@ -305,7 +306,7 @@ func pendingMaterialSuppliesTx(ctx context.Context, tx pgx.Tx, schema string, ba
 }
 
 // The same frozen-root expansion is used by read-only previews and draft creation.
-func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string, roots []app.ProductionPlanItem, newOrderPreview ...bool) (manufacturingExpansion, error) {
+func buildStandardManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string, roots []app.ProductionPlanItem, newOrderPreview ...bool) (manufacturingExpansion, error) {
 	result := manufacturingExpansion{Roots: map[string]app.ProductionPlanItem{}, Supplies: map[string][]pendingMaterialSupply{}, Owners: map[string]int64{}}
 	policy := ""
 	planID := int64(0)
@@ -884,6 +885,9 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 		items[node.Item.Key()] = item
 		result.Items = append(result.Items, item)
 	}
+	if err = persistRoastPlanItemsTx(ctx, tx, schema, planID, expansion, items, result.Items); err != nil {
+		return result, err
+	}
 	for _, edge := range expansion.Plan.Edges {
 		consumer, exists := items[edge.ConsumerKey]
 		if !exists {
@@ -899,6 +903,9 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 		sg := expansion.Specs[edge.SupplierKey]
 		if edge.ShortageQty > 0 {
 			g, n := canonicalFromManufacturingQty(edge.ShortageQty, ref.Unit)
+			if _, roast := expansion.RoastItems[edge.ConsumerKey]; roast && ref.Type == "product" && sg > 0 && n > 0 {
+				g = n * sg
+			}
 			if supplier, ok := items[edge.SupplierKey]; ok {
 				if planID > 0 {
 					if err := insertProductionPlanItemDependencyTx(ctx, tx, schema, planID, consumer.ID, supplier.ID, ref.Type, ref.ID, ref.BomSpecID, ref.BomVariantID, sg, g, n); err != nil {
@@ -957,6 +964,9 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 				bs, bv := manufacturingNeedBOMSpecIdentity(need)
 				g, n := manufacturingNeedCanonicalQuantities(need)
 				source := app.ProductionPlanComponentSource{ID: -int64(len(result.ComponentSources) + 1), ProductionPlanItemID: item.ID, ProcessingRequestItemID: item.ProcessingRequestItemID, ProcessingCustomerID: item.CustomerID, BOMVersionID: item.BomVersionID, ComponentType: typ, ComponentID: id, ComponentBOMSpecID: bs, ComponentBOMVariantID: bv, ComponentSpecG: sg, ComponentName: need.MaterialName, Unit: need.Unit, RequiredG: g, RequiredUnits: n, AllocationMode: "auto"}
+				if node, roast := expansion.RoastItems[key]; roast {
+					source.ProcessingRequestItemID = node.RequestItemID
+				}
 				for _, edge := range expansion.Plan.Edges {
 					if edge.ConsumerKey != key {
 						continue
@@ -977,6 +987,12 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 						pending += edge.ShortageQty
 					}
 					dg, dn := canonicalFromManufacturingQty(pending, need.Unit)
+					if _, roast := expansion.RoastItems[key]; roast {
+						dg, dn = canonicalFromManufacturingQty(pending, ref.Unit)
+						if typ == "product" && sg > 0 && dn > 0 {
+							dg = dn * sg
+						}
+					}
 					source.UpstreamG += dg
 					source.UpstreamUnits += dn
 				}

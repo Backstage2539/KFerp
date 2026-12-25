@@ -63,7 +63,11 @@
             </label>
           </div>
           <div v-else class="muted inline-muted">暂无启用工序</div>
-          <small>生产计划自动拆分会按这里筛选该工位下的产能；工位产能本身不再维护适用工序。</small>
+          <small>生产计划自动拆分会按这里筛选该工位下的产能。工位产能本身不再维护适用工序。</small>
+          <small v-if="form.minimum_rules.some(rule => !form.applicable_operation_ids.includes(rule.operation_id))" class="error">保存后将清除已取消勾选工序的最低量设置。</small>
+          <small v-if="catalogError" class="error">加工规格加载失败，请刷新后再调整最低生产量。</small>
+          <WorkstationOperationMinimums v-for="operation in selectedOperations" :key="form.id + '-' + operation.id"
+            v-model="form.minimum_rules" :operation="operation" :catalog="processingSpecs" />
         </div>
         <section class="staff-panel">
           <div><strong>工位人员</strong><p>系统按主负责人、替补顺序和当天出勤自动确定负责人。</p></div>
@@ -171,6 +175,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { fetchCurrentActor } from '../api/auth'
 import { actorHasFullViewAccess } from '../lib/menu-permissions'
 import { apiGet, apiSend } from '../api/client'
+import WorkstationOperationMinimums from './WorkstationOperationMinimums.vue'
 import { formatLocalDateInput } from '../lib/local-date.js'
 import { buildWeekDays, previewWorkstationOwner } from '../lib/production-roster.js'
 import {
@@ -194,6 +199,8 @@ const ok = ref('')
 const workstations = ref([])
 const workstationCapacities = ref([])
 const operations = ref([])
+const processingSpecs = ref([])
+const catalogError = ref(false)
 const employees = ref([])
 const rosterWeek = ref({ days: [], entries: [], overrides: [] })
 const newBackupEmployeeID = ref(0)
@@ -202,6 +209,7 @@ const capacityForm = reactive(blankCapacity())
 
 const capacitiesForSelectedWorkstation = computed(() => workstationCapacities.value.filter((row) => Number(row.workstation_id || 0) === Number(form.id || 0)))
 const activeOperations = computed(() => operations.value.filter((row) => String(row.status || 'active') === 'active'))
+const selectedOperations = computed(() => activeOperations.value.filter(row => form.applicable_operation_ids.includes(Number(row.id))))
 const workstationHourlyRate = computed(() => Number((Number(form.machine_hourly_cost || 0) + Number(form.labor_hourly_cost || 0) + Number(form.overhead_hourly_cost || 0)).toFixed(2)))
 const capacityCandidateCost = computed(() => workstationCapacityCostMeta({
   ...capacityForm,
@@ -220,7 +228,7 @@ const staffingImpact = computed(() => {
 })
 
 function blankWorkstation() {
-  return { id: 0, name: '', code: '', status: 'inactive', default_minutes: 0, machine_hourly_cost: 0, labor_hourly_cost: 0, overhead_hourly_cost: 0, hourly_rate: 0, applicable_operation_ids: [], primary_employee_id: 0, backup_employee_ids: [], note: '' }
+  return { id: 0, name: '', code: '', status: 'inactive', default_minutes: 0, machine_hourly_cost: 0, labor_hourly_cost: 0, overhead_hourly_cost: 0, hourly_rate: 0, applicable_operation_ids: [], minimum_rules: [], workstation_revision: 0, primary_employee_id: 0, backup_employee_ids: [], note: '' }
 }
 
 function blankCapacity() {
@@ -264,14 +272,17 @@ async function loadWorkstations({ throwOnError = false } = {}) {
   loading.value = true
   error.value = ''
   try {
-    const [data, capacityData, operationData, employeeData, rosterData] = await Promise.all([
+    const [data, capacityData, operationData, employeeData, rosterData, catalog] = await Promise.all([
       apiGet('/api/manufacturing-workstations'),
       apiGet('/api/manufacturing-workstation-capacities'),
       apiGet('/api/manufacturing-operations'),
       apiGet('/api/company/employees'),
       apiGet('/api/production-roster').catch(() => null),
+      apiGet('/api/manufacturing-workstations/processing-specs').catch(() => null),
     ])
     workstations.value = data?.rows || []
+    catalogError.value = !catalog
+    processingSpecs.value = catalog?.rows || []
     workstationCapacities.value = (capacityData?.rows || []).map(capacity => ({ ...capacity, workstation_status: workstations.value.find(w => Number(w.id) === Number(capacity.workstation_id))?.status || 'inactive' }))
     operations.value = operationData?.rows || []
     employees.value = (employeeData?.rows || employeeData || []).map(row => ({ ...row, id: Number(row.id) }))
@@ -302,6 +313,8 @@ function editWorkstation(row) {
     labor_hourly_cost: Number(row.labor_hourly_cost || 0),
     overhead_hourly_cost: Number(row.overhead_hourly_cost || 0),
     hourly_rate: Number(row.hourly_rate || 0),
+    minimum_rules: (row.minimum_rules || []).map(rule => ({ ...rule })),
+    workstation_revision: Number(row.workstation_revision || 0),
     applicable_operation_ids: Array.isArray(row.applicable_operation_ids) ? row.applicable_operation_ids : [],
     primary_employee_id: Number(row.primary_employee_id || 0),
     backup_employee_ids: Array.isArray(row.backup_employee_ids) ? row.backup_employee_ids.map(Number) : [],
@@ -362,6 +375,11 @@ function removeBackup(index) { form.backup_employee_ids.splice(index, 1) }
 function moveBackup(index, direction) { const target = index + direction; if (target < 0 || target >= form.backup_employee_ids.length) return; const next = [...form.backup_employee_ids]; [next[index], next[target]] = [next[target], next[index]]; form.backup_employee_ids = next }
 
 async function saveWorkstation() {
+  const minimumRules = form.minimum_rules.filter(rule => form.applicable_operation_ids.includes(rule.operation_id))
+  if (minimumRules.some(rule => !Number.isSafeInteger(rule.minimum_qty) || rule.minimum_qty < 1 || rule.minimum_qty > 999999999)) {
+    error.value = '最低生产量须为正整数，最多九位'
+    return
+  }
   if (!form.name.trim()) {
     error.value = '请填写工位/设备名称'
     return
@@ -374,6 +392,7 @@ async function saveWorkstation() {
     const saved = await apiSend('/api/manufacturing-workstations', {
       body: {
         ...form,
+        minimum_rules: minimumRules,
         default_minutes: 0,
         machine_hourly_cost: Number(form.machine_hourly_cost || 0),
         labor_hourly_cost: Number(form.labor_hourly_cost || 0),
@@ -402,7 +421,11 @@ async function deactivateWorkstation(row) {
   await mutate(async () => {
     await apiSend(`/api/manufacturing-workstations/${id}/deactivate`, { body: {} })
     await loadWorkstations({ throwOnError: true })
-    if (form.id === id) form.status = 'inactive'
+    if (form.id === id) {
+      form.status = 'inactive'
+      const fresh = workstations.value.find(station => station.id === id)
+      if (fresh?.workstation_revision === form.workstation_revision + 1) form.workstation_revision = fresh.workstation_revision
+    }
     emit('updated', { workstations: workstations.value, capacities: workstationCapacities.value })
     ok.value = '已停用工位/设备'
   })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { roastWeight, roastSummary } from '../utils/roastOrder'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchProcessingRequests, type ProcessingRequest } from '../api/customerPortal'
 import { productionStatusLabel } from '../utils/customerFulfillment'
@@ -63,6 +64,11 @@ onBeforeUnmount(() => { loadVersion++ })
         <view class="request-head"><text class="line-name">{{ item.work_order_type_name || item.request_no }}</text><text class="status">{{ productionStatusLabel(item.status,item.work_order_type_name) }}</text></view>
         <text v-if="item.work_order_type_name" class="hint">{{ item.request_no }}</text>
         <text class="hint">申请 {{ item.created_at }}{{ item.expected_completion_date ? ` · 期望 ${item.expected_completion_date}` : '' }}</text>
+        <view v-if="item.roast_batch" class="preview-row">
+          <text>烘焙 {{ roastWeight(item.roast_batch.input_g) }} · {{ roastSummary(item.roast_batch) }}</text>
+          <text class="hint">预计熟豆 {{ item.roast_batch.output_g }} g · 余料 {{ item.roast_batch.remaining_g }} g</text>
+          <text v-if="item.roast_batch.actual_output_g != null" class="hint">实际熟豆 {{ item.roast_batch.actual_output_g }} g</text>
+        </view>
         <view v-for="target in item.items || []" :key="target.id || target.line_no" class="preview-row">
           <text>{{ target.product_name }} · {{ targetSpecLabel(target) }} · {{ targetQtyLabel(target) }}</text>
           <text class="hint">{{ productionStatusLabel(target.status,item.work_order_type_name) }}{{ target.work_order_no ? ` · ${target.work_order_no}` : '' }}</text>

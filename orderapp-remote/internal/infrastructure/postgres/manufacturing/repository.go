@@ -179,7 +179,7 @@ func (r Repository) ListManufacturingWorkstations(ctx context.Context) ([]manufa
 		       COALESCE(machine_hourly_cost,0)::float8,
 		       COALESCE(labor_hourly_cost,0)::float8,
 		       COALESCE(overhead_hourly_cost,0)::float8,
-		       COALESCE(hourly_rate,0)::float8,note,
+		       COALESCE(hourly_rate,0)::float8,note,minimum_rules,workstation_revision,
 		       to_char(created_at,'YYYY-MM-DD HH24:MI'),
 		       to_char(updated_at,'YYYY-MM-DD HH24:MI')
 		FROM %s.manufacturing_workstations
@@ -192,7 +192,7 @@ func (r Repository) ListManufacturingWorkstations(ctx context.Context) ([]manufa
 	out := make([]manufacturingapp.ManufacturingWorkstation, 0)
 	for rows.Next() {
 		var row manufacturingapp.ManufacturingWorkstation
-		if err := rows.Scan(&row.ID, &row.Code, &row.Name, &row.Status, &row.DefaultMinutes, &row.MachineHourlyCost, &row.LaborHourlyCost, &row.OverheadHourlyCost, &row.HourlyRate, &row.Note, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		if err := rows.Scan(&row.ID, &row.Code, &row.Name, &row.Status, &row.DefaultMinutes, &row.MachineHourlyCost, &row.LaborHourlyCost, &row.OverheadHourlyCost, &row.HourlyRate, &row.Note, &row.MinimumRules, &row.WorkstationRevision, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -300,15 +300,23 @@ func (r Repository) SaveManufacturingWorkstation(ctx context.Context, cmd manufa
 		return manufacturingapp.ManufacturingWorkstation{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	previous := []manufacturingapp.MinimumRule{}
 	action := "create"
 	var id int64
 	if cmd.ID > 0 {
 		action = "update"
+		var revision int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT minimum_rules,workstation_revision FROM %s.manufacturing_workstations WHERE id=$1 FOR UPDATE", r.schema), cmd.ID).Scan(&previous, &revision); err != nil {
+			return manufacturingapp.ManufacturingWorkstation{}, err
+		}
+		if (cmd.MinimumRules != nil || cmd.WorkstationRevision > 0) && revision != cmd.WorkstationRevision {
+			return manufacturingapp.ManufacturingWorkstation{}, fmt.Errorf("工位配置已更新，请刷新后重新编辑")
+		}
 		err = tx.QueryRow(ctx, fmt.Sprintf(`
 			UPDATE %s.manufacturing_workstations
 			SET code=$2,name=$3,status=$4,default_minutes=$5,
 			    machine_hourly_cost=$6,labor_hourly_cost=$7,overhead_hourly_cost=$8,hourly_rate=$9,
-			    note=$10,updated_at=now()
+			    note=$10,workstation_revision=workstation_revision+1,updated_at=now()
 			WHERE id=$1
 			RETURNING id
 		`, r.schema), cmd.ID, cmd.Code, cmd.Name, cmd.Status, cmd.DefaultMinutes, cmd.MachineHourlyCost, cmd.LaborHourlyCost, cmd.OverheadHourlyCost, cmd.HourlyRate, cmd.Note).Scan(&id)
@@ -322,7 +330,18 @@ func (r Repository) SaveManufacturingWorkstation(ctx context.Context, cmd manufa
 	if err != nil {
 		return manufacturingapp.ManufacturingWorkstation{}, err
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.manufacturing_workstation_operations WHERE workstation_id=$1`, r.schema), id); err != nil {
+	effective := cmd.MinimumRules
+	if effective == nil {
+		effective = previous
+	} else {
+		if err := manufacturingapp.ValidateMinimumRules(effective, cmd.ApplicableOperationIDs); err != nil {
+			return manufacturingapp.ManufacturingWorkstation{}, err
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.manufacturing_workstations SET minimum_rules=$2::jsonb WHERE id=$1", r.schema), id, effective); err != nil {
+			return manufacturingapp.ManufacturingWorkstation{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.manufacturing_workstation_operations WHERE workstation_id=$1 AND NOT (operation_id=ANY($2::bigint[]))`, r.schema), id, append([]int64{}, cmd.ApplicableOperationIDs...)); err != nil {
 		return manufacturingapp.ManufacturingWorkstation{}, err
 	}
 	for _, operationID := range cmd.ApplicableOperationIDs {
@@ -360,7 +379,7 @@ func (r Repository) SaveManufacturingWorkstation(ctx context.Context, cmd manufa
 			return manufacturingapp.ManufacturingWorkstation{}, err
 		}
 	}
-	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "manufacturing_workstation", &id, action, postgresinfra.StrPtr("workstation"), nil, postgresinfra.StrPtr(cmd.Name), postgresinfra.AuditMeta{"code": cmd.Code, "status": cmd.Status, "machine_hourly_cost": cmd.MachineHourlyCost, "labor_hourly_cost": cmd.LaborHourlyCost, "overhead_hourly_cost": cmd.OverheadHourlyCost, "hourly_rate": cmd.HourlyRate, "applicable_operation_ids": cmd.ApplicableOperationIDs, "primary_employee_id": cmd.PrimaryEmployeeID, "backup_employee_ids": cmd.BackupEmployeeIDs}); err != nil {
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "manufacturing_workstation", &id, action, postgresinfra.StrPtr("workstation"), nil, postgresinfra.StrPtr(cmd.Name), postgresinfra.AuditMeta{"code": cmd.Code, "status": cmd.Status, "machine_hourly_cost": cmd.MachineHourlyCost, "labor_hourly_cost": cmd.LaborHourlyCost, "overhead_hourly_cost": cmd.OverheadHourlyCost, "hourly_rate": cmd.HourlyRate, "applicable_operation_ids": cmd.ApplicableOperationIDs, "primary_employee_id": cmd.PrimaryEmployeeID, "backup_employee_ids": cmd.BackupEmployeeIDs, "previous_minimum_rules": previous, "minimum_rules": effective}); err != nil {
 		return manufacturingapp.ManufacturingWorkstation{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -375,7 +394,7 @@ func (r Repository) DeactivateManufacturingWorkstation(ctx context.Context, cmd 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.manufacturing_workstations SET status='inactive', updated_at=now() WHERE id=$1`, r.schema), cmd.ID); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.manufacturing_workstations SET status='inactive', workstation_revision=workstation_revision+1,updated_at=now() WHERE id=$1`, r.schema), cmd.ID); err != nil {
 		return err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "manufacturing_workstation", &cmd.ID, "deactivate", postgresinfra.StrPtr("status"), nil, postgresinfra.StrPtr("inactive"), postgresinfra.AuditMeta{"id": cmd.ID}); err != nil {

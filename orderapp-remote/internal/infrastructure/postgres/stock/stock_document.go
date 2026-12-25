@@ -2405,6 +2405,13 @@ func (r Repository) materialMoveAvailabilityTx(ctx context.Context, tx pgx.Tx, d
 		}
 	}
 	if (modern && detail.WorkOrderID > 0 && detail.Purpose == stockapp.PurposeMaterialTransferForManufacture && !detail.IsReturn) || isOperationConsumption(ctx, detail.WorkOrderID) {
+		var limits map[int64]RoastBatchLimit
+		if isOperationConsumption(ctx, detail.WorkOrderID) {
+			limits, err = RoastBatchLimitsTx(ctx, tx, r.schema, detail.WorkOrderID, "material", item.MaterialID, item.OwnerCustomerID, item.FromWarehouse)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+		}
 		for index := range out {
 			var reservedG, reservedUnits int64
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(GREATEST(0,b.reserved_g-b.consumed_g-b.returned_g)),0)::bigint,
@@ -2423,6 +2430,11 @@ func (r Repository) materialMoveAvailabilityTx(ctx context.Context, tx pgx.Tx, d
 			}
 			out[index].AvailableG = nonnegativeStockQty(out[index].AvailableG - reservedG)
 			out[index].AvailableQty = nonnegativeStockQty(out[index].AvailableQty - reservedUnits)
+			if limits != nil {
+				limit := limits[out[index].BatchID]
+				out[index].AvailableG = min(out[index].AvailableG, limit.G)
+				out[index].AvailableQty = min(out[index].AvailableQty, limit.Units)
+			}
 		}
 	}
 	if detail.WorkOrderID > 0 && !isOperationConsumption(ctx, detail.WorkOrderID) && (detail.IsReturn || detail.Purpose == stockapp.PurposeMaterialConsumption) {

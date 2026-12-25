@@ -50,6 +50,8 @@ type ManufacturingOperation struct {
 }
 
 type ManufacturingWorkstation struct {
+	MinimumRules           []MinimumRule            `json:"minimum_rules"`
+	WorkstationRevision    int64                    `json:"workstation_revision"`
 	PrimaryEmployeeID      int64                    `json:"primary_employee_id"`
 	PrimaryEmployeeName    string                   `json:"primary_employee_name"`
 	BackupEmployeeIDs      []int64                  `json:"backup_employee_ids"`
@@ -229,6 +231,8 @@ type SaveManufacturingOperationCommand struct {
 }
 
 type SaveManufacturingWorkstationCommand struct {
+	MinimumRules           []MinimumRule
+	WorkstationRevision    int64
 	PrimaryEmployeeID      int64
 	BackupEmployeeIDs      []int64
 	ID                     int64
@@ -325,7 +329,18 @@ type TemplateStatusCommand struct {
 	Actor string
 }
 
+type OperationProcessingSpec struct {
+	OperationID int64 `json:"operation_id"`
+	ProcessingSpec
+	Label string `json:"label,omitempty"`
+}
+
+func (s *Service) ListProcessingSpecs(ctx context.Context) ([]OperationProcessingSpec, error) {
+	return s.repo.ListProcessingSpecs(ctx)
+}
+
 type Repository interface {
+	ListProcessingSpecs(context.Context) ([]OperationProcessingSpec, error)
 	ListManufacturingOperations(ctx context.Context) ([]ManufacturingOperation, error)
 	SaveManufacturingOperation(ctx context.Context, cmd SaveManufacturingOperationCommand) (ManufacturingOperation, error)
 	DeactivateManufacturingOperation(ctx context.Context, cmd TemplateStatusCommand) error
@@ -432,6 +447,9 @@ func (s *Service) SaveManufacturingWorkstation(ctx context.Context, cmd SaveManu
 	}
 	cmd.ApplicableOperationIDs = normalizePositiveInt64IDs(cmd.ApplicableOperationIDs)
 	cmd.BackupEmployeeIDs = normalizePositiveInt64IDs(cmd.BackupEmployeeIDs)
+	if err := ValidateMinimumRules(cmd.MinimumRules, cmd.ApplicableOperationIDs); err != nil {
+		return ManufacturingWorkstation{}, err
+	}
 	if err := validateWorkstationStaff(cmd); err != nil {
 		return ManufacturingWorkstation{}, err
 	}

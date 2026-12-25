@@ -41,6 +41,7 @@ type processingAvailabilitySource struct {
 }
 
 type preparedProcessingRequest struct {
+	Roast          *roastWork
 	PrivateProduct bool
 	TypeName       string
 	TypeMeasure    *typeRecipeMeasure
@@ -155,8 +156,10 @@ func (r Repository) PreviewProcessingRequest(ctx context.Context, cmd customerpo
 	if err != nil {
 		return customerportalapp.ProcessingRequestPreview{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return customerportalapp.ProcessingRequestPreview{}, err
+	if cmd.ReplacesRequestID == 0 {
+		if err := tx.Commit(ctx); err != nil {
+			return customerportalapp.ProcessingRequestPreview{}, err
+		}
 	}
 	return prepared.Preview, nil
 }
@@ -263,6 +266,7 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 		return customerportalapp.ProcessingRequest{}, err
 	}
 
+	itemIDs := []int64{}
 	for _, item := range prepared.Resolved {
 		operationSnapshot, err := json.Marshal(prepared.Preview.Items[item.LineNo-1].Operations)
 		if err != nil {
@@ -297,7 +301,13 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 			item.SpecG, item.Qty, item.NeedG, prepared.Warehouse); err != nil {
 			return customerportalapp.ProcessingRequest{}, err
 		}
+		itemIDs = append(itemIDs, requestItemID)
 		if err := r.reserveProcessingItemTx(ctx, tx, cmd.CustomerID, requestID, requestItemID, item, prepared); err != nil {
+			return customerportalapp.ProcessingRequest{}, err
+		}
+	}
+	if prepared.Roast != nil {
+		if err := r.saveRoastTx(ctx, tx, prepared.Roast, requestID, itemIDs, prepared.Warehouse); err != nil {
 			return customerportalapp.ProcessingRequest{}, err
 		}
 	}
@@ -308,8 +318,17 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	if actor == "" {
 		actor = portalMiniActor(cmd.CreatedByMiniUserID)
 	}
+	if cmd.ReplacesRequestID > 0 {
+		if err := r.linkRoastChangeTx(ctx, tx, cmd, requestID, actor); err != nil {
+			return customerportalapp.ProcessingRequest{}, err
+		}
+	}
 	audit := postgresinfra.AuditMeta{"customer_id": cmd.CustomerID, "request_no": requestNo, "item_count": len(prepared.Resolved), "idempotency_key": cmd.IdempotencyKey}
 	if cmd.WorkOrderTypeID > 0 {
+		if prepared.Roast != nil {
+			audit["roast_batch"] = prepared.Roast.Batch
+			audit["replaces_request_id"] = cmd.ReplacesRequestID
+		}
 		audit["work_order_type_id"], audit["type_version_id"], audit["work_order_type_name"] = cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName
 		audit["stock_source"], audit["target_qty"], audit["bom_version_id"] = cmd.StockSource, cmd.Qty, first.BomVersionID
 	}
@@ -342,6 +361,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			return preparedProcessingRequest{}, customerportalapp.ErrWorkOrderTypeUnavailable
 		}
 	}
+	var roast *roastWork
+	if err := r.releaseRoastTx(ctx, tx, cmd); err != nil {
+		return preparedProcessingRequest{}, err
+	}
 	var typeRecipe *workOrderRecipe
 	var privateConfig customerportalapp.ProcessingWorkOrderType
 	var privateComponents map[string]portalProcessingMaterialSnapshotRow
@@ -360,7 +383,29 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			return preparedProcessingRequest{}, customerportalapp.ErrWorkOrderTypeUnavailable
 		}
 		privateConfig = p
-		cmd.Items = []customerportalapp.ProcessingRequestItemCommand{{ProductID: p.ProductID, BomSpecID: p.BomSpecID, BomVariantID: p.BomVariantID, Qty: cmd.Qty}}
+		edges, err := r.roastCatalogTx(ctx, tx, cmd.CustomerID)
+		if err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		if _, found := edges[p.ID]; found || cmd.RoastBatch != nil {
+			roast, err = r.roastOptionsTx(ctx, tx, cmd, edges)
+			if err != nil {
+				return preparedProcessingRequest{}, err
+			}
+			if roast.Batch.InputG == 0 || roast.Batch.Error != "" {
+				if lock {
+					return preparedProcessingRequest{}, customerportalapp.ProcessingQuantityError(firstNonEmpty(roast.Batch.Error, "请选择烘焙数量"))
+				}
+				return preparedProcessingRequest{Preview: customerportalapp.ProcessingRequestPreview{RoastBatch: roast.Batch, ConfigurationValid: len(roast.Batch.CapacityG) > 0}}, nil
+			}
+			cmd.Items = roast.build()
+			if len(cmd.Items) == 0 {
+				return preparedProcessingRequest{}, customerportalapp.ProcessingQuantityError("请分配至少一项产出")
+			}
+			privateComponents = map[string]portalProcessingMaterialSnapshotRow{}
+		} else {
+			cmd.Items = []customerportalapp.ProcessingRequestItemCommand{{ProductID: p.ProductID, BomSpecID: p.BomSpecID, BomVariantID: p.BomVariantID, Qty: cmd.Qty}}
+		}
 	} else if cmd.WorkOrderTypeID > 0 {
 		if len(cmd.Items) > 0 {
 			return preparedProcessingRequest{}, customerportalapp.ErrProcessingStockRouteUnavailable
@@ -386,7 +431,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	for index, item := range cmd.Items {
 		var identity portalProcessingOutputIdentity
 		var err error
-		if privateConfig.ProductID > 0 {
+		if roast != nil {
+			identity = roast.Ordered[index].Identity
+		} else if privateConfig.ProductID > 0 {
 			identity, err = r.privateProcessingOutputTx(ctx, tx, cmd.CustomerID, privateConfig)
 		} else {
 			identity, err = r.resolveProcessingOutputIdentityTx(ctx, tx, cmd.CustomerID, item)
@@ -433,7 +480,18 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			row = legacy[0]
 		}
 		if privateConfig.ProductID > 0 {
-			privateComponents, _, err = r.privateProcessingComponentsTx(ctx, tx, cmd.CustomerID, &row)
+			if roast != nil {
+				if err = roast.externalNeeds(index, &row); err != nil {
+					return preparedProcessingRequest{}, err
+				}
+				var components map[string]portalProcessingMaterialSnapshotRow
+				components, _, err = r.privateProcessingComponentsTx(ctx, tx, cmd.CustomerID, &row)
+				for k, v := range components {
+					privateComponents[k] = v
+				}
+			} else {
+				privateComponents, _, err = r.privateProcessingComponentsTx(ctx, tx, cmd.CustomerID, &row)
+			}
 			if err != nil {
 				return preparedProcessingRequest{}, err
 			}
@@ -526,7 +584,11 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				MaterialID: materialID, ComponentType: need.ComponentType, ComponentBOMSpecID: need.ComponentBOMSpecID, ComponentSpecG: need.ComponentSpecG,
 			}, binding, lock)
 		} else if component, ok := privateComponents[key]; ok {
-			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType)
+			var physicalOnly []int64
+			if roast != nil {
+				physicalOnly = []int64{0}
+			}
+			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType, physicalOnly...)
 			preview.OwnerType, preview.RatioPct = component.OwnerType, processingDisplayRatio(component)
 		} else if requiresSelection || len(bindings) > 0 || need.ComponentBOMSpecID > 0 {
 			sources, preview, err = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock)
@@ -595,6 +657,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			options, e := postgresproduction.OrderOperationOptionsTx(ctx, tx, r.schema, item.ProductID, identity.BomSpecID, identity.BomVariantID)
 			if e != nil {
 				return preparedProcessingRequest{}, e
+			}
+			if roast != nil {
+				options = roast.operations(item.LineNo-1, options)
 			}
 			if privateConfig.ProductID > 0 {
 				for _, op := range options {
@@ -668,7 +733,19 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		prepared.TypeName = typeRecipe.config.Name
 		prepared.TypeMeasure = typeRecipe.measure()
 	}
-	return r.pricePreparedProcessingRequestTx(ctx, tx, cmd, prepared)
+	if roast != nil {
+		prepared.Roast = roast
+		prepared.Preview.RoastBatch = roast.Batch
+		prepared.TypeName = "咖啡烘焙"
+	}
+	prepared, err = r.pricePreparedProcessingRequestTx(ctx, tx, cmd, prepared)
+	if err == nil && roast != nil {
+		roast.Batch.Revision, err = roast.revision(prepared)
+		if err == nil && lock && (cmd.RoastBatch.Revision == "" || cmd.RoastBatch.Revision != roast.Batch.Revision) {
+			err = customerportalapp.ProcessingQuantityError("配方、可用库存、工位或费用已变化，请重新预览后确认")
+		}
+	}
+	return prepared, err
 }
 
 func (r Repository) processingAvailabilityTx(ctx context.Context, tx pgx.Tx, customerID, materialID int64, componentType string, componentSpecG int64, lock bool) ([]processingAvailabilitySource, customerportalapp.ProcessingMaterialPreview, error) {
@@ -929,7 +1006,7 @@ func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID in
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name','')
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -947,7 +1024,7 @@ func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID in
 		var row customerportalapp.ProcessingRequest
 		if err := rows.Scan(&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 			&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName); err != nil {
+			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -976,7 +1053,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name','')
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -985,7 +1062,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 	`, r.schema, r.schema, r.schema, r.schema), customerID, requestID).Scan(
 		&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 		&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName,
+		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("processing request not found")
@@ -1206,6 +1283,7 @@ func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingReques
 		bestStatus = "partially_completed"
 	}
 	row.Status = bestStatus
+	deriveRoast(row)
 	if acceptedAt != "" {
 		row.AcceptedAt = acceptedAt
 	}

@@ -65,6 +65,10 @@ func (r Repository) consumeOperationProductTx(ctx context.Context, tx pgx.Tx, de
 	if err != nil {
 		return err
 	}
+	limits, err := RoastBatchLimitsTx(ctx, tx, r.schema, detail.WorkOrderID, "product", item.ProductID, item.OwnerCustomerID, item.FromWarehouse)
+	if err != nil {
+		return err
+	}
 	reserved, free := []candidate{}, []candidate{}
 	for _, b := range all {
 		var otherG, otherN int64
@@ -90,6 +94,12 @@ func (r Repository) consumeOperationProductTx(ctx context.Context, tx pgx.Tx, de
 		own := b
 		own.g = minInt64(b.g, b.ownG)
 		own.n = minInt64(b.n, b.ownN)
+		if limits != nil {
+			own.g = min(own.g, limits[b.id].G)
+			own.n = min(own.n, limits[b.id].Units)
+			reserved = append(reserved, own)
+			continue
+		}
 		reserved = append(reserved, own)
 		b.g -= own.g
 		b.n -= own.n

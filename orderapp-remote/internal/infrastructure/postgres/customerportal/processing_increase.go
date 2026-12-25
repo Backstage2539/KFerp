@@ -21,12 +21,16 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", cmd.CustomerID)); err != nil {
 		return empty, err
 	}
+	var isRoast bool
 	var workID int64
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 WHERE r.id=$2 AND i.id=$3`, r.schema), cmd.CustomerID, cmd.RequestID, cmd.ItemID).Scan(&workID); err != nil {
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id, r.roast_plan IS NOT NULL FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 WHERE r.id=$2 AND i.id=$3`, r.schema), cmd.CustomerID, cmd.RequestID, cmd.ItemID).Scan(&workID, &isRoast); err != nil {
 		if err == pgx.ErrNoRows {
 			return empty, fmt.Errorf("找不到这张客户工单")
 		}
 		return empty, err
+	}
+	if isRoast {
+		return empty, app.ProcessingQuantityError("咖啡烘焙请整单调整，不能单独增加某一规格")
 	}
 	if workID > 0 {
 		if err = prod.LockProcessingWorkOrderTx(ctx, tx, r.schema, workID); err != nil {

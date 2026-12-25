@@ -176,10 +176,22 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				m.Operations[op.OperationID] = measure
 			}
 		}
+		if prepared.Roast != nil {
+			prepared.Roast.pricing(i, &m, item)
+			frozenItem.GramsPerUnit = m.GramsPerUnit
+			frozenItem.BagsPerBox = m.BagsPerBox
+		}
 		quote.Items = append(quote.Items, frozenItem)
 		applicable := false
 		processingMatched := false
 		for _, rule := range rules {
+			if prepared.Roast != nil && rule.OperationID == 0 {
+				if i != 0 && (rule.Basis == sales.BillingBasisFixedPerWorkOrder || rule.Basis == sales.BillingBasisActualInputKG) || m.ActualUnits == 0 && (rule.Basis == sales.BillingBasisActualOutputKG || rule.Basis == sales.BillingBasisActualUnits) {
+					processingMatched = true
+					applicable = true
+					continue
+				}
+			}
 			if _, ok := m.Operations[rule.OperationID]; rule.OperationID > 0 && !ok {
 				continue
 			}

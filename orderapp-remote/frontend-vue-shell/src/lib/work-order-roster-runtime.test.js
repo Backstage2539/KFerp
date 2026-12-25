@@ -33,6 +33,7 @@ async function setup(getRoster = async () => roster()) {
       sends.push({ path, body: structuredClone(options.body || {}) })
       if (path === '/api/production/legacy-review/preview') return { rows: [{ work_order_id: 64, version: 'v64', review_blocked_reason: '历史耗料流水不完整', receipt_blocked_reason: '' }] }
       if (path === '/api/produce/work-orders/64/receive-completed-output') return { completion: { message: '已直接入库', output_qty: 5.6, output_unit: 'kg', stock_entry_ids: [640], inventory_warning: '本次没有再次扣料' } }
+      if (path === '/api/produce/work-orders/19/confirm-roast-shortfall') return {ok:true}
       throw new Error(`Unexpected business write: ${path}`)
     },
   }
@@ -180,4 +181,31 @@ test('an older load cannot overwrite a newly saved roster', async () => {
   const oldLoad = state.load(); await state.load()
   resolveOld({ ...roster(), roster_version: 0 }); await oldLoad
   assert.equal(state.workOrderTodo(rows[0]).title, '去烘焙')
+})
+
+test('roast shortages take priority over opening a workstation and require a reason and production rights', async () => {
+  const {state,rows,events,sends,calls} = await setup()
+  const info = {required:1100, delivered:1010, unit:'g', planned:110, suggested:101, minimum:100, output_unit:'袋'}
+  const row=rows[0]
+  row.sales_spec_snapshot_json=JSON.stringify({roast_shortfall:info})
+  assert.equal(state.primaryActionLabel(row),'核对少产差额')
+  await state.openPrimaryAction(row)
+  assert.equal(events.length,0)
+  state.shortfallReview.value.note='按实收熟豆确认'
+  await state.confirmShortfall()
+  assert.equal(sends.length,0)
+  state.actor.value={permissions:['production.run']}
+  state.shortfallReview.value.note='  '
+  await state.confirmShortfall()
+  assert.equal(sends.length,0)
+  state.shortfallReview.value.note='  按实收熟豆确认  '
+  await Promise.all([state.confirmShortfall(),state.confirmShortfall()])
+  assert.deepEqual(sends,[{path:'/api/produce/work-orders/19/confirm-roast-shortfall',body:{suggested:101,note:'按实收熟豆确认'}}])
+  assert.equal(state.shortfallReview.value,null)
+  assert.ok(calls.filter(url=>url.includes('/api/produce/work-orders')).length>=2)
+  row.sales_spec_snapshot_json=JSON.stringify({roast_shortfall:{...info,suggested:98}})
+  await state.openPrimaryAction(row)
+  state.shortfallReview.value.note='确实低于最低量'
+  await state.confirmShortfall()
+  assert.equal(sends.length,1)
 })
