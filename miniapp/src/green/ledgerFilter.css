@@ -1,0 +1,196 @@
+.ledger-overlay,
+.ledger-mask {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+.ledger-overlay {
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+}
+.ledger-mask { background: rgba(10, 28, 20, .36); }
+.ledger-sheet {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  background: #fff;
+  border-radius: 38rpx 38rpx 0 0;
+  color: #192b24;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.ledger-sheet .ledger-action {
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 0;
+  font-size: 28rpx;
+  line-height: 1.4;
+  min-width: 0;
+  min-height: 84rpx;
+  white-space: normal;
+  word-break: break-all;
+}
+.ledger-sheet .ledger-action::after { border: 0; }
+.ledger-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 108rpx;
+  padding: 0 22rpx 0 34rpx;
+  border-bottom: 1rpx solid #e2e9e5;
+}
+.ledger-title {
+  min-width: 0;
+  font-size: 34rpx;
+  font-weight: 600;
+  padding: 10rpx 0;
+  word-break: break-all;
+}
+.ledger-sheet .ledger-close,
+.ledger-sheet .ledger-clear {
+  width: 84rpx;
+  flex-shrink: 0;
+  color: #64746d;
+  font-size: 42rpx;
+}
+.ledger-selected { width: 100%; white-space: nowrap; border-bottom: 1rpx solid #e2e9e5; }
+.ledger-chips { display: inline-flex; align-items: center; gap: 12rpx; padding: 16rpx 24rpx; }
+.ledger-sheet .ledger-chip {
+  min-height: 68rpx;
+  flex-shrink: 0;
+  gap: 12rpx;
+  padding: 8rpx 18rpx;
+  border-radius: 14rpx;
+  background: #e4f3eb;
+  font-size: 25rpx;
+  color: #19654a;
+}
+.ledger-chip-text {
+  white-space: nowrap;
+  max-width: 72vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ledger-columns { display: flex; height: 47vh; }
+.ledger-quick { height: 43vh; }
+.ledger-short { max-height: 346rpx; }
+.ledger-fields {
+  flex-shrink: 0;
+  width: 32%;
+  height: 100%;
+  background: #f1f4f2;
+}
+.ledger-category { padding: 8rpx 0; }
+.ledger-group {
+  display: block;
+  word-break: break-all;
+  padding: 12rpx 22rpx 6rpx;
+  color: #607269;
+  font-size: 24rpx;
+}
+.ledger-sheet .ledger-field {
+  width: 100%;
+  justify-content: space-between;
+  gap: 8rpx;
+  padding: 12rpx 18rpx 12rpx 22rpx;
+  text-align: left;
+}
+.ledger-sheet .ledger-current {
+  background: #fff;
+  box-shadow: inset 6rpx 0 #21664a;
+  font-weight: 600;
+  color: #19654a;
+}
+.ledger-check { flex-shrink: 0; color: #19654a; }
+.ledger-values { flex: 1; min-width: 0; height: 100%; padding: 0 24rpx; }
+.ledger-search {
+  height: 80rpx;
+  margin: 22rpx 0 0;
+  padding-left: 24rpx;
+  display: flex;
+  align-items: center;
+  background: #f1f4f2;
+  border-radius: 16rpx;
+}
+.ledger-lens {
+  width: 19rpx;
+  height: 19rpx;
+  border-radius: 50%;
+  border: 3rpx solid #65766e;
+  position: relative;
+  flex-shrink: 0;
+}
+.ledger-lens::after {
+  content: '';
+  width: 12rpx;
+  height: 3rpx;
+  background: #65766e;
+  position: absolute;
+  bottom: -4rpx;
+  right: -9rpx;
+  transform: rotate(45deg);
+}
+.ledger-sheet .ledger-search .ledger-input {
+  min-width: 0;
+  flex: 1;
+  padding: 0 12rpx 0 20rpx;
+  height: 80rpx;
+  font-size: 28rpx;
+  background: transparent;
+}
+.ledger-options { height: calc(100% - 102rpx); }
+.ledger-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14rpx;
+  padding: 20rpx 0 24rpx;
+}
+.ledger-quick .ledger-values { padding: 0 32rpx; }
+.ledger-quick .ledger-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ledger-sheet .ledger-choice {
+  width: 100%;
+  background: #f1f4f2;
+  padding: 14rpx 8rpx;
+  border-radius: 16rpx;
+}
+.ledger-sheet .ledger-on {
+  color: #19654a;
+  background: #e4f3eb;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 2rpx #19654a;
+}
+.ledger-on::before { content: '✓'; margin-right: 8rpx; font-size: 24rpx; }
+.ledger-sheet .ledger-more { width: 100%; color: #19654a; }
+.ledger-hint,
+.ledger-error {
+  text-align: center;
+  display: block;
+  padding: 22rpx;
+  color: #64746d;
+  font-size: 26rpx;
+  word-break: break-all;
+}
+.ledger-error { color: #9c2c26; }
+.ledger-footer {
+  display: flex;
+  gap: 20rpx;
+  align-items: center;
+  padding: 20rpx 28rpx 28rpx;
+  border-top: 1rpx solid #e2e9e5;
+}
+.ledger-sheet .ledger-reset { padding: 0 30rpx; }
+.ledger-sheet .ledger-apply {
+  flex: 1;
+  background: #206349;
+  color: #fff;
+  font-weight: 600;
+  border-radius: 16rpx;
+}

@@ -38,6 +38,9 @@ type Field struct {
 	Active bool   `json:"active"`
 }
 type Config struct {
+	QuickFilters        []string `json:"quick_filters"`
+	QuickFiltersVersion int      `json:"quick_filters_version"`
+
 	Groups []string `json:"groups"`
 
 	TagFields []string   `json:"tag_fields"`
@@ -47,6 +50,8 @@ type Config struct {
 	Defaults  []string   `json:"defaults"`
 }
 type Change struct {
+	QuickFiltersVersion int `json:"quick_filters_version,omitempty"`
+
 	ScanQR    *bool  `json:"scan_qr,omitempty"`
 	Multiple  *bool  `json:"multiple,omitempty"`
 	ValueMode string `json:"value_mode,omitempty"`
@@ -104,6 +109,7 @@ func Initial() Config {
 	cfg := Config{Version: 1, Fields: fields, Defaults: []string{"farmer", "plot", "variety", "quantity", "process"}}
 	cfg.TagFields = cfg.DefaultTagFields()
 	cfg.UpgradeCards()
+	cfg.NormalizeQuickFilters()
 	return cfg
 }
 func invalid(s string) error { return fmt.Errorf("%w：%s", ErrInvalid, s) }
@@ -131,6 +137,9 @@ func (c *Config) Apply(change Change, newID string) error {
 		return ErrConflict
 	}
 	switch change.Action {
+	case "quick_filters":
+		// Changing the toolbar must not invalidate batch drafts or consume a field ID.
+		return c.setQuickFilters(change)
 	case "rule":
 		parts, err := c.validateRule(change.Rule)
 		if err != nil {
@@ -191,6 +200,7 @@ func (c *Config) Apply(change Change, newID string) error {
 	default:
 		return invalid("未知设置操作")
 	}
+	c.NormalizeQuickFilters()
 	c.Version++
 	return nil
 }

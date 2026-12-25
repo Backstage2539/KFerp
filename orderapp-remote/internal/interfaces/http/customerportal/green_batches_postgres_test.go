@@ -91,6 +91,8 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	create := func(key string, out *app.Batch) {
 		call("POST", "/batches", app.Save{RequestID: key, ConfigVersion: cfg.Version}, 200, out)
 	}
+	// Saving shortcuts must not invalidate a draft created using the current version.
+	testGreenQuickFilters(t, pool, schema, &portal, call, cfg)
 	create("source-001", &source1)
 	create("source-002", &source2)
 	create("target-001", &target)
@@ -192,6 +194,9 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	saved, err := store.Config(ctx)
 	if err != nil || saved.Version != cfg.Version || len(saved.Defaults) != 0 {
 		t.Fatal("schema restart reset config")
+	}
+	if saved.QuickFilters == nil || len(saved.QuickFilters) != 0 || saved.QuickFiltersVersion != 3 {
+		t.Fatal("legacy config writes or restart reset the explicitly empty shortcut list")
 	}
 	var audits int
 	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE action='create'").Scan(&audits); err != nil || audits != 8 {

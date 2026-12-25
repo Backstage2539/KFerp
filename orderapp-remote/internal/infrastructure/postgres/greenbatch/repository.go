@@ -66,7 +66,27 @@ func (s Store) config(ctx context.Context, q queryRow, lock string) (app.Config,
 	err := q.QueryRow(ctx, s.sql("SELECT config FROM @.green_batch_config WHERE singleton ")+lock).Scan(&cfg)
 	return cfg, err
 }
-func (s Store) Config(ctx context.Context) (app.Config, error) { return s.config(ctx, s.pool, "") }
+func (s Store) Config(ctx context.Context) (app.Config, error) {
+	cfg, err := s.config(ctx, s.pool, "")
+	if err == nil {
+		cfg.NormalizeQuickFilters()
+	}
+	return cfg, err
+}
+
+func quickFilterSummary(cfg app.Config) string {
+	cfg.NormalizeQuickFilters()
+	if len(cfg.QuickFilters) == 0 {
+		return "仅保留筛选入口"
+	}
+	names := make([]string, 0, len(cfg.QuickFilters))
+	for _, id := range cfg.QuickFilters {
+		field, _ := cfg.Active(id)
+		names = append(names, field.Name)
+	}
+	return strings.Join(names, "、")
+}
+
 func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Config, error) {
 	var cfg app.Config
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -75,7 +95,12 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 		if err != nil {
 			return err
 		}
-		// A version is consumed exactly once, including when a removed name is reused.
+		var field, before, after *string
+		if cmd.Action == "quick_filters" {
+			field = pg.StrPtr("首页快捷筛选")
+			before = pg.StrPtr(quickFilterSummary(cfg))
+		}
+		// Only dimension config changes consume the version used for new field IDs.
 		wasTagged := slices.Contains(cfg.TagFields, cmd.ID)
 		if err = cfg.Apply(cmd, fmt.Sprintf("field_%d", cfg.Version)); err != nil {
 			return err
@@ -98,7 +123,10 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 		if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_config SET config=$1 WHERE singleton"), cfg); err != nil {
 			return err
 		}
-		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_config", nil, cmd.Action, nil, nil, nil, pg.AuditMeta{"change": cmd})
+		if cmd.Action == "quick_filters" {
+			after = pg.StrPtr(quickFilterSummary(cfg))
+		}
+		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_config", nil, cmd.Action, field, before, after, pg.AuditMeta{"change": cmd})
 	})
 	return cfg, err
 }

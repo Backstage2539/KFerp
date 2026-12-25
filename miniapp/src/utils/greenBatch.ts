@@ -15,7 +15,7 @@ export interface IssuedPart extends RulePart {
   segment?: string
 }
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
-export interface Config { groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
+export interface Config { quick_filters?: string[]; quick_filters_version?: number; groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
 export function photoIDs(value?: Value): string[] {
   if (Array.isArray(value)) return value

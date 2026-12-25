@@ -43,6 +43,10 @@ func TestIsolatedExternalLedgerExportAndCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg, err = a.Change(ctx, "tester", app.Change{Action: "quick_filters", Version: cfg.Version, QuickFiltersVersion: 1, Fields: []string{"farmer", "rack"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	enabled := true
 	cfg, err = a.Change(ctx, "tester", app.Change{Action: "field", ID: "rack", Multiple: &enabled, Version: cfg.Version})
 	if err != nil {
@@ -98,6 +102,13 @@ func TestIsolatedExternalLedgerExportAndCursor(t *testing.T) {
 	configB, err := b.Config(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if configB.QuickFiltersVersion != 1 || !slices.Equal(configB.QuickFilters, []string{"variety", "process", "rack"}) {
+		t.Fatal("another external ledger inherited custom shortcuts")
+	}
+	// A legacy client editing fields and numbering settings must not overwrite shortcuts.
+	if after, err := a.Config(ctx); err != nil || after.QuickFiltersVersion != 2 || !slices.Equal(after.QuickFilters, []string{"farmer", "rack"}) {
+		t.Fatal("lost custom shortcuts after config changes", err)
 	}
 	configB, err = b.Change(ctx, "B", app.Change{Action: "field", ID: "rack", Multiple: &enabled, Version: configB.Version})
 	if err != nil {

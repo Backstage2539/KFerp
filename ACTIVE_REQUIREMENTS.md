@@ -1,3 +1,9 @@
+### PR-818-GREEN-QUICK-TOOLBAR
+
+- 分支 `codex/green-quick-toolbar`，目标开发环境。DEV-PR818-QUICK，管理员按台账配置快捷筛选，DEV-PR818-LIST，生豆首页查询和管理。Van 验收。
+- 开发验证通过，目标为 develop 开发栈。小程序类型检查、752 项 Vitest、开发构建与 36 页产物校验通过。Go 全量测试通过，隔离 PostgreSQL 的生豆业务、仓储和小程序接口测试共 261 项通过。ERP 构建及手册测试通过。
+- 微信开发者工具使用模拟数据核对首页与设置样式、品种筛选、扫码 0001、最近更新排序和农户上移后保存。真机扫码、窄屏操作及业务验收待确认。手册见 orderapp-remote/docs/OP_MANUAL_GREEN_BATCHES.md。
+
 ### PR-817-GREEN-MILESTONES
 
 - 分支 `codex/green-milestones`，DEV-PR817-MILESTONES。分类顺序、跨分类拖动和按本批次实填内容计算的里程碑。目标开发环境，验收人 Van。

@@ -42,7 +42,7 @@ async function mount(component:any, options:Record<string,string>={}) {
  for (const cb of hooks.show) await cb()
  await settle()
  const tap = async (label:string) => {
-  const node=find(root,n=>n.props.onTap && text(n).includes(label)).at(-1)
+  const node=find(root,n=>n.props.onTap && (text(n).includes(label)||n.props['aria-label']===label)).at(-1)
   expect(node,label).toBeDefined();await node!.props.onTap();await settle()
  }
  return {root,app,tap}
