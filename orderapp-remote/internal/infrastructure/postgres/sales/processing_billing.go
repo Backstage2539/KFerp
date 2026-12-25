@@ -383,11 +383,15 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 		if err := r.loadFactoryMaterialNetTx(ctx, tx, customerID, workOrderID, rules, &metrics); err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
-		lines, subtotal, err := salesapp.CalculateProcessingBillingLines(metrics, rules)
+		applicable, roast, err := r.roastBillingRulesTx(ctx, tx, &metrics, rules)
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
-		if len(lines) == 0 {
+		lines, subtotal, err := salesapp.CalculateProcessingBillingLines(metrics, applicable)
+		if err != nil {
+			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if len(lines) == 0 && !roast {
 			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s 没有匹配的计费工序，请核对价目模板", metrics.WorkOrderNo)
 		}
 		for _, line := range lines {

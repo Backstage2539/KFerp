@@ -25,6 +25,30 @@ export function canCancelWorkOrder(row) {
   return Number(row?.id || 0) > 0 && String(row?.status || '').trim() === 'released' && Number(row?.running_item_id || 0) <= 0
 }
 
+// A roast shortfall owns the released task until the operator has reviewed
+// the downstream impact. The server supplies the quantities and their units.
+export function roastShortfall(row) {
+  const raw = row?.sales_spec_snapshot_json
+  if (row?.status !== 'released' || typeof raw !== 'string' || !raw.includes('"roast_shortfall"')) return null
+  let info
+  try {
+    info = JSON.parse(raw)?.roast_shortfall
+  } catch {
+    return null
+  }
+  if (!info || typeof info !== 'object') return null
+  const downstream = Array.isArray(info.downstream) ? info.downstream : []
+  const producible = entry => Number.isFinite(entry?.suggested) && entry.suggested > 0 &&
+    Number.isFinite(entry.minimum) && entry.minimum >= 0 && entry.suggested >= entry.minimum
+  const canConfirm = canCancelWorkOrder(row) && producible(info) && info.suggested < info.planned && downstream.every(producible)
+  return {
+    ...info,
+    downstream,
+    canConfirm,
+    detail: `本批需 ${info.required} ${info.unit}，实收 ${info.delivered} ${info.unit}，缺 ${info.required - info.delivered} ${info.unit}`,
+  }
+}
+
 export function workOrderPlannedOutput(row = {}) {
   const explicitUnits = Math.max(0, Math.floor(Number(row.planned_units || 0)))
   const explicitLooseG = Math.max(0, Math.round(Number(row.planned_loose_g || 0)))

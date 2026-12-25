@@ -18,7 +18,7 @@ const processingStart = useProcessingProductStartStore()
 const products = ref<WorkOrderProduct[]>([])
 const stock = ref<CustomerAssetInventory[]>([])
 const loadedCustomerID = ref(0)
-const productGroups = computed(() => loadedCustomerID.value === session.currentCustomerID ? groupWorkOrderProducts(products.value) : [])
+const productGroups = computed(() => loadedCustomerID.value === session.currentCustomerID ? groupWorkOrderProducts(products.value.filter(item=>canShip.value || !item.roast_downstream)) : [])
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -73,8 +73,9 @@ function navigate(url: string, clear?: () => void) {
   })
 }
 
-function produce(product: WorkOrderProduct) {
-  if (!readyToOpen(product)) return
+function produce(group: WorkOrderProduct[]) {
+  const product = group.find(item => !item.roast_downstream)
+  if (!product || !readyToOpen(product)) return
   processingStart.stage(session.currentCustomerID, { typeID: product.id, versionID: product.version_id, productID: product.product_id, specID: product.bom_spec_id })
   navigate(workOrderProductPath(product), () => processingStart.clear())
 }
@@ -135,7 +136,7 @@ onBeforeUnmount(() => { loadRevision++ })
         </view>
         <text v-if="group.length === 1 && canShip && shippableStock(group[0])" class="balance">可发货 {{ shippableStock(group[0])?.dispatch_available_qty }} {{ group[0].output_unit }}</text>
         <view class="actions">
-          <button class="produce" :disabled="navigating" @tap="produce(group[0])">生产</button>
+          <button v-if="group.some(item => !item.roast_downstream)" class="produce" :disabled="navigating" @tap="produce(group)">生产</button>
           <button v-if="canShip" class="ship" :disabled="navigating" @tap="shipGroup(group)">发货</button>
         </view>
       </view>

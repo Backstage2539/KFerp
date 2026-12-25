@@ -214,7 +214,7 @@ func TestSaveManufacturingOperationKeepsStandardOperationCost(t *testing.T) {
 	repo := &fakeRepo{}
 	svc := NewService(repo)
 	got, err := svc.SaveManufacturingOperation(context.Background(), SaveManufacturingOperationCommand{
-		Name: "烘焙",
+		Name:                  "烘焙",
 		StandardOperationCost: 8.5,
 		Actor:                 "tester",
 	})
@@ -565,4 +565,7 @@ func TestSaveProcessRouteIgnoresCapacityWorkstationMismatch(t *testing.T) {
 	if route.Operations[0].WorkstationID != 0 || route.Operations[0].WorkstationCapacityID != 0 {
 		t.Fatalf("route operation should clear mismatched capacity fields: %+v", route.Operations[0])
 	}
+}
+func (r *fakeRepo) ListProcessingSpecs(context.Context) ([]OperationProcessingSpec, error) {
+	return nil, nil
 }

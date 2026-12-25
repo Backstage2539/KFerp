@@ -8,8 +8,9 @@ import {
 } from '../lib/customer-processing-workflow'
 import { sourceKey, workOrderStockSource, workOrderSourceLabel } from '../lib/work-order-types'
 import ProcessingQuote from './ProcessingQuote.vue'
+import RoastOrderForm from './RoastOrderForm.vue'
 
-const props = defineProps({ base: { type: String, required: true }, prefill: Object, canReadCharges: Boolean })
+const props = defineProps({ base: { type: String, required: true }, prefill: Object, canReadCharges: Boolean, canConfigureWorkstations: Boolean })
 const emit = defineEmits(['created', 'cancel'])
 const types = ref([]),
   typeID = ref(0),
@@ -24,6 +25,7 @@ const loading = ref(false),
 const note = ref(''),
   date = ref('')
 const type = computed(() => types.value.find((t) => t.id === typeID.value))
+const roastOnly = computed(() => props.prefill?.product && types.value.length && types.value.every(t => t.roast_required))
 const boundProduct = computed(() => Number(type.value?.product_id) > 0)
 const sources = computed(() =>
   (type.value?.sources || []).filter((s) => !props.prefill || sourceKey(s) === sourceKey(props.prefill.source)),
@@ -89,7 +91,7 @@ watch(
     try {
       const res = await apiGet(props.base + '/work-order-types')
       if (!current) return
-      types.value = (res.rows || []).filter(
+      types.value = (res.rows || []).filter(t => !t.roast_downstream).filter(
         (t) =>
           !props.prefill ||
           (props.prefill.product
@@ -151,7 +153,7 @@ async function submit() {
 <template>
   <section class="type-order" aria-label="新建工单">
     <header>
-      <h3>{{ prefill?.product ? prefill.product.product_name : step === 1 ? '选择工单类型' : type?.product_name || type?.name }}</h3>
+      <h3>{{ prefill?.product ? prefill.product.product_name : step === 1 ? '选择工单类型' : type?.product_name || type?.name }} <span v-if="roastOnly" class="roast-tag">咖啡烘焙</span></h3>
       <button type="button" class="quiet" :disabled="submitting" @click="emit('cancel')">返回商品</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -173,6 +175,8 @@ async function submit() {
       </label>
       <footer><button type="button" class="primary" :disabled="!type" @click="next">下一步</button></footer>
     </template>
+    <RoastOrderForm v-else-if="roastOnly" inline-title :base="base" :products="types" :show-fees="canReadCharges" :can-configure-workstations="canConfigureWorkstations"
+      @busy="submitting=$event" @created="emit('created',$event)" />
     <form v-else @submit.prevent="submit">
       <fieldset :disabled="submitting">
         <label v-if="prefill?.product && types.length > 1">生产规格
@@ -181,7 +185,7 @@ async function submit() {
             <option v-for="row in types" :key="row.id" :value="row.id">{{ row.spec_name }}（{{ row.output_unit }}）</option>
           </select>
         </label>
-        <section v-if="boundProduct" class="bom-summary">
+        <section v-if="boundProduct && !type.roast_required" class="bom-summary">
           <p>{{ type.spec_name }} · {{ type.name }}</p>
           <h4>BOM 组成</h4>
           <ul>
@@ -201,20 +205,22 @@ async function submit() {
           </select></label
         >
         <p v-if="type && !boundProduct && !sources.length">当前没有适用的原料库存。</p>
-        <label v-if="type"
+        <label v-if="type && !type.roast_required"
           >{{ type?.output_kind === 'bulk_roasted' ? '目标熟豆重量' : '目标产量' }}（{{ unit }}）<input
             v-model="qty"
             type="number"
             :min="processingQuantityStep(unit)"
             :step="processingQuantityStep(unit)"
         /></label>
-        <details>
+        <details v-if="!type?.roast_required">
           <summary>期望日期和备注</summary>
           <label>期望日期<input v-model="date" type="date" /></label
           ><label>备注<input v-model.trim="note" /></label>
         </details>
       </fieldset>
-      <section v-if="preview" class="trial" aria-live="polite">
+      <RoastOrderForm v-if="type?.roast_required" :base="base" :products="[type]" :key="type.id" :show-fees="canReadCharges" :can-configure-workstations="canConfigureWorkstations"
+        @busy="submitting=$event" @created="emit('created',$event)" />
+      <section v-else-if="preview" class="trial" aria-live="polite">
         <h4>用料试算</h4>
         <p>
           目标产出 <strong>{{ qty }} {{ unit }}</strong>
@@ -256,7 +262,7 @@ async function submit() {
         <p v-if="!preview.can_submit" role="status">当前不能提交，请核对用料、库存和目标数量。</p>
         <ProcessingQuote v-if="canReadCharges" :quote="preview.pricing_quote" />
       </section>
-      <footer>
+      <footer v-if="!type?.roast_required">
         <button
           v-if="types.length > 1 && !prefill?.product"
           type="button"
@@ -276,6 +282,7 @@ async function submit() {
   </section>
 </template>
 <style scoped>
+.roast-tag{margin-left:6px;display:inline-block;background:#eaf6ef;color:#13724b;padding:4px 9px;border-radius:6px;font-size:13px;font-weight:500;vertical-align:middle}
 .type-order {
   max-width: 680px;
   margin: auto;

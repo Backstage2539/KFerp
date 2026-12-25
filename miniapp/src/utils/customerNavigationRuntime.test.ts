@@ -13,6 +13,7 @@ import ProcessingHistoryPanel from '../components/ProcessingHistoryPanel.vue'
 import CustomerProcessingCharges from '../components/CustomerProcessingCharges.vue'
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
 import CustomerProcessingPanel from '../components/CustomerProcessingPanel.vue'
+import CustomerRoastOrder from '../components/CustomerRoastOrder.vue'
 import CustomerWorkOrderForm from '../components/CustomerWorkOrderForm.vue'
 import CustomerWorkOrderReceipt from '../components/CustomerWorkOrderReceipt.vue'
 import CustomerProcessingQuote from '../components/CustomerProcessingQuote.vue'
@@ -76,6 +77,7 @@ clientRender(ProcessingHistoryPanel, '../components/ProcessingHistoryPanel.vue')
 clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges.vue')
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
 clientRender(CustomerProcessingPanel, '../components/CustomerProcessingPanel.vue')
+clientRender(CustomerRoastOrder, '../components/CustomerRoastOrder.vue')
 clientRender(CustomerWorkOrderForm, '../components/CustomerWorkOrderForm.vue')
 clientRender(CustomerProcessingQuote, '../components/CustomerProcessingQuote.vue')
 clientRender(ProcessingProducts, '../pages/customer-processing-products/customer-processing-products.vue')
@@ -477,4 +479,85 @@ it('shows the frozen mix and actual inbound quantity in processing detail', asyn
     expect(text(view.root)).toContain('20% · 5 kg')
     expect(text(view.root)).not.toContain('预计加工费')
   } finally { view.app.unmount() }
+})
+
+it('selects a batch, shares beans with compatible filters, confirms one PJ without a separate output form', async () => {
+  api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_required:true}]})
+  api.quote.mockImplementation(async (_token, { roast_batch: { input_g, lines } }) => {
+    const filter = lines?.length > 1
+    return {can_submit:!!input_g,roast_batch:{input_g,revision:'r5',capacity_g:[4000],output_g:3200,remaining_g:filter?0:2200,
+      options:[{work_order_type_id:42,kind:'bean',minimum_qty:1,spec_name:'500 g'},{work_order_type_id:80,kind:'filter',product_name:'挂耳',spec_name:'10 g',minimum_qty:100,maximum_qty:filter?0:220},{work_order_type_id:81,kind:'carton',spec_name:'10 袋/盒',parent_type_id:80,minimum_qty:1,bags_per_box:10}],
+      lines:lines?.map((line:{box_type_id?:number},i:number)=>({...line,qty:i?220:2,maximum_qty:i?220:6,box_qty:line.box_type_id?22:0,loose_qty:0}))}}
+  })
+  api.create.mockResolvedValue({id:444,request_no:'PJ-444',status:'awaiting_schedule'})
+  const view=mount(ProcessingCreate)
+  const button=(label:string)=>find(view.root,el=>el.type==='button' && text(el).includes(label))[0]
+  useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+  try {
+    await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+    expect(text(view.root)).not.toMatch(/目标数量|留厂|带走|散袋去向/)
+    click(button('4 kg'));await settle()
+    click(button('挂耳'));await settle()
+    click(button('10 袋/盒'));await settle()
+    expect(text(view.root)).toContain('22 盒')
+    const submit=button('确认提交')
+    click(submit);click(submit);await settle()
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create.mock.calls[0][1]).toMatchObject({work_order_type_id:42,roast_batch:{input_g:4000,revision:'r5',lines:[{work_order_type_id:42,fill:true},{work_order_type_id:80,fill:true,box_type_id:81}]}})
+    expect(text(view.root)).toContain('PJ-444')
+  } finally {view.app.unmount()}
+})
+
+it('keeps batch-only products out of standalone production and blocks obsolete handoffs', async () => {
+  api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_downstream:true}]})
+  const list = mount(ProcessingProducts)
+  try {
+    await openPage({})
+    expect(find(list.root,n=>n.type==='button' && text(n)==='生产')).toHaveLength(0)
+  } finally { list.app.unmount() }
+  hooks.load.length=0
+  hooks.show.length=0
+  const view = mount(ProcessingCreate)
+  useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+  try {
+    await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+    expect(uni.redirectTo).toHaveBeenCalledWith({url:'/pages/customer-processing-products/customer-processing-products'})
+    expect(text(view.root)).not.toContain('目标数量')
+  } finally { view.app.unmount() }
+})
+
+it('shows a frozen roast line and actual quantities without a per-line increase shortcut',async()=>{
+  api.processingDetail.mockResolvedValue({request:{id:6, request_no:'PJ-6',status:'completed',
+    roast_batch:{input_g:4000,output_g:3200,remaining_g:16,actual_output_g:3180,actual_remaining_g:6,
+      options:[{work_order_type_id:54,kind:'filter',product_name:'挂耳',spec_name:'10 g'},{work_order_type_id:55,kind:'carton',bags_per_box:10}],
+      lines:[{work_order_type_id:54,qty:173,box_type_id:55,box_qty:17,loose_qty:3,actual_qty:172,actual_box_qty:17}]},
+    items:[{id:1,qty:17,inventory_unit:'盒',can_increase:true}]}})
+  const view=mount(ProcessingDetail)
+  try {
+    await openPage({id:'6'})
+    const content=text(view.root)
+    expect(content).toMatch(/预计熟豆.*3200 g/)
+    expect(content).toMatch(/实际熟豆.*3180 g/)
+    expect(content).toMatch(/17 盒.*散袋 3 袋/)
+    expect(content).not.toMatch(/保存加量|申请数量/)
+  } finally {view.app.unmount()}
+})
+
+it('shows the exact packaging gap and disables submission without requiring dates or pricing choices',async()=>{
+  api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_required:true}]})
+  api.quote.mockImplementation(async (_token, { roast_batch: { input_g, lines } }) => ({
+    can_submit:false,materials:[{material_name:'咖啡豆铝膜袋',unit:'个',owner_type:'customer',required_units:6,shortage_units:2}],
+    roast_batch:{input_g,revision:'rv',capacity_g:[4000],output_g:3200,remaining_g:200,options:[{work_order_type_id:42,kind:'bean',minimum_qty:1,spec_name:'500 g'}],
+      lines:lines?.map((line:{fill:boolean})=>({...line,qty:6,maximum_qty:6}))}
+  }))
+  const view=mount(ProcessingCreate,{},['processing'])
+  useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+  try {
+    await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+    click(find(view.root,n=>n.type==='button' && text(n)==='4 kg')[0])
+    await settle()
+    expect(text(view.root)).toMatch(/咖啡豆铝膜袋.*缺 2 个/)
+    expect(text(view.root)).not.toMatch(/期望日期|预计加工费/)
+    expect(find(view.root,n=>n.type==='button' && text(n)==='确认提交')[0].props.disabled).toBe(true)
+  } finally {view.app.unmount()}
 })

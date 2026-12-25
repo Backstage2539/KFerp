@@ -32,14 +32,14 @@
       <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" :receipt-focus="receiptFocus" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
-        <p v-else-if="!processingProducts.length">暂无已发布的客户专属商品。</p>
+        <p v-else-if="!groupedProcessingProducts.length">暂无可独立生产的商品，请核对客户商品及已发布规格。</p>
         <div v-if="processingPrefill">
-          <ProcessingTypeOrderForm :base="processingBase" :prefill="processingPrefill" :can-read-charges="canSeeProcessingBills" @cancel="processingPrefill = null" @created="processingCreated" />
+          <ProcessingTypeOrderForm :can-configure-workstations="canConfigureWorkstations" :base="processingBase" :prefill="processingPrefill" :can-read-charges="canSeeProcessingBills" @cancel="processingPrefill = null" @created="processingCreated" />
         </div>
         <div v-for="row in groupedProcessingProducts" v-else :key="row.product_id" class="processing-product">
           <div><h4>{{ row.product_name }}</h4><p>{{ row.specs.length === 1 ? `${row.specs[0].spec_name} · ${row.specs[0].output_unit}` : `共 ${row.specs.length} 个规格` }}</p></div>
           <div class="head-actions">
-            <button v-if="canCreateProcessing" class="primary" type="button" @click="openInventoryProcessing({ product: row })">生产</button>
+            <button v-if="canCreateProcessing && row.canProduce" class="primary" type="button" @click="openInventoryProcessing({ product: row })">生产</button>
             <select v-if="canDispatchProduct && row.specs.length > 1" v-model="dispatchSelections[row.product_id]" aria-label="发货规格"><option :value="0">请选择发货规格</option><option v-for="spec in row.specs" :key="spec.id" :value="spec.id">{{ spec.spec_name }}</option></select>
             <button v-if="canDispatchProduct" class="secondary" type="button" :disabled="row.specs.length > 1 && !dispatchSelections[row.product_id]" @click="openProductDispatch(row.specs.length === 1 ? row.specs[0] : row.specs.find(spec => spec.id === dispatchSelections[row.product_id]))">发货</button>
           </div>
@@ -118,7 +118,7 @@
     </section>
 
     <CustomerProcessingPortalView v-if="activeTab === 'workOrders' && showWorkOrders" portal-page="customerProcessing" embedded
-      :key="normalizedCustomerId" :customer-account-actor="customerAccountActor" :can-manage-requests="canCreateProcessing"
+      :key="normalizedCustomerId" :customer-account-actor="customerAccountActor" :can-manage-requests="canCreateProcessing" :can-configure-workstations="canConfigureWorkstations"
       :can-read-charges="canSeeProcessingBills" :can-read-bills="canSeeProcessingBills" :customer-context-id="normalizedCustomerId"
       :customer-context-label="overview.customer_name || selectedCustomerLabel" :view-params="processingParams" :prefill="processingPrefill"
       @open-related-order="openRelatedOrder" />
@@ -480,7 +480,7 @@ import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { orderReceiptMethodOptions, toNumber } from '../lib/order-entry'
 import { normalizePageSize } from '../lib/pagination'
 import { CUSTOMER_WORKSPACE_MODE, workspaceCustomerChangeEvent } from '../lib/workspace-mode'
-import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
+import { actorHasFullViewAccess, isCustomerAccountMode, isViewAllowed } from '../lib/menu-permissions.js'
 
 const CustomerProcessingPortalView = defineAsyncComponent(() => import('./CustomerProcessingPortalView.vue'))
 
@@ -494,6 +494,8 @@ const props = defineProps({
 })
 
 function canInternal(permission) { return !props.customerAccountActor && Boolean(actorHasFullViewAccess(props.actor) || props.actor?.permissions?.includes(permission)) }
+const canConfigureWorkstations = computed(() => canInternal('bom.write') && !isCustomerAccountMode(props.actor) &&
+  isViewAllowed('manufacturingWorkstations', props.actor?.allowed_views))
 const canCustomerSubmit = computed(() => Boolean(props.actor?.permissions?.includes('customer_processing.submit')))
 const showWorkOrders = computed(() => Boolean(workbenchSections.value.processing || overview.value.has_processing_history || overview.value.processing_orders?.length))
 const canSeeProcessingBills = computed(() => workbenchSections.value.settlement && (props.customerAccountActor || canInternal('finance.read')))
@@ -505,9 +507,11 @@ const groupedProcessingProducts = computed(() => {
   const groups = new Map()
   for (const row of processingProducts.value) {
     if (!groups.has(row.product_id)) groups.set(row.product_id, { product_id: row.product_id, product_name: row.product_name, specs: [] })
-    groups.get(row.product_id).specs.push(row)
+    const group = groups.get(row.product_id)
+    group.specs.push(row)
+    if (!row.roast_downstream) group.canProduce = true
   }
-  return [...groups.values()]
+  return [...groups.values()].filter(row => row.canProduce || canDispatchProduct.value)
 })
 const processingBase = computed(() => props.customerAccountActor ? '/api/customer-processing/portal' : `/api/customer-processing/internal/${normalizedCustomerId.value}`)
 const productsLoading = ref(false)
@@ -545,6 +549,7 @@ function openProductDispatch(product) {
 }
 const moduleCanCreate = computed(() => ({workOrders: workbenchSections.value.processing, processingProducts: workbenchSections.value.processing, inventory: workbenchSections.value.inventory, orders: workbenchSections.value.orders, dispatch: workbenchSections.value.directShip, fees: workbenchSections.value.settlement})[activeTab.value])
 const configurationCaption = computed(() => {
+ if (workbenchSections.value.processing && ['processingProducts','workOrders'].includes(activeTab.value)) return '已开通代加工'
  if (!effectiveSettings.value) return '配置摘要未加载'
  const modes = (effectiveSettings.value.modes || []).filter(row => row.enabled)
  if (!modes.length) return '尚未开启代发场景'
@@ -2005,4 +2010,9 @@ td {
 .unbilled-table .status-col { width: 112px; }
 .unbilled-table .charge-description { white-space: normal; overflow-wrap: anywhere; }
 .unbilled-table td:last-child { white-space: normal; }
+@media(max-width:650px){
+  .module-tabs{overflow-x:auto;max-width:100%;gap:10px}
+  .module-tabs button{flex:0 0 auto;white-space:nowrap}
+  .panel{min-width:0}
+}
 </style>

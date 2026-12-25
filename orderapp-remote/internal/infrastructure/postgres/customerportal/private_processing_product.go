@@ -373,6 +373,9 @@ func privateMaterialDetails(snapshot string, qty float64) ([]app.ProcessingMater
 			continue
 		}
 		g, n, err := portalProcessingFixedMaterialNeed(line, qty)
+		if line.BatchInputG > 0 {
+			g = line.BatchInputG
+		}
 		if err != nil {
 			return nil, err
 		}

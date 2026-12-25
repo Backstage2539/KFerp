@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS %[1]s.manufacturing_workstations (
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE %[1]s.manufacturing_workstations ADD COLUMN IF NOT EXISTS minimum_rules JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE %[1]s.manufacturing_workstations ADD COLUMN IF NOT EXISTS workstation_revision BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE %[1]s.manufacturing_workstations ADD COLUMN IF NOT EXISTS machine_hourly_cost NUMERIC(14,4) NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.manufacturing_workstations ADD COLUMN IF NOT EXISTS labor_hourly_cost NUMERIC(14,4) NOT NULL DEFAULT 0;
 ALTER TABLE %[1]s.manufacturing_workstations ADD COLUMN IF NOT EXISTS overhead_hourly_cost NUMERIC(14,4) NOT NULL DEFAULT 0;

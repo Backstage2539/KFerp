@@ -13,6 +13,8 @@ export type WorkOrderType = {
   id: number
   version_id: number
   name: string
+  roast_required?: boolean
+  roast_downstream?: boolean
   input_kind: string
   output_kind: 'bulk_roasted' | 'drip' | 'bagged'
   output_unit: string
@@ -77,5 +79,5 @@ export function supplyOwnerLabel(owner?: string): string {
 }
 
 export function canBuildWorkOrder(product: WorkOrderProduct, qty: number): boolean {
-  return isWorkOrderProduct(product) && validProcessingQuantity(qty, product.output_unit)
+  return isWorkOrderProduct(product) && !product.roast_required && !product.roast_downstream && validProcessingQuantity(qty, product.output_unit)
 }

@@ -30,6 +30,8 @@ type ProcessingWorkOrderComponent struct {
 }
 
 type ProcessingWorkOrderType struct {
+	RoastRequired         bool                           `json:"roast_required,omitempty"`
+	RoastDownstream       bool                           `json:"roast_downstream,omitempty"`
 	ProductID             int64                          `json:"product_id,omitempty"`
 	BomSpecID             int64                          `json:"bom_spec_id,omitempty"`
 	BomVariantID          int64                          `json:"bom_variant_id,omitempty"`

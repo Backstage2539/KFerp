@@ -90,7 +90,7 @@
                 <div><strong>工位产能</strong><span>按产能方式编辑批次或承担数量</span></div>
                 <div class="allocation-actions">
                   <button type="button" :disabled="saving || !isDraft" @click="$emit('auto', task.item, task.operation)">自动拆分</button>
-                  <button type="button" :disabled="saving || !isDraft" @click="$emit('add', task.item, task.operation)">添加工位</button>
+                  <button type="button" :disabled="saving || !isDraft || (!!processingRoastGrams(task.item, task.operation) && taskSplits(task).length > 0)" @click="$emit('add', task.item, task.operation)">添加工位</button>
                 </div>
               </div>
               <div v-for="split in taskSplits(task)" :key="split.local_key || split.id" class="allocation-row">
@@ -98,9 +98,9 @@
                 <label v-if="split.scheduling_mode === 'quantity'" class="quantity-field"><span>承担数量（{{ split.batch_size_unit || task.quantity_unit }}）</span><input :value="split.planned_qty" type="number" min="0" step="0.001" :disabled="saving || !isDraft" @input="$emit('quantity-change', split, $event.target.value)" /></label><div v-else class="metric quantity-field"><span>承担产量（{{ split.batch_size_unit || task.quantity_unit }}）</span><strong>{{ metrics(split).planned_qty }}</strong><small v-if="isLegacyPartialCapacitySplit(split)">历史尾批 · 修改后按整批计算</small></div>
                 <div class="metric"><span>预计用时</span><strong>{{ metrics(split).planned_minutes == null ? '未配置参考速度' : `${metrics(split).planned_minutes} 分钟` }}</strong></div>
                 <div class="metric"><span>工序成本</span><strong>{{ metrics(split).planned_operation_cost == null ? '未配置参考速度' : `¥${metrics(split).planned_operation_cost}` }}</strong></div>
-                <div class="row-actions"><button class="take-all" type="button" :disabled="saving || !isDraft || !!availabilityError(split, task, false)" @click="$emit('take-all', split, task.item)">{{ split.scheduling_mode === 'quantity' ? '承担全部数量' : '承担所有批次' }}</button>
+                <div class="row-actions"><button v-if="!processingRoastGrams(task.item, task.operation)" class="take-all" type="button" :disabled="saving || !isDraft || !!availabilityError(split, task, false)" @click="$emit('take-all', split, task.item)">{{ split.scheduling_mode === 'quantity' ? '承担全部数量' : '承担所有批次' }}</button>
                 <button class="remove-button" type="button" :disabled="saving || !isDraft" @click="$emit('remove', split)">删除</button></div>
-                <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id" :split="split" :rows="taskSplits(task)" :item="task.item" :capacities="capacities" :disabled="saving || !isDraft" :can-save-preset="canEditWorkstation" @update="$emit('split-change', split, $event)" @preset-saved="$emit('preset-saved', $event)" />
+                <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id && !processingRoastGrams(task.item, task.operation)" :split="split" :rows="taskSplits(task)" :item="task.item" :capacities="capacities" :disabled="saving || !isDraft" :can-save-preset="canEditWorkstation" @update="$emit('split-change', split, $event)" @preset-saved="$emit('preset-saved', $event)" />
                 <p v-if="availabilityError(split, task)" class="split-error" role="alert">{{ availabilityError(split, task) }}</p>
                 <div v-if="batchCards(split).length" class="batch-summary">
                   <span v-for="batch in batchCards(split)" :key="`${split.local_key}-${batch.label}`" :class="{ underfilled: batch.underfilled }">{{ batch.label }} {{ quantityLabel(batch.planned_qty, batch.batch_size_unit) }}<em v-if="batch.underfilled">尾批</em></span>
@@ -162,6 +162,7 @@ import { fetchCurrentActor } from '../api/auth'
 import { actorHasFullViewAccess } from '../lib/menu-permissions'
 import {
   applicableOperationCapacities,
+  processingRoastGrams,
   isLegacyPartialCapacitySplit,
   capacitySplitAvailabilityError,
   capacitySplitMatchesOperation,
@@ -202,7 +203,7 @@ function closeWorkstation() {
   if (workstationEditor.value?.hasUnsavedChanges && !window.confirm('工位设置有未保存修改，确认关闭？')) return
   editingWorkstation.value = null
 }
-function availabilityError(split, task, checkInput = true) { return capacitySplitAvailabilityError(checkInput ? split : { ...split, batch_input: false }, task.item, task.operation, props.capacities) }
+function availabilityError(split, task, checkInput = true) { return capacitySplitAvailabilityError(checkInput ? split : { ...split, batch_input: false, planned_qty: undefined }, task.item, task.operation, props.capacities) }
 const hasInvalidRows = computed(() => groups.value.some(group => group.tasks.some(task => taskSplits(task).some(split => !!availabilityError(split, task)))))
 watch(groups, (next) => { if (!next.some((group) => group.key === activeGroupKey.value)) activeGroupKey.value = next[0]?.key || '' }, { immediate: true })
 const activeGroup = computed(() => groups.value.find((group) => group.key === activeGroupKey.value) || groups.value[0] || null)
@@ -237,7 +238,7 @@ function taskKind(item) { return String(item?.output_type || 'product') === 'mat
 function operationIdentity(row = {}) { return { seq: Number(row.seq || row.operation_seq || row.sequence_no || 0), id: Number(row.operation_id || row.id || 0), name: String(row.operation || row.name || '').trim() } }
 function splitMatches(split, operation) { return capacitySplitMatchesOperation(split, operation) }
 function taskSplits(task) { return props.rows.filter((split) => Number(split.production_plan_item_id || 0) === Number(task.item.id || 0) && splitMatches(split, task.operation)) }
-function taskCapacities(task) { return applicableOperationCapacities(task.operation, props.capacities) }
+function taskCapacities(task) { return applicableOperationCapacities(task.operation, props.capacities, task.item) }
 function metrics(split) { return plannedCapacitySplitMetrics(split) }
 function batchCards(split) { return productionPlanSplitBatchCards(split) }
 function quantityLabel(value, unit = '') { const number = Number(value || 0); return `${Number(number.toFixed(3)).toLocaleString('zh-CN', { maximumFractionDigits: 3 })}${unit || ''}` }

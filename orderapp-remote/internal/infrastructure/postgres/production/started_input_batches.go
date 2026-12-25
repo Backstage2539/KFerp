@@ -42,6 +42,14 @@ func startedMaterialBatchesTx(ctx context.Context, tx pgx.Tx, schema string, wor
 	if err != nil {
 		return nil, err
 	}
+	kind := "material"
+	if product {
+		kind = "product"
+	}
+	limits, err := stockrepo.RoastBatchLimitsTx(ctx, tx, schema, work, kind, identity, m.OwnerCustomerID, m.Warehouse)
+	if err != nil {
+		return nil, err
+	}
 	result := []app.OperationMaterialBatch{}
 	for _, b := range all {
 		var g, n int64
@@ -51,6 +59,11 @@ func startedMaterialBatchesTx(ctx context.Context, tx pgx.Tx, schema string, wor
 		pg, pn, e := stockrepo.OperationOtherProcessingReservedTx(ctx, tx, schema, work, b.id, identity, m.OwnerCustomerID, m.Warehouse, product)
 		if e != nil {
 			return nil, e
+		}
+		if limits != nil {
+			limit := limits[b.id]
+			b.n = min(b.n, n+pn+limit.Units)
+			b.g = min(b.g, g+pg+limit.G)
 		}
 		qty := float64(max(int64(0), b.n-n-pn))
 		if factor := app.OperationUnitFactor(m.Unit); factor > 0 {

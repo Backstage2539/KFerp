@@ -822,6 +822,10 @@ type InventoryItem struct {
 }
 
 type ProcessingRequest struct {
+	ReplacesRequestID      int64                     `json:"replaces_request_id,omitempty"`
+	ReplacedByRequestID    int64                     `json:"replaced_by_request_id,omitempty"`
+	CanReplaceRoast        bool                      `json:"can_replace_roast,omitempty"`
+	RoastBatch             *RoastPreview             `json:"roast_batch,omitempty"`
 	WorkOrderTypeID        int64                     `json:"work_order_type_id,omitempty"`
 	TypeVersionID          int64                     `json:"type_version_id,omitempty"`
 	WorkOrderTypeName      string                    `json:"work_order_type_name,omitempty"`
@@ -971,6 +975,7 @@ type ProcessingMaterialPreview struct {
 }
 
 type ProcessingRequestPreview struct {
+	RoastBatch         *RoastPreview                `json:"roast_batch,omitempty"`
 	StockInput         *ProcessingStockInputPreview `json:"stock_input,omitempty"`
 	PricingQuote       *salesapp.ProcessingQuote    `json:"pricing_quote,omitempty"`
 	ConfigurationValid bool                         `json:"configuration_valid"`
@@ -1096,12 +1101,14 @@ type CreateDirectShipBatchCommand struct {
 
 // ProcessingWorkOrderInput identifies one published service offered to the customer.
 type ProcessingWorkOrderInput struct {
-	ProductID       int64                  `json:"product_id,omitempty"`
-	BomSpecID       int64                  `json:"bom_spec_id,omitempty"`
-	WorkOrderTypeID int64                  `json:"work_order_type_id,omitempty"`
-	TypeVersionID   int64                  `json:"type_version_id,omitempty"`
-	StockSource     *ProcessingStockSource `json:"stock_source,omitempty"`
-	Qty             float64                `json:"qty,omitempty"`
+	ReplacesRequestID int64                  `json:"replaces_request_id,omitempty"`
+	RoastBatch        *RoastInput            `json:"roast_batch,omitempty"`
+	ProductID         int64                  `json:"product_id,omitempty"`
+	BomSpecID         int64                  `json:"bom_spec_id,omitempty"`
+	WorkOrderTypeID   int64                  `json:"work_order_type_id,omitempty"`
+	TypeVersionID     int64                  `json:"type_version_id,omitempty"`
+	StockSource       *ProcessingStockSource `json:"stock_source,omitempty"`
+	Qty               float64                `json:"qty,omitempty"`
 }
 
 type CreateProcessingRequestCommand struct {
@@ -3375,6 +3382,13 @@ func (s *Service) ListProcessingCatalogTargetsForCustomer(ctx context.Context, c
 }
 
 func normalizeProcessingTarget(cmd *CreateProcessingRequestCommand) error {
+	if cmd.RoastBatch != nil {
+		if cmd.ProductID <= 0 || cmd.BomSpecID <= 0 || cmd.RoastBatch.InputG < 0 || len(cmd.RoastBatch.Lines) > 100 {
+			return ProcessingQuantityError("请选择有效的烘焙商品、规格和烘焙量")
+		}
+		// A batch is allocated by the server. The legacy scalar must never set its quantity.
+		cmd.Qty = 1
+	}
 	if cmd.ProcessingWorkOrderInput != (ProcessingWorkOrderInput{}) {
 		if cmd.WorkOrderTypeID <= 0 || cmd.TypeVersionID <= 0 || cmd.Qty <= 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) || len(cmd.Items) > 0 {
 			return ProcessingQuantityError("请选择有效工单类型和目标数量")

@@ -264,6 +264,7 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 		return p, app.WorkOrderRow{}, err
 	}
 	wo, err := loadWorkOrderExecutionRowTx(ctx, tx, r.schema, p.WorkOrderID)
+	wo.SalesSpecSnapshotJSON = salesSpec
 	if err != nil {
 		return p, wo, err
 	}
@@ -740,6 +741,9 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	for i := range p.Materials {
 		if startPolicy {
 			p.Materials[i].Warehouse, err = startedMaterialWarehouseTx(ctx, tx, r.schema, wo.ID, p.Materials[i])
+			if err == nil && p.Materials[i].ProductID > 0 && strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+				err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(min(warehouse),$2) FROM %s.work_order_material_reservation_batches WHERE reservation_id=$1 AND status='reserved'`, r.schema), p.Materials[i].ReservationID, p.Materials[i].Warehouse).Scan(&p.Materials[i].Warehouse)
+			}
 			if err != nil {
 				return p, wo, err
 			}
@@ -757,7 +761,12 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 			if err != nil {
 				return p, wo, err
 			}
-			if p.Materials[i].ProductID > 0 {
+			if strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+				p.Materials[i].AvailableQty = 0
+				for _, b := range p.Materials[i].EligibleBatches {
+					p.Materials[i].AvailableQty += b.AvailableQty
+				}
+			} else if p.Materials[i].ProductID > 0 {
 				var hasBatchBindings bool
 				if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_order_material_reservation_batches WHERE reservation_id=$1 AND status='reserved')`, r.schema), p.Materials[i].ReservationID).Scan(&hasBatchBindings); err != nil {
 					return p, wo, err
@@ -1006,7 +1015,18 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 			return p, wo, err
 		}
 	}
-	if componentReportingOperation(p) && seq == first && (status == "running" || status == "paused") {
+	// A carton consumes finished singles by count. The operation name may
+	// contain "挂耳", which normally identifies a weight-based filling task.
+	boxed := false
+	if strings.Contains(salesSpec, `"roast_request_id"`) {
+		for _, m := range p.Materials {
+			if m.ProductID > 0 {
+				boxed = true
+				break
+			}
+		}
+	}
+	if !boxed && componentReportingOperation(p) && seq == first && (status == "running" || status == "paused") {
 		p.ReportByMaterial = true
 		grams := 0.0
 		for _, in := range p.StartedInputs {

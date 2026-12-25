@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -303,5 +304,8 @@ func (r Repository) receiveOperationMaterialTx(ctx context.Context, tx pgx.Tx, w
 		return 0, err
 	}
 	err = allocateMaterialOutputToDownstreamReservationsTx(ctx, tx, r.schema, wo.ID, wo.OutputMaterialID, materialBatchID, batch, grams, units)
+	if err == nil && strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+		err = refreshRoastActualsTx(ctx, tx, r.schema, wo.ID, false)
+	}
 	return entry.ID, err
 }

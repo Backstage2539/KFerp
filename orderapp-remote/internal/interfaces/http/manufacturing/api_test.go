@@ -449,3 +449,37 @@ func TestBatchPresetAPIValidatesAndCreates(t *testing.T) {
 		}
 	}
 }
+func (r *apiRepo) ListProcessingSpecs(context.Context) ([]manufacturingapp.OperationProcessingSpec, error) {
+	return []manufacturingapp.OperationProcessingSpec{{OperationID: 42, ProcessingSpec: manufacturingapp.ProcessingSpec{Kind: "filter", Unit: "袋", WeightG: 10}}}, nil
+}
+func TestProcessingMinimumWorkstationAPI(t *testing.T) {
+	repo := &apiRepo{}
+	e := echo.New()
+	RegisterRoutes(e, Dependencies{Manufacturing: manufacturingapp.NewService(repo)})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/manufacturing-workstations/processing-specs", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"weight_g":10`) {
+		t.Fatal(rec.Body.String())
+	}
+	for _, tc := range []struct {
+		rule   string
+		status int
+	}{
+		{`{"operation_id":42,"unit":"袋","minimum_qty":100}`, 200},
+		{`{"operation_id":42,"unit":"袋","minimum_qty":0}`, 400},
+		{`{"operation_id":43,"unit":"袋","minimum_qty":1}`, 400},
+		{`{"operation_id":42,"unit":"盒","minimum_qty":1.1}`, 400},
+	} {
+		body := `{"id":1,"name":"挂耳机","applicable_operation_ids":[42],"primary_employee_id":7,"workstation_revision":3,"minimum_rules":[` + tc.rule + `]}`
+		req := httptest.NewRequest(http.MethodPost, "/api/manufacturing-workstations", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec = httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if cmd := repo.workstationSaved; cmd.WorkstationRevision != 3 || len(cmd.MinimumRules) != 1 || cmd.MinimumRules[0].MinimumQty != 100 {
+		t.Fatalf("saved %+v", cmd)
+	}
+}

@@ -7126,3 +7126,11 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 生豆批次和表格共用照片压缩、历史图轻量读取和按照片 ID 复用的员工本地缓存。
 - 隔离 PostgreSQL/HTTP 用例通过。新传和历史样本从 5,604,818 字节压到 291,963 字节。小程序测试覆盖换图、并发下载、文件丢失、空间不足和登录切换。
 - 本机 HTTP 和文件系统测试中，20 张图各冷读、热读一次，重新加载模块再读最后一张，共 20 次下载。微信开发者工具自动化连接超时，真机待验收。
+
+### PR-819-CUSTOMER-ROAST-PJ
+
+- Branch `codex/customer-roast-pj`，负责人 Codex，验收人 Van。开发项 DEV-PR819-STATIONS、DEV-PR819-BATCH、DEV-PR819-CLIENT。
+- 范围包括客户成品选烘焙档、同批分配、工位最低量、排产、实际报工和费用。
+- 验证使用隔离 PostgreSQL、HTTP 测试、Vue DOM、微信小程序单测及构建。客户操作、生产管理及操作模式手册同步。
+- 合并前验证通过。常规 Go、单独 PostgreSQL 29 项、Vue 2,189 项、小程序 756 项、类型检查与构建通过。扩展回归旧失败单独在 4089aca12 对照。
+- 仅部署开发环境。开发库备份 `/opt/stacks/erp/backups/pre-pr819-roast-20261225T163853Z.dump`。微信发布、生产环境和客户正式验收分开记录。

@@ -426,6 +426,10 @@ export type ProcessingQuote = {
  lines:Array<{fee_type?:string; fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
 }
 export type ProcessingRequest = {
+  can_replace_roast?: boolean
+  replaces_request_id?: number
+  replaced_by_request_id?: number
+  roast_batch?: import('../utils/roastOrder').RoastBatch
   work_order_type_name?: string
   work_order_type_id?: number
   pricing_quote?:ProcessingQuote
@@ -646,6 +650,7 @@ export type ProcessingTargetPreview = ProcessingTargetItem & {
 }
 
 export type ProcessingRequestPreview = {
+  roast_batch?: import('../utils/roastOrder').RoastBatch
   stock_input?: {required_g: number; available_g: number}
   pricing_quote?:ProcessingQuote
   configuration_valid: boolean

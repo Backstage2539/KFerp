@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -554,4 +554,134 @@ test('仅购豆加工的客户可以在工单、订单和费用核对同一销�
     charges[0].querySelector('button').click();await flush()
     assert.match(document.querySelector('.order-detail-drawer').textContent,/预计合计 ¥1104.00/)
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('客户烘焙选档后直接装满，改为指定袋数时重算余量，确认一张申请', async () => {
+  const {component} = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const original = globalThis.fetch
+  const type = {id:7,version_id:12,product_id:24,bom_spec_id:9,product_name:'测试咖啡',spec_name:'500 g',output_unit:'袋',roast_required:true}
+  const submissions = []
+  globalThis.fetch = async (url,opts) => {
+    if (String(url).endsWith('/work-order-types')) return response({rows:[type]})
+    const body = JSON.parse(opts.body)
+    if (String(url).endsWith('/preview')) {
+      const {input_g,lines} = body.roast_batch
+      const qty = lines?.[0].fill ? 6 : lines?.[0].qty
+      return response({can_submit:!!input_g,roast_batch:{input_g,revision:'r4',capacity_g:[4000,4000],output_g:3200,remaining_g:3200-qty*500,
+        options:[{work_order_type_id:7,kind:'bean',spec_name:'500 g',minimum_qty:1},{work_order_type_id:9,kind:'filter',product_name:'挂耳',spec_name:'10 g',minimum_qty:100,maximum_qty:qty===6?20:220}],
+        lines:lines?.map(line=>({...line,qty,used_g:qty*500,maximum_qty:6}))}})
+    }
+    submissions.push(body)
+    return response({request:{id:86}})
+  }
+  const app=createApp(component,{base:'/api/customer-processing/portal',prefill:{product:type}})
+  try {
+    app.mount(document.querySelector('#app')); await flush()
+    assert.doesNotMatch(document.body.textContent,/目标产量|带走|留厂|散袋去向/)
+    assert.equal([...document.querySelectorAll('button')].filter(el=>el.textContent.trim()==='4 kg').length,1)
+    button('4 kg').click(); await flush()
+    assert.match(document.body.textContent,/熟豆余料\s*200 g/)
+    assert.doesNotMatch(document.body.textContent,/还可生产|最多 20 袋/)
+    const qty=document.querySelector('input[type=number]')
+    qty.value='2';qty.dispatchEvent(new Event('input'));await nextTick()
+    assert.equal(button('确认提交').disabled,true)
+    await new Promise(r=>setTimeout(r,320));await flush()
+    assert.match(document.body.textContent,/还可生产.*挂耳.*220 袋/)
+    button('确认提交').click();button('确认提交').click();await flush()
+    assert.equal(submissions.length,1)
+    assert.deepEqual(submissions[0].roast_batch,{input_g:4000,revision:'r4',lines:[{work_order_type_id:7,qty:2,fill:false}]})
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('烘焙工单按规格显示实际进度，修改整单时原单编号参与试算和提交',async()=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const original=globalThis.fetch
+  const type = {id:7,version_id:12,product_id:24,bom_spec_id:9,product_name:'测试咖啡',spec_name:'500 g',output_unit:'袋',roast_required:true}
+  const batch = {input_g:4000,revision:'old',capacity_g:[4000],output_g:3200,remaining_g:200,
+    options:[{work_order_type_id:7,product_id:24,bom_spec_id:9,kind:'bean',spec_name:'500 g',minimum_qty:1}],
+    lines:[{work_order_type_id:7,qty:6,used_g:3000,fill:true,maximum_qty:6}]}
+  const request={id:81,request_no:'PJ-81',status:'awaiting_schedule',roast_batch:batch,can_replace_roast:true,items:[{id:8,product_name:'测试咖啡',qty:6,inventory_unit:'袋',can_increase:true}]}
+  const calls=[]
+  globalThis.fetch=async (url,opts)=>{
+    const path = String(url)
+    if (path.endsWith('/work-order-types')) return response({rows:[type]})
+    if (path.endsWith('/processing-requests/81')) return response({request})
+    if (path.endsWith('/processing-requests/82')) return response({request:{...request,id:82,request_no:'PJ-82',can_replace_roast:false,replaces_request_id:81}})
+    if (opts.method==='POST') {
+      calls.push(JSON.parse(opts.body))
+      if (path.endsWith('/preview')) return response({can_submit:true,roast_batch:{...batch,revision:'fresh'}})
+      return response({request:{id:82,request_no:'PJ-82'}})
+    }
+    return response({rows:[request]})
+  }
+  const app=createApp(component,{customerContextId:8,canManageRequests:true,embedded:true,portalPage:'customerProcessing'})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    button('PJ-81').click();await flush()
+    const drawer=()=>document.querySelector('.processing-detail-drawer').textContent
+    assert.match(drawer(),/预计熟豆.*3200 g/)
+    assert.doesNotMatch(drawer(),/保存加量/)
+    button('调整整单').click();await flush()
+    assert.equal(calls[0].replaces_request_id,81)
+    assert.equal(calls[0].roast_batch.lines[0].fill,true)
+    button('确认调整').click();await flush()
+    assert.equal(calls[1].replaces_request_id,81)
+    assert.equal(calls[1].roast_batch.revision,'fresh')
+    assert.match(drawer(),/PJ-82/)
+    assert.ok(button('查看原工单'))
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+for (const customerAccountActor of [true,false]) test('装满复核仅员工可见 / '+(customerAccountActor?'客户':'员工'),async()=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const original=globalThis.fetch
+  const request={id:83,request_no:'PJ-83',status:'in_progress',items:[],
+    roast_batch:{input_g:4000,output_g:3200,remaining_g:200,actual_output_g:3560,
+      options:[{work_order_type_id:7,product_id:24,bom_spec_id:9,kind:'bean',spec_name:'500 g',minimum_qty:1}],
+      lines:[{work_order_type_id:7,qty:6,used_g:3000,fill:true,maximum_qty:6,fill_review:{message:'按实际熟豆可装满 7 袋，原计划 6 袋'}}]}}
+  globalThis.fetch=async url=>response(String(url).endsWith('/83')?{request}:{rows:[request]})
+  const app=createApp(component,{customerContextId:8,customerAccountActor,embedded:true,portalPage:'customerProcessing'})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    button('PJ-83').click();await flush()
+    const drawer=document.querySelector('.processing-detail-drawer').textContent
+    assert.match(drawer,/实际熟豆 3560 g/)
+    assert.equal(drawer.includes('按实际熟豆可装满 7 袋，原计划 6 袋'),!customerAccountActor)
+  } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('只有具备工位配置权限的内部员工能从缺项跳到工位配置', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const type = { id: 7, version_id: 12, product_id: 24, bom_spec_id: 9, product_name: '测试咖啡', spec_name: '500 g', output_unit: '袋', roast_required: true }
+  globalThis.fetch = async url => {
+    const path = String(url)
+    if (path.endsWith('/overview')) return response({ customer_id: 41, customer_name: '客户', capabilities: ['processing'], operations: {}, assets: [] })
+    if (path.includes('/customers')) return response({ customers: [{ id: 41, name: '客户' }] })
+    if (path.endsWith('/work-order-types')) return response({ rows: [type] })
+    if (path.endsWith('/preview')) return response({ can_submit: false, roast_batch: { capacity_g: [], options: [], error: '暂无可用的烘焙档位，请联系工厂' } })
+    return response({ rows: [] })
+  }
+  try {
+    for (const [customerAccountActor, write, visible] of [[true, true, false], [false, false, false], [false, true, true]]) {
+      const actor = { permissions: ['customer_processing.submit', 'stock.write', ...(write ? ['bom.write'] : [])] }
+      const app = createApp(component, { customerContextId: 41, actor, customerAccountActor })
+      app.config.warnHandler = () => {}
+      try {
+        app.mount(document.querySelector('#app'))
+        await flush()
+        button('我的商品').click()
+        await flush()
+        button('生产').click()
+        await flush()
+        assert.match(document.querySelector('.type-order').textContent, /暂无可用的烘焙档位/)
+        assert.equal(!!document.querySelector('.type-order a[href*="manufacturingWorkstations"]'), visible)
+      } finally {
+        app.unmount()
+        document.body.innerHTML = '<div id="app"></div>'
+      }
+    }
+  } finally {
+    globalThis.fetch = original
+  }
 })

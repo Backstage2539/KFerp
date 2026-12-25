@@ -34,6 +34,7 @@ type portalProcessingOutputIdentity struct {
 }
 
 type portalProcessingMaterialSnapshotRow struct {
+	BatchInputG               int64                                    `json:"batch_input_g,omitempty"`
 	DisplayRatioPct           float64                                  `json:"display_ratio_pct,omitempty"`
 	OwnerType                 string                                   `json:"owner_type,omitempty"`
 	WorkOrderMeasure          *typeRecipeMeasure                       `json:"work_order_measure,omitempty"`

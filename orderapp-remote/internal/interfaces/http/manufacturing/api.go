@@ -33,6 +33,9 @@ type manufacturingOperationRequest struct {
 }
 
 type manufacturingWorkstationRequest struct {
+	MinimumRules        []manufacturingapp.MinimumRule `json:"minimum_rules"`
+	WorkstationRevision int64                          `json:"workstation_revision"`
+
 	PrimaryEmployeeID      int64   `json:"primary_employee_id"`
 	BackupEmployeeIDs      []int64 `json:"backup_employee_ids"`
 	ID                     int64   `json:"id"`
@@ -143,6 +146,13 @@ func registerAPI(e *echo.Echo, svc *manufacturingapp.Service) {
 		return c.JSON(http.StatusOK, map[string]any{"ok": true})
 	})
 
+	e.GET("/api/manufacturing-workstations/processing-specs", func(c echo.Context) error {
+		rows, err := svc.ListProcessingSpecs(c.Request().Context())
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
+	})
 	e.GET("/api/manufacturing-workstations", func(c echo.Context) error {
 		rows, err := svc.ListManufacturingWorkstations(c.Request().Context())
 		if err != nil {
@@ -157,6 +167,7 @@ func registerAPI(e *echo.Echo, svc *manufacturingapp.Service) {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
 		row, err := svc.SaveManufacturingWorkstation(c.Request().Context(), manufacturingapp.SaveManufacturingWorkstationCommand{
+			MinimumRules: req.MinimumRules, WorkstationRevision: req.WorkstationRevision,
 			PrimaryEmployeeID:      req.PrimaryEmployeeID,
 			BackupEmployeeIDs:      req.BackupEmployeeIDs,
 			ID:                     req.ID,

@@ -569,6 +569,22 @@ func loadCustomerProcessingPlanBasisTx(ctx context.Context, tx pgx.Tx, schema st
 	if err != nil {
 		return customerProcessingPlanBasis{}, err
 	}
+	// The PJ hold snapshot contains physical stock only. Production needs
+	// the complete recipe, including components made by this same batch.
+	if has, e := schemaColumnExistsTx(ctx, tx, schema, "processing_job_requests", "roast_plan"); e != nil {
+		return basis, e
+	} else if has {
+		var raw []byte
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT node->'material_snapshot' FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests p ON p.id=i.request_id
+  CROSS JOIN LATERAL jsonb_array_elements(p.roast_plan->'nodes') node
+  WHERE i.id=$1 AND node->>'output_type'='product' AND (node->>'request_item_id')::bigint=i.id`, schema), requestItemID).Scan(&raw)
+		if err != nil && err != pgx.ErrNoRows {
+			return basis, err
+		}
+		if err == nil {
+			basis.MaterialSnapshot = string(raw)
+		}
+	}
 	if productID != group.ProductID || bomSpecID != group.BomSpecID || bomVariantID != group.BomVariantID ||
 		specG != group.SpecG || needG != group.NeedG ||
 		(bomSpecID > 0 && (math.Abs(float64(targetQty)-group.PlannedInventoryQty) > 0.000001 ||
@@ -1211,7 +1227,7 @@ func loadProductionPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, pl
 		       COALESCE(production_config_snapshot_json,'{}'::jsonb)::text,
 		       COALESCE(customer_product_snapshot_json,'[]'::jsonb)::text,
 		       customer_id,target_warehouse,processing_request_item_id,demand_sources_json,
-		       replan_status,replaced_by_plan_id,replan_reason
+		       replan_status,replaced_by_plan_id,replan_reason,processing_minimums_json
 		FROM %s.production_plan_items
 		WHERE production_plan_id=$1
 		ORDER BY id
@@ -1234,7 +1250,7 @@ func loadProductionPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, pl
 			&item.OperationTemplateID, &item.ProcessRouteID, &item.MaterialSnapshot, &item.ProcessSnapshotJSON,
 			&item.ProductionConfigSnapshotJSON, &item.CustomerProductSnapshotJSON,
 			&item.CustomerID, &item.TargetWarehouse, &item.ProcessingRequestItemID, &sources,
-			&item.ReplanStatus, &item.ReplacedByPlanID, &item.ReplanReason,
+			&item.ReplanStatus, &item.ReplacedByPlanID, &item.ReplanReason, &item.ProcessingMinimums,
 		); err != nil {
 			return nil, err
 		}
@@ -1398,6 +1414,9 @@ func replaceProductionPlanOperationSplitsTx(ctx context.Context, tx pgx.Tx, sche
 		if err := validateProductionPlanOperationSplitIdentities(itemByID[itemID], splits); err != nil {
 			return nil, err
 		}
+		if err := validateProcessingStationsTx(ctx, tx, schema, itemByID[itemID], splits); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.production_plan_operation_splits WHERE production_plan_id=$1`, schema), planID); err != nil {
 		return nil, err
@@ -1489,14 +1508,24 @@ func (r Repository) SaveWorkOrderOperationSplits(ctx context.Context, cmd produc
 		}
 		splits = append(splits, item)
 	}
-	if err := validateProductionPlanOperationSplitCoverage(productionapp.ProductionPlanItem{
+	basis := productionapp.ProductionPlanItem{
 		ID:                  wo.ProductionPlanItemID,
 		ProductName:         wo.ProductName,
 		SalesSpecCount:      wo.SalesSpecCount,
 		PlannedG:            wo.PlannedG,
 		PlannedOutputG:      wo.PlannedOutputG,
 		ProcessSnapshotJSON: wo.ProcessSnapshotJSON,
-	}, splits); err != nil {
+	}
+	if basis.ID > 0 {
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT processing_minimums_json,sales_spec_snapshot_json::text FROM %s.production_plan_items WHERE id=$1", r.schema), basis.ID).Scan(&basis.ProcessingMinimums, &basis.SalesSpecSnapshotJSON); err != nil {
+			return productionapp.WorkOrderOperationSplitsResult{}, err
+		}
+		wo.ProcessingMinimums, wo.SalesSpecSnapshotJSON = basis.ProcessingMinimums, basis.SalesSpecSnapshotJSON
+	}
+	if err := validateProductionPlanOperationSplitCoverage(basis, splits); err != nil {
+		return productionapp.WorkOrderOperationSplitsResult{}, err
+	}
+	if err := validateProcessingStationsTx(ctx, tx, r.schema, basis, splits); err != nil {
 		return productionapp.WorkOrderOperationSplitsResult{}, err
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.job_cards WHERE work_order_id=$1`, r.schema), wo.ID); err != nil {
@@ -2503,6 +2532,9 @@ func (r Repository) submitProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd p
 		if err := validateProductionPlanOperationSplitCoverage(item, splits); err != nil {
 			return productionapp.ProductionPlanSubmitResult{}, err
 		}
+		if err := validateProcessingStationsTx(ctx, tx, r.schema, item, splits); err != nil {
+			return productionapp.ProductionPlanSubmitResult{}, err
+		}
 		wo, cards, err := createReleasedWorkOrderForPlanItemTx(ctx, tx, r.schema, item, cmd.Operator, splits)
 		if err != nil {
 			return productionapp.ProductionPlanSubmitResult{}, err
@@ -2769,7 +2801,7 @@ func unlinkProcessingRequestItemsFromCancelledPlanTx(ctx context.Context, tx pgx
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.processing_job_request_items i
-		SET production_plan_id=0,production_plan_item_id=0,status='awaiting_schedule',updated_at=now()
+		SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,status='awaiting_schedule',updated_at=now()
 		WHERE i.id IN (
 			SELECT processing_request_item_id FROM %s.production_plan_items
 			WHERE production_plan_id=$1 AND processing_request_item_id>0
@@ -2779,7 +2811,7 @@ func unlinkProcessingRequestItemsFromCancelledPlanTx(ctx context.Context, tx pgx
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_production_demands d
-		SET production_plan_id=0,production_plan_item_id=0,updated_at=now()
+		SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,updated_at=now()
 		WHERE d.request_item_id IN (
 			SELECT processing_request_item_id FROM %s.production_plan_items
 			WHERE production_plan_id=$1 AND processing_request_item_id>0
@@ -2789,7 +2821,7 @@ func unlinkProcessingRequestItemsFromCancelledPlanTx(ctx context.Context, tx pgx
 	}
 	_, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations r
-		SET production_plan_id=0,production_plan_item_id=0,updated_at=now()
+		SET production_plan_id=0,production_plan_item_id=0,work_order_id=0,updated_at=now()
 		WHERE r.request_item_id IN (
 			SELECT processing_request_item_id FROM %s.production_plan_items
 			WHERE production_plan_id=$1 AND processing_request_item_id>0
@@ -2842,13 +2874,13 @@ func validateProductionPlanOperationSplitCoverage(item productionapp.ProductionP
 			}
 		}
 	}
-	return nil
+	return validateProcessingAllocations(item, splits, true)
 }
 
 func validateProductionPlanOperationSplitIdentities(item productionapp.ProductionPlanItem, splits []productionapp.ProductionPlanOperationSplit) error {
 	ops := operationsFromProcessSnapshot(item.ProcessSnapshotJSON)
 	if len(ops) == 0 {
-		return nil
+		return validateProcessingAllocations(item, splits, false)
 	}
 	for _, split := range splits {
 		candidates := make([]int, len(ops))
@@ -2896,7 +2928,7 @@ func validateProductionPlanOperationSplitIdentities(item productionapp.Productio
 			return fmt.Errorf("工序拆分身份不唯一：请提供冻结工序序号或工序ID")
 		}
 	}
-	return nil
+	return validateProcessingAllocations(item, splits, false)
 }
 
 func operationSplitIdentityValue(split productionapp.ProductionPlanOperationSplit, field string) string {
@@ -3020,6 +3052,10 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 
 func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, item productionapp.ProductionPlanItem, workOrderID int64) error {
 	if item.ProcessingRequestItemID <= 0 {
+		if strings.Contains(item.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+			_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET work_order_id=$2,updated_at=now() WHERE production_plan_item_id=$1 AND status='reserved'`, schema), item.ID, workOrderID)
+			return err
+		}
 		return nil
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -3039,8 +3075,8 @@ func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, sche
 	_, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations
 		SET work_order_id=$2,updated_at=now()
-		WHERE request_item_id=$1 AND status='reserved'
-	`, schema), item.ProcessingRequestItemID, workOrderID)
+		WHERE request_item_id=$1 AND status='reserved' AND (production_plan_item_id=0 OR production_plan_item_id=$3)
+	`, schema), item.ProcessingRequestItemID, workOrderID, item.ID)
 	return err
 }
 
@@ -3291,6 +3327,9 @@ func (r Repository) startWorkOrderTx(ctx context.Context, tx pgx.Tx, cmd product
 	}
 	if wo.Status != "released" || wo.RunningItemID > 0 {
 		return productionapp.WorkOrderStartResult{}, fmt.Errorf("work order already started")
+	}
+	if err := ensureRoastBatchReadyTx(ctx, tx, r.schema, wo.ID, wo.SalesSpecSnapshotJSON); err != nil {
+		return productionapp.WorkOrderStartResult{}, err
 	}
 	refs := splitOrderNos(wo.OrderNos)
 	if wo.ProcessingRequestItemID > 0 {

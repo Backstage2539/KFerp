@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+import CustomerRoastOrder from '../../components/CustomerRoastOrder.vue'
+import { roastWeight, roastResults, replacementProducts } from '../../utils/roastOrder'
 import CustomerProcessingCharges from '../../components/CustomerProcessingCharges.vue'
 import CustomerProcessingQuote from '../../components/CustomerProcessingQuote.vue'
-import { increaseProcessingRequest, fetchDirectShipCatalog, fetchProcessingRequestDetail, type ProcessingRequest, type ProcessingExecutionStep } from '../../api/customerPortal'
+import { fetchWorkOrderTypes, increaseProcessingRequest, fetchDirectShipCatalog, fetchProcessingRequestDetail, type ProcessingRequest, type ProcessingExecutionStep } from '../../api/customerPortal'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -14,7 +16,7 @@ import { shanghaiToday } from '../../utils/employeeOrder'
 import { processingMaterialAmount, processingRequestProgress, processingRequestTimeline, productionStatusLabel, processingQuantityStep, validProcessingQuantity } from '../../utils/customerFulfillment'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
 import { customerDestinationURL } from '../../utils/customerNavigation'
-import { supplyOwnerLabel } from '../../utils/workOrderTypes'
+import { supplyOwnerLabel, isWorkOrderProduct, type WorkOrderProduct } from '../../utils/workOrderTypes'
 
 function backToWorkOrders(){
   uni.redirectTo({url:'/pages/service/service?key=processing'})
@@ -32,6 +34,28 @@ const stockKey = (id:number,spec:number) => id + ':' + spec
 const errorMessage = ref('')
 const request = ref<ProcessingRequest | null>(null)
 const justSubmitted = ref(false)
+const batch = computed(() => request.value?.roast_batch)
+const correction = ref<WorkOrderProduct[]|null>(null)
+const saving = ref(false)
+const canCorrect = computed(() => request.value?.can_replace_roast && !session.isCustomerPreview &&
+  session.capabilities.some(c=>c.enabled && c.code==='processing'))
+async function toggleCorrection() {
+  if (correction.value) { correction.value=null; return }
+  if (!canCorrect.value || !batch.value || saving.value) return
+  const current = request.value
+  const {token, currentCustomerID} = session
+  saving.value=true
+  try {
+    const catalog = await fetchWorkOrderTypes(token)
+    if (session.token!==token || session.currentCustomerID!==currentCustomerID || current!==request.value) return
+    correction.value = replacementProducts(batch.value,(catalog.rows || []).filter(isWorkOrderProduct))
+  } catch (error) {
+    uni.showToast({title:error instanceof Error ? error.message : '读取商品失败',icon:'none'})
+  } finally { saving.value=false }
+}
+function openRelatedRequest(id:number) {
+  if (!saving.value && id>0) uni.redirectTo({url:'/pages/processing-request-detail/processing-request-detail?id='+id})
+}
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -54,6 +78,7 @@ const currentOperation = computed(() => {
 async function load() {
   if (!session.token || requestID.value <= 0) return
   loading.value = true
+  correction.value = null
   errorMessage.value = ''
   dispatchableSpecs.value = new Set()
   const token = session.token, id = requestID.value, customer = session.currentCustomerID
@@ -138,19 +163,38 @@ onShareTimeline(defaultMiniappTimelineShare)
       <view class="timeline">
         <view v-for="step in timeline" :key="step.key" class="timeline-step" :class="step.state"><view class="dot" /><view><text class="step-label">{{ step.label }}</text><text class="hint">{{ step.time }}</text></view></view>
       </view>
-      <view class="metrics">
+      <view v-if="batch" class="card roast-result">
+        <text class="product">烘焙 {{ roastWeight(batch.input_g) }}</text>
+        <text>预计熟豆 {{ batch.output_g }} g · 预计余料 {{ batch.remaining_g }} g</text>
+        <text v-if="batch.actual_output_g != null">实际熟豆 {{ batch.actual_output_g }} g <text v-if="batch.actual_remaining_g != null">· 实际余料 {{ batch.actual_remaining_g }} g</text></text>
+        <view v-for="(line,index) in roastResults(batch)" :key="index" class="roast-line">
+          <text class="product">{{ line.title }} · {{ line.fill ? '装满' : '指定数量' }}</text>
+          <text>预计 {{ line.detail }}</text>
+          <text v-if="line.actual">实际 {{ line.actual }}</text>
+          <text v-if="line.error" class="error">{{ line.error }}</text>
+        </view>
+        <text v-if="batch.error" class="error">{{ batch.error }}</text>
+        <button v-if="request.replaces_request_id" :disabled="saving" size="mini" @tap="openRelatedRequest(request.replaces_request_id)">查看原工单</button>
+        <button v-if="request.replaced_by_request_id" :disabled="saving" size="mini" @tap="openRelatedRequest(request.replaced_by_request_id)">查看调整后工单</button>
+        <button v-if="canCorrect" :disabled="saving" size="mini" @tap="toggleCorrection">{{ correction ? '取消调整' : '调整整单' }}</button>
+      </view>
+      <view v-else class="metrics">
         <view><text>申请数量</text><strong>{{ progress.requestedQty }}</strong></view><view><text>累计入库</text><strong>{{ progress.inboundQty }}</strong></view><view><text>有效预订</text><strong>{{ progress.activeReservedQty }}</strong></view><view><text>剩余可预订</text><strong>{{ progress.remainingReservableQty }}</strong></view>
       </view>
+      <CustomerRoastOrder v-if="correction && canCorrect" :previous="request" :products="correction" :token="session.token"
+        :show-fees="session.capabilities.some(c => c.enabled && c.code === 'settlement')" @busy="saving=$event" />
       <view class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
       <CustomerProcessingCharges v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :token="session.token" :customer-id="session.currentCustomerID" :request-no="request.request_no" :estimate="request.pricing_quote?.total_amount" />
       <CustomerProcessingQuote v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :quote="request.pricing_quote" />
       <view v-for="item in request.items || []" :key="item.id || item.line_no" class="card">
         <button v-if="dispatchableSpecs.has(stockKey(item.product_id,Number(item.bom_spec_id)))" class="continue-order" @tap="continueOrder(item)">使用现货或在制产出继续下单</button>
         <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status,request.work_order_type_name) }}</text></view>
-        <text class="hint">{{ item.spec_name || `${item.spec_g}g` }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
+        <text class="hint">{{ item.spec_name || (item.spec_g ? `${item.spec_g}g` : '未记录规格') }} · BOM {{ item.bom_version_no || '暂无记录' }}</text>
         <view class="line-grid">
           <text>申请 {{ item.qty }} {{ item.inventory_unit || '件' }}</text>
           <text>已入库 {{ item.actual_inbound_qty || 0 }}/{{ item.qty }} {{ item.inventory_unit || '件' }}</text>
+          <text v-if="batch">剩余可预订 {{ processingRequestProgress({items:[item]}).remainingReservableQty }} {{ item.inventory_unit || '件' }}</text>
+          <text v-if="item.output_shortfall_qty" class="error">产出缺口 {{ item.output_shortfall_qty }} {{ item.inventory_unit || '件' }}</text>
           <text>目标仓库 {{ item.target_warehouse || '暂无记录' }}</text>
           <text>物料预订 {{ item.material_reserved_g || item.material_reserved_units || 0 }}</text>
         </view>
@@ -170,7 +214,7 @@ onShareTimeline(defaultMiniappTimelineShare)
             <button size="mini" @tap="expandedWorkOrder=0">返回申请 {{ request.request_no }}</button>
           </view>
         </view>
-        <view v-if="item.can_increase && item.id && !session.isCustomerPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <view v-if="!batch && item.can_increase && item.id && !session.isCustomerPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
         <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
         <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
           <text class="product">{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</text>
@@ -186,6 +230,7 @@ onShareTimeline(defaultMiniappTimelineShare)
 </template>
 
 <style scoped>
+.roast-result{font-size:26rpx}.roast-line{display:flex;flex-direction:column;gap:8rpx;padding-top:16rpx;border-top:1rpx solid #e5e9e5}
 .return-list{display:inline-block;float:right;margin:0;padding:0 14rpx;background:transparent;color:inherit;font-size:24rpx;line-height:1.5}.return-list::after{border:0}
 .submitted{color:#278456;font-size:33rpx;font-weight:700;padding:20rpx}
 .page{min-height:100vh;padding:26rpx;box-sizing:border-box;background:#f5f1eb;color:#2b2118}.hero,.timeline,.metrics,.card,.state-card,.notice{padding:26rpx;margin-bottom:20rpx;border:1rpx solid #e6ded3;border-radius:20rpx;background:#fff}.hero,.card-head,.order{display:flex;justify-content:space-between;gap:18rpx}.hero>view{display:flex;flex-direction:column;gap:8rpx}.eyebrow,.hint,.metrics text{color:#82776d;font-size:22rpx}.title{font-size:36rpx;font-weight:900}.status{align-self:flex-start;padding:8rpx 16rpx;border-radius:999rpx;background:#e8f2eb;color:#245c40;font-weight:850}.timeline{display:grid;grid-template-columns:repeat(4,1fr);gap:4rpx}.timeline-step{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10rpx}.timeline-step>view:last-child{display:flex;flex-direction:column;gap:5rpx}.dot{width:22rpx;height:22rpx;border-radius:50%;background:#d5cec5}.timeline-step.done .dot,.timeline-step.current .dot{background:#9a6938}.timeline-step.current .step-label{color:#9a6938}.step-label{font-size:22rpx;font-weight:850}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10rpx}.metrics view{display:flex;flex-direction:column;gap:8rpx;text-align:center}.metrics strong{font-size:32rpx}.notice{color:#315c44;background:#eef7f1}.notice.warning,.error{color:#a34432;background:#fff2ee}.continue-order{min-height:82rpx;margin:0 0 20rpx;border-radius:14rpx;background:#2b2118;color:#fff;font-size:26rpx;font-weight:850}.card{display:flex;flex-direction:column;gap:14rpx}.product{font-size:28rpx;font-weight:900}.line-grid{display:grid;grid-template-columns:1fr 1fr;gap:14rpx;font-size:23rpx}.order{align-items:center;padding:18rpx;border-radius:14rpx;background:#f8f5f0}.order>view{display:flex;flex-direction:column;gap:6rpx}.state-card{display:flex;flex-direction:column;gap:16rpx}

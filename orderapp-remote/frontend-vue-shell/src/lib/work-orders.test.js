@@ -372,3 +372,20 @@ test('work order list shows typed outputs and upstream dependency blockers', () 
   assert.match(source, /workOrderUpstreamBlockerLabel\(row\)/)
   assert.match(source, /workOrderHasUpstreamBlocker\(row\)/)
 })
+
+test('roast shortfalls use the released snapshot, and respect downstream minimums in their own units', () => {
+  const row = {id:41,status:'released'}
+  const shortage = {required:1000, delivered:980, unit:'g', planned:100, suggested:98, minimum:100, output_unit:'袋'}
+  const snapshot = (s)=>({...row,sales_spec_snapshot_json:JSON.stringify({roast_shortfall:s})})
+  assert.equal(workOrders.roastShortfall(row),null)
+  assert.equal(workOrders.roastShortfall({...row,sales_spec_snapshot_json:'not-json'}),null)
+  assert.equal(workOrders.roastShortfall({...snapshot(shortage),status:'running'}),null)
+  assert.equal(workOrders.roastShortfall(snapshot(shortage)).canConfirm,false)
+  assert.equal(workOrders.roastShortfall(snapshot({...shortage,minimum:98})).canConfirm,true)
+  assert.equal(workOrders.roastShortfall(snapshot({...shortage,minimum:0,suggested:0})).canConfirm,false)
+  const child = {name:'挂耳装盒',planned:10,suggested:9,minimum:10,output_unit:'盒'}
+  const review = workOrders.roastShortfall(snapshot({...shortage,minimum:98,downstream:[child]}))
+  assert.equal(review.canConfirm,false)
+  assert.equal(review.downstream[0].name,'挂耳装盒')
+  assert.match(review.detail,/缺 20 g/)
+})
