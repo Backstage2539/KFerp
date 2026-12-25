@@ -11,3 +11,4 @@
 | 散装分批实收和混合数量 | 400 g 与 600 g 累计成 1 kg。整件和零散重量只按实收总量在来源销售行间分配 | TestBulkRetainedSaleCreditsFractionalReceiptsOnce、TestBulkRetainedMixedReceiptSharesOneBudgetAcrossSales |
 | 转客户原料 | 全转 60 kg 或分次转，原销售收货数不变，过账后可按该客户在商品创建器查找原料。相同转仓重复提交只生效一次 | TestCustomerGreenTransferHTTPLifecycle、TestCustomerGreenTransferFromFinishedToRaw |
 | 占用与回退 | 代发已占数量不能转出。逆转需目标原料仍未动用，并保持批次和货主可追溯 | TestGreenTransferReversalBlocksUsedMaterialAndReusesLegacyMapping |
+| 物料编号因货主迁移变化 | 当前客户物料显示已迁批次在授权仓的原始单号与出入库量。同名、未迁批次、已回退迁移及他客记录不能混入 | 开发站已应用的原料、包材迁移记录及隔离 PostgreSQL 回归 |

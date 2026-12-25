@@ -586,18 +586,24 @@ func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.
 	if customerMaterialAssetType(kind, semi) != query.InventoryType {
 		return []app.CustomerAssetInventoryLedgerEntry{}, nil
 	}
+	ledgerItems := "SELECT $1::bigint AS item_id, NULL::text AS batch_code, false AS migrated"
+	if relationExists(ctx, r.pool, r.schema+".material_owner_migrations") && relationExists(ctx, r.pool, r.schema+".material_owner_migration_batches") {
+		ledgerItems = fmt.Sprintf(migratedMaterialLedgerItemsSQL, r.schema)
+	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT l.id,to_char(l.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
 		       COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_type,''),COALESCE(l.source_doc_id,0),
 		       COALESCE(l.source_batch_code,''),COALESCE(l.warehouse,''),COALESCE(w.name,''),
 		       COALESCE(l.qty_change_g,0),COALESCE(l.qty_change_units,0),COALESCE(to_jsonb(l)->>'note',''),
-               l.qty_after_g,l.qty_after_units,COALESCE(NULLIF(e.entry_no,''),NULLIF(l.source_batch_id,''),'')
+		       CASE WHEN NOT i.migrated THEN l.qty_after_g END,CASE WHEN NOT i.migrated THEN l.qty_after_units END,
+		       COALESCE(NULLIF(e.entry_no,''),NULLIF(l.source_batch_id,''),'')
 		FROM %[1]s.stock_ledger_entries l
+		JOIN (%[2]s) i ON i.item_id=l.item_id AND (i.batch_code IS NULL OR i.batch_code=l.source_batch_code)
 		JOIN %[1]s.warehouses w ON w.code=l.warehouse AND w.customer_id=$2 AND w.is_virtual AND w.active AND w.code=ANY($4::text[])
 		LEFT JOIN %[1]s.stock_entries e ON e.id=l.source_doc_id AND (l.source_doc_type IN ('stock_entry','stock_entry_cancel') OR l.source_doc_type=e.entry_type)
-        WHERE l.item_type='material' AND l.item_id=$1 AND l.owner_customer_id IN (0,$2)
+		WHERE l.item_type='material' AND (l.owner_customer_id=$2 OR (NOT i.migrated AND l.owner_customer_id=0))
 		ORDER BY l.created_at DESC,l.id DESC LIMIT $3
-	`, r.schema), query.ItemID, query.CustomerID, query.Limit, codes)
+	`, r.schema, ledgerItems), query.ItemID, query.CustomerID, query.Limit, codes)
 	if err != nil {
 		return nil, err
 	}
@@ -621,6 +627,36 @@ func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.
 	}
 	return out, rows.Err()
 }
+
+// Ownership migrations move batches to a new material without rewriting posted movements.
+// A NULL batch_code preserves direct lookups on materials that were never split for this customer.
+const migratedMaterialLedgerItemsSQL = `
+	WITH applied AS (
+		SELECT id,source_material_id,target_material_id FROM %[1]s.material_owner_migrations
+		WHERE owner_customer_id=$2 AND status='applied' AND source_material_id<>target_material_id
+		  AND (source_material_id=$1 OR target_material_id=$1)
+	)
+	SELECT $1::bigint AS item_id,NULL::text AS batch_code,false AS migrated
+	WHERE NOT EXISTS (SELECT 1 FROM applied WHERE source_material_id=$1)
+	UNION ALL
+	SELECT b.material_id,b.batch_code,false
+	FROM applied a
+	JOIN %[1]s.material_batches b ON b.material_id=a.source_material_id AND b.owner_customer_id=$2
+	WHERE a.source_material_id=$1 AND b.batch_code<>''
+	  AND NOT EXISTS (SELECT 1 FROM %[1]s.material_owner_migration_batches mb WHERE mb.migration_id=a.id AND mb.batch_code=b.batch_code)
+	UNION ALL
+	SELECT a.source_material_id,b.batch_code,true
+	FROM applied a
+	JOIN %[1]s.materials m ON m.id=a.target_material_id AND m.owner_customer_id=$2
+	JOIN %[1]s.material_owner_migration_batches mb ON mb.migration_id=a.id
+	  AND mb.source_material_id=a.source_material_id AND mb.target_material_id=m.id AND mb.owner_customer_id=$2
+	JOIN %[1]s.material_batches b ON b.id=mb.material_batch_id AND b.batch_code=mb.batch_code
+	  AND b.material_id=m.id AND b.owner_customer_id=$2
+	WHERE m.id=$1 AND b.batch_code<>''
+	  AND NOT EXISTS (
+		SELECT 1 FROM %[1]s.material_owner_migration_batches other
+		WHERE other.migration_id=a.id AND other.batch_code=b.batch_code AND other.material_batch_id<>b.id
+	  )`
 
 func (r *Repository) customerLegacyCustodyLedger(ctx context.Context, query app.CustomerAssetInventoryLedgerQuery) ([]app.CustomerAssetInventoryLedgerEntry, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
