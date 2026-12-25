@@ -55,7 +55,7 @@ printf 'https://erp.test 订单日期 商品 规格 数量 销售单价 选择�
 printf '{}' > "$test_root/miniapp/dist/build/mp-weixin/project.config.json"
 export MINIAPP_DIR="$test_root/miniapp" SOURCE_ROOT="$test_root" API_BASE='https://erp.test' UNEXPECTED_API_BASE='https://other.test' EXPECTED_COMMIT='test-commit' TARGET_ENV='production' TEST_ROOT="$test_root"
 nice() {
-  printf '%s\n' "$*" >> "$TEST_ROOT/calls"
+  printf '%s %s\n' "$*" "${NODE_OPTIONS:-}" >> "$TEST_ROOT/calls"
 }
 node() {
   [[ "$1" == *verify_mp_weixin_artifact.mjs ]] || return 1
@@ -65,7 +65,9 @@ export -f nice node
 ERP_ONLY=1 bash -e "$test_root/build-phase.sh"
 test ! -e "$test_root/calls"
 test ! -e "$MINIAPP_DIR/dist/build/mp-weixin/RELEASE_INFO"
-ERP_ONLY=0 bash -e "$test_root/build-phase.sh"
+NODE_OPTIONS=--max-old-space-size=768 ERP_ONLY=0 bash -e "$test_root/build-phase.sh"
+grep -q 'npm run typecheck --max-old-space-size=1280' "$test_root/calls"
+grep -q 'npm run build:mp-weixin --max-old-space-size=768' "$test_root/calls"
 grep -q 'npm run build:mp-weixin' "$test_root/calls"
 grep -q '^commit=test-commit$' "$MINIAPP_DIR/dist/build/mp-weixin/RELEASE_INFO"
 # Exercise the actual local entrypoint with isolated fake git/ssh commands.

@@ -299,7 +299,9 @@ else
   cd "$MINIAPP_DIR"
   nice -n 10 npm ci --no-audit --no-fund
   nice -n 10 npm test -- --maxWorkers=1 --minWorkers=1 --no-file-parallelism
-  nice -n 10 npm run typecheck
+  # vue-tsc loads the entire Mini Program type graph. Keep the extra
+  # heap local to this serial check, leaving tests and builds unchanged.
+  NODE_OPTIONS="${KFERP_TYPECHECK_NODE_OPTIONS:---max-old-space-size=1280}" nice -n 10 npm run typecheck
   VITE_KFERP_ENVIRONMENT="$TARGET_ENV" VITE_KFERP_API_BASE="$API_BASE" nice -n 10 npm run build:mp-weixin
   test -f dist/build/mp-weixin/app.json
   test -f dist/build/mp-weixin/project.config.json
