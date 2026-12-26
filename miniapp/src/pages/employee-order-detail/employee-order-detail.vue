@@ -4,7 +4,8 @@ import {orderProgressLabel} from '../../utils/orderProgress'
 import OrderDetailsCopyButton from '../../components/OrderDetailsCopyButton.vue'
 import PurchaseProcessingSummary from '../../components/PurchaseProcessingSummary.vue'
 import OrderItemWeights from '../../components/OrderItemWeights.vue'
-import PaymentSummary from '../../components/PaymentSummary.vue'
+import { employeeOrderFinance, employeePaymentOptions } from '../../utils/employeeOrderFinance'
+import EmployeePaymentSummary from '../../components/EmployeePaymentSummary.vue'
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import {
@@ -99,6 +100,7 @@ async function submitCancellation(reason: EmployeeCancelReason) {
   }
 }
 
+const finance = computed(() => employeeOrderFinance(order.value?.finance_review))
 const canEdit = ref(false)
 const editBlockReason = ref('')
 const canUpdateStatus = ref(false)
@@ -132,7 +134,7 @@ const {
 const selectedPaymentStatus = computed(() => statusOptions.value.pay_statuses.find(status => status.id === statusDraft.value.pay_status_id)?.name || '')
 const noPaymentRequired = computed(() => order.value?.pay_status === '无需收款')
 const statusNeedsMethod = computed(() => !noPaymentRequired.value && /预付款|已付|已收|已支付/.test(selectedPaymentStatus.value))
-const statusNeedsReceipt = computed(() => !noPaymentRequired.value && selectedPaymentStatus.value.includes('已收款'))
+const statusNeedsReceipt = computed(() => !order.value?.finance_review && !noPaymentRequired.value && selectedPaymentStatus.value.includes('已收款'))
 
 function startStatusEdit() {
   voucherFilename.value = order.value?.payment_voucher?.filename || (order.value?.payment_voucher_asset_id ? '已保存收款凭证' : '')
@@ -167,17 +169,19 @@ async function choosePaymentVoucher() {
 function applyDetail(response: EmployeeOrderDetailResponse) {
   lastRead = { response, token: session.token, at: Date.now() }
   order.value = response.order
-  canCancel.value = Boolean(response.can_cancel) && !response.order.is_void
+  canCancel.value = Boolean(response.can_cancel) && !response.order.is_void && !finance.value.locked
   if (!canCancel.value) choosingCancelReason.value = false
   documentsLoaded.value = false
   documents.value = {}
-  canEdit.value = Boolean(response.can_edit ?? response.order.can_edit)
+  canEdit.value = Boolean(response.can_edit ?? response.order.can_edit) && !finance.value.blocked
   editBlockReason.value = String(response.edit_block_reason || response.order.edit_block_reason || '')
-  canUpdateStatus.value = Boolean(response.can_update_status) && !response.order.is_void
+  canUpdateStatus.value = Boolean(response.can_update_status) && !response.order.is_void && !finance.value.locked
   statusBlockReason.value = response.status_update_block_reason || ''
-  canUpdateShipStatus.value = Boolean(response.can_update_ship_status)
+  canUpdateShipStatus.value = Boolean(response.can_update_ship_status) && !finance.value.locked
   shipStatusBlockReason.value = response.ship_status_update_block_reason || ''
-  statusOptions.value = response.status_options || { pay_statuses: [], ship_statuses: [] }
+  const options = response.status_options || { pay_statuses: [], ship_statuses: [] }
+  statusOptions.value = response.order.finance_review
+    ? { ...options, pay_statuses: employeePaymentOptions(options.pay_statuses, response.order.pay_status_id) } : options
 }
 
 const fees = computed(() => employeeOrderFeeLines(
@@ -404,9 +408,9 @@ onShow(() => { void refreshMiniappShareMenu() })
           <button v-if="canUpdateStatus && !statusEditing" :disabled="choosingCancelReason || cancelling" class="status-edit-button" @tap="startStatusEdit">{{ order.delivery_mode === 'customer_stock' ? '编辑付款状态' : '编辑付款与发货状态' }}</button>
         </view>
         <text v-if="order.is_void" class="void-status">已作废</text>
-        <PaymentSummary :order="order" />
+        <EmployeePaymentSummary :order="order" />
         <view v-if="!statusEditing" class="status-grid">
-          <view><text>收款</text><text class="status-value">{{ order.pay_status || '-' }}{{ order.payment_method ? ` / ${order.payment_method}` : '' }}</text></view>
+          <view><text>付款登记</text><text class="status-value">{{ order.pay_status || '-' }}{{ order.payment_method ? ` / ${order.payment_method}` : '' }}</text></view>
           <view v-if="order.delivery_mode !== 'customer_stock'"><text>发货</text><text class="status-value">{{ order.ship_status || '-' }}</text></view>
           <view><text>履约</text><text class="status-value">{{ orderProgressLabel(order) }}</text></view>
           <view><text>开票</text><text class="status-value">{{ employeeOrderInvoiceStatusLabel(order.invoice_status) }}</text></view>
@@ -419,8 +423,8 @@ onShow(() => { void refreshMiniappShareMenu() })
           </picker>
           <template v-if="!noPaymentRequired">
             <template v-if="selectedPaymentStatus.includes('预付款') || Number(statusDraft.prepayment_amount) > 0">
-              <text class="label">已支付预付款（元）</text>
-              <input v-model="statusDraft.prepayment_amount" :disabled="statusSaving" class="status-field" type="digit" placeholder="填写实际已收预付款" />
+              <text class="label">登记预付款（元）</text>
+              <input v-model="statusDraft.prepayment_amount" :disabled="statusSaving" class="status-field" type="digit" placeholder="填写预付款金额" />
             </template>
             <template v-if="statusNeedsMethod">
               <text class="label">收款方式</text>
@@ -481,7 +485,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         </view>
         <view class="hero-actions">
           <OrderDetailsCopyButton :order-id="order.id" employee in-grid />
-          <button v-if="canEdit" :disabled="choosingCancelReason || cancelling" class="edit-order-button" @tap="openEditor">编辑订单</button>
+          <button v-if="canEdit" :disabled="choosingCancelReason || cancelling" class="edit-order-button" @tap="openEditor">{{ finance.locked ? '申请更正' : '编辑订单' }}</button>
           <button class="copy-order-button" @tap="openCopy">复制订单</button>
           <button v-if="canCancel && !choosingCancelReason && !statusEditing" class="cancel-order-button" @tap="choosingCancelReason = true; cancelError = ''">取消订单</button>
         </view>

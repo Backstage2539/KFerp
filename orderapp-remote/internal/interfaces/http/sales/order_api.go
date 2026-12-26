@@ -77,6 +77,7 @@ type orderFormAPIResponse struct {
 }
 
 type orderSaveAPIRequest struct {
+	SubmitCorrection                bool                                    `json:"submit_correction"`
 	PurchaseProcessing              []*salesapp.PurchaseProcessingSelection `json:"purchase_processing"`
 	AmendmentID                     int64                                   `json:"amendment_id"`
 	FreightOverride                 *freightdomain.Override                 `json:"freight_override,omitempty"`
@@ -210,6 +211,9 @@ func registerOrderAPI(e *echo.Echo, salesSvc *salesapp.Service, messages Message
 		customerScope:     customerScope,
 		fulfillmentEditor: fulfillmentEditor,
 	}
+	e.GET("/api/finance/order-reviews", h.orderFinanceList)
+	e.POST("/api/finance/order-reviews", h.reviewOrders)
+	e.PUT("/api/orders/:id/edit-followups/:followup_id", h.resolveEditFollowup)
 	e.GET("/api/orders", h.list)
 	e.GET("/api/orders/:id/detail", h.detail)
 	e.PATCH("/api/orders/:id/recipient", h.staffRecipient)
@@ -300,6 +304,11 @@ func (h orderAPIHandler) list(c echo.Context) error {
 	})
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	}
+	if support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil {
+		for i := range result.Rows {
+			result.Rows[i].FinanceReview = nil
+		}
 	}
 	total := result.Summary.Orders
 	totalPages := orderAPITotalPages(total, query.Limit)
@@ -404,7 +413,7 @@ func (h orderAPIHandler) form(c echo.Context) error {
 		resp.EditMode = true
 		resp.EditID = editID
 		resp.Today = data.EditData.OrderDate
-		resp.EditData = editDataForAPI(data.EditData)
+		resp.EditData = customerEditDataForAPI(data.EditData, support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil)
 	}
 
 	return c.JSON(http.StatusOK, resp)
@@ -436,7 +445,7 @@ func (h orderAPIHandler) detail(c echo.Context) error {
 		ProductBOMSpecOptions: customerDetailSpecOptions(c, data),
 		EditMode:              true,
 		EditID:                id,
-		EditData:              customerEditDataForAPI(data.EditData, support.CustomerFulfillmentOrderScopeLimited(c)),
+		EditData:              customerEditDataForAPI(data.EditData, support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil),
 	})
 }
 
@@ -621,6 +630,10 @@ func (h orderAPIHandler) save(c echo.Context) error {
 	}
 	cmd.SelectedPriceTableIDs = req.SelectedPriceTableIDs
 	cmd.BackfillMode = req.BackfillMode
+	if req.SubmitCorrection && (c.Path() != "/api/order" || support.CustomerFulfillmentOrderScopeLimited(c)) {
+		return c.JSON(403, map[string]string{"error": "请从员工订单入口申请更正"})
+	}
+	cmd.SubmitCorrection = req.SubmitCorrection
 	cmd.ExpectedEditRevision = req.EditRevision
 	cmd.RequireConfirmation = req.AmendmentID > 0 || c.Path() == "/api/fulfillment/order" || strings.HasPrefix(c.Path(), "/api/customer-processing/portal/")
 	if c.Path() == "/api/order" && req.EditID == 0 && strings.TrimSpace(req.RequestID) != "" {
@@ -665,6 +678,7 @@ func (h orderAPIHandler) save(c echo.Context) error {
 	}
 	redirectURL = support.PrefixRelativeLocation(c, redirectURL)
 	return c.JSON(http.StatusOK, map[string]any{
+		"correction_id":       res.CorrectionID,
 		"order_id":            res.OrderID,
 		"order_no":            res.OrderNo,
 		"edited":              res.Edited,
@@ -1303,6 +1317,7 @@ func editDataForAPI(ed *OrderEditData) map[string]any {
 	greenPublicationID, _, _ := itemPublicationByType("green")
 	dripPublicationID, _, _ := itemPublicationByType("drip")
 	return map[string]any{
+		"finance_review": ed.FinanceReview, "edit_followups": ed.EditFollowups,
 		"edit_revision":                       ed.EditRevision,
 		"is_sample_order":                     ed.IsSampleOrder,
 		"settlement_reason":                   ed.SettlementReason,

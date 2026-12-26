@@ -174,7 +174,9 @@ func (r Repository) load(ctx context.Context, q querier, id int64) (domain.Conte
 	if v := cents(num(o, "payment_goods_amount") + num(o, "payment_shipping_amount")); v > c.PaidCents {
 		c.PaidCents = v
 	}
-	if boolean(o, "resolution_payment_tracked") {
+	if _, enabled := o["finance_actual_cents"]; enabled {
+		c.PaidCents = int64(num(o, "finance_actual_cents"))
+	} else if boolean(o, "resolution_payment_tracked") {
 		c.PaidCents += int64(num(o, "resolution_legacy_cash_cents"))
 	} else if snap.PayStatus == "已付款" || snap.PayStatus == "已收款" || snap.PayStatus == "已支付" {
 		if c.TotalCents > c.PaidCents {
@@ -471,6 +473,18 @@ func (r Repository) Submit(ctx context.Context, id int64, cmd domain.Command, ac
 func (r Repository) submitPlan(ctx context.Context, tx pgx.Tx, id int64, current domain.Context, cmd domain.Command, body []byte, plan domain.Plan, actor string) (Result, error) {
 	var out Result
 	var err error
+	if one(cmd.Action, "close", "cancel", "amend") {
+		var unresolved bool
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT to_jsonb(o) ? 'finance_actual_cents' AND to_jsonb(o)->>'finance_actual_cents' IS NULL AND
+     (COALESCE(p.name,'')~'(已付款|已收款|已支付|预付|部分)' OR COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0 OR COALESCE(o.prepayment_amount,0)+COALESCE(o.payment_goods_amount,0)+COALESCE(o.payment_shipping_amount,0)>0)
+     FROM %[1]s.orders o LEFT JOIN %[1]s.pay_statuses p ON p.id=o.pay_status_id WHERE o.id=$1`, r.schema), id).Scan(&unresolved)
+		if err != nil {
+			return out, err
+		}
+		if unresolved {
+			return out, fmt.Errorf("本单有付款登记，请先核实到账金额再办理资金处理，%w", ErrEmployeeCancelNeedsERP)
+		}
+	}
 	if current.FulfillmentMode != "" && one(cmd.Action, "close", "cancel", "amend") {
 		linked := false
 		for _, d := range current.Dependencies {

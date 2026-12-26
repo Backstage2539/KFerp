@@ -5661,6 +5661,7 @@ func seedOrderAPITestData(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		INSERT INTO %[1]s.order_types(id,name) VALUES (1,'批发订单'),(2,'零售订单');
 		INSERT INTO %[1]s.pay_statuses(id,name) VALUES (1,'未付款'),(2,'已付款');
 		INSERT INTO %[1]s.ship_statuses(id,name) VALUES (1,'未发货');
+		SELECT setval(pg_get_serial_sequence('%[1]s.ship_statuses','id'),1,true);
 		INSERT INTO %[1]s.order_process_statuses(id,name,sort,active) VALUES (1,'待处理',10,true),(2,'库存待发货',33,true);
 		SELECT setval(pg_get_serial_sequence('%[1]s.order_process_statuses','id'), (SELECT COALESCE(MAX(id),1) FROM %[1]s.order_process_statuses));
 		INSERT INTO %[1]s.products(id,name,default_price,active,retail_price_227g,retail_price_250g)

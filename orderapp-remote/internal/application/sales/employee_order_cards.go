@@ -22,6 +22,7 @@ type EmployeeOrderCardsQuery struct {
 }
 
 type EmployeeOrderCard struct {
+	FinanceReview        *OrderFinanceState       `json:"finance_review,omitempty"`
 	ID                   int64                    `json:"id"`
 	OrderNo              string                   `json:"order_no"`
 	OrderDate            string                   `json:"order_date"`

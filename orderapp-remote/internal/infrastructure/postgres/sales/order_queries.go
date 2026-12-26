@@ -23,6 +23,19 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	if err != nil {
 		return salesapp.OrderListResult{}, err
 	}
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	states, err := r.financeStates(ctx, ids)
+	if err != nil {
+		return salesapp.OrderListResult{}, err
+	}
+	for i := range rows {
+		v := &rows[i]
+		v.FinanceReview = states[v.ID]
+		financeDisplay(v.FinanceReview, v.GrandTotal, &v.PaidAmount, &v.UnpaidAmount)
+	}
 	logSlowOrdersStage("list", startedAt, len(rows))
 	startedAt = time.Now()
 	summary, err := fetchOrdersSummary(ctx, r.pool, r.schema, query)
@@ -336,7 +349,7 @@ func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, 
 		LEFT JOIN %s.customers c ON c.id = o.customer_id
 		LEFT JOIN %s.pay_statuses ps ON ps.id=o.pay_status_id
 		%s
-	`, orderReceivableSQL("o"), resolutionpg.SettledAmountSQL("o", "ps.name"), resolutionpg.DueAmountSQL("o", "ps.name"), schema, schema, schema, wsql)
+	`, orderReceivableSQL("o"), resolutionpg.CashAmountSQL("o", "ps.name"), resolutionpg.DueAmountSQL("o", "ps.name"), schema, schema, schema, wsql)
 
 	var s salesapp.OrdersSummary
 	if err := pool.QueryRow(ctx, sql, args...).Scan(&s.Orders, &s.Customers, &s.TotalAmount, &s.PaidAmount, &s.PendingSettlementAmount); err != nil {

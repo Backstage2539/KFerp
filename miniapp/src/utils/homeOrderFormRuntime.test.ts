@@ -57,6 +57,8 @@ function setup(consented = true, permissions: string[] = [], initialProps: { opt
     namedPriceTableGroups: Ref<PriceTableGroup[]>,
     selectedNamedPriceTable(group: PriceTableGroup): PriceTableOption | undefined,
     changeNamedPriceTable(group: PriceTableGroup, event: { detail: { value: number } }): Promise<void>,
+    openCustomerSelector(): Promise<void>,
+    finance: Ref<{ action: string; awaiting: boolean; locked: boolean }>,
     chooseCustomer(customer: EmployeeOrderCustomer): Promise<void>,
     refreshCurrentProductCatalog(): Promise<boolean>,
     submit(): Promise<void>,
@@ -646,4 +648,98 @@ it('evaluates voucher eligibility outside the item validation loop and still blo
   await page.submit()
   expect(uni.showToast).toHaveBeenCalledWith({title: '请上传付款凭证', icon: 'none'})
   expect(api.update).not.toHaveBeenCalled()
+})
+
+const registeredOrder = {
+  can_edit: true,
+  status_options: { pay_statuses: [{ id: 2, name: '已付款' }, { id: 3, name: '已收款' }] },
+  order: {
+    ...editableOrder.order,
+    freight: { ...editableOrder.order.freight, edit_locked: true },
+    finance_review: { status: 'pending', actual_cents: null },
+    pay_status_id: 2, payment_voucher_asset_id: 72, payment_method: '微信支付',
+  },
+}
+
+it('directly saves free shipping with an existing voucher without asserting any receipts', async () => {
+  api.detail.mockResolvedValueOnce(registeredOrder)
+  api.update.mockResolvedValueOnce({ order_id: 19 })
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  expect(page.finance.value.action).toBe('保存修改')
+  page.form.value.freight_state!.free = true
+  page.form.value.freight_state!.preserveExisting = false
+  page.freightEstimator.value = { preview: async () => ({ token: 'new' }), payload: () => ({
+    freight_override: { free_shipping: true }, expected_freight_token: 'fee-r1', freight_quote_token: 'new', shipping_amount: 0,
+  }) }
+  await page.submit()
+  expect(api.update).toHaveBeenCalledTimes(1)
+  const body = api.update.mock.calls[0][2]
+  expect(body).toMatchObject({ payment_voucher_asset_id: 72, pay_status_id: 2, shipping_amount: 0, expected_freight_token: 'fee-r1' })
+  expect(body).not.toHaveProperty('submit_correction')
+  expect(body).not.toHaveProperty('payment_goods_amount')
+  expect(body).not.toHaveProperty('payment_shipping_amount')
+  expect(uni.showModal).not.toHaveBeenCalled()
+})
+
+it('keeps a late finance lock on the same draft, only submitting a correction on a second explicit tap', async () => {
+  api.detail.mockResolvedValueOnce(registeredOrder)
+  api.update.mockRejectedValueOnce(new MiniRequestError('财务已完成对账，请提交财务更正', 409, 'finance_correction_required'))
+    .mockResolvedValueOnce({ order_id: 19, correction_id: 87 })
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  page.form.value.notes = '调整订单备注'
+  page.form.value.discount_amount = 6
+  await page.submit()
+  expect(api.update).toHaveBeenCalledTimes(1)
+  expect(uni.navigateBack).not.toHaveBeenCalled()
+  expect(page.finance.value.action).toBe('提交财务更正')
+  expect(page.form.value.notes).toBe('调整订单备注')
+  await page.submit()
+  expect(api.update).toHaveBeenCalledTimes(2)
+  expect(api.update.mock.calls[1][2]).toMatchObject({ submit_correction: true, notes: '调整订单备注', discount_amount: 6, edit_revision: 'order-r1' })
+  expect(uni.showToast).toHaveBeenCalledWith(expect.objectContaining({ title: '已提交财务更正' }))
+  expect(api.createOrder).not.toHaveBeenCalled()
+  expect(page.finance.value.awaiting).toBe(true)
+  await page.submit()
+  expect(api.update).toHaveBeenCalledTimes(2)
+})
+
+it('never sends a normal save on a closed account or allows a repeat request', async () => {
+  api.detail.mockResolvedValueOnce({ ...registeredOrder, order: { ...registeredOrder.order, finance_review: { status: 'closed' } } })
+  api.update.mockResolvedValueOnce({ order_id: 19, correction_id: 89 })
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  expect(page.finance.value.action).toBe('提交财务更正')
+  page.form.value.notes = '月结后更正'
+  await page.submit()
+  expect(api.update.mock.calls[0][2].submit_correction).toBe(true)
+  await page.submit()
+  expect(api.update).toHaveBeenCalledTimes(1)
+})
+
+it('switches an edit to the new customer catalog and recipient without losing the original voucher and order identity', async () => {
+  const target = { id: 77, name: '新客户', receiver_name: '收件乙', receiver_address: '上海市测试路 2 号' }
+  api.detail.mockResolvedValueOnce(registeredOrder)
+  api.base.mockResolvedValueOnce({ ...base, customers: [...base.customers, target] })
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  expect(api.base).not.toHaveBeenCalled()
+  await page.openCustomerSelector()
+  api.catalog.mockResolvedValueOnce({ ...catalog, revision: 'n', selected_price_table_ids: [18], product_families: [
+    { customer_id: 77, parent_product_id: 10, name: '新报价', specs: [{ product_id: 11, spec_label: '227g', tiers: [{ unit_price: 46, publication_id: 18 }] }] },
+  ] })
+  await page.chooseCustomer(target)
+  expect(page.form.value).toMatchObject({
+    customer_id: 77, receiver_name: '收件乙', receiver_address: '上海市测试路 2 号', edit_revision: 'order-r1',
+    payment_voucher_asset_id: 72, selected_price_table_ids: [18], notes: '原单备注',
+  })
+  expect(page.form.value.items[0]).toMatchObject({ item_id: 23, unit_price: 46, bean_list_publication_id: 18 })
+  expect(page.form.value.freight_state?.preserveExisting).toBeFalsy()
+  expect(api.warehouses).toHaveBeenCalledWith('employee', 77)
+  expect(api.draft).not.toHaveBeenCalled()
 })

@@ -1,17 +1,23 @@
 <script setup>
 import { computed } from 'vue'
+import { paymentReview, yuan } from '../lib/order-finance-review.js'
 const props = defineProps({ order: { type: Object, required: true } })
-const deposit = computed(() => Number(props.order.prepayment_amount || 0))
-const paid = computed(() => /已付款|已收款|已支付/.test(props.order.pay_status || '') ? Number(props.order.grand_total || 0) : deposit.value)
-const unpaid = computed(() => Math.max(0, Number(props.order.grand_total || 0) - paid.value))
+const review = computed(() => paymentReview(props.order))
 </script>
 <template>
-  <div class="payment-summary">
+  <div v-if="!order.is_void" class="payment-summary">
     <span v-if="order.settlement_reason === 'free_sample'" class="paid">无需收款</span>
-    <span v-if="paid > 0" class="paid">{{ deposit > 0 && unpaid > 0 ? '已支付预付款' : '已支付' }} ¥{{ paid.toFixed(2) }}</span>
-    <span v-if="unpaid > 0" class="unpaid">{{ deposit > 0 ? '未支付尾款' : '未支付' }} ¥{{ unpaid.toFixed(2) }}</span>
+    <span v-if="order.finance_review" :class="review.checked ? 'paid' : 'pending'">财务{{ review.label }}</span>
+    <span v-if="review.actual !== null" class="amount">实收 {{ yuan(review.actual) }}</span>
+    <span v-else-if="order.settlement_reason !== 'free_sample'" class="pending">实收待核对</span>
+    <span v-if="review.balance" :class="review.balance === '已结清' ? 'paid' : 'pending'">{{ review.balance }}</span>
+    <span v-if="order.finance_review?.adjusted" class="paid">已登记结账后调整</span>
+    <span v-if="review.pendingCorrection" class="pending">更正待处理</span>
+    <span v-if="order.finance_review?.edit_followup_count > 0" class="pending">业务待办 {{ order.finance_review.edit_followup_count }}</span>
   </div>
 </template>
 <style scoped>
-.payment-summary{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:13px}.paid,.unpaid{padding:4px 8px;border-radius:5px;font-weight:600}.paid{background:#dcfce7;color:#166534}.unpaid{background:#fee2e2;color:#b91c1c}
+.payment-summary { display:flex; flex-wrap:wrap; gap:5px; margin-top:5px; font-size:12px; }
+.payment-summary span { padding:3px 7px; border-radius:5px; font-weight:550; }
+.paid{background:#e6f5eb;color:#14613d}.pending{background:#fdf2df;color:#83520c}.amount{background:#f0f3f6;color:#3c4e59}
 </style>

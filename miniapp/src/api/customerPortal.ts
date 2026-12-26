@@ -1609,7 +1609,16 @@ export type EmployeeOrderProductFamily = {
   specs: EmployeeOrderProductSpec[]
 }
 
+export type EmployeeOrderFinanceReview = {
+  status: 'pending' | 'confirmed' | 'closed'
+  actual_cents?: number | null
+  correction_id?: number
+  fulfillment_started?: boolean
+  adjusted?: boolean
+}
+
 export type EmployeeOrder = {
+  finance_review?: EmployeeOrderFinanceReview
   confirmation_required?: boolean
  delivery_mode?: string
  delivery_status?: string
@@ -1943,7 +1952,7 @@ export function updateEmployeeOrder(
   token: string,
   orderID: number,
   data: Record<string, unknown>,
-): Promise<{ order_id: number; order_no: string }> {
+): Promise<{ order_id: number; order_no: string; correction_id?: number }> {
   return miniRequest(buildEmployeeOrderUpdatePath(orderID), { method: 'PUT', token, data })
 }
 

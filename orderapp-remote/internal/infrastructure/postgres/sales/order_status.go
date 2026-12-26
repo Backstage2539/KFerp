@@ -40,6 +40,9 @@ func (r Repository) UpdateOrderStatus(ctx context.Context, cmd salesapp.UpdateOr
 // caller's transaction, allowing a combined receipt to commit atomically.
 func (r Repository) updateOrderStatusTx(ctx context.Context, tx pgx.Tx, cmd salesapp.UpdateOrderStatusCommand) error {
 	var err error
+	if err = r.checkReviewStatus(ctx, tx, cmd.OrderID); err != nil {
+		return err
+	}
 	var curPay, curShip, companyID, productID, voucherID int64
 	var curMethod, shipMethod, reason, confirmation, deliveryMode string
 	var prepayment, total, goods, receivedGoods, receivedShipping float64

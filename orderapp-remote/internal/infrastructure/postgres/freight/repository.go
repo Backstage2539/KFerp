@@ -220,6 +220,16 @@ func (r *Repository) QuoteTx(ctx context.Context, tx pgx.Tx, id int64, scene str
 	return domain.Quote(p, t, d, grams)
 }
 func (r *Repository) SaveSnapshotTx(ctx context.Context, tx pgx.Tx, id int64, q domain.Snapshot, actor string) error {
+	return r.saveSnapshotTx(ctx, tx, id, q, actor, false)
+}
+
+// SaveReviewSnapshotTx changes the customer quote after the sales finance
+// gate has passed. It does not modify any booked shipment or courier charge.
+func (r *Repository) SaveReviewSnapshotTx(ctx context.Context, tx pgx.Tx, id int64, q domain.Snapshot, actor string) error {
+	return r.saveSnapshotTx(ctx, tx, id, q, actor, true)
+}
+
+func (r *Repository) saveSnapshotTx(ctx context.Context, tx pgx.Tx, id int64, q domain.Snapshot, actor string, reviewedSale bool) error {
 	if (q.Protocol != domain.Protocol && q.Protocol != domain.OrderProtocol) || q.Token != domain.Token(q) || q.CurrentReceivableCents < 0 || (q.Protocol == domain.Protocol && q.CurrentReceivableCents != 0) {
 		return fmt.Errorf("运费报价无效，请刷新")
 	}
@@ -255,10 +265,12 @@ func (r *Repository) SaveSnapshotTx(ctx context.Context, tx pgx.Tx, id int64, q 
 		if q.Protocol != domain.OrderProtocol || q.OrderID != id || q.PreviousToken != previous.Token {
 			return fmt.Errorf("订单运费已冻结或版本过期")
 		}
-		if e = r.EditableTx(ctx, tx, id); e != nil {
-			return e
+		if !reviewedSale {
+			if e = r.EditableTx(ctx, tx, id); e != nil {
+				return e
+			}
 		}
-		if _, e = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_freight_snapshots SET snapshot_json=$2,created_by=$3 WHERE order_id=$1`, r.schema), id, b, actor); e != nil {
+		if _, e = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_freight_snapshots SET snapshot_json=$2,created_by=$3,customer_id=$4 WHERE order_id=$1`, r.schema), id, b, actor, cid); e != nil {
 			return e
 		}
 		return r.Audit(ctx, tx, actor, "order_freight", id, "adjust", previous, q)

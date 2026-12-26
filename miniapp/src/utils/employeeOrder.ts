@@ -832,6 +832,36 @@ export function employeeOrderCopyPayload(
   }
 }
 
+// Switching owners invalidates quotes, conversions, processing instructions
+// and aliases. Only a unique, exact SKU or BOM identity can be repriced.
+export function repriceEmployeeCustomerItems(
+  items: EmployeeOrderDraftItem[],
+  families: EmployeeOrderProductFamily[],
+  customerID: number,
+): EmployeeOrderDraftItem[] {
+  const available = customerProductFamilies(families, customerID)
+  return items.map(item => {
+    if (!item.product_id) return item
+    const cutover = item.migration_state === 'cutover' || Number(item.bom_spec_id) > 0
+    const matches = available.flatMap(family => (family.specs || []).filter(spec => cutover
+      ? Number(family.parent_product_id) === Number(item.product_family_id || item.product_id)
+        && Number(spec.bom_spec_id) === Number(item.bom_spec_id)
+        && Number(spec.bom_variant_id || 0) === Number(item.bom_variant_id || 0)
+      : !Number(spec.bom_spec_id) && Number(spec.product_id || spec.sku_id) === Number(item.product_id),
+    ).map(spec => ({ family, spec })))
+    const fresh = {
+      ...createEmployeeOrderItem(item.key),
+      item_id: item.item_id, qty: item.qty, retail_order: item.retail_order,
+      discount_type: item.discount_type, discount_value: item.discount_value,
+    }
+    if (matches.length === 1) return employeeOrderItemFromSpec(fresh, matches[0].family, matches[0].spec)
+    return {
+      ...fresh, product_name: item.product_name, spec_label: item.spec_label,
+      validation_error: '新客户没有唯一匹配的商品，请重新选择规格',
+    }
+  })
+}
+
 export function revalidateEmployeeOrderItems(
   items: EmployeeOrderDraftItem[],
   families: EmployeeOrderProductFamily[],

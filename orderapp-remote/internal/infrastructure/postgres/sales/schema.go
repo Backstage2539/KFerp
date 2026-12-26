@@ -10,6 +10,9 @@ import (
 )
 
 func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	if err := ensureOrderEditFollowups(ctx, pool, schema); err != nil {
+		return err
+	}
 	if err := ensureProcessingParcels(ctx, pool, schema); err != nil {
 		return err
 	}

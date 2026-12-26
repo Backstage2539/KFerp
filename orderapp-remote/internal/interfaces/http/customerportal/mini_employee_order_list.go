@@ -46,6 +46,9 @@ func miniEmployeeOrderCards(c echo.Context, employee customerapp.CurrentContext,
 	if err != nil {
 		return miniInternalError(c)
 	}
+	for i := range page.Rows {
+		page.Rows[i].FinanceReview = miniEmployeeFinanceReview(page.Rows[i].FinanceReview)
+	}
 	next := ""
 	if page.Next != nil {
 		next = page.Next.Date + "~" + strconv.FormatInt(page.Next.ID, 10)

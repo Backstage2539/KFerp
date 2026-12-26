@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {orderProgressLabel} from '../../utils/orderProgress'
 import OrderDetailsCopyButton from '../../components/OrderDetailsCopyButton.vue'
-import PaymentSummary from '../../components/PaymentSummary.vue'
+import EmployeePaymentSummary from '../../components/EmployeePaymentSummary.vue'
 import EmployeeOrderListStatus from '../../components/EmployeeOrderListStatus.vue'
 import { ref } from 'vue'
 import { MiniRequestError } from '../../api/client'
@@ -89,6 +89,11 @@ async function refreshRow(id: number) {
     }
     rows.value = rows.value.map(row => row.id === id ? {
       ...row,
+      finance_review: order.finance_review,
+      customer: order.customer,
+      order_date: order.order_date,
+      grand_total: order.grand_total,
+      responsible_name: order.responsible_name,
       pay_status: order.pay_status,
       ship_status: order.ship_status,
       process_status: order.process_status,
@@ -154,7 +159,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text class="open-hint">查看完整订单 ›</text>
         </navigator>
         <EmployeeOrderListStatus :order="row" @changed="refreshRow" />
-        <PaymentSummary :order="row" />
+        <EmployeePaymentSummary :order="row" />
         <OrderDetailsCopyButton :order-id="row.id" employee />
         <button class="copy-order" @tap.stop="copyOrder(row.id)">复制订单</button>
         </view>

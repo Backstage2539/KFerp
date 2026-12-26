@@ -115,3 +115,19 @@ func TestOrderCopyDetailsEmployeeNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderCopyDetailsUsesReviewInsteadOfPaidLabel(t *testing.T) {
+	o := OrderCopySnapshot{PayStatus: "已付款", Order: OrderEditData{GrandTotal: "106.00", FinanceReview: &OrderFinanceState{Status: "pending"}}}
+	if got := BuildOrderDetailsText(o); !strings.Contains(got, "订单应收：106.00元") || !strings.Contains(got, "实收：待财务核对") || strings.Contains(got, "合计付款") {
+		t.Fatal(got)
+	}
+	actual := int64(0)
+	o.Order.FinanceReview = &OrderFinanceState{Status: "confirmed", ActualCents: &actual}
+	if got := BuildOrderDetailsText(o); !strings.Contains(got, "实收：0.00元") {
+		t.Fatal(got)
+	}
+	actual = 10001
+	if got := BuildOrderDetailsText(o); !strings.Contains(got, "实收：100.01元") {
+		t.Fatal(got)
+	}
+}

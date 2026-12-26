@@ -462,7 +462,7 @@ func (r Repository) attachOrderSaleItems(ctx context.Context, details []appfinan
 	}
 	q := fmt.Sprintf(`SELECT i.order_id, COALESCE(i.item_name,''), COALESCE(to_jsonb(i)->>'spec',''), COALESCE(i.qty,0)::float8, COALESCE(i.unit,''),
  (to_jsonb(i)->>'unit_price')::float8, (to_jsonb(i)->>'line_total')::float8 FROM %s.order_items i
- WHERE i.order_id=ANY($1) ORDER BY i.order_id,(to_jsonb(i)->>'line_no')::bigint,i.id`, r.schema)
+ WHERE i.order_id=ANY($1) AND coalesce((to_jsonb(i)->>'line_no')::int,1)>=0 ORDER BY i.order_id,(to_jsonb(i)->>'line_no')::bigint,i.id`, r.schema)
 	rows, err := r.query().Query(ctx, q, ids)
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	domain "orderapp/internal/domain/orderresolution"
+	"orderapp/internal/infrastructure/postgres/orderreview"
 )
 
 var (
@@ -45,6 +46,17 @@ func (r Repository) CancelEmployeeOrder(ctx context.Context, id, employeeID int6
 	}
 	if status == "cancelled" {
 		return nil
+	}
+	if enabled, e := orderreview.Enabled(ctx, tx, r.schema); e != nil {
+		return e
+	} else if enabled {
+		var locked bool
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT o.finance_actual_cents IS NOT NULL OR EXISTS(SELECT 1 FROM %[1]s.finance_monthly_reports m WHERE m.month=to_char(o.order_date,'YYYY-MM') AND m.status IN('closed','adjusted')) FROM %[1]s.orders o WHERE id=$1`, r.schema), id).Scan(&locked); err != nil {
+			return err
+		}
+		if locked {
+			return fmt.Errorf("订单已对账或已结账，%w", ErrEmployeeCancelNeedsERP)
+		}
 	}
 	if strings.Contains(shipStatus, "部分发货") || strings.Contains(shipStatus, "已发货") || one(shipStatus, "已出库", "已签收", "已收货", "已完成") {
 		return fmt.Errorf("订单已有发货记录，%w", ErrEmployeeCancelNeedsERP)

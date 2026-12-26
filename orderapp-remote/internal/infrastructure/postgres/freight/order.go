@@ -51,11 +51,16 @@ func (r *Repository) QuoteOrderTx(ctx context.Context, tx pgx.Tx, customerID, or
 		}
 		var cid int64
 		var mode string
-		if e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT customer_id,COALESCE(to_jsonb(o)->>'fulfillment_mode','') FROM %s.orders o WHERE id=$1 AND NOT COALESCE(is_void,false) FOR UPDATE`, r.schema), orderID).Scan(&cid, &mode); e != nil || cid != customerID || mode != "" {
+		var reviewedSale bool
+		if e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT customer_id,COALESCE(to_jsonb(o)->>'fulfillment_mode',''),
+  to_regclass($2) IS NOT NULL AND NOT COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false)
+  FROM %s.orders o WHERE id=$1 AND NOT COALESCE(is_void,false) FOR UPDATE`, r.schema), orderID, r.schema+".order_finance_reviews").Scan(&cid, &mode, &reviewedSale); e != nil || (!reviewedSale && cid != customerID) || mode != "" {
 			return out, fmt.Errorf("订单不可通过普通录单调整运费")
 		}
-		if e := r.EditableTx(ctx, tx, orderID); e != nil {
-			return out, e
+		if !reviewedSale {
+			if e := r.EditableTx(ctx, tx, orderID); e != nil {
+				return out, e
+			}
 		}
 		var e error
 		previous, e = r.SnapshotTx(ctx, tx, orderID)
@@ -64,6 +69,11 @@ func (r *Repository) QuoteOrderTx(ctx context.Context, tx pgx.Tx, customerID, or
 		}
 		if previous != nil && previous.Token != expected || previous == nil && expected != "" {
 			return out, fmt.Errorf("订单运费已变化，请重新打开")
+		}
+		// The expected token still protects the old quote. A different customer
+		// needs their own fee policy and weight basis.
+		if cid != customerID {
+			previous = nil
 		}
 	}
 	if orderID > 0 {

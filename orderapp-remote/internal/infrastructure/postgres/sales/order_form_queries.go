@@ -2309,7 +2309,7 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 			COALESCE(o.other_fee,0)::numeric(12,2)::text, COALESCE(o.other_fee_note,''),
  COALESCE(o.outsource_other_fee,0) as outsource_other_fee,
 			COALESCE(o.outsource_total_fee,0) as outsource_total_fee,
-			md5(to_jsonb(o)::text || '|' || COALESCE((
+			md5((to_jsonb(o) - 'finance_actual_cents')::text || '|' || COALESCE((
 				SELECT jsonb_agg(to_jsonb(revision_item) ORDER BY revision_item.id)::text
 				FROM %s.order_items revision_item
 				WHERE revision_item.order_id=o.id
@@ -2495,6 +2495,9 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 		return nil, err
 	}
 	d.FulfillmentProgress = progress[id]
+	if err = r.loadOrderReview(ctx, &d); err != nil {
+		return nil, err
+	}
 	return &d, nil
 }
 

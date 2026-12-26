@@ -18,7 +18,7 @@ const file = new URL('../views/FinanceDashboardView.vue', import.meta.url)
 const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file.pathname })
 let code = compileScript(descriptor, { id: 'financeDashboardLoading', inlineTemplate: true }).content
 const stub = `data:text/javascript,${encodeURIComponent("export default { template: '<div>DAILY PANEL</div>' }")}`
-const imports = { vue: import.meta.resolve('vue'), './FinanceDailyPanel.vue': stub, '../api/finance.js': new URL('../api/finance.js', import.meta.url).href, '../lib/finance.js': new URL('./finance.js', import.meta.url).href }
+const imports = { vue: import.meta.resolve('vue'), './FinanceDailyPanel.vue': stub, './FinanceOrderReviews.vue': stub, '../api/finance.js': new URL('../api/finance.js', import.meta.url).href, '../lib/finance.js': new URL('./finance.js', import.meta.url).href }
 code = code.replace(/from (['"])([^'"]+)\1/g, (match, quote, path) => imports[path] ? `from ${JSON.stringify(imports[path])}` : match)
 const { default: Dashboard } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 const { createApp, nextTick } = await import('vue')
@@ -31,6 +31,7 @@ test('changing month hides stale financial figures during loading and after an e
     await settle()
     assert.match(document.body.textContent, /76,543\.21/)
     assert.match(document.body.textContent, /DAILY PANEL/)
+    assert.match(document.body.textContent, /订单对账/)
     const month = document.querySelector('input[type=month]')
     month.value = '2020-01'
     month.dispatchEvent(new dom.window.Event('input', { bubbles: true }))

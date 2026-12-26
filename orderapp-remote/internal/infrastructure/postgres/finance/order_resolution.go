@@ -8,6 +8,7 @@ import (
 	app "orderapp/internal/application/finance"
 	domain "orderapp/internal/domain/finance"
 	infra "orderapp/internal/infrastructure/postgres"
+	reviewpg "orderapp/internal/infrastructure/postgres/orderreview"
 )
 
 type financeQuerier interface {
@@ -78,6 +79,9 @@ func (r Repository) CloseMonthAtomic(ctx context.Context, cmd app.CloseMonthComm
 		if found {
 			return report, nil
 		}
+	}
+	if err = reviewpg.CheckClosing(ctx, tx, r.schema, cmd.Month); err != nil {
+		return report, err
 	}
 	if report.Status != domain.MonthStatusAdjusted {
 		report.Status = domain.MonthStatusClosed

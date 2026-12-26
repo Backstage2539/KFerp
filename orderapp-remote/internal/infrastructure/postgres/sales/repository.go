@@ -30,6 +30,7 @@ import (
 )
 
 type Repository struct {
+	applyingFinanceOrder int64 // Set only on the transaction-local review copy.
 	// Set only on the request-local copy used to read a scoped order catalog.
 	entryCustomerID          int64
 	entryPublicationIDs      []int64
@@ -1569,6 +1570,21 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
+	if cmd.SubmitCorrection && cmd.EditID <= 0 {
+		return salesapp.SaveOrderResult{}, fmt.Errorf("只有已有订单可以提交更正")
+	}
+	if cmd.EditID > 0 {
+		result, gateErr := r.reviewEditGate(ctx, tx, &cmd)
+		if gateErr != nil {
+			return salesapp.SaveOrderResult{}, gateErr
+		}
+		if result != nil {
+			if err = r.finishCorrection(ctx, tx); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+			return *result, nil
+		}
+	}
 	if cmd.CustomerRequestID != "" {
 		if cmd.EditID == 0 {
 			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "order-create-global:"+cmd.CustomerRequestID); err != nil {
@@ -1650,14 +1666,17 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	var confirmationBefore *orderContentSnapshot
 	existingPortalServiceCode, existingSourceWarehouse := "", ""
 	var existingShipStatusID int64
+	var existingTracking string
+	var editState salesapp.OrderEditState
+	customerChanged, preservePhysical := false, false
 	if editID > 0 {
 		var lockedCustomerID int64
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`
-			SELECT id, order_no, COALESCE(customer_id,0), COALESCE(portal_service_code,''), COALESCE(source_warehouse,''), COALESCE(ship_status_id,0)
+			SELECT id, order_no, COALESCE(customer_id,0), COALESCE(portal_service_code,''), COALESCE(source_warehouse,''), COALESCE(ship_status_id,0), COALESCE(ship_tracking_no,'')
 			FROM %s.orders
 			WHERE id=$1
 			FOR UPDATE
-		`, r.schema), editID).Scan(&orderID, &orderNo, &lockedCustomerID, &existingPortalServiceCode, &existingSourceWarehouse, &existingShipStatusID); err != nil {
+		`, r.schema), editID).Scan(&orderID, &orderNo, &lockedCustomerID, &existingPortalServiceCode, &existingSourceWarehouse, &existingShipStatusID, &existingTracking); err != nil {
 			return salesapp.SaveOrderResult{}, fmt.Errorf("invalid edit_id")
 		}
 		var storedMode string
@@ -1667,8 +1686,21 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		if storedMode != "" {
 			return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("代发场景订单不能通过普通录单重建商品；请取消未发货代发后重建，费用通过费用调整修改")
 		}
-		if lockedCustomerID != cmd.CustomerID {
-			return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("订单客户已被其他操作修改，请重新打开后再编辑")
+		customerChanged = lockedCustomerID != cmd.CustomerID
+		if customerChanged {
+			if !cmd.FinanceEditable || strings.TrimSpace(cmd.ExpectedEditRevision) == "" {
+				return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("订单客户已被其他操作修改，请重新打开后再编辑")
+			}
+			// Re-resolve every customer-specific association under the new customer.
+			cmd.PreserveFulfillmentSnapshot, cmd.PreserveResponsibleSnapshot = false, false
+			cmd.PortalServiceCode, cmd.SourceWarehouse = "", ""
+			cmd.ResponsibleType, cmd.ResponsibleName, cmd.ResponsibleID = "", "", 0
+			for i := range items {
+				it := &items[i]
+				if it.preserveExistingSnapshot {
+					return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("更换客户后请重新核对商品及价格")
+				}
+			}
 		}
 		var managed bool
 		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false) FROM %s.orders o WHERE id=$1", r.schema), orderID).Scan(&managed); err != nil {
@@ -1699,10 +1731,16 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 				return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("订单已被其他操作修改，请重新打开后再编辑")
 			}
 		}
-		if err := r.withdrawPurchasePlansTx(ctx, tx, orderID, cmd.Actor); err != nil {
+		if cmd.FinanceEditable {
+			editState, err = loadOrderEditState(ctx, tx, r.schema, orderID, false)
+			if err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+			preservePhysical = !salesapp.EvaluateOrderEditability(editState).CanEdit
+		} else if err := r.withdrawPurchasePlansTx(ctx, tx, orderID, cmd.Actor); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
-		if cmd.RequirePreProductionEdit {
+		if cmd.RequirePreProductionEdit && !cmd.FinanceEditable {
 			state, err := loadOrderEditState(ctx, tx, r.schema, orderID, false)
 			if err != nil {
 				return salesapp.SaveOrderResult{}, err
@@ -1721,7 +1759,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		if err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
-		if sampleEdit {
+		if sampleEdit && !cmd.FinanceEditable {
 			state, stateErr := loadOrderEditState(ctx, tx, r.schema, editID, false)
 			if stateErr != nil {
 				return salesapp.SaveOrderResult{}, stateErr
@@ -1793,9 +1831,37 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
-	storedPurchases, e := r.editablePurchasedLinesTx(ctx, tx, orderID)
+	storedPurchases, e := r.editablePurchasedLinesTx(ctx, tx, orderID, cmd.FinanceEditable)
 	if e != nil {
 		return salesapp.SaveOrderResult{}, e
+	}
+	// A commercial correction does not invalidate the production plan. Only a
+	// change to the actual processing assignment needs the old withdrawal path.
+	keptPurchases := map[int64]bool{}
+	if cmd.FinanceEditable && len(storedPurchases) > 0 {
+		for _, it := range items {
+			old, exists := storedPurchases[it.itemID]
+			if exists && it.productID != nil && *it.productID == old.Product && it.bomSpecID == old.Spec && it.bomVariantID == old.Variant && it.units == old.Purchased &&
+				(it.processing == nil || (!it.processing.Cancel && it.processing.Processed == old.Processed && it.processing.TargetVariantID == old.Quote.Route.VariantID && it.processing.QuoteToken == old.Quote.Token)) {
+				keptPurchases[it.itemID] = true
+			}
+		}
+		if len(keptPurchases) != len(storedPurchases) {
+			if err = r.withdrawPurchasePlansTx(ctx, tx, orderID, cmd.Actor); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+			if _, err = r.editablePurchasedLinesTx(ctx, tx, orderID, false); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+			editState, err = loadOrderEditState(ctx, tx, r.schema, orderID, false)
+			if err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+			preservePhysical = !salesapp.EvaluateOrderEditability(editState).CanEdit
+			if preservePhysical {
+				return salesapp.SaveOrderResult{}, fmt.Errorf("原挂耳加工已有履约记录，请先核对已加工数量及交付批次")
+			}
+		}
 	}
 	for idx := range items {
 		it := &items[idx]
@@ -1859,10 +1925,10 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	}
 	for idx := range items {
 		autoRetainedSnapshot := false
-		if resolutionSnapshotsAvailable && !items[idx].preserveExistingSnapshot && items[idx].itemID > 0 && items[idx].productID != nil && items[idx].conversion == nil {
+		if !customerChanged && resolutionSnapshotsAvailable && !items[idx].preserveExistingSnapshot && items[idx].itemID > 0 && items[idx].productID != nil && items[idx].conversion == nil {
 			autoRetainedSnapshot = true
 		}
-		if !items[idx].preserveExistingSnapshot && retainedSnapshotsAvailable && items[idx].itemID > 0 && items[idx].productID != nil && items[idx].conversion == nil {
+		if !customerChanged && !items[idx].preserveExistingSnapshot && retainedSnapshotsAvailable && items[idx].itemID > 0 && items[idx].productID != nil && items[idx].conversion == nil {
 			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.customer_stock_entitlements WHERE source_order_id=$1 AND source_order_item_id=$2)`, r.schema), orderID, items[idx].itemID).Scan(&autoRetainedSnapshot); err != nil {
 				return salesapp.SaveOrderResult{}, err
 			}
@@ -2779,11 +2845,12 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	var storedFreight *freightdomain.Snapshot
 	if freightAvailable && cmd.EditID > 0 {
 		fr := freightpg.NewRepository(r.pool, r.schema)
-		// A full-form editor cannot bypass the same actual-freight lock by
-		// omitting the quote protocol. Collection after locking uses the
-		// independent status endpoint, which preserves the order's fee basis.
-		if err := fr.EditableTx(ctx, tx, cmd.EditID); err != nil {
-			return salesapp.SaveOrderResult{}, err
+		// Reviewed employee edits change only the customer charge. Actual
+		// carrier charges remain independently recorded and never get rewritten.
+		if !cmd.FinanceEditable {
+			if err := fr.EditableTx(ctx, tx, cmd.EditID); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
 		}
 		storedFreight, err = fr.SnapshotTx(ctx, tx, cmd.EditID)
 		if err != nil {
@@ -2829,10 +2896,10 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		if math.Abs(cmd.ShippingAmount-float64(q.CurrentReceivableCents)/100) > 0.00001 {
 			return salesapp.SaveOrderResult{}, fmt.Errorf("本单运费与报价不一致")
 		}
-		if cmd.PaymentShippingAmount > float64(q.CurrentReceivableCents)/100+0.00001 {
+		if !cmd.FinanceEditable && cmd.PaymentShippingAmount > float64(q.CurrentReceivableCents)/100+0.00001 {
 			return salesapp.SaveOrderResult{}, fmt.Errorf("实收运费超过本单运费，请核对收款分配")
 		}
-		if q.ChargeMode != "manual_current" && q.ChargeMode != "auto_current" && cmd.PaymentShippingAmount != 0 {
+		if !cmd.FinanceEditable && q.ChargeMode != "manual_current" && q.ChargeMode != "auto_current" && cmd.PaymentShippingAmount != 0 {
 			return salesapp.SaveOrderResult{}, fmt.Errorf("自动预估或包邮不计入本次运费实收")
 		}
 		if cmd.EditID > 0 {
@@ -2840,7 +2907,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			if e != nil {
 				return salesapp.SaveOrderResult{}, e
 			}
-			if old != nil && freightdomain.EquivalentOrderQuote(*old, q) {
+			if !customerChanged && old != nil && freightdomain.EquivalentOrderQuote(*old, q) {
 				q = *old
 			}
 		}
@@ -2892,8 +2959,12 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		}
 		shippingAmt = 0
 	}
+	if cmd.FinanceEditable && storedFreight != nil && freightSnapshot == nil && cmd.DeliveryMode != "customer_stock" &&
+		(customerChanged || math.Abs(shippingAmt-float64(storedFreight.CurrentReceivableCents)/100) > 0.00001) {
+		return salesapp.SaveOrderResult{}, fmt.Errorf("请按当前客户及订单重新核算运费")
+	}
 	if cmd.DeliveryMode == "customer_stock" {
-		if shippingAmt != 0 || cmd.PaymentShippingAmount != 0 {
+		if shippingAmt != 0 || (!cmd.FinanceEditable && cmd.PaymentShippingAmount != 0) {
 			return salesapp.SaveOrderResult{}, fmt.Errorf("购货留厂不发生物流，不收运费")
 		}
 		shippingAmt = 0
@@ -2920,7 +2991,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	if otherFee == 0 {
 		otherFeeNote = ""
 	}
-	if editID > 0 && (otherFee != storedOtherFee || otherFeeNote != storedOtherFeeNote) {
+	if editID > 0 && !cmd.FinanceEditable && (otherFee != storedOtherFee || otherFeeNote != storedOtherFeeNote) {
 		if err := ensureOtherFeeEditableTx(ctx, tx, r.schema, editID); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
@@ -2941,7 +3012,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, fmt.Errorf("待首次确认订单不能登记收款；请先提交未收款订单，确认后逐笔登记实际到账")
 		}
 	}
-	if cmd.EditID > 0 && (freightSnapshot != nil || storedFreight != nil || otherFee != storedOtherFee) {
+	if cmd.EditID > 0 && (cmd.FinanceEditable || freightSnapshot != nil || storedFreight != nil || otherFee != storedOtherFee) {
 		if e := protectFreightReceiptsTx(ctx, tx, r.schema, cmd.EditID, &cmd, shippingAmt, grandTotal); e != nil {
 			return salesapp.SaveOrderResult{}, e
 		}
@@ -2958,6 +3029,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
+	previousPrepayment := prepayment
 	if cmd.PrepaymentAmount != nil {
 		prepayment = *cmd.PrepaymentAmount
 	}
@@ -2988,8 +3060,13 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
-	if err := salesdomain.ValidatePrepayment(paymentStatus, prepayment, grandTotal); err != nil {
-		return salesapp.SaveOrderResult{}, err
+	// Reducing the amount due does not rewrite an earlier deposit. Explicitly
+	// changed deposits still go through the standard registration checks.
+	retainDeposit := cmd.FinanceEditable && previousPay == payStatusID && previousPrepayment == prepayment && prepayment > 0 && prepayment >= grandTotal
+	if !retainDeposit {
+		if err := salesdomain.ValidatePrepayment(paymentStatus, prepayment, grandTotal); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
 	}
 	if editID == 0 && !cmd.CustomerSubmission && !cmd.BackfillMode && !cmd.RequireConfirmation && cmd.AmendmentID == 0 && settlementReason != "free_sample" && cmd.ReceiptDate != "" && (prepayment > 0 || cmd.PaymentGoodsAmount > 0 || cmd.PaymentShippingAmount > 0) {
 		if _, valid := initialOrderReceiptConsistent(paymentStatus, grandTotal, shippingAmt, prepayment, cmd.PaymentGoodsAmount, cmd.PaymentShippingAmount); !valid {
@@ -3006,6 +3083,9 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	// 默认发货状态：未选择时自动写入“未发货”。
 	shipStatusID := cmd.ShipStatusID
+	if cmd.FinanceEditable && shipStatusID == 0 {
+		shipStatusID = existingShipStatusID
+	}
 	if shipStatusID == 0 {
 		shipStatusID = lookupDefaultStatusID(ctx, tx, r.schema, "ship_statuses", "未发货")
 	}
@@ -3035,7 +3115,11 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		cmd.LogisticsCompanyID, cmd.LogisticsProductID = 0, 0
 		cmd.ShipTrackingNo = ""
 	}
-	if err := validateOrderFulfillmentWithPaymentPolicyTx(ctx, tx, r.schema, payStatusID, shipStatusID, cmd.LogisticsCompanyID, cmd.LogisticsProductID, cmd.PaymentGoodsAmount, cmd.PaymentShippingAmount, cmd.PaymentVoucherAssetID, cmd.ShipMethod, settlementReason == "free_sample", (allowFreeSamplePrice || sampleEdit) && totalAmt == 0); err != nil {
+	shipToValidate := shipStatusID
+	if cmd.FinanceEditable && existingShipStatusID == shipStatusID && hasRecordedShipment(editState) {
+		shipToValidate = 0
+	}
+	if err := validateOrderFulfillmentWithPaymentPolicyTx(ctx, tx, r.schema, payStatusID, shipToValidate, cmd.LogisticsCompanyID, cmd.LogisticsProductID, cmd.PaymentGoodsAmount, cmd.PaymentShippingAmount, cmd.PaymentVoucherAssetID, cmd.ShipMethod, settlementReason == "free_sample", (allowFreeSamplePrice || sampleEdit) && totalAmt == 0); err != nil {
 		return salesapp.SaveOrderResult{}, err
 	}
 
@@ -3102,9 +3186,9 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	var originalItemWeights map[int64]frozenOrderItemWeight
 	insertItemSQL := orderItemsInsertSQL(r.schema)
-
+	updateIDs := map[int64]bool{}
 	if editID > 0 {
-		if !cmd.PreserveFulfillmentSnapshot {
+		if !cmd.PreserveFulfillmentSnapshot && !customerChanged {
 			portalServiceCode, sourceWarehouse = existingPortalServiceCode, existingSourceWarehouse
 		}
 		uq := fmt.Sprintf(`
@@ -3250,7 +3334,20 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		seenFrozenItems := map[int64]bool{}
 		for _, it := range items {
 			if !it.frozenConversion && !it.preserveExistingSnapshot {
-				continue
+				if !cmd.FinanceEditable || it.itemID <= 0 || it.productID == nil {
+					continue
+				}
+				original, ok := originalItemWeights[it.itemID]
+				if !ok {
+					return salesapp.SaveOrderResult{}, salesapp.NewOrderEditConflictError("原商品明细已变化，请重新打开订单后再编辑")
+				}
+				// Never repurpose an already linked row for another product, BOM or
+				// processing assignment. Keep the original when only its price changes.
+				_, purchased := storedPurchases[it.itemID]
+				if original.ProductID != *it.productID || original.BomSpecID != it.bomSpecID || original.BomVariantID != it.bomVariantID || purchased && !keptPurchases[it.itemID] {
+					continue
+				}
+				updateIDs[it.itemID] = true
 			}
 			if seenFrozenItems[it.itemID] {
 				return salesapp.SaveOrderResult{}, fmt.Errorf("同一历史明细不能重复提交，请使用新增明细并重新报价")
@@ -3261,7 +3358,11 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 				frozenItemIDs = append(frozenItemIDs, purchase.Delivery)
 			}
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.order_items WHERE order_id=$1 AND NOT(id=ANY($2::bigint[]))", r.schema), orderID, frozenItemIDs); err != nil {
+		if preservePhysical {
+			if err = retireSalesOrderLinesTx(ctx, tx, r.schema, orderID, frozenItemIDs); err != nil {
+				return salesapp.SaveOrderResult{}, err
+			}
+		} else if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.order_items WHERE order_id=$1 AND line_no>=0 AND NOT(id=ANY($2::bigint[]))", r.schema), orderID, frozenItemIDs); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
 	} else {
@@ -3350,7 +3451,7 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
-	if !cmd.RequireConfirmation {
+	if !cmd.RequireConfirmation && (!cmd.FinanceEditable || existingTracking != shipTrackingNo) {
 		if _, err := replaceOrderTrackingNumbersTx(ctx, tx, r.schema, orderID, shipTrackingNo, "order_form", cmd.Actor); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
@@ -3358,8 +3459,10 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 
 	// Rebuild customer supplied production demands from the current order
 	// snapshot so edits cannot leave stale customer demand rows behind.
-	if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.customer_order_production_demands WHERE order_id=$1", r.schema), orderID); err != nil {
-		return salesapp.SaveOrderResult{}, err
+	if !preservePhysical {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s.customer_order_production_demands WHERE order_id=$1", r.schema), orderID); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
 	}
 
 	for idx, it := range items {
@@ -3479,11 +3582,21 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 			continue
 		}
 		var insertedItemID int64
-		if err := tx.QueryRow(ctx, insertItemSQL+" RETURNING id", orderID, idx+1, it.productID, it.bomSpecID, it.bomVariantID, it.customerProductAliasID, it.customerProductReferenceID, nil, it.customerProductDisplayNameSnapshot, it.customerItemCodeSnapshot, it.brandNameSnapshot, it.productCodeSnapshot, it.productNameSnapshot, it.tierID, it.priceOverride, it.productKind, usage.PublicationID, usage.VersionNo, it.name, it.note, qtyAny, notNullTextPtr(it.unit), notNullTextPtr(it.spec), it.unitPrice, it.baseLineTotal, it.discountType, it.discountValue, it.discountAmount, it.lineTotal, it.salesUnit, it.unitBagCount, it.unitBeanG, it.matchedPriceQty, priceSourceJSON).Scan(&insertedItemID); err != nil {
+		itemQuery := insertItemSQL + " RETURNING id"
+		itemArgs := []any{orderID, idx + 1, it.productID, it.bomSpecID, it.bomVariantID, it.customerProductAliasID, it.customerProductReferenceID, nil, it.customerProductDisplayNameSnapshot, it.customerItemCodeSnapshot, it.brandNameSnapshot, it.productCodeSnapshot, it.productNameSnapshot, it.tierID, it.priceOverride, it.productKind, usage.PublicationID, usage.VersionNo, it.name, it.note, qtyAny, notNullTextPtr(it.unit), notNullTextPtr(it.spec), it.unitPrice, it.baseLineTotal, it.discountType, it.discountValue, it.discountAmount, it.lineTotal, it.salesUnit, it.unitBagCount, it.unitBeanG, it.matchedPriceQty, priceSourceJSON}
+		if updateIDs[it.itemID] {
+			itemQuery = orderItemUpdateSQL(r.schema)
+			itemArgs = append(itemArgs, it.itemID)
+		}
+		if err := tx.QueryRow(ctx, itemQuery, itemArgs...).Scan(&insertedItemID); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
 		if q := it.processingQuote; q != nil {
-			if err := r.SavePurchaseProcessingTx(ctx, tx, orderID, insertedItemID, cmd.CustomerID, it.units, it.processing.Processed, len(items)+idx+1, it.productNameSnapshot, cmd.Actor, *q); err != nil {
+			if keptPurchases[it.itemID] {
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.order_items SET qty=$3,price_source_json=jsonb_set(price_source_json,'{purchase_processing}',$4::jsonb) WHERE id=$1 AND order_id=$2`, r.schema), insertedItemID, orderID, q.WholeUnits, q); err != nil {
+					return salesapp.SaveOrderResult{}, err
+				}
+			} else if err := r.SavePurchaseProcessingTx(ctx, tx, orderID, insertedItemID, cmd.CustomerID, it.units, it.processing.Processed, len(items)+idx+1, it.productNameSnapshot, cmd.Actor, *q); err != nil {
 				return salesapp.SaveOrderResult{}, err
 			}
 		}
@@ -3553,7 +3666,10 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	if mode == "customer_stock" {
 		stockDecision = "produce"
 	}
-	if !cmd.RequireConfirmation {
+	if preservePhysical {
+		stockDecision = "" // No new reservation was made by the edit.
+	}
+	if !cmd.RequireConfirmation && !preservePhysical {
 		if err := r.applyOrderStockDecisionTx(ctx, tx, orderID, stockItems, stockDecision, cmd.Actor); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
@@ -3576,14 +3692,34 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 	if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.orders SET settlement_reason=$2 WHERE id=$1", r.schema), orderID, settlementReason); err != nil {
 		return salesapp.SaveOrderResult{}, err
 	}
-	if freightSnapshot != nil {
-		if err := freightpg.NewRepository(r.pool, r.schema).SaveSnapshotTx(ctx, tx, orderID, *freightSnapshot, cmd.Actor); err != nil {
+	if cmd.FinanceEditable && mode == "customer_stock" && storedFreight != nil {
+		// Retained goods have no customer delivery charge. Retire the quote
+		// into the audit log without touching previous shipments or their bills.
+		fr := freightpg.NewRepository(r.pool, r.schema)
+		if err = fr.Audit(ctx, tx, cmd.Actor, "order_freight", orderID, "switch_to_customer_stock", storedFreight, nil); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.order_freight_snapshots WHERE order_id=$1`, r.schema), orderID); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
+	} else if freightSnapshot != nil {
+		fr := freightpg.NewRepository(r.pool, r.schema)
+		save := fr.SaveSnapshotTx
+		if cmd.FinanceEditable {
+			save = fr.SaveReviewSnapshotTx
+		}
+		if err := save(ctx, tx, orderID, *freightSnapshot, cmd.Actor); err != nil {
 			return salesapp.SaveOrderResult{}, err
 		}
 	}
 	afterAuditSummary, err := loadOrderSaveAuditSummaryTx(ctx, tx, r.schema, orderID)
 	if err != nil {
 		return salesapp.SaveOrderResult{}, err
+	}
+	if cmd.FinanceEditable {
+		if err := r.recordEditFollowupTx(ctx, tx, orderID, editState, cmd.Actor, beforeAuditSummary, afterAuditSummary); err != nil {
+			return salesapp.SaveOrderResult{}, err
+		}
 	}
 	if err := r.logOrderSaveTx(ctx, tx, cmd.Actor, orderID, orderNo, editID > 0, beforeAuditSummary, afterAuditSummary, beanListPublicationID, beanListVersionNo); err != nil {
 		return salesapp.SaveOrderResult{}, err
@@ -4047,6 +4183,11 @@ func loadOrderSaveAuditSummaryTx(ctx context.Context, tx pgx.Tx, schema string, 
 			'receiver_company', COALESCE(o.receiver_company,''),
 			'prepayment_amount', COALESCE((to_jsonb(o)->>'prepayment_amount')::numeric,0),
 			'pay_status_id', to_jsonb(o)->'pay_status_id',
+   'grand_total',COALESCE((to_jsonb(o)->>'grand_total')::numeric,0),
+   'payment_goods_amount',to_jsonb(o)->'payment_goods_amount',
+   'payment_shipping_amount',to_jsonb(o)->'payment_shipping_amount',
+   'payment_method',to_jsonb(o)->'payment_method',
+   'payment_voucher_asset_id',to_jsonb(o)->'payment_voucher_asset_id',
             'settlement_reason', to_jsonb(o)->'settlement_reason',
             'portal_service_code', to_jsonb(o)->'portal_service_code',
             'order_type_id', to_jsonb(o)->'order_type_id',
@@ -4065,7 +4206,7 @@ func loadOrderSaveAuditSummaryTx(ctx context.Context, tx pgx.Tx, schema string, 
 				),0),
 				0
 			),
-			'item_count', (SELECT COUNT(*) FROM %[1]s.order_items count_item WHERE count_item.order_id=o.id),
+			'item_count', (SELECT COUNT(*) FROM %[1]s.order_items count_item WHERE count_item.order_id=o.id AND count_item.line_no>=0),
 			'order_items', COALESCE((
 				SELECT jsonb_agg(jsonb_build_object(
 					'line_no', COALESCE(oi.line_no,0),
@@ -4094,7 +4235,7 @@ func loadOrderSaveAuditSummaryTx(ctx context.Context, tx pgx.Tx, schema string, 
                     'spec_conversion', to_jsonb(oi)->'price_source_json'->'spec_conversion'
 				) ORDER BY oi.line_no, oi.id)
 				FROM %[1]s.order_items oi
-				WHERE oi.order_id=o.id
+				WHERE oi.order_id=o.id AND oi.line_no>=0
 			), '[]'::jsonb)
 		)::text
 		FROM %[1]s.orders o
@@ -4377,6 +4518,9 @@ func inlineUpdateOrder(ctx context.Context, pool *pgxpool.Pool, schema string, o
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := NewRepository(pool, schema).checkReviewStatus(ctx, tx, orderID); err != nil {
+		return err
+	}
 	if err := requireOrdinaryOrderEditTx(ctx, tx, schema, orderID); err != nil {
 		return err
 	}

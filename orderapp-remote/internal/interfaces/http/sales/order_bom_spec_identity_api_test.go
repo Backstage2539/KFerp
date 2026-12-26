@@ -414,6 +414,8 @@ func TestOrderAPICutoverProductUsesCanonicalPublishedPriceAcrossBOMVersionsWitho
 func seedOrderAPIBOMSpecIdentity(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) {
 	t.Helper()
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
+		CREATE TABLE IF NOT EXISTS %[1]s.order_resolution_stock_returns(id bigint PRIMARY KEY,source_kind text);
+		CREATE TABLE IF NOT EXISTS %[1]s.stock_entries(id bigserial PRIMARY KEY,purpose text);
 		CREATE TABLE %[1]s.production_bom_versions (
 			id BIGINT PRIMARY KEY,
 			bom_id BIGINT NOT NULL,

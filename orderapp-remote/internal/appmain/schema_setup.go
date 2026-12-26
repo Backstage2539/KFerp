@@ -4,6 +4,7 @@ import (
 	"context"
 	postgresofficialaccount "orderapp/internal/infrastructure/postgres/officialaccount"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
+	reviewpg "orderapp/internal/infrastructure/postgres/orderreview"
 	postgrespageentry "orderapp/internal/infrastructure/postgres/pageentry"
 	postgressamples "orderapp/internal/infrastructure/postgres/samples"
 
@@ -77,6 +78,7 @@ func ensureAppSchema(ctx context.Context, pool *pgxpool.Pool, schema string) err
 		}},
 		{Name: "order-external-notifications", Run: func(ctx context.Context) error { return postgresmessagecenter.EnsureExternalSchema(ctx, pool, schema) }},
 		{Name: "employee-entry-revisions", Run: func(ctx context.Context) error { return postgressales.EnsureEntryRevisions(ctx, pool, schema) }},
+		{Name: "order-finance-reviews", Run: func(ctx context.Context) error { return reviewpg.EnsureSchema(ctx, pool, schema) }},
 		{Name: "serial-id-sequences", Run: func(ctx context.Context) error { return postgresinfra.SyncSerialIDSequences(ctx, pool, schema) }},
 	})
 }

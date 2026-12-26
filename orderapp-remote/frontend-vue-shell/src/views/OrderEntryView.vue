@@ -30,10 +30,19 @@
       <button class="toast-close" type="button" aria-label="关闭错误提示" @click="error = ''">×</button>
     </div>
     <div v-if="ok" class="notice ok">订单已保存：{{ ok }}</div>
+    <div v-if="financeReview" class="finance-review-banner" role="status">
+      <strong>财务{{ reviewState.label }}</strong>
+      <span>{{ reviewState.actual === null ? '实收待核对' : '已核实到账 ' + yuan(reviewState.actual) }}</span>
+      <span v-if="editBlockReason">{{ editBlockReason }}</span>
+      <span v-else-if="reviewState.pendingCorrection">更正申请 #{{ financeReview.correction_id }} 已提交，财务处理前保留原订单。</span>
+      <span v-else-if="requiresCorrection">{{ reviewState.closed ? '已月结，后续调整保留原结账快照。' : '提交修改后由财务复核，原订单在复核前保持不变。' }}</span>
+      <span v-else>直接保存修改，付款登记与凭证供财务核对。</span>
+      <span v-if="!editBlockReason && financeReview.fulfillment_started">已发生的生产、库存和交付记录会保留。修改商品、客户或数量后，请核对关联业务待办。</span>
+    </div>
     <div v-if="pendingOrderCreate" class="notice error" role="alert">上次新订单结果尚未确认，请告知管理员请求号：{{ pendingOrderCreate.payload.request_id }}。<button type="button" class="secondary" :disabled="saving" @click="retryPendingOrderCreate">重试原次订单</button><button type="button" class="secondary" :disabled="saving" @click="checkPendingOrderCancelled">核查管理员解除结果</button><button v-if="pendingOrderCanResolve" type="button" class="secondary" :disabled="saving" @click="resolvePendingOrderCreate">管理员核对解除</button></div>
     <details v-if="pendingOrderCanResolve"><summary>管理员核对员工待确认订单</summary><label>员工提供的请求号 <input v-model="adminResolveRequestID" placeholder="输入完整请求号"></label><button type="button" class="secondary" :disabled="saving" @click="resolveOtherPendingOrderCreate">核对并解除未提交请求</button></details>
     <div v-if="copyMode" class="notice warn">复制订单会生成一张新订单，不会修改原订单。</div>
-    <div v-if="sampleOrderEditing" class="notice">正在编辑样品销售订单：已确认的零元手动价和样品规格会保留。生产及发货后的编辑限制继续生效。</div>
+    <div v-if="sampleOrderEditing" class="notice">正在编辑样品销售订单：已确认的零元手动价和样品规格会保留。已执行的生产和交付记录保留。</div>
     <div v-if="stockBatchNotice" class="notice warn">{{ stockBatchNotice }}</div>
 
     <section class="panel order-fields">
@@ -161,7 +170,7 @@
           <div :class="props.workflowTarget ? 'form-grid' : 'workflow-fields-inline'">
           <template v-if="!fulfillmentOrderEditing">
         <label v-if="!props.customerPortal && !newRetainedPurchase">
-          <span>付款状态</span>
+          <span>付款状态（员工登记）</span>
           <strong v-if="freeSampleSettlement" class="no-payment">无需收款 · 已结清</strong>
           <select v-else v-model.number="form.pay_status_id">
             <option v-for="item in payStatuses" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -170,7 +179,7 @@
 
         <div v-if="!props.customerPortal && !freeSampleSettlement && !newRetainedPurchase" class="prepayment-editor" data-prepayment-editor>
           <label>
-            <span>已收总额（含预付款，元）</span>
+            <span>登记收款总额（含预付款，元）</span>
             <input v-model="form.prepayment_amount" type="number" min="0" step="0.01" placeholder="填写实际已收金额" @input="onManualPrepayment" />
           </label>
           <div class="prepayment-presets" aria-label="预付款比例">
@@ -232,10 +241,10 @@
         </div>
 
         <div v-if="paymentReceiptVisible" class="conditional-panel full-span">
-          <div class="condition-title">实收{{ Number(form.other_fee) > 0 ? '货款及其他费用' : '货款' }}和运费分项</div>
-          <p class="hint">请填写本次实际收到的款项和运费；没有到账的项目填 0。选择全款时，未填写已收总额会按这两项合计计算。</p>
+          <div class="condition-title">登记{{ Number(form.other_fee) > 0 ? '货款及其他费用' : '货款' }}和运费分项</div>
+          <p class="hint"><template v-if="form.edit_id">分项为订单登记信息。修改应收不会改变已登记的收款流水，实际到账由财务核对。</template><template v-else>登记实际收款时，请填写货款和运费。仅上传凭证时，金额留空待财务核对。</template></p>
           <label :class="{ 'field-invalid': hasFieldError('payment_goods_amount') }" data-error-field="payment_goods_amount">
-            <span>{{ Number(form.other_fee) > 0 ? '实收货款及其他费用（元）' : '货款金额' }}</span>
+            <span>{{ Number(form.other_fee) > 0 ? '登记货款及其他费用（元）' : '货款金额' }}</span>
             <div class="amount-suggestion-wrap">
               <input v-model.trim="form.payment_goods_amount" type="number" min="0" step="0.01" />
               <button
@@ -249,7 +258,7 @@
             </div>
           </label>
           <label :class="{ 'field-invalid': hasFieldError('payment_shipping_amount') }" data-error-field="payment_shipping_amount">
-            <span>实收运费（元）</span>
+            <span>登记运费（元）</span>
             <div class="amount-suggestion-wrap">
               <input :disabled="initialShippingReceiptZero && Number(form.payment_shipping_amount || 0) === 0" v-model.trim="form.payment_shipping_amount" type="number" min="0" step="0.01" />
               <button
@@ -268,10 +277,11 @@
                 <strong>{{ paymentVoucher.filename || '已上传凭证' }}</strong>
                 <small>点击查看大图</small>
               </button>
-              <button class="text-button" type="button" @click="paymentVoucherCollapsed = false">更换凭证</button>
+              <button class="text-button" type="button" :disabled="saving" @click="paymentVoucherCollapsed = false">更换凭证</button>
+              <button v-if="!paymentReceiptRequired" class="text-button" type="button" :disabled="saving || uploadingVoucher" @click="detachPaymentVoucher">移除凭证</button>
             </div>
             <label v-else class="file-upload-control">
-              <input type="file" accept="image/*,.pdf" @change="handlePaymentVoucherFile" />
+              <input type="file" accept="image/*,.pdf" :disabled="saving || uploadingVoucher" @change="handlePaymentVoucherFile" />
               <span class="file-button">选择文件</span>
               <span class="file-name">{{ paymentVoucherFile?.name || paymentVoucher?.filename || '未选择文件' }}</span>
             </label>
@@ -282,7 +292,7 @@
           <p v-if="freeSampleSettlement" class="full-span no-payment">商品和运费均为零，无需填写收款方式或凭证。</p>
           </template>
           <p v-else class="full-span fulfillment-explanation">{{ fulfillmentEditContext?.fulfillment_mode === 'stock' ? '库存一件代发：从本客户全部已购库存及待入库权益选择商品；货款在原购货单结算，本代发单不重复收取货款。' : '无库存一件代发：原单商品沿用确认价格，新增或更换规格按本行数量取当前授权代发价格，另计服务费和运费。' }}</p>
-          <p v-if="editBlockReason" class="full-span notice warn">{{ editBlockReason }}</p>
+          <p v-if="editBlockReason && !financeReview" class="full-span notice warn">{{ editBlockReason }}</p>
           </div>
         </Teleport>
       </div>
@@ -521,7 +531,7 @@
         <button class="secondary" type="button" :disabled="saving || fulfillmentPreviewLoading || !!editBlockReason" @click="previewFulfillmentEdit">{{ fulfillmentPreviewLoading ? '核算中…' : '重新核算代发费用' }}</button>
         <p v-if="fulfillmentPreview" class="muted">已按本次商品和收件地区核算；保存时会再次核对。</p>
       </template>
-      <OrderFreightEstimate v-model="form.freight_state" :order-id="Number(form.edit_id||0)" :expected-token="orderFreight?.edit_token??orderFreight?.token??''" :locked="!!orderFreight?.edit_locked" :stored-quote="orderFreight" @amount-change="form.shipping_amount=String($event)" v-if="!fulfillmentOrderEditing && form.delivery_mode!=='customer_stock' && (!form.edit_id || !props.customerPortal)" ref="freightEstimator" :customer-id="form.customer_id" :items="freightItems" :saved-destination="{province:form.shipping_province,city:form.shipping_city,district:form.shipping_district}" @destination-change="Object.assign(form,$event)" :address="form.receiver_address || selectedCustomer?.address || selectedCustomer?.company_address || ''" :customer-portal="props.customerPortal" />
+      <OrderFreightEstimate v-model="form.freight_state" :order-id="Number(form.edit_id||0)" :expected-token="orderFreight?.edit_token??orderFreight?.token??''" :locked="legacyFreightLock" :stored-quote="orderFreight" @amount-change="form.shipping_amount=String($event)" v-if="!fulfillmentOrderEditing && form.delivery_mode!=='customer_stock' && (!form.edit_id || !props.customerPortal)" ref="freightEstimator" :customer-id="form.customer_id" :items="freightItems" :saved-destination="{province:form.shipping_province,city:form.shipping_city,district:form.shipping_district}" @destination-change="Object.assign(form,$event)" :address="form.receiver_address || selectedCustomer?.address || selectedCustomer?.company_address || ''" :customer-portal="props.customerPortal" />
       <div v-if="!fulfillmentOrderEditing && !props.customerPortal" class="section-title">费用</div>
       <div v-if="!fulfillmentOrderEditing && !props.customerPortal" class="form-grid compact">
         <label>
@@ -557,7 +567,7 @@
             class="secondary"
             type="button"
             @click="save({ continueBackfill: false })"
-            :disabled="saving || loading || !!editBlockReason || hasUnpricedPublishedRow"
+            :disabled="saving || loading || uploadingVoucher || !!editBlockReason || reviewState.pendingCorrection || hasUnpricedPublishedRow"
           >
             保存并查看订单
           </button>
@@ -566,7 +576,7 @@
             class="primary"
             type="button"
             @click="save({ continueBackfill: true })"
-            :disabled="saving || loading || !!editBlockReason || hasUnpricedPublishedRow"
+            :disabled="saving || loading || uploadingVoucher || !!editBlockReason || reviewState.pendingCorrection || hasUnpricedPublishedRow"
           >
             {{ backfillMode ? '保存并继续补录' : '保存并继续' }}
           </button>
@@ -575,16 +585,18 @@
             class="primary"
             type="button"
             @click="save({ continueBackfill: false })"
-            :disabled="saving || loading || !!editBlockReason || hasUnpricedPublishedRow"
+            :disabled="saving || loading || uploadingVoucher || !!editBlockReason || reviewState.pendingCorrection || hasUnpricedPublishedRow"
           >
-            保存订单
+            {{ editBlockReason && requiresCorrection ? '请联系财务处理' : reviewState.pendingCorrection ? '已提交财务更正' : requiresCorrection ? '提交财务更正' : '保存订单' }}
           </button>
         </div>
       </div>
+      <p v-if="reviewState.pendingCorrection" class="notice ok" role="status">财务更正申请 #{{ financeReview.correction_id }} 已提交。原订单仍然生效。</p>
       <details class="manual">
         <summary>录单手册</summary>
         <p>售价和数量档位沿用所选已发布价格表；生产配置、物流重量使用当前 BOM。更新配方、成本或重量不需要重新发布价格表。新增规格或改变库存单位需单独发布报价，删除规格不可新下单。若保存时配置已更新，系统刷新规格及运费，请核对后再次保存。</p>
         <ul>
+          <li>财务对账前可直接更改客户、商品、费用或付款登记。已对账时点击“提交财务更正”，由财务人员在财务首页的订单对账中处理。仅上传凭证不会确认实收。</li>
           <li>已有订单在详情顶部核对收件信息及付款与交付，在最底部点击“保存订单”保存全部修改。代发费用统一在上方“订单状态与费用明细”查看，重新核算后同步更新。订单地址是本单快照，修改客户档案不会覆盖。</li>
           <li>整单免费样品自动显示“无需收款”，不用填写收款方式或凭证。仅收运费时货款填 0，按实际运费登记并上传凭证；免费改收费先保存费用，再登记实际收款。</li>
           <li>客户和商品输入框支持名称、拼音和首字母搜索。</li>
@@ -748,6 +760,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { createOrderCatalogSession, orderCatalogKey, staffPriceTableGroups } from '../lib/order-catalog.js'
 import { apiFetch, apiGet, apiSend } from '../api/client'
 import FulfillmentOrderFees from '../components/FulfillmentOrderFees.vue'
+import { paymentReview, yuan } from '../lib/order-finance-review.js'
 import OrderPaymentSummary from '../components/OrderPaymentSummary.vue'
 import { fulfillmentEditFamilies, fulfillmentSpecForRow, fulfillmentSpecRowPatch, fulfillmentEditCommand, fulfillmentFeeSummary, fulfillmentLinePreview, fulfillmentDraftGoodsCents } from '../lib/fulfillment-order-edit'
 import { stockSupplySummary } from '../lib/customer-stock-entry'
@@ -854,7 +867,7 @@ const props = defineProps({
   deliveryPrefill: { type: Object, default: null },
 })
 
-const emit = defineEmits(['close', 'saved', 'editability', 'fee-summary', 'delivery-mode-change'])
+const emit = defineEmits(['close', 'saved', 'correction-submitted', 'editability', 'fee-summary', 'delivery-mode-change'])
 const fulfillmentRecipientPaste=ref('')
 function parseFulfillmentRecipient(){const result=parseRecipientText(fulfillmentRecipientPaste.value);if(result.recipient_name)form.receiver_name=result.recipient_name;if(result.phone)form.receiver_phone=result.phone;if(result.address)form.receiver_address=result.address}
 const ORDER_ENTRY_DRAFT_SCOPE = FORM_DRAFT_SCOPES.orderEntry
@@ -999,6 +1012,12 @@ const editorSnapshotPending = computed(() => requestedEditorOrderID.value > 0 &&
 let editorLoadVersion = 0
 let editorAlive = true
 const editBlockReason = ref('')
+const financeReview = ref(null)
+let editCustomerID = 0
+let repriceCustomerID = 0
+const reviewState = computed(() => paymentReview({finance_review: financeReview.value}))
+const requiresCorrection = computed(() => reviewState.value.checked)
+const legacyFreightLock = computed(() => !financeReview.value && !!orderFreight.value?.edit_locked)
 const saving = ref(false)
 const operationNoteEditors = ref([])
 const error = ref('')
@@ -1052,9 +1071,10 @@ async function refreshStaffOrderCatalog() {
   }
   syncBeanListVersionForCustomer()
   if (!data.catalog_updated) {
-    if (previousKey && previousKey !== staffCatalog.key) syncRowsForType({ priceListChanged: true, preserveRetainedSnapshots: true })
+    if (customerID === repriceCustomerID || (previousKey && previousKey !== staffCatalog.key)) syncRowsForType({ priceListChanged: true, preserveRetainedSnapshots: true })
     else repriceHydratedRows()
   }
+  if (repriceCustomerID === customerID) repriceCustomerID = 0
   if (data.catalog_updated) {
     ok.value = '价格表已更新，请重新选择规格并核对原有商品价格。'
     for (const row of rows.value) if (Number(row.product_id) > 0 && !row.preserve_retained_initial_snapshot && !preservesStoredOrderPrice(row)) { row.spec_invalid_message = '价格表已更新，请重新选择规格并核对价格'; row.price_missing = true }
@@ -1342,7 +1362,7 @@ const selectedShipStatusName = computed(() => optionName(shipStatuses.value, for
 const paymentReceiptVisible = computed(() => {
   if (props.customerPortal || freeSampleSettlement.value || newRetainedPurchase.value) return false
   const name = selectedPayStatusName.value
-  return name.includes('已收款') || name.includes('已付款') || name.includes('已支付') || (!form.edit_id && initialReceiptExpected.value)
+  return !!financeReview.value || name.includes('已收款') || name.includes('已付款') || name.includes('已支付') || (!form.edit_id && initialReceiptExpected.value)
 })
 const initialReceiptExpected = computed(() => initialReceiptDateRequired(form, {customerPortal:props.customerPortal,freeSample:freeSampleSettlement.value,retainedNew:newRetainedPurchase.value,backfill:backfillMode.value,pendingConfirmation:props.fulfillmentMode}))
 // Only free or deferred billing establishes zero freight payable on this order.
@@ -1540,7 +1560,7 @@ function ensureLogisticsDefaults() {
 }
 
 function ensurePaymentDefaults() {
-  if (!paymentReceiptRequired.value) return
+  if (!paymentReceiptRequired.value || form.edit_id) return
   if (String(form.payment_shipping_amount ?? '').trim() === '') {
     if (!shippingReceiptAmountKnown.value) return
     form.payment_shipping_amount = money(toNumber(form.shipping_amount))
@@ -1614,16 +1634,34 @@ async function handlePaymentVoucherFile(event) {
   const file = event?.target?.files?.[0]
   paymentVoucherFile.value = file || null
   if (!file) return
-  await uploadPaymentVoucher()
+  try {
+    await uploadPaymentVoucher()
+  } catch (err) {
+    paymentVoucherFile.value = null
+    paymentVoucherCollapsed.value = Boolean(paymentVoucher.value)
+    error.value = err.message || '凭证上传失败，请重新选择文件'
+  }
+}
+
+function detachPaymentVoucher() {
+  if (saving.value || uploadingVoucher.value || paymentReceiptRequired.value) return
+  paymentVoucher.value = null
+  paymentVoucherFile.value = null
+  paymentVoucherCollapsed.value = false
+  paymentVoucherPreviewOpen.value = false
+  form.payment_voucher_asset_id = 0
 }
 
 async function uploadPaymentVoucher() {
   if (!paymentVoucherFile.value) throw new Error('请选择收款凭证')
+  const version = editorLoadVersion
   uploadingVoucher.value = true
   try {
     const body = new FormData()
     body.append('file', paymentVoucherFile.value)
     const data = await apiSend('/api/order/payment-vouchers', { body })
+    if (!editorAlive || editorLoadVersion !== version) return
+    if (!data.asset?.id) throw new Error('凭证上传失败，请重新选择文件')
     paymentVoucher.value = data.asset || null
     form.payment_voucher_asset_id = Number(data.asset?.id || 0)
     paymentVoucherCollapsed.value = Boolean(paymentVoucher.value)
@@ -1651,13 +1689,53 @@ function setOrderCustomer(customerID) {
   form.customer_id = customerID
 }
 
+// Editing a different customer invalidates the former customer's warehouse,
+// quote, private product identities and recipient. Keep line IDs for the audit.
+function resetEditedCustomer(item) {
+  editCustomerID = Number(item.id)
+  repriceCustomerID = editCustomerID
+  Object.assign(form, orderEditRecipientFields(item), {
+    freight_state:emptyFreightState(), shipping_amount:'', delivery_warehouse_code:'',
+    shipping_province:'', shipping_city:'', shipping_district:'',
+    bean_list_publication_id:0, commercial_bean_list_publication_id:0,
+    green_bean_list_publication_id:0, drip_bean_list_publication_id:0,
+  })
+  for (const key of Object.keys(selectedBeanListPublicationIDs)) delete selectedBeanListPublicationIDs[key]
+  for (const row of rows.value) {
+    if (!row.product_id) continue
+    row.preserve_retained_initial_snapshot = false
+    row.historical_spec_readonly = false
+    const mustReselect = row.customer_product_reference_id || row.customer_product_alias_id ||
+      row.spec_conversion || row.purchase_processing || sampleOrderEditing.value
+    if (mustReselect) {
+      clearProduct(row)
+      row.product_query = ''
+      row.product_open = false
+      row.purchase_processing = undefined
+      row.customer_reselect = true
+      row.spec_invalid_message = '客户已更换，请在新客户的商品目录中重新选择商品和规格。'
+    } else {
+      clearWholesalePriceMetadata(row)
+      Object.assign(row, {
+        product_family_key:'', bean_list_publication_id:0, bean_list_version_no:'',
+        price_selection_mode:'auto', selected_price_row_key:'', manual_price:false, tier_id:'auto',
+        unit_price:'', price_missing:true, customer_product_display_name:'', customer_item_code:'', brand_name:'',
+      })
+    }
+  }
+}
+
 function chooseCustomer(item) {
+  const changed = !!financeReview.value && editCustomerID > 0 && editCustomerID !== Number(item.id)
   setOrderCustomer(Number(item.id || 0))
+  if (changed) resetEditedCustomer(item)
   customerQuery.value = item.name || ''
   customerOpen.value = false
   syncOrderHeaderFromCustomer(item, { syncRows: false })
-  syncBeanListVersionForCustomer({ force: true })
-  syncRowsForType({ priceListChanged: true })
+  if (!changed) {
+    syncBeanListVersionForCustomer({ force: true })
+    syncRowsForType({ priceListChanged: true })
+  }
   notifyWorkspaceCustomerChanged(form.customer_id)
 }
 
@@ -2607,6 +2685,7 @@ function hasValidManualPrice(row) {
 }
 
 function rowHasBlockingPrice(row) {
+  if (row?.customer_reselect && !row.product_id) return true
   if (Number(row?.product_id || row?.parent_product_id || 0) <= 0) return false
   if (row?.spec_invalid_message) return true
   if (row?.manual_price) return !hasValidManualPrice(row)
@@ -2761,6 +2840,9 @@ function applyEditData(data) {
   prepaymentRate.value = 0
   if (!data) return
   fulfillmentEditData.value = data
+  editCustomerID = Number(data.customer_id || 0)
+  repriceCustomerID = 0
+  financeReview.value = !props.customerPortal && !copyMode.value ? data.finance_review || null : null
   orderFreight.value=copyMode.value?null:(data.freight||null)
   form.freight_state=freightStateFromOrder(data)
   sampleOrderEditing.value = isSampleOrderEdit(data, {copyMode:copyMode.value,customerPortal:props.customerPortal})
@@ -2770,7 +2852,11 @@ function applyEditData(data) {
     return Number(item?.bean_list_publication_id || 0)
   }
   editBlockReason.value = data.can_edit === false ? (data.edit_block_reason || '订单当前状态不能编辑') : ''
-  if (!editBlockReason.value && !fulfillmentOrderEditing.value && orderFreight.value?.edit_locked) {
+  if (financeReview.value?.adjusted) {
+    editBlockReason.value = '已登记结账后调整，请联系财务核实后续处理。'
+  } else if (requiresCorrection.value && fulfillmentOrderEditing.value) {
+    editBlockReason.value = '该代发订单已对账，涉及库存和代发权益，请联系财务处理更正。'
+  } else if (!editBlockReason.value && !fulfillmentOrderEditing.value && legacyFreightLock.value) {
     editBlockReason.value = '运费已出账或已确认实际费用，整单编辑已锁定；登记收款请使用员工小程序订单详情顶部“编辑付款与发货状态”。'
   }
   emit('editability', !editBlockReason.value)
@@ -2830,7 +2916,7 @@ function applyEditData(data) {
     })
     return
   }
-  syncOrderHeaderFromCustomer(selectedCustomer.value, { syncRows: false })
+  if (!financeReview.value) syncOrderHeaderFromCustomer(selectedCustomer.value, { syncRows: false })
   paymentVoucher.value = data.payment_voucher || null
   paymentVoucherCollapsed.value = Boolean(paymentVoucher.value)
   customerQuery.value = optionName(customers.value, form.customer_id)
@@ -3108,6 +3194,7 @@ async function load() {
   loading.value = true
   sampleOrderEditing.value = false
   editBlockReason.value = ''
+  financeReview.value = null
   form.settlement_reason = ''
   error.value = ''
   ok.value = ''
@@ -3308,8 +3395,11 @@ async function save(options = {}) {
   catch (err) { error.value = err.message || '无法安全保存订单' }
 }
 async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken = '', protectInitialReceipt = false) {
-  if (saving.value || loading.value || editBlockReason.value) return
-  if (fulfillmentOrderEditing.value) return saveFulfillmentEdit()
+  if (saving.value || loading.value || uploadingVoucher.value || editBlockReason.value || reviewState.value.pendingCorrection) return
+  if (fulfillmentOrderEditing.value) {
+    if (requiresCorrection.value) return
+    return saveFulfillmentEdit()
+  }
   if (!props.customerPortal && (staffCatalog.loading || staffCatalog.error)) { error.value = staffCatalog.error || '商品目录加载中，请稍后重试'; return }
   const continueBackfill = Boolean(options?.continueBackfill && canUseBackfillMode.value)
   saving.value = true
@@ -3346,10 +3436,10 @@ async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken 
     const amendmentID = Number(new URL(window.location.href).searchParams.get('amendment_id') || 0)
     if (amendmentID > 0 && copyMode.value) payload.amendment_id = amendmentID
     if (newRetainedPurchase.value) Object.assign(payload, { pay_status_id: 0, payment_method: '', payment_goods_amount: '', payment_shipping_amount: '', payment_voucher_asset_id: 0, prepayment_amount: '0' })
-    if (form.delivery_mode!=='customer_stock' && !orderFreight.value?.edit_locked && (!form.edit_id || !props.customerPortal)) {
+    if (form.delivery_mode!=='customer_stock' && !legacyFreightLock.value && (!form.edit_id || !props.customerPortal)) {
       const q=await freightEstimator.value?.preview();if(!q&&!form.freight_state?.preserveExisting){error.value='请完善收件地区及运费配置后重试';return}
       Object.assign(payload,freightEstimator.value.payload(q))
-      if(q.carrier_id){payload.logistics_company_id=q.carrier_id;payload.logistics_product_id=q.logistics_product_id;form.logistics_company_id=q.carrier_id;form.logistics_product_id=q.logistics_product_id}
+      if(q?.carrier_id){payload.logistics_company_id=q.carrier_id;payload.logistics_product_id=q.logistics_product_id;form.logistics_company_id=q.carrier_id;form.logistics_product_id=q.logistics_product_id}
     }
 
     payload.selected_price_table_ids = [...new Set([...beanListVersionGroups.value.map(group => Number(selectedBeanListVersionOptionByGroup(group)?.id || 0)), ...rows.value.filter(isFrozenConversion).map(row => Number(row.bean_list_publication_id))].filter(id => id > 0))]
@@ -3428,7 +3518,10 @@ async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken 
     if (props.fulfillmentMode) { form.customer_request_id ||= crypto.randomUUID(); payload.request_id=form.customer_request_id; payload.portal_service_code=props.portalService; payload.orders_scope='fulfillment' }
     if (!props.customerPortal && !props.fulfillmentMode && !form.edit_id) { form.customer_request_id ||= crypto.randomUUID(); payload.request_id=form.customer_request_id; saveOrderEntryDraft() }
     payload.edit_revision=form.edit_revision
-    const stockDecision = (props.customerPortal || props.fulfillmentMode || payload.delivery_mode === 'customer_stock') ? '' : await previewStockBatchesBeforeSave(payload)
+    if (requiresCorrection.value) payload.submit_correction = true
+    const skipStockPreview = props.customerPortal || props.fulfillmentMode || payload.delivery_mode === 'customer_stock' ||
+      requiresCorrection.value || financeReview.value?.fulfillment_started
+    const stockDecision = skipStockPreview ? '' : await previewStockBatchesBeforeSave(payload)
     if (stockDecision) payload.stock_batch_decision = stockDecision
     const saveRoute = props.customerPortal ? '/api/customer-processing/portal/order' : props.fulfillmentMode ? '/api/fulfillment/order' : '/api/order'
     if (protectInitialReceipt) {
@@ -3438,6 +3531,13 @@ async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken 
       firstNewOrderAttempt = true
     }
     const data = await apiSend(saveRoute, { body: payload, ...(lockedToken ? {headers:{Authorization:`Bearer ${lockedToken}`}} : {}) })
+    if (data.correction_id > 0) {
+      if (saveVersion === editorLoadVersion) {
+        financeReview.value = { ...financeReview.value, correction_id: data.correction_id }
+        emit('correction-submitted', {order_id:form.edit_id, finance_review:financeReview.value})
+      }
+      return
+    }
     if (protectInitialReceipt && pendingOrderCreate.value) { window.localStorage.removeItem(pendingOrderCreateKey); pendingOrderCreate.value = null }
     ok.value = data.confirmation_status === 'pending' ? `${data.order_no} 已保存，待确认` : data.order_no || '成功'
     if (data.receipt_warning) { error.value = data.receipt_warning; window.alert(data.receipt_warning) }
@@ -3465,6 +3565,11 @@ async function saveOrderUnlocked(options = {}, lockedIdentity = '', lockedToken 
     if (props.customerPortal) {form.customer_request_id='';emit('saved',data);return}
     if (!props.embedded) window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail: { key: 'orders', params: { order_id: Number(data.order_id), highlight_order_id: Number(data.order_id) } } }))
   } catch (err) {
+    if (form.edit_id && saveVersion === editorLoadVersion && !props.customerPortal && /财务已完成对账|(?:已结账|已月结).*财务更正/.test(err.message || '')) {
+      financeReview.value = { ...financeReview.value, status: /已结账|已月结/.test(err.message) ? 'closed' : 'confirmed', actual_cents:null }
+      error.value = '财务已完成对账。修改内容已保留，请核对后点击“提交财务更正”。'
+      return
+    }
     if (firstNewOrderAttempt && pendingOrderCreate.value && !receiptKeepPending(err.status, err.not_committed, true)) {
       window.localStorage.removeItem(pendingOrderCreateKey)
       pendingOrderCreate.value = null
@@ -3668,6 +3773,8 @@ watch(
 </script>
 
 <style scoped>
+.finance-review-banner { display:flex; align-items:center; gap:6px 14px; flex-wrap:wrap; padding:11px 14px; border-radius:8px; background:#ecf5ef; color:#22543d; font-size:14px; }
+.finance-review-banner strong { white-space:nowrap; }
 .workflow-fields-inline { display: contents; }
 .no-payment { color:#15803d; }
 

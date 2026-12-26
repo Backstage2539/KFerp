@@ -6,7 +6,7 @@
         <h2>订单列表</h2>
         <button class="secondary" type="button" @click="load()" :disabled="loading">刷新</button>
       </div>
-      <p class="list-help">点击订单行展开商品和费用；点击订单号打开完整详情。类型包含订单属性及全部商品分类。点击“复制订单详情”可复制订单号、客户名称、付款状态、付款方式、货款、运费、合计付款（已付金额）、商品和收件信息，并粘贴到生产群。</p>
+      <p class="list-help">点击订单行展开商品和费用；点击订单号打开完整详情。类型包含订单属性及全部商品分类。点击“复制订单详情”可复制订单号、客户名称、付款登记、金额、商品和收件信息，并粘贴到生产群。</p>
       <div v-if="error" class="error">{{ error }}</div>
       <div class="scope-tabs" role="tablist" aria-label="订单范围">
         <button type="button" :class="{ active: filters.scope === 'all' }" @click="setScope('all')">全部订单</button>
@@ -27,7 +27,7 @@
           <input v-model.trim="filters.to" placeholder="YYYY-MM-DD" />
         </label>
         <label>
-          <span>收款</span>
+          <span>付款登记</span>
           <select v-model.number="filters.pay_status_id">
             <option :value="0">全部</option>
             <option v-for="item in payStatuses" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -239,7 +239,7 @@
                 <div class="status-stack">
                   <strong v-if="row.resolution_status !== 'open' || row.fulfillment_paused">{{ resolutionStatus(row.resolution_status, row.fulfillment_paused) }}</strong>
                   <OrderPaymentSummary :order="row" />
-                  <span>收款：{{ row.pay_status || '-' }}{{ row.payment_method ? ' / ' + row.payment_method : '' }}</span>
+                  <span>员工登记：{{ row.pay_status || '-' }}{{ row.payment_method ? ' / ' + row.payment_method : '' }}</span>
                   <span v-if="isCustomerStockOrder(row)">履约：{{ customerStockProgressLabel(row) }}</span>
                   <span v-else>发货：<strong :class="{ 'shipped-status': isShipped(row) }">{{ row.ship_status || '-' }}</strong></span>
                   <span v-if="row.fulfillment_mode">{{ row.fulfillment_mode === 'stock' ? '库存代发' : '无库存代发' }}</span>
@@ -355,7 +355,7 @@
           </section>
           <section class="drawer-section order-summary" aria-label="订单状态与费用明细">
             <div class="order-summary-row">
-              <span>收款：{{ activeOrderDetail.pay_status || '-' }}{{ activeOrderDetail.payment_method ? ' / ' + activeOrderDetail.payment_method : '' }}</span>
+              <span>员工登记：{{ activeOrderDetail.pay_status || '-' }}{{ activeOrderDetail.payment_method ? ' / ' + activeOrderDetail.payment_method : '' }}</span>
               <span v-if="activeOrderDetail.delivery_mode === 'customer_stock'">交付：购货留厂 · {{ activeOrderDetail.delivery_warehouse_code || '客户仓' }} · {{ customerStockProgressLabel(activeOrderDetail) }} · 无需发货</span>
               <span v-else>交付：{{ orderDeliveryLabel(activeOrderDetail.ship_method) }} / {{ activeOrderDetail.ship_status || '-' }}</span>
               <span v-if="!isCustomerStockOrder(activeOrderDetail)">履约：{{ orderProgressLabel(activeOrderDetail) }}</span>
@@ -374,6 +374,9 @@
               <OrderPaymentSummary :order="activeOrderDetail" />
             </div>
           </section>
+          <OrderEditFollowups v-if="canViewCombinedPayments && activeOrderDetail.edit_followups?.length"
+            :key="`followups-${activeOrderDetail.id}-${receiptIdentity}`" :order="activeOrderDetail"
+            :can-write="canWriteReceipts" @updated="refreshConfirmationOrder" />
           <OrderReceipts v-if="canViewCombinedPayments" :key="`receipts-${Number(activeOrderDetail.id)}-${receiptIdentity}`" :order-id="Number(activeOrderDetail.id)" :actor-identity="receiptIdentity" :can-write="canWriteReceipts" @updated="refreshConfirmationOrder" />
           <OrderCombinedPaymentRecords v-if="canViewCombinedPayments" :key="Number(activeOrderDetail.id)" :order-id="Number(activeOrderDetail.id)" />
           <section v-if="activeOrderDetail.items?.length" class="drawer-section">
@@ -450,6 +453,7 @@
               @fee-summary="updateEditorFeeSummary"
               @delivery-mode-change="updateEditorDeliveryMode"
               @saved="handleOrderEditSaved"
+              @correction-submitted="handleOrderCorrection"
             />
           </section>
         </div>
@@ -501,6 +505,7 @@ import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
 import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confirmation.js'
 import { onBeforeUnmount as onConfirmationUnmount, onMounted as onConfirmationMount } from 'vue'
 
+import OrderEditFollowups from '../components/OrderEditFollowups.vue'
 import OrderPaymentSummary from '../components/OrderPaymentSummary.vue'
 import OrderCombinedPaymentRecords from '../components/OrderCombinedPaymentRecords.vue'
 import OrderReceipts from '../components/OrderReceipts.vue'
@@ -846,9 +851,10 @@ async function loadOrderDetail(id) {
       ...editData,
       id,
       order_no: activeOrderDetail.value?.order_no || editData.order_no,
-      customer: activeOrderDetail.value?.customer || editData.customer,
+      customer: editData.customer || (data.customers || []).find(item => Number(item.id) === Number(editData.customer_id))?.name || activeOrderDetail.value?.customer,
+      edit_followups: editData.edit_followups || [],
       order_type: (data.order_types || []).find(type => Number(type.id) === Number(editData.order_type_id))?.name || editData.order_type || activeOrderDetail.value?.order_type,
-      pay_status: activeOrderDetail.value?.pay_status || editData.pay_status,
+      pay_status: editData.pay_status || activeOrderDetail.value?.pay_status,
       ship_status: activeOrderDetail.value?.ship_status || editData.ship_status,
       process_status: activeOrderDetail.value?.process_status || editData.process_status,
     }
@@ -1109,6 +1115,12 @@ async function fillOrderTracking() {
   } finally {
     drawerTrackingSaving.value = false
   }
+}
+
+function handleOrderCorrection({order_id, finance_review}) {
+  const row = rows.value.find(order => Number(order.id) === Number(order_id))
+  if (row) row.finance_review = finance_review
+  if (Number(activeOrderDetail.value?.id) === Number(order_id)) activeOrderDetail.value.finance_review = finance_review
 }
 
 async function handleOrderEditSaved(data = {}) {

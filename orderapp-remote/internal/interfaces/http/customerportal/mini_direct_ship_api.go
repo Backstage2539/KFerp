@@ -106,7 +106,7 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		return c.JSON(200, map[string]any{"revision": freightdomain.RegionVersion, "version": freightdomain.RegionVersion, "regions": freightdomain.Regions()})
 	})
 	e.POST("/api/mini/employee/freight-preview", func(c echo.Context) error {
-		_, err := requireMiniEmployee(c.Request().Context(), c.Request().Header.Get(echo.HeaderAuthorization), portal, "orders.write")
+		employee, err := requireMiniEmployee(c.Request().Context(), c.Request().Header.Get(echo.HeaderAuthorization), portal, "orders.write")
 		if err != nil {
 			return miniEmployeeAuthError(c, err)
 		}
@@ -118,6 +118,33 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 			return c.JSON(400, map[string]string{"error": "请求无效"})
 		}
 
+		if req.OrderID > 0 {
+			svc, ok := sales.(EmployeeSales)
+			if !ok {
+				return miniInternalError(c)
+			}
+			access, allowed, err := miniEmployeeScopedOrder(c, svc, employee, req.OrderID)
+			if !allowed {
+				return err
+			}
+			if access.row.IsVoid {
+				return miniEmployeeOrderNotFound(c)
+			}
+			if access.row.CustomerID != req.CustomerID {
+				var form salesapp.OrderFormData
+				if reader, ok := svc.(salesapp.EmployeeEntryReader); ok {
+					form, err = reader.EmployeeEntryData(c.Request().Context(), "base", 0)
+				} else {
+					form, err = svc.OrderForm(c.Request().Context(), 0)
+				}
+				if err != nil {
+					return miniInternalError(c)
+				}
+				if _, ok := miniEmployeeOrderCustomer(form, req.CustomerID); !ok {
+					return c.JSON(400, map[string]string{"error": "不在可录单范围，不能更换客户"})
+				}
+			}
+		}
 		q, ok := fulfillment.(interface {
 			QuoteFulfillmentFees(context.Context, customerfulfillmentapp.FulfillmentFeeQuoteCommand) (customerfulfillmentapp.FulfillmentFeeQuote, error)
 		})

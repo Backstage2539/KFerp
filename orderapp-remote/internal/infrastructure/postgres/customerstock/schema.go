@@ -125,14 +125,15 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
  END IF;
  PERFORM 1 FROM %[1]s.warehouses WHERE code=doc.delivery_warehouse_code AND active AND customer_id=doc.customer_id AND customer_id>0 FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION '留厂交付必须选择当前客户的启用仓库'; END IF;
- IF EXISTS(SELECT 1 FROM %[1]s.order_items WHERE order_id=target AND (COALESCE(qty,0)<=0 OR qty<>trunc(qty) OR COALESCE(product_id,0)<=0)) THEN
+ -- Retired sales rows keep their downstream references, but carry no new ownership.
+ IF EXISTS(SELECT 1 FROM %[1]s.order_items i WHERE order_id=target AND COALESCE((to_jsonb(i)->>'line_no')::int,0)>=0 AND (COALESCE(qty,0)<=0 OR qty<>trunc(qty) OR COALESCE(product_id,0)<=0)) THEN
   RAISE EXCEPTION '留厂交付商品必须填写正整数库存数量';
  END IF;
- IF EXISTS(SELECT 1 FROM %[1]s.order_items i WHERE i.order_id=target AND COALESCE((to_jsonb(i)->>'bom_spec_id')::bigint,0)=0 AND %[1]s.customer_stock_frozen_spec_g(to_jsonb(i))<=0) THEN RAISE EXCEPTION '留厂销售缺少冻结的定量商品规格';END IF;
+ IF EXISTS(SELECT 1 FROM %[1]s.order_items i WHERE i.order_id=target AND COALESCE((to_jsonb(i)->>'line_no')::int,0)>=0 AND COALESCE((to_jsonb(i)->>'bom_spec_id')::bigint,0)=0 AND %[1]s.customer_stock_frozen_spec_g(to_jsonb(i))<=0) THEN RAISE EXCEPTION '留厂销售缺少冻结的定量商品规格';END IF;
  INSERT INTO %[1]s.customer_stock_entitlements(source_order_id,source_order_item_id,customer_id,product_id,bom_spec_id,bom_variant_id,spec_g,warehouse_code,promised_qty)
  SELECT target,i.id,doc.customer_id,i.product_id,COALESCE((to_jsonb(i)->>'bom_spec_id')::bigint,0),COALESCE((to_jsonb(i)->>'bom_variant_id')::bigint,0),
  CASE WHEN COALESCE((to_jsonb(i)->>'bom_spec_id')::bigint,0)>0 THEN 0 ELSE %[1]s.customer_stock_frozen_spec_g(to_jsonb(i)) END,
- doc.delivery_warehouse_code,i.qty::bigint FROM %[1]s.order_items i JOIN %[1]s.products p ON p.id=i.product_id WHERE i.order_id=target
+ doc.delivery_warehouse_code,i.qty::bigint FROM %[1]s.order_items i JOIN %[1]s.products p ON p.id=i.product_id WHERE i.order_id=target AND COALESCE((to_jsonb(i)->>'line_no')::int,0)>=0
  ON CONFLICT(source_order_item_id) DO UPDATE SET promised_qty=EXCLUDED.promised_qty,warehouse_code=EXCLUDED.warehouse_code,customer_id=EXCLUDED.customer_id,
  product_id=EXCLUDED.product_id,bom_spec_id=EXCLUDED.bom_spec_id,bom_variant_id=EXCLUDED.bom_variant_id,spec_g=EXCLUDED.spec_g,status='active',updated_at=now();
  END $fn$;

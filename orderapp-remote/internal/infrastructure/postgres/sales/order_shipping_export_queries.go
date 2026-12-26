@@ -14,7 +14,7 @@ func (r Repository) LoadOrderShippingExportData(ctx context.Context, orderID int
 	q := fmt.Sprintf(`
 		SELECT
 			o.id,
-			md5(to_jsonb(o)::text || '|' || COALESCE((
+			md5((to_jsonb(o) - 'finance_actual_cents')::text || '|' || COALESCE((
 				SELECT jsonb_agg(to_jsonb(revision_item) ORDER BY revision_item.id)::text
 				FROM %[1]s.order_items revision_item
 				WHERE revision_item.order_id=o.id

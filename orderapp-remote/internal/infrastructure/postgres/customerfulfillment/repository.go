@@ -5385,7 +5385,8 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 			COALESCE(NULLIF(to_jsonb(o)->>'prepayment_amount','')::numeric,0),
 			COALESCE(NULLIF(to_jsonb(o)->>'payment_goods_amount','')::numeric,0),
 			COALESCE(NULLIF(to_jsonb(o)->>'payment_shipping_amount','')::numeric,0),
- COALESCE((to_jsonb(o)->>'resolution_offset_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_settled_out_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_credit_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_payment_tracked')::boolean,false),COALESCE((to_jsonb(o)->>'resolution_legacy_cash_cents')::bigint,0)
+ COALESCE((to_jsonb(o)->>'resolution_offset_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_settled_out_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_credit_cents')::bigint,0),COALESCE((to_jsonb(o)->>'resolution_payment_tracked')::boolean,false),COALESCE((to_jsonb(o)->>'resolution_legacy_cash_cents')::bigint,0),
+            to_jsonb(o) ? 'finance_actual_cents',(to_jsonb(o)->>'finance_actual_cents')::bigint,COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0
 		FROM %s.orders o
 		LEFT JOIN %s.pay_statuses ps ON ps.id=o.pay_status_id
 		WHERE o.customer_id=$1 AND COALESCE(o.is_void,false)=false
@@ -5412,8 +5413,21 @@ func customerSettlementOrderChargesTx(ctx context.Context, tx settlementQueryRun
 		var tracked bool
 		var orderNo, occurredAt, goodsDescription, payStatus string
 		var prepayment, paymentGoods, paymentShipping float64
-		if err := rows.Scan(&id, &orderNo, &occurredAt, &goodsDescription, &payStatus, &totalCents, &shippingCents, &prepayment, &paymentGoods, &paymentShipping, &offsetCents, &settledOutCents, &creditCents, &tracked, &legacyCash); err != nil {
+		var reviewEnabled, voucher bool
+		var actual *int64
+		if err := rows.Scan(&id, &orderNo, &occurredAt, &goodsDescription, &payStatus, &totalCents, &shippingCents, &prepayment, &paymentGoods, &paymentShipping, &offsetCents, &settledOutCents, &creditCents, &tracked, &legacyCash, &reviewEnabled, &actual, &voucher); err != nil {
 			return nil, err
+		}
+		// Never bill a registered payment twice or convert a voucher to cash.
+		// Issued bill lines remain snapshots. New charges use the confirmed total.
+		if reviewEnabled {
+			if actual == nil && (voucher || prepayment > 0 || paymentGoods > 0 || paymentShipping > 0 || strings.Contains(payStatus, "已付款") || strings.Contains(payStatus, "已收款") || strings.Contains(payStatus, "已支付") || strings.Contains(payStatus, "预付") || strings.Contains(payStatus, "部分")) {
+				continue
+			}
+			tracked, legacyCash, prepayment, paymentGoods, paymentShipping = true, 0, 0, 0, 0
+			if actual != nil {
+				legacyCash = *actual
+			}
 		}
 		goodsReceivable := max(int64(0), totalCents-shippingCents)
 		shippingReceivable := max(int64(0), shippingCents)

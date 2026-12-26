@@ -31,7 +31,13 @@ func TestPublishedOrderCatalogLifecyclePostgres(t *testing.T) {
 	CREATE TABLE %[1]s.products(id BIGINT PRIMARY KEY, customer_id BIGINT NOT NULL DEFAULT 0, active BOOLEAN NOT NULL DEFAULT true);
 	CREATE TABLE %[1]s.audit_logs(id BIGSERIAL PRIMARY KEY,actor TEXT,entity_type TEXT,entity_id BIGINT,action TEXT,field TEXT,old_value TEXT,new_value TEXT,meta JSONB);
 	INSERT INTO %[1]s.customers(id) VALUES(487);
-	INSERT INTO %[1]s.products(id) VALUES(100),(200);`, schema)
+	INSERT INTO %[1]s.products(id) VALUES(100),(200);
+ CREATE TABLE %[1]s.production_boms(id BIGINT PRIMARY KEY,output_product_id BIGINT REFERENCES %[1]s.products(id));
+ CREATE TABLE %[1]s.production_bom_specs(id BIGINT PRIMARY KEY,bom_id BIGINT REFERENCES %[1]s.production_boms(id));
+ CREATE TABLE %[1]s.production_bom_version_variants(id BIGINT PRIMARY KEY,bom_spec_id BIGINT REFERENCES %[1]s.production_bom_specs(id));
+ INSERT INTO %[1]s.production_boms VALUES(801,100),(802,200);
+ INSERT INTO %[1]s.production_bom_specs VALUES(901,801),(902,801),(903,802);
+ INSERT INTO %[1]s.production_bom_version_variants VALUES(1901,901),(1902,902),(1903,903);`, schema)
 	if _, err := pool.Exec(ctx, ddl); err != nil {
 		t.Fatal(err)
 	}

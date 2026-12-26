@@ -19,6 +19,9 @@ var (
 )
 
 type SaveOrderCommand struct {
+	FinanceEditable  bool `json:"-"` // Set only by the repository under the period and order locks.
+	SubmitCorrection bool
+
 	RequirePaidVoucher                bool
 	AmendmentID                       int64
 	DeliveryMode                      string
@@ -135,6 +138,7 @@ type OrderItemCommand struct {
 }
 
 type SaveOrderResult struct {
+	CorrectionID       int64
 	ConfirmationStatus string
 	Replayed           bool
 	OrderID            int64
@@ -553,6 +557,8 @@ type OrderEditItem struct {
 }
 
 type OrderEditData struct {
+	FinanceReview         *OrderFinanceState       `json:"finance_review,omitempty"`
+	EditFollowups         []OrderEditFollowup      `json:"edit_followups,omitempty"`
 	FulfillmentProgress   *progressdomain.Progress `json:"fulfillment_progress,omitempty"`
 	Freight               *freightdomain.OrderView
 	DeliveryStatus        string
@@ -629,6 +635,7 @@ type OrdersSummary struct {
 }
 
 type OrderRow struct {
+	FinanceReview         *OrderFinanceState       `json:"finance_review,omitempty"`
 	FulfillmentProgress   *progressdomain.Progress `json:"fulfillment_progress,omitempty"`
 	DeliveryMode          string                   `json:"delivery_mode"`
 	DeliveryWarehouseCode string                   `json:"delivery_warehouse_code"`

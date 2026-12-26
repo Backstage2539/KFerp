@@ -76,3 +76,14 @@ export function fetchFinanceDailyLedger({ month, date = '', section = '', unavai
   if (unavailable) params.set('unavailable', 'true')
   return apiGet(`/api/finance/daily-ledger?${params.toString()}`)
 }
+
+export function fetchOrderReviews({month, q, status = 'all', page = 1, pageSize = 30}) {
+  const filter = new URLSearchParams({status, page: String(page), page_size: String(pageSize)})
+  if (month) filter.set('month', month)
+  if (q?.trim()) filter.set('q', q.trim())
+  return apiGet(`/api/finance/order-reviews?${filter}`)
+}
+
+export function submitOrderReview(body) {
+  return apiSend('/api/finance/order-reviews', {body})
+}

@@ -43,6 +43,7 @@ type miniEmployeeOrderDetailResponse struct {
 }
 
 type miniEmployeeOrderDetailDTO struct {
+	FinanceReview                   *salesapp.OrderFinanceState       `json:"finance_review,omitempty"`
 	DeliveryWarehouseCode           string                            `json:"delivery_warehouse_code,omitempty"`
 	DeliveryMode                    string                            `json:"delivery_mode,omitempty"`
 	FulfillmentProgress             *progressdomain.Progress          `json:"fulfillment_progress,omitempty"`
@@ -275,6 +276,7 @@ type miniEmployeeOrderItemRequest struct {
 }
 
 type miniEmployeeOrderRequest struct {
+	SubmitCorrection      bool                           `json:"submit_correction,omitempty"`
 	RequestID             string                         `json:"request_id,omitempty"`
 	PaymentVoucherAssetID int64                          `json:"payment_voucher_asset_id"`
 	PaymentGoodsAmount    *float64                       `json:"payment_goods_amount"`
@@ -594,6 +596,9 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 		if err != nil {
 			return miniInternalError(c)
 		}
+		for i := range result.Rows {
+			result.Rows[i].FinanceReview = miniEmployeeFinanceReview(result.Rows[i].FinanceReview)
+		}
 		return c.JSON(http.StatusOK, map[string]any{"rows": result.Rows, "summary": result.Summary, "has_next": result.HasNext})
 	})
 
@@ -640,6 +645,9 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 		var req miniEmployeeOrderRequest
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "请求格式不正确"})
+		}
+		if req.SubmitCorrection {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "新建订单不能提交财务更正"})
 		}
 		cmd, err := miniEmployeeSaveOrderCommand(req, miniEmployeeActor(employee), 0)
 		if err != nil {
@@ -1328,15 +1336,25 @@ func (h miniEmployeeOrderHandler) update(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "请求格式不正确"})
 	}
-	if req.CustomerID != access.row.CustomerID {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "编辑订单不能更换客户"})
-	}
 	form, err := h.sales.OrderForm(c.Request().Context(), access.orderID)
 	if err != nil {
 		return miniEmployeeOrderUpdateInternalError(c, "load_order_form", err)
 	}
 	if form.EditData == nil || form.EditData.ID != access.orderID || form.EditData.CustomerID != access.row.CustomerID {
 		return miniEmployeeOrderNotFound(c)
+	}
+	customerChanged := req.CustomerID != access.row.CustomerID
+	if customerChanged {
+		if _, ok := miniEmployeeOrderCustomer(form, req.CustomerID); !ok {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "不在可录单范围，不能更换客户"})
+		}
+	}
+	block := miniEmployeeFinanceBlock(form.EditData.FinanceReview)
+	if block != "" && (!req.SubmitCorrection || block != employeeFinanceCorrectionRequired) {
+		return miniEmployeeEditConflict(c, block)
+	}
+	if req.SubmitCorrection && block == "" {
+		return miniEmployeeEditConflict(c, "订单尚未对账，请重新打开核对后保存")
 	}
 	if currentRevision := strings.TrimSpace(form.EditData.EditRevision); currentRevision != "" && strings.TrimSpace(req.EditRevision) != currentRevision {
 		return c.JSON(http.StatusConflict, map[string]string{"error": "订单已被其他操作修改，请重新打开后再编辑"})
@@ -1357,7 +1375,20 @@ func (h miniEmployeeOrderHandler) update(c echo.Context) error {
 	if err := miniEmployeePreserveHiddenOrderItemFields(req.Items, cmd.Items, form.EditData.Items); err != nil {
 		return miniEmployeeOrderUpdateInternalError(c, "preserve_order_items", err)
 	}
-	miniEmployeeMarkUnchangedOrderItems(req.Items, cmd.Items, form.EditData.Items)
+	cmd.SubmitCorrection = req.SubmitCorrection
+	if customerChanged {
+		miniEmployeeResetCustomerSnapshots(&cmd)
+		if cmd.DeliveryMode == "customer_stock" {
+			cmd.DeliveryWarehouseCode = strings.TrimSpace(req.DeliveryWarehouseCode)
+			if cmd.DeliveryWarehouseCode == "" {
+				return c.JSON(http.StatusBadRequest, map[string]string{"error": "请为新客户选择留厂仓库"})
+			}
+		}
+		// Do not allow historical prices, including withdrawn sample tables.
+		form.EditData = nil
+	} else {
+		miniEmployeeMarkUnchangedOrderItems(req.Items, cmd.Items, form.EditData.Items)
+	}
 	if message, err := miniEmployeePrepareCurrentCatalogFromForm(form, &cmd); err != nil {
 		return miniEmployeeOrderUpdateInternalError(c, "prepare_catalog", err)
 	} else if message != "" {
@@ -1373,12 +1404,15 @@ func (h miniEmployeeOrderHandler) update(c echo.Context) error {
 			return c.JSON(http.StatusConflict, map[string]string{"error": err.Error(), "code": "pricing_rule_confirmation_required", "current_rule_revision": confirmation.Revision, "pricing_rule_name": confirmation.RuleName})
 		}
 		if message, conflict := salesapp.OrderEditConflictMessage(err); conflict {
-			return c.JSON(http.StatusConflict, map[string]string{"error": message})
+			return miniEmployeeEditConflict(c, message)
 		}
 		if message, known := miniOrderKnownBusinessErrorText(err); known {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": message})
 		}
 		return miniEmployeeOrderUpdateInternalError(c, "save_order", err)
+	}
+	if result.CorrectionID > 0 {
+		return c.JSON(http.StatusOK, map[string]any{"order_id": access.orderID, "order_no": access.row.OrderNo, "correction_id": result.CorrectionID})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"order_id": result.OrderID, "order_no": result.OrderNo})
 }
@@ -1419,6 +1453,10 @@ func (h miniEmployeeOrderHandler) detail(c echo.Context) error {
 			return miniInternalError(c)
 		}
 	}
+	financeBlock := miniEmployeeFinanceBlock(form.EditData.FinanceReview)
+	if editability.CanEdit && (financeBlock == employeeFinanceCorrectionPending || financeBlock == employeeFinanceAdjusted) {
+		editability = salesapp.OrderEditability{BlockReason: financeBlock}
+	}
 	statusReason := miniEmployeeStatusBlockReason(access, form.EditData)
 	if _, ok := h.sales.(miniEmployeeOrderStatusUpdater); !ok {
 		statusReason = "当前服务暂不支持修改状态"
@@ -1431,7 +1469,7 @@ func (h miniEmployeeOrderHandler) detail(c echo.Context) error {
 		shipReason = "发货状态由实际履约进度更新，请通过发货操作处理"
 	}
 	return c.JSON(http.StatusOK, miniEmployeeOrderDetailResponse{
-		CanCancel:       h.cancellation != nil && !access.row.IsVoid && !form.EditData.IsVoid && containsMiniRole(access.employee.Permissions, "orders.resolve"),
+		CanCancel:       financeBlock == "" && h.cancellation != nil && !access.row.IsVoid && !form.EditData.IsVoid && containsMiniRole(access.employee.Permissions, "orders.resolve"),
 		CanUpdateStatus: statusReason == "", StatusUpdateBlockReason: statusReason,
 		CanUpdateShipStatus: shipReason == "", ShipStatusUpdateBlockReason: shipReason,
 		StatusOptions: miniEmployeeStatusOptions(form, access.row),
@@ -1484,12 +1522,16 @@ func (h miniEmployeeOrderHandler) ensureMiniEmployeeOrderAccess(c echo.Context, 
 	if err != nil || orderID <= 0 {
 		return miniEmployeeOrderAccess{}, false, c.JSON(http.StatusBadRequest, map[string]string{"error": "订单编号不正确"})
 	}
+	return miniEmployeeScopedOrder(c, h.sales, employee, orderID)
+}
+
+func miniEmployeeScopedOrder(c echo.Context, sales EmployeeSales, employee customerportalapp.CurrentContext, orderID int64) (miniEmployeeOrderAccess, bool, error) {
 	query := salesapp.OrderListQuery{OrderID: orderID, Void: "all", Limit: 1}
 	if !containsMiniRole(employee.Roles, "admin") {
 		query.Scope = "mine"
 		query.EmployeeID = employee.EmployeeID
 	}
-	row, err := h.sales.EmployeeOrderRow(c.Request().Context(), query)
+	row, err := sales.EmployeeOrderRow(c.Request().Context(), query)
 	if err != nil {
 		return miniEmployeeOrderAccess{}, false, miniInternalError(c)
 	}
@@ -1754,6 +1796,12 @@ func miniEmployeeOrderDetail(row salesapp.OrderRow, form salesapp.OrderFormData)
 		IsVoid: ed.IsVoid || row.IsVoid, VoidedAt: ed.VoidedAt, VoidReason: ed.VoidReason,
 		InvoiceStatus: row.InvoiceStatus, InvoiceFilename: row.InvoiceFilename, InvoiceFileURL: row.InvoiceFileURL,
 		Items: items, QuoteSourceTrace: miniEmployeeQuoteSourceTrace(ed), ProductionSourceTrace: miniEmployeeProductionSourceTrace(ed),
+	}
+	if detail.FinanceReview = miniEmployeeFinanceReview(ed.FinanceReview); detail.FinanceReview != nil {
+		detail.PaidAmount, detail.UnpaidAmount = "", ""
+		if actual := detail.FinanceReview.ActualCents; actual != nil {
+			detail.PaidAmount = fmt.Sprintf("%.2f", float64(*actual)/100)
+		}
 	}
 	if detail.ID <= 0 {
 		detail.ID = ed.ID

@@ -26,7 +26,7 @@ func (r Repository) orderSalesCostDetails(ctx context.Context, filter appfinance
 	// report its cost as a confirmed zero.
 	missingItems := "TRUE"
 	if haveItems {
-		missingItems = fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s.order_items i WHERE i.order_id=o.id)`, r.schema)
+		missingItems = fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s.order_items i WHERE i.order_id=o.id AND coalesce((to_jsonb(i)->>'line_no')::int,1)>=0)`, r.schema)
 	}
 	missingQuery := fmt.Sprintf(`SELECT o.id,to_char(o.order_date,'YYYY-MM-DD'),COALESCE(o.order_no,''),COALESCE(c.name,'')
  FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id
@@ -65,7 +65,7 @@ func (r Repository) orderSalesCostDetails(ctx context.Context, filter appfinance
  COALESCE(o.order_no,''),to_char(o.order_date,'YYYY-MM-DD'),COALESCE(oi.item_name,''),COALESCE(oi.unit,''),COALESCE(c.name,''),o.customer_id,
  count(*) OVER(PARTITION BY o.id,oi.product_id,oi.bom_spec_id,oi.bom_variant_id)::int
  FROM %[2]s.order_items oi JOIN %[2]s.orders o ON o.id=oi.order_id LEFT JOIN %[2]s.customers c ON c.id=o.customer_id
- WHERE (COALESCE(o.is_void,false)=false OR COALESCE(to_jsonb(o)->>'resolution_status','')='cancelled')
+ WHERE coalesce((to_jsonb(oi)->>'line_no')::int,1)>=0 AND (COALESCE(o.is_void,false)=false OR COALESCE(to_jsonb(o)->>'resolution_status','')='cancelled')
  AND o.order_date >= $1::date AND o.order_date < $1::date+interval '1 month' AND ($2::bigint=0 OR o.customer_id=$2)
  ORDER BY o.order_date,o.id,oi.id`, returnQty, r.schema)
 	rows, err := r.query().Query(ctx, query, filter.Month+"-01", filter.CustomerID)

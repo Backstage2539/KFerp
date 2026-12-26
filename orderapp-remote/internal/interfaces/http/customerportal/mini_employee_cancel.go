@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/labstack/echo/v4"
+	salesapp "orderapp/internal/application/sales"
 	domain "orderapp/internal/domain/orderresolution"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 )
@@ -34,8 +35,21 @@ func (h miniEmployeeOrderHandler) cancel(c echo.Context) error {
 	if h.cancellation == nil {
 		return miniInternalError(c)
 	}
+	form, err := h.sales.OrderDetailForm(c.Request().Context(), access.orderID)
+	if err != nil {
+		return miniInternalError(c)
+	}
+	if form.EditData == nil || form.EditData.ID != access.orderID || form.EditData.CustomerID != access.row.CustomerID {
+		return miniEmployeeOrderNotFound(c)
+	}
+	if reason := miniEmployeeFinanceBlock(form.EditData.FinanceReview); reason != "" {
+		return miniEmployeeEditConflict(c, reason)
+	}
 	err = h.cancellation.CancelEmployeeOrder(c.Request().Context(), access.orderID, access.employee.EmployeeID, containsMiniRole(access.employee.Roles, "admin"), req.Reason, miniEmployeeActor(access.employee))
 	if err != nil {
+		if message, conflict := salesapp.OrderEditConflictMessage(err); conflict {
+			return miniEmployeeEditConflict(c, message)
+		}
 		var dbErr *pgconn.PgError
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):

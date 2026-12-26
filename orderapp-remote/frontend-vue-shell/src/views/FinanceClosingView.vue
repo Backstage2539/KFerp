@@ -6,9 +6,10 @@
         <p>{{ month }} · {{ customerContextText }}{{ financeStatusLabel(report.status) }}</p>
       </div>
       <div class="toolbar">
-        <input v-model="month" type="month" @change="load" />
+        <input v-model="month" type="month" @change="load" :disabled="saving" />
+        <button v-if="!isWorkspaceCustomerLocked" class="secondary" type="button" @click="reviewsOpen = true">订单对账</button>
         <button class="secondary" type="button" @click="load" :disabled="loading">刷新</button>
-        <button v-if="!isWorkspaceCustomerLocked" type="button" @click="closeMonth" :disabled="saving || report.cost_unavailable || report.status === 'closed' || report.status === 'adjusted'">结账</button>
+        <button v-if="!isWorkspaceCustomerLocked" type="button" @click="closeMonth" :disabled="saving || loading || pendingCount !== 0 || report.cost_unavailable || report.status === 'closed' || report.status === 'adjusted'">结账</button>
       </div>
     </section>
 
@@ -38,7 +39,17 @@
 
       <div class="panel">
         <div class="section-title">月结前检查</div>
-        <div v-if="!review.items?.length" class="empty">暂无检查项</div>
+        <div v-if="!isWorkspaceCustomerLocked" class="check-row" :class="pendingCount === 0 ? 'ok' : 'warn'">
+          <div>
+            <strong>订单对账</strong>
+            <span v-if="pendingCount === 0">本月订单对账及更正均已处理。</span>
+            <span v-else-if="pendingCount > 0">还有 {{ pendingCount }} 笔订单待对账或更正，处理完才能结账。</span>
+            <span v-else>{{ loading ? '检查中…' : '订单状态未核实，请刷新后再结账。' }}</span>
+          </div>
+          <button v-if="pendingCount > 0" type="button" @click="reviewsOpen = true">去对账</button>
+          <em v-else-if="pendingCount === 0">通过</em>
+        </div>
+        <div v-if="isWorkspaceCustomerLocked && !review.items?.length" class="empty">暂无检查项</div>
         <div v-for="item in review.items" :key="item.code" class="check-row" :class="item.status">
           <div>
             <strong>{{ item.title }}</strong>
@@ -87,16 +98,19 @@
         <p>客户账户只展示当前客户相关收入、费用和结账状态，不在客户侧执行结账或调整。</p>
       </div>
     </section>
+    <FinanceOrderReviews v-if="reviewsOpen && !isWorkspaceCustomerLocked" :month="month" :initial-status="pendingCount > 0 ? 'pending' : 'all'" @updated="load" @close="reviewsOpen = false" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { closeFinanceMonth, createFinanceAdjustment, fetchFinanceClosingReview, fetchFinanceReport } from '../api/finance.js'
+import FinanceOrderReviews from './FinanceOrderReviews.vue'
+import { fetchOrderReviews, closeFinanceMonth, createFinanceAdjustment, fetchFinanceClosingReview, fetchFinanceReport } from '../api/finance.js'
 import { currentMonth, financeMetricCards, financeStatusLabel, money } from '../lib/finance.js'
 import { CUSTOMER_WORKSPACE_MODE } from '../lib/workspace-mode.js'
 
 const props = defineProps({
+  customerAccountActor: Boolean,
   workspaceMode: { type: String, default: '' },
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },
@@ -105,6 +119,8 @@ const props = defineProps({
 const month = ref(currentMonth())
 const report = ref({})
 const review = ref({})
+const reviewsOpen = ref(false)
+const pendingCount = ref(null)
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -113,7 +129,7 @@ const adjustment = reactive({ type: 'expense', amount: '', reason: '', note: '' 
 const cards = computed(() => financeMetricCards(report.value))
 const adjustments = computed(() => Object.entries(report.value.applied_adjustments || {}).map(([type, amount]) => ({ type, amount })))
 const contextCustomerID = computed(() => Number(props.customerContextId || 0))
-const isWorkspaceCustomerLocked = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE && contextCustomerID.value > 0)
+const isWorkspaceCustomerLocked = computed(() => props.customerAccountActor || (props.workspaceMode === CUSTOMER_WORKSPACE_MODE && contextCustomerID.value > 0))
 const customerContextText = computed(() => {
   if (!contextCustomerID.value) return ''
   return `客户账户 · ${props.customerContextLabel || `客户#${contextCustomerID.value}`} · `
@@ -141,24 +157,31 @@ function resetAdjustment() {
   adjustment.note = ''
 }
 
+let loadVersion = 0
 async function load() {
+  const version = ++loadVersion
+  pendingCount.value = null
   loading.value = true
   error.value = ''
   try {
-    const [reportData, reviewData] = await Promise.all([
+    const [reportData, reviewData, orderChecks] = await Promise.all([
       fetchFinanceReport(month.value, contextCustomerID.value),
       fetchFinanceClosingReview(month.value, contextCustomerID.value),
+      isWorkspaceCustomerLocked.value ? null : fetchOrderReviews({month:month.value, status:'pending', pageSize:1}).catch(() => null),
     ])
+    if (version !== loadVersion) return
+    if (Number.isSafeInteger(orderChecks?.pending_count)) pendingCount.value = orderChecks.pending_count
     report.value = reportData
     review.value = reviewData
   } catch (err) {
-    error.value = err.message || '加载失败'
+    if (version === loadVersion) error.value = err.message || '加载失败'
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
 async function closeMonth() {
+  if (loading.value || saving.value || isWorkspaceCustomerLocked.value || pendingCount.value !== 0) return
   saving.value = true
   error.value = ''
   ok.value = ''
@@ -212,6 +235,7 @@ watch(contextCustomerID, () => {
 h2 { margin: 0 0 4px; font-size: 20px; }
 p { margin: 0; color: #666; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.toolbar input { width:auto; }
 input, select { width: 100%; height: 38px; border: 1px solid #cfcfcf; border-radius: 6px; padding: 7px 9px; font: inherit; background: #fff; }
 button { min-height: 38px; border-radius: 6px; border: 1px solid #1f1f1f; background: #1f1f1f; color: #fff; padding: 0 12px; font: inherit; cursor: pointer; }
 button:disabled { opacity: .55; cursor: not-allowed; }

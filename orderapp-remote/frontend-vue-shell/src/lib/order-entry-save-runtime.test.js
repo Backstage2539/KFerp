@@ -13,7 +13,7 @@ code = code.replace(/from (['"])([^'"]+)\1/g, (_, q, path) => `from ${JSON.strin
 const { default: View } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 const response = (data, status = 200) => ({ ok: status < 400, status, json: async () => data })
 
-async function fixture(t, { rejectSave = false, failRefresh = false } = {}) {
+async function fixture(t, { rejectSave = false, failRefresh = false, correction = 0 } = {}) {
   const oldFetch = globalThis.fetch, oldWindow = globalThis.window
   const stored = new Map([['auth_token','employee-test-token']])
   globalThis.window = { location: { origin: 'http://localhost', href: 'http://localhost/vue-shell?view=orders' }, navigator: {locks: {request: async (_key,_options,fn) => fn({})}}, localStorage: {getItem: k => stored.get(k) || null, setItem: (k,v) => stored.set(k,v), removeItem: k => stored.delete(k)} }
@@ -40,6 +40,7 @@ async function fixture(t, { rejectSave = false, failRefresh = false } = {}) {
     if (path === '/api/order' && options.method === 'POST') {
       const payload = JSON.parse(options.body)
       writes.push(payload)
+      if (correction) return response({order_id:12,order_no:"SO-TEST-12",correction_id:correction})
       if (rejectSave) return response(typeof rejectSave === 'object' ? rejectSave : { error: '分两次保存' }, 409)
       if (writes.length > 1 && (payload.edit_revision !== 'revision-2' || payload.expected_freight_token !== 'freight-2')) return response({ error: '旧版本' }, 409)
       return response({ order_id: 12, order_no: 'SO-TEST-12', edited: true })
@@ -328,4 +329,88 @@ test('管理员按员工请求号解除后员工核对成功才能清除本机�
  await editor.restorePendingOrderCreate();await editor.checkPendingOrderCancelled();assert.ok(storage.getItem('kferp.order-create.pending.employee-11'));assert.match(editor.error.value,/尚未解除/)
  authorized=true;await editor.restorePendingOrderCreate();editor.adminResolveRequestID.value=requestID;await editor.resolveOtherPendingOrderCreate();assert.equal(cancelled,true);assert.ok(storage.getItem('kferp.order-create.pending.employee-11'))
  authorized=false;await editor.restorePendingOrderCreate();await editor.checkPendingOrderCancelled();assert.equal(storage.getItem('kferp.order-create.pending.employee-11'),null)
+})
+
+test('独立财务核对前可直接修改运费，保留凭证和明细 ID，不以已付款锁单', async t => {
+  const { editor, writes } = await fixture(t)
+  editor.applyEditData({ ...editor.fulfillmentEditData.value, finance_review: {status:'pending',actual_cents:null}, payment_voucher_asset_id: 84, freight: { ...editor.orderFreight.value, edit_locked:true } })
+  editor.form.shipping_amount='0'
+  editor.form.notes='改为包邮'
+  await editor.save()
+  assert.equal(writes.length,1)
+  assert.deepEqual(writes[0].item_id,['21'])
+  assert.equal(writes[0].payment_voucher_asset_id,84)
+  assert.equal(writes[0].notes,'改为包邮')
+  assert.ok(!writes[0].submit_correction)
+})
+
+test('已对账订单保存提交财务更正，避免误报已保存或覆盖原版', async t => {
+  const {editor,writes,events,reads}=await fixture(t,{correction:83})
+  editor.applyEditData({...editor.fulfillmentEditData.value,finance_review:{status:'confirmed',actual_cents:10000}})
+  editor.form.notes='修改后'
+  await editor.save()
+  assert.equal(writes[0].submit_correction,true)
+  assert.equal(editor.form.notes,'修改后')
+  assert.equal(reads(),0)
+  assert.equal(events.filter(([name])=>name==='saved').length,0)
+  assert.equal(editor.financeReview.value.correction_id,83)
+  await editor.save()
+  assert.equal(writes.length,1)
+})
+
+test('保存前财务已核对时保留草稿且须显式再提交更正', async t => {
+  const { editor, writes, reads } = await fixture(t,{rejectSave:{error:'财务已完成对账，请提交财务更正'}})
+  editor.form.notes='员工草稿'
+  await editor.save()
+  assert.equal(editor.form.notes,'员工草稿')
+  assert.equal(writes.length,1)
+  assert.equal(reads(),0)
+  assert.equal(editor.requiresCorrection.value,true)
+  await editor.save()
+  assert.equal(writes[1].submit_correction,true)
+})
+test('更换客户时清理原客户商品别名、报价和收件地址，保留原行 ID 和运费版本', async t => {
+  const {editor}=await fixture(t)
+  const initial=editor.fulfillmentEditData.value
+  editor.applyEditData({...initial,receiver_name:'旧客户',receiver_address:'旧址',finance_review:{status:'pending'},items:[{...initial.items[0],customer_product_reference_id:66,customer_product_alias_id:18,bean_list_publication_id:123}]})
+  editor.setOrderCustomer(0)
+  editor.chooseCustomer({id:9,name:'新客户'})
+  const item=editor.rows.value[0]
+  assert.equal(editor.form.customer_id,9)
+  assert.equal(editor.form.receiver_address,'')
+  assert.equal(editor.form.receiver_name,'')
+  assert.equal(editor.orderFreight.value.token,'freight-1')
+  assert.equal(item.item_id,21)
+  assert.equal(item.customer_product_alias_id,0)
+  assert.equal(item.customer_product_reference_id,0)
+  assert.equal(item.bean_list_publication_id,0)
+  assert.equal(item.product_id,0)
+  assert.equal(editor.rowHasBlockingPrice(item),true)
+})
+test('代发专用保存接口不能绕开已对账的订单保护', async t => {
+  const {editor}=await fixture(t)
+  editor.applyEditData({...editor.fulfillmentEditData.value,portal_service_code:'direct_ship',fulfillment_mode:'stock',finance_review:{status:'confirmed',actual_cents:12000}})
+  assert.match(editor.editBlockReason.value,/财务/)
+})
+test('已登记结账后调整的订单不重复发起更正', async t => {
+  const {editor,writes}=await fixture(t)
+  editor.applyEditData({...editor.fulfillmentEditData.value,finance_review:{status:'closed',adjusted:true,actual_cents:12000}})
+  await editor.save()
+  assert.equal(writes.length,0)
+  assert.match(editor.editBlockReason.value,/结账后调整/)
+})
+test('只修改订单的付款登记与凭证，上传中不允许保存，清空后实收不按应收填入', async t => {
+  const {editor,writes}=await fixture(t)
+  editor.applyEditData({...editor.fulfillmentEditData.value,finance_review:{status:'pending'},payment_voucher_asset_id:83,payment_voucher:{id:83,filename:'原凭证.png'}})
+  editor.form.pay_status_id=1
+  assert.equal(editor.paymentReceiptVisible.value,true)
+  editor.uploadingVoucher.value=true
+  await editor.save()
+  assert.equal(writes.length,0)
+  editor.uploadingVoucher.value=false
+  editor.detachPaymentVoucher()
+  await editor.save()
+  assert.equal(writes[0].payment_voucher_asset_id,0)
+  assert.equal(writes[0].payment_shipping_amount,'')
+  assert.equal(writes[0].payment_goods_amount,'')
 })

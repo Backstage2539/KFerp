@@ -325,7 +325,7 @@ func (r Repository) applyFunds(ctx context.Context, tx pgx.Tx, orderID, requestI
 		return false, fmt.Errorf("请填写实际付款账户和退款凭据")
 	}
 	var customer, total, credit, received, used int64
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(customer_id,0),round((CASE WHEN grand_total<>0 OR discount_amount<>0 OR shipping_amount<>0 OR rounding_amount<>0 THEN grand_total ELSE total_amount END)*100)::bigint,resolution_credit_cents,round(GREATEST(COALESCE(prepayment_amount,0),COALESCE(payment_goods_amount,0)+COALESCE(payment_shipping_amount,0))*100)::bigint FROM %s.orders WHERE id=$1 FOR UPDATE`, r.schema), orderID).Scan(&customer, &total, &credit, &received); err != nil {
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(customer_id,0),round((CASE WHEN grand_total<>0 OR discount_amount<>0 OR shipping_amount<>0 OR rounding_amount<>0 THEN grand_total ELSE total_amount END)*100)::bigint,resolution_credit_cents FROM %s.orders WHERE id=$1 FOR UPDATE`, r.schema), orderID).Scan(&customer, &total, &credit); err != nil {
 		return false, err
 	}
 	if customer <= 0 && cmd.Choice != "refund" {
@@ -335,9 +335,8 @@ func (r Repository) applyFunds(ctx context.Context, tx pgx.Tx, orderID, requestI
 	if err != nil {
 		return false, err
 	}
-	if current.PaidCents > received {
-		received = current.PaidCents
-	}
+	// load applies the reviewed cash amount even when the employee registered more.
+	received = current.PaidCents
 	if !applied {
 		credit += p.CreditCents
 	}

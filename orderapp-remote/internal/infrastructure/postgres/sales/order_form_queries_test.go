@@ -42,8 +42,8 @@ func TestOrderEditItemsQueryExecutesAgainstCanonicalPostgresSchema(t *testing.T)
 		ALTER TABLE %[1]s.order_items ADD COLUMN IF NOT EXISTS product_name_snapshot TEXT NOT NULL DEFAULT '';
 		INSERT INTO %[1]s.products(id,name) VALUES (9001,'测试商品');
 		INSERT INTO %[1]s.orders(id,order_no) VALUES (9001,'TEST-ORDER');
-		INSERT INTO %[1]s.order_items(order_id,line_no,product_id,item_name,price_overridden)
-		VALUES (9001,1,9001,'测试商品',true);
+		INSERT INTO %[1]s.order_items(order_id,line_no,product_id,item_name,price_overridden,qty)
+		VALUES (9001,1,9001,'测试商品',true,1);
 	`, schema)); err != nil {
 		t.Fatalf("prepare canonical order item: %v", err)
 	}
@@ -60,8 +60,8 @@ func TestOrderEditItemsQueryExecutesAgainstCanonicalPostgresSchema(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(values) != 33 || values[21] != true {
-		t.Fatalf("order item values=%#v, want price override at column 22", values)
+	if len(values) != 41 || values[23] != true || values[39] != "{}" || values[40] != "[]" {
+		t.Fatalf("order item values=%#v, want 41 columns with price override at 24, weight snapshot at 40 and operation notes at 41", values)
 	}
 }
 

@@ -42,7 +42,7 @@ func recordOrderBusinessNotice(ctx context.Context, tx pgx.Tx, schema, eventType
 	var payload []byte
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT o.customer_id, jsonb_build_object(
  'order_id',o.id,'order_no',COALESCE(o.order_no,''),'customer_id',o.customer_id,
- 'customer_name',COALESCE(c.name,''),'items',COALESCE((SELECT string_agg(i.item_name||' '||COALESCE(i.spec,'')||' × '||i.qty::text||COALESCE(i.unit,''),'；' ORDER BY i.id) FROM %[1]s.order_items i WHERE i.order_id=o.id),''),
+ 'customer_name',COALESCE(c.name,''),'items',COALESCE((SELECT string_agg(i.item_name||' '||COALESCE(i.spec,'')||' × '||i.qty::text||COALESCE(i.unit,''),'；' ORDER BY i.id) FROM %[1]s.order_items i WHERE i.order_id=o.id AND i.qty>0),''),
  'responsible_id',CASE WHEN o.responsible_party_type='employee' THEN COALESCE(o.responsible_party_id,0) ELSE COALESCE(c.responsible_employee_id,0) END,
  'responsible_name',COALESCE(o.responsible_party_name,''),'tracking_no',$2::text,
  'shipping_status',COALESCE(s.name,''),'occurred_at',to_char(clock_timestamp() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'))

@@ -9,7 +9,7 @@ import { isFreeSampleOrder } from '../utils/sampleSettlement'
 function isFrozenConversion(item: EmployeeOrderDraftItem) { return ['converted_tier','bom_tier'].includes(item.price_selection_mode || '') && item.spec_conversion?.reprice === false && isEditMode.value }
 import { priceTableGroups, priceTableLabel, replaceSelectedPriceTable, type PriceTableGroup } from '../utils/priceTables'
 import { prepaymentPresets, prepaymentByRate } from '../utils/prepayment'
-import PaymentSummary from './PaymentSummary.vue'
+import { employeeOrderFinance, employeePaymentOptions } from '../utils/employeeOrderFinance'
 import EmployeeCustomerEditor from './EmployeeCustomerEditor.vue'
 import ProductFamilyPickerSheet from './ProductFamilyPickerSheet.vue'
 import {
@@ -29,6 +29,7 @@ import {
   type EmployeeOrderDraftItem,
   type EmployeeOrderDraftPayload,
   type EmployeeOrderForm,
+  type EmployeeOrderFinanceReview,
   type EmployeeOrderProductFamily,
   type EmployeeOrderProductSpec,
 } from '../api/customerPortal'
@@ -62,6 +63,7 @@ import {
   productSpecLabel,
   preserveEmployeeOrderDraftItemsForMissingCustomer,
   revalidateEmployeeOrderItems,
+  repriceEmployeeCustomerItems,
   restoreEmployeeOrderAutomaticPrice,
   salesUnitLabel,
   shanghaiToday,
@@ -109,6 +111,13 @@ const clearingDraft = ref(false)
 const loadError = ref('')
 const authExpired = ref(false)
 const customerSelectorOpen = ref(false)
+const customerSelectorBusy = ref(false)
+const editCustomers = ref<EmployeeOrderCustomer[]>([])
+const originalCustomerID = ref(0)
+const originalWarehouseCode = ref('')
+const originalTotal = ref('')
+const financeReview = ref<EmployeeOrderFinanceReview>()
+const finance = computed(() => employeeOrderFinance(financeReview.value))
 const customerQuery = ref('')
 const productSelectorOpen = ref(false)
 const editingItemKey = ref('')
@@ -153,6 +162,7 @@ const shippingBaseline = ref<EmployeeOrderShippingSnapshot>(emptyShippingSnapsho
 
 const receiptMethods = ['微信支付', '支付宝', '银行转账', '对公银行', '现金', 'POS刷卡', '其他']
 const freeSampleSettlement = computed(() => isFreeSampleOrder(editingSampleOrder.value,form.value.items.map(item=>Number(item.unit_price)),Number(form.value.shipping_amount || 0),preservedOutsourceTotal.value + Number(form.value.other_fee || 0),orderGrandTotal.value))
+const paymentOptions = computed(() => employeePaymentOptions(formData.value?.pay_statuses || [], originalPaymentStatusID.value))
 const selectedPaymentStatus = computed(() => freeSampleSettlement.value ? '无需收款' : formData.value?.pay_statuses.find(s => s.id === form.value.pay_status_id)?.name || '')
 // WeChat can hoist a minified loop variable over the voucher import in validateOrder.
 const needsPaymentVoucher = computed(() => !newRetainedOrder.value && employeePaymentNeedsVoucher(selectedPaymentStatus.value))
@@ -172,7 +182,8 @@ async function choosePaymentVoucher() {
   }
 }
 function selectPaymentStatus(event: { detail: { value: string | number } }) {
-  form.value.pay_status_id = formData.value?.pay_statuses[Number(event.detail.value)]?.id || 0
+  form.value.pay_status_id = paymentOptions.value[Number(event.detail.value)]?.id || 0
+  if (!selectedPaymentStatus.value.includes('预付款')) prepaymentRate.value = 0
 }
 
 function createOrderForm(): EmployeeOrderDraftPayload {
@@ -205,6 +216,8 @@ function createOrderForm(): EmployeeOrderDraftPayload {
 const form = ref<EmployeeOrderDraftPayload>(createOrderForm())
 const retainedOrder = computed(() => form.value.delivery_mode === 'customer_stock')
 const newRetainedOrder = computed(() => retainedOrder.value && !isEditMode.value)
+const editCustomerChanged = computed(() => isEditMode.value && form.value.customer_id !== originalCustomerID.value)
+const needsWarehouseSelection = computed(() => newRetainedOrder.value || (retainedOrder.value && editCustomerChanged.value))
 const deliveryWarehouses = computed(() => formData.value?.delivery_warehouses || [])
 const deliveryWarehouseIndex = computed(() => deliveryWarehouses.value.findIndex(row => row.code === form.value.delivery_warehouse_code))
 function selectDeliveryMode(event: { detail: { value: string | number } }) {
@@ -224,6 +237,7 @@ function selectDeliveryWarehouse(event: { detail: { value: string | number } }) 
   form.value.delivery_warehouse_code = deliveryWarehouses.value[Number(event.detail.value)]?.code || ''
 }
 const orderFreight=ref<FreightSnapshot|undefined>()
+const freightLocked = computed(() => !financeReview.value && !!orderFreight.value?.edit_locked)
 const freightEstimator=ref<InstanceType<typeof EmployeeFreightEstimate>|null>(null)
 let lastSubmission:{fingerprint:string;key:string}|undefined
 const freightItems=computed(()=>form.value.items.filter(i=>Number(i.product_id)>0&&Number(i.qty)>0).map(i=>({product_id:Number(i.product_id),bom_spec_id:Number(i.bom_spec_id||0),bom_variant_id:Number(i.bom_variant_id||0),qty:Number(i.qty),purchase_processing:i.purchase_processing,name:String(i.product_name||'')})))
@@ -234,7 +248,7 @@ const selectedCustomer = computed(() => formData.value?.customers.find(
   (row) => Number(row.id) === Number(form.value.customer_id),
 ))
 const filteredCustomers = computed(() => filterEmployeeOrderCustomers(
-  formData.value?.customers || [],
+  isEditMode.value ? editCustomers.value : formData.value?.customers || [],
   customerQuery.value,
 ))
 const productFamilies = computed(() => customerProductFamilies(
@@ -391,18 +405,77 @@ function upsertOrderCustomer(customer: EmployeeCustomer) {
   }
 }
 
-const canSearchCustomer = computed(() => recipientAllowed.value && !isEditMode.value && !loadError.value
-  && (loading.value ? !isCopyMode.value : !!formData.value))
-function openCustomerSelector() {
+const canSearchCustomer = computed(() => recipientAllowed.value && !loadError.value && !saving.value
+  && (loading.value ? !isCopyMode.value && !isEditMode.value : !!formData.value)
+  && (!isEditMode.value || (!productCatalogLoading.value && !voucherUploading.value && !finance.value.blocked)))
+
+async function openCustomerSelector() {
   if (!canSearchCustomer.value) return
-  customerEditorIntentSequence += 1
+  const intent = ++customerEditorIntentSequence
   customerQuery.value = ''
   customerSelectorOpen.value = true
+  if (!isEditMode.value) return
+  // Defer the authorized customer list until an employee actually wants to switch.
+  customerSelectorBusy.value = true
+  try {
+    const data = await fetchEntryBase(session.token)
+    if (intent !== customerEditorIntentSequence) return
+    editCustomers.value = data.customers || []
+  } catch (cause) {
+    if (intent !== customerEditorIntentSequence) return
+    closeCustomerSelector()
+    uni.showToast({ title: cause instanceof Error ? cause.message : '客户列表加载失败', icon: 'none' })
+  } finally {
+    if (intent === customerEditorIntentSequence) customerSelectorBusy.value = false
+  }
 }
 
 function closeCustomerSelector() {
   customerEditorIntentSequence += 1
+  customerSelectorBusy.value = false
   customerSelectorOpen.value = false
+}
+
+async function replaceOrderCustomer(customerID: number) {
+  if (customerID === form.value.customer_id) {
+    closeCustomerSelector()
+    return
+  }
+  const target = editCustomers.value.find(customer => Number(customer.id) === customerID)
+  if (!target || !customerSelectorOpen.value || customerSelectorBusy.value || !canSearchCustomer.value) return
+  const intent = ++customerEditorIntentSequence
+  customerSelectorBusy.value = true
+  try {
+    // Keep the entire original draft in place until the new catalog is available.
+    const catalog = await fetchEntryCatalog(session.token, customerID, [])
+    if (intent !== customerEditorIntentSequence || !formData.value) return
+    const families = catalog.product_families || []
+    const items = repriceEmployeeCustomerItems(form.value.items, families, customerID)
+    closeProductSelector()
+    pendingEditCatalog.value = undefined
+    catalogRevision = catalog.selected_revision || catalog.revision
+    formData.value = {
+      ...formData.value, customers: [target], delivery_warehouses: [],
+      product_families: families, price_table_options: catalog.price_table_options || [],
+    }
+    form.value.customer_id = customerID
+    form.value.selected_price_table_ids = catalog.selected_price_table_ids || []
+    form.value.delivery_warehouse_code = customerID === originalCustomerID.value ? originalWarehouseCode.value : ''
+    form.value.items = items
+    quantityInputs.value = {}
+    form.value.freight_state = emptyFreightState()
+    form.value.shipping_amount = 0
+    applyCustomerShipping(target)
+    closeCustomerSelector()
+    void loadCustomerWarehouses(customerID)
+    uni.showToast({ title: items.some(item => item.validation_error)
+      ? '部分商品需重新选择，请核对' : '已更新客户资料和价格，请核对', icon: 'none' })
+  } catch (cause) {
+    if (intent !== customerEditorIntentSequence) return
+    uni.showToast({ title: cause instanceof Error ? cause.message : '新客户目录加载失败，请重试', icon: 'none' })
+  } finally {
+    if (intent === customerEditorIntentSequence) customerSelectorBusy.value = false
+  }
 }
 
 function clearUnavailableCustomerData(cause: unknown) {
@@ -545,7 +618,8 @@ async function changeNamedPriceTable(group: PriceTableGroup, event: { detail: { 
 }
 
 async function chooseCustomer(customer: EmployeeOrderCustomer, selection?: HomeSelection) {
-  if (isEditMode.value || loading.value || !formData.value) return
+  if (loading.value || !formData.value) return
+  if (isEditMode.value) return replaceOrderCustomer(Number(customer.id))
   const revision = recipientRevision
   const selectedBefore = form.value.items.filter((item) => item.product_id > 0).length
   const customerChanged = Number(form.value.customer_id || 0) !== Number(customer.id)
@@ -886,7 +960,7 @@ async function loadEntryForCustomer(customerID: number, preferred: number[], hom
 function applyDefaultOptions() {
   form.value.source_id ||= formData.value?.sources[0]?.id || 0
   form.value.order_type_id ||= formData.value?.order_types[0]?.id || 0
-  form.value.pay_status_id ||= formData.value?.pay_statuses[0]?.id || 0
+  form.value.pay_status_id ||= paymentOptions.value[0]?.id || 0
   form.value.ship_status_id ||= formData.value?.ship_statuses[0]?.id || 0
 }
 
@@ -944,6 +1018,8 @@ async function loadForm() {
       : undefined)
     if (detailResponse && isEditMode.value) {
       const allowed = detailResponse.can_edit ?? detailResponse.order.can_edit
+      const state = employeeOrderFinance(detailResponse.order.finance_review)
+      if (state.blocked) throw new Error(state.hint)
       if (allowed === false) {
         throw new Error(detailResponse.edit_block_reason || detailResponse.order.edit_block_reason || '订单当前不能编辑')
       }
@@ -951,6 +1027,10 @@ async function loadForm() {
     if (revision !== recipientRevision) return
     const targetCustomerID = Number(detailResponse?.order.customer_id || 0)
     const edit = isEditMode.value ? detailResponse?.order : undefined
+    financeReview.value = edit?.finance_review
+    originalCustomerID.value = Number(edit?.customer_id || 0)
+    originalWarehouseCode.value = edit?.delivery_warehouse_code || ''
+    originalTotal.value = edit?.grand_total || ''
     pendingEditCatalog.value = edit
     const [initial, draftResponse] = edit ? [undefined, undefined] : await Promise.all([
       loadEntryForCustomer(targetCustomerID, storedPriceTables(detailResponse?.order), home?.base),
@@ -1019,7 +1099,7 @@ async function loadForm() {
           receiver_phone: String(detail.receiver_phone || ''),
           receiver_address: String(detail.receiver_address || ''),
           receiver_company: String(detail.receiver_company || ''),
-          shipping_amount: detail.delivery_mode === 'customer_stock' ? 0 : Number(detail.shipping_amount || detail.payment_shipping_amount || 0),
+          shipping_amount: detail.delivery_mode === 'customer_stock' ? 0 : Number(detail.shipping_amount || 0),
           discount_amount: employeeOrderEditableOrderDiscount(
             detail.discount_amount,
             detail.items || [],
@@ -1122,7 +1202,7 @@ function validateOrder(): boolean {
       uni.showToast({ title: '请上传付款凭证', icon: 'none' })
       return false
     }
-    if (selectedPaymentStatus.value.includes('已收款') && (!/^\d+(\.\d{1,2})?$/.test(String(form.value.payment_goods_amount ?? '')) || !/^\d+(\.\d{1,2})?$/.test(String(form.value.payment_shipping_amount ?? '')))) {
+    if (!financeReview.value && selectedPaymentStatus.value.includes('已收款') && (!/^\d+(\.\d{1,2})?$/.test(String(form.value.payment_goods_amount ?? '')) || !/^\d+(\.\d{1,2})?$/.test(String(form.value.payment_shipping_amount ?? '')))) {
       uni.showToast({ title: '请填写实收货款和运费', icon: 'none' })
       return false
     }
@@ -1131,7 +1211,7 @@ function validateOrder(): boolean {
     uni.showToast({ title: '请选择客户', icon: 'none' })
     return false
   }
-  if (newRetainedOrder.value && (warehouseLoading.value || !deliveryWarehouses.value.some(row => row.code === form.value.delivery_warehouse_code))) {
+  if (needsWarehouseSelection.value && (warehouseLoading.value || !deliveryWarehouses.value.some(row => row.code === form.value.delivery_warehouse_code))) {
     uni.showToast({ title: '请选择客户仓库', icon: 'none' })
     return false
   }
@@ -1206,7 +1286,7 @@ function isPriceCatalogInvalidationError(cause: unknown): boolean {
 async function submit() {
   if (!recipientAllowed.value) return
   if (clearingDraft.value || savingDraft.value || saving.value || voucherUploading.value) return
-  if (productCatalogLoading.value) return
+  if (productCatalogLoading.value || customerSelectorBusy.value || finance.value.blocked) return
   if (!validateOrder()) return
   saving.value = true
   const revision = recipientRevision
@@ -1225,7 +1305,7 @@ async function submit() {
       payment_method: newRetainedOrder.value ? '' : form.value.payment_method || '',
       ...(needsPaymentVoucher.value && form.value.payment_voucher_asset_id
         ? { payment_voucher_asset_id: form.value.payment_voucher_asset_id } : {}),
-      ...(!newRetainedOrder.value && selectedPaymentStatus.value.includes('已收款') ? {
+      ...(!financeReview.value && !newRetainedOrder.value && selectedPaymentStatus.value.includes('已收款') ? {
         payment_goods_amount: Number(form.value.payment_goods_amount), payment_shipping_amount: Number(form.value.payment_shipping_amount),
       } : {}),
       ship_status_id: form.value.ship_status_id,
@@ -1240,19 +1320,25 @@ async function submit() {
       notes: form.value.notes,
       items: buildEmployeeOrderItemsPayload(form.value.items),
     }
-    if (!retainedOrder.value && !orderFreight.value?.edit_locked) {
+    if (!retainedOrder.value && !freightLocked.value) {
       const quote = await freightEstimator.value?.preview()
       if (revision !== recipientRevision) return
       if (!quote && !form.value.freight_state?.preserveExisting) throw new Error('请完善收件地区和运费配置后重试')
       Object.assign(payload, freightEstimator.value?.payload())
     }
     if (isEditMode.value) {
-      await updateEmployeeOrder(token, editOrderID.value, {
+      const result = await updateEmployeeOrder(token, editOrderID.value, {
         ...payload,
+        ...(finance.value.locked ? { submit_correction: true } : {}),
         edit_revision: String(form.value.edit_revision || ''),
       })
       if (revision !== recipientRevision) return
-      uni.showToast({ title: '订单已更新', icon: 'success' })
+      if (result?.correction_id) {
+        financeReview.value = { status: 'confirmed', ...financeReview.value, correction_id: result.correction_id }
+        uni.showToast({ title: '已提交财务更正', icon: 'success' })
+      } else {
+        uni.showToast({ title: '订单已更新', icon: 'success' })
+      }
       returnToOrderDetail()
       return
     }
@@ -1300,8 +1386,23 @@ async function submit() {
       return
     }
     if (isEditMode.value && cause instanceof MiniRequestError && cause.statusCode === 409) {
+      if (cause.code === 'finance_correction_required' || cause.message.includes('请提交财务更正')) {
+        // Keep the local draft. Only the next explicit submit may create a request.
+        const closed = cause.message.includes('结账')
+        financeReview.value = { ...financeReview.value, status: closed ? 'closed' : 'confirmed', actual_cents: null }
+        uni.showModal({
+          title: closed ? '本月已结账' : '财务已完成对账',
+          content: '修改内容已保留，原单未更改。请核对后点击“提交财务更正”。',
+          showCancel: false,
+        })
+        return
+      }
+      if (cause.message.includes('不能跨已结账月份')) {
+        uni.showModal({ title: '请核对订单日期', content: cause.message, showCancel: false })
+        return
+      }
       uni.showModal({
-        title: '订单已不能编辑',
+        title: cause.code === 'finance_correction_pending' ? '请查看财务处理记录' : '订单已不能编辑',
         content: cause.message || '订单状态已经变化，请返回详情查看最新状态',
         showCancel: false,
         success: () => { if (revision === recipientRevision) returnToOrderDetail() },
@@ -1327,6 +1428,13 @@ watch(() => recipientAllowed.value ? consentScope(session) + session.token : '',
   formData.value = undefined
   form.value = createOrderForm()
   customerSelectorOpen.value = false
+  customerSelectorBusy.value = false
+  editCustomers.value = []
+  financeReview.value = undefined
+  originalCustomerID.value = 0
+  originalWarehouseCode.value = ''
+  originalTotal.value = ''
+  originalPaymentStatusID.value = 0
   customerQuery.value = ''
   customerEditorOpen.value = false
   customerContext.value = undefined
@@ -1391,7 +1499,7 @@ watch(() => props.resumeVersion, () => {
     <template v-else>
     <view class="panel">
       <view class="title-row">
-        <text class="title">{{ isEditMode ? '编辑销售订单' : (isCopyMode ? '复制销售订单' : '新建销售订单') }}</text>
+        <text class="title">{{ isEditMode ? (finance.locked ? '申请更正订单' : '编辑销售订单') : (isCopyMode ? '复制销售订单' : '新建销售订单') }}</text>
         <text v-if="!isEditMode && !isCopyMode && draftRecord" class="draft-meta">草稿 {{ draftRecord.updated_at }}</text>
       </view>
 
@@ -1412,6 +1520,14 @@ watch(() => props.resumeVersion, () => {
       </view>
 
       <template v-else-if="formData">
+      <view v-if="isEditMode && financeReview" class="finance-notice" :class="{ reviewed: finance.locked }">
+        <view class="finance-status">
+          <text>{{ finance.label }}</text>
+          <text v-if="finance.actual">财务确认实收 ¥{{ finance.actual }}</text>
+        </view>
+        <text>{{ finance.hint }}</text>
+        <text v-if="financeReview.fulfillment_started">订单已进入履约，修改后请核对生产和发货安排。</text>
+      </view>
       <text class="label">订单日期</text>
       <picker mode="date" :value="form.order_date" @change="form.order_date = ($event.detail as any).value">
         <view class="field selector-field">{{ form.order_date }}</view>
@@ -1421,11 +1537,11 @@ watch(() => props.resumeVersion, () => {
       <view class="customer-field-row">
         <view
           class="field selector-field customer-field"
-          :class="{ muted: isEditMode || loading || !formData }"
+          :class="{ muted: !canSearchCustomer }"
           @tap="openCustomerSelector"
         >
           <text>{{ selectedCustomer?.name || '搜索并选择客户 *' }}</text>
-          <text v-if="!isEditMode" class="chevron">›</text>
+          <text class="chevron">›</text>
         </view>
         <button
           v-if="!isEditMode && selectedCustomer?.can_maintain"
@@ -1436,6 +1552,7 @@ watch(() => props.resumeVersion, () => {
         </button>
       </view>
 
+      <text v-if="editCustomerChanged" class="hint">已按新客户重选价格表和收件资料，请核对商品、单价和运费。</text>
       <text v-if="form.customer_id && priceTablePickerDisabled && !namedPriceTableGroups.length && !pendingEditCatalog" class="hint">正在读取下单价格表…</text>
       <view v-if="form.customer_id && namedPriceTableGroups.length" class="card named-price-tables">
       <text class="section-title">下单价格表</text>
@@ -1455,15 +1572,15 @@ watch(() => props.resumeVersion, () => {
       </picker>
       <view v-if="retainedOrder">
         <text class="label">目标客户仓库</text>
-        <view v-if="isEditMode" class="field">{{ deliveryWarehouses[deliveryWarehouseIndex]?.name || form.delivery_warehouse_code || '原订单客户仓' }}</view>
+        <view v-if="!needsWarehouseSelection" class="field">{{ deliveryWarehouses[deliveryWarehouseIndex]?.name || form.delivery_warehouse_code || '原订单客户仓' }}</view>
         <picker v-else :range="deliveryWarehouses.map(row => row.name)" :value="Math.max(0, deliveryWarehouseIndex)" :disabled="warehouseLoading || !deliveryWarehouses.length" @change="selectDeliveryWarehouse">
           <view class="field selector-field">{{ warehouseLoading ? '正在加载客户仓库…' : deliveryWarehouses[deliveryWarehouseIndex]?.name || '请选择客户仓库' }}<text>⌄</text></view>
         </picker>
-        <view v-if="warehouseError && !isEditMode" class="hint">
+        <view v-if="warehouseError && needsWarehouseSelection" class="hint">
           <text>{{ warehouseError }}</text>
           <button class="compact-action" @tap="loadCustomerWarehouses(form.customer_id)">重试加载客户仓</button>
         </view>
-        <text class="hint">本单留厂，不收运费。新单保存后从订单详情登记实际收款。</text>
+        <text class="hint">本单留厂，不收运费。可在订单详情登记付款。</text>
       </view>
 
     <view class="section-head">
@@ -1543,7 +1660,7 @@ watch(() => props.resumeVersion, () => {
         <text class="order-total-value">¥{{ orderItemsTotal.toFixed(2) }}</text>
       </view>
 
-      <EmployeeFreightEstimate v-if="!retainedOrder && form.customer_id" v-model="form.freight_state" ref="freightEstimator" :token="session.token" :customer-id="form.customer_id" :items="freightItems" :address="form.receiver_address" :order-id="isEditMode?editOrderID:0" :expected-token="orderFreight?.edit_token??orderFreight?.token??''" :locked="!!orderFreight?.edit_locked" :stored-quote="orderFreight" @amount-change="form.shipping_amount=$event" />
+      <EmployeeFreightEstimate v-if="!retainedOrder && form.customer_id" :key="form.customer_id" v-model="form.freight_state" ref="freightEstimator" :token="session.token" :customer-id="form.customer_id" :items="freightItems" :address="form.receiver_address" :order-id="isEditMode?editOrderID:0" :expected-token="orderFreight?.edit_token??orderFreight?.token??''" :locked="freightLocked" :stored-quote="editCustomerChanged ? undefined : orderFreight" @amount-change="form.shipping_amount=$event" />
       <view class="fee-editor-grid">
         <view>
           <text class="label">优惠（元）</text>
@@ -1561,25 +1678,28 @@ watch(() => props.resumeVersion, () => {
         <text v-if="preservedRoundToInt">原订单应收按原设置向下取整</text>
       </view>
       <view class="order-total grand-total">
-        <text>订单应收合计</text>
+        <view>
+          <text>订单应收合计</text>
+          <text v-if="isEditMode && originalTotal && Number(originalTotal) !== orderGrandTotal" class="previous-amount">原应收 ¥{{ originalTotal }}</text>
+        </view>
         <text class="order-total-value">¥{{ orderGrandTotal.toFixed(2) }}</text>
       </view>
 
-      <view class="section-title standalone">付款</view>
-      <text v-if="newRetainedOrder" class="hint">保存订单后登记实际收款。</text>
+      <view class="section-title standalone">付款登记</view>
+      <text v-if="newRetainedOrder" class="hint">保存订单后可登记付款。</text>
       <view v-else>
       <text class="label">付款状态</text>
       <view v-if="freeSampleSettlement" class="field">无需收款 · 已结清</view>
-      <picker v-else :range="formData?.pay_statuses || []" range-key="name" :value="Math.max(0, (formData?.pay_statuses || []).findIndex(s => s.id === form.pay_status_id))" @change="selectPaymentStatus">
+      <picker v-else :range="paymentOptions" range-key="name" :value="Math.max(0, paymentOptions.findIndex(s => s.id === form.pay_status_id))" @change="selectPaymentStatus">
         <view class="field">{{ selectedPaymentStatus || '选择付款状态' }}</view>
       </picker>
-      <view v-if="!freeSampleSettlement" class="prepayment-editor">
-        <text class="label">已支付预付款（元）</text>
-        <input v-model="form.prepayment_amount" class="field" type="digit" placeholder="填写实际已收金额" @input="onManualPrepayment" />
+      <view v-if="!freeSampleSettlement && (selectedPaymentStatus.includes('预付款') || Number(form.prepayment_amount) > 0)" class="prepayment-editor">
+        <text class="label">登记预付款（元）</text>
+        <input v-model="form.prepayment_amount" class="field" type="digit" placeholder="填写预付款金额" @input="onManualPrepayment" />
         <view class="prepayment-presets">
           <button v-for="rate in prepaymentPresets" :key="rate" :class="{ selected: prepaymentRate === rate }" @tap="applyPrepaymentPreset(rate)">{{ rate }}%</button>
         </view>
-        <text class="hint">按应收合计 ¥{{ orderGrandTotal.toFixed(2) }} 计算（含运费）；可修改实际已收金额。</text>
+        <text class="hint">按应收合计 ¥{{ orderGrandTotal.toFixed(2) }} 计算（含运费），可手动修改。</text>
       </view>
       <view v-if="selectedPaymentStatus.includes('预付款') || /已付|已收|已支付/.test(selectedPaymentStatus)">
         <text class="label">收款方式</text>
@@ -1587,7 +1707,7 @@ watch(() => props.resumeVersion, () => {
           <view class="field">{{ form.payment_method || '选择收款方式' }}</view>
         </picker>
       </view>
-      <view v-if="selectedPaymentStatus.includes('已收款')">
+      <view v-if="!financeReview && selectedPaymentStatus.includes('已收款')">
         <text class="label">实收货款（元）</text>
         <input v-model="form.payment_goods_amount" class="field" type="digit" placeholder="填写实收货款" />
         <text class="label">实收运费（元）</text>
@@ -1597,7 +1717,7 @@ watch(() => props.resumeVersion, () => {
         <text class="label">付款凭证</text>
         <button :loading="voucherUploading" :disabled="saving || voucherUploading" @tap="choosePaymentVoucher">{{ form.payment_voucher_asset_id ? '已上传 · 更换凭证' : '上传付款截图' }}</button>
       </view>
-      <PaymentSummary :order="{ pay_status: selectedPaymentStatus, prepayment_amount: String(form.prepayment_amount || 0), grand_total: String(orderGrandTotal) }" />
+      <text v-if="!freeSampleSettlement" class="hint">付款状态和凭证仅作登记，实收由财务核对。</text>
       </view>
 
       <view v-if="!retainedOrder">
@@ -1638,10 +1758,10 @@ watch(() => props.resumeVersion, () => {
         <button
           class="submit"
           :loading="saving"
-          :disabled="saving || savingDraft || clearingDraft || loading || productCatalogLoading || Boolean(loadError)"
+          :disabled="saving || savingDraft || clearingDraft || loading || productCatalogLoading || customerSelectorBusy || finance.blocked || Boolean(loadError)"
           @tap="submit"
         >
-          {{ isEditMode ? '保存修改' : '提交订单' }}
+          {{ isEditMode ? finance.action : '提交订单' }}
         </button>
       </view>
       </template>
@@ -1651,12 +1771,12 @@ watch(() => props.resumeVersion, () => {
       <PullUpBrandFooter :revealed="pullUpBrandRevealed" />
     </view>
 
-    <view v-if="customerSelectorOpen && !isEditMode" class="overlay" @tap.self="closeCustomerSelector">
+    <view v-if="customerSelectorOpen" class="overlay" @tap.self="closeCustomerSelector">
       <view class="select-sheet" @tap.stop>
         <view class="sheet-head">
           <text class="sheet-title">选择客户</text>
           <view class="sheet-actions">
-            <text v-if="canCreateCustomer && !loading" class="sheet-create" @tap="openCustomerCreate">新增客户</text>
+            <text v-if="canCreateCustomer && !loading && !isEditMode" class="sheet-create" @tap="openCustomerCreate">新增客户</text>
             <text class="sheet-close" @tap="closeCustomerSelector">关闭</text>
           </view>
         </view>
@@ -1668,11 +1788,11 @@ watch(() => props.resumeVersion, () => {
           placeholder="搜索客户名称 / 拼音 / 首字母"
         />
         <scroll-view scroll-y class="option-list">
-          <text v-if="loading" class="empty-state">正在读取可选客户…</text>
-          <view v-for="customer in (loading ? [] : filteredCustomers)" :key="customer.id" class="option-row" @tap="chooseCustomer(customer)">
+          <text v-if="loading || customerSelectorBusy" class="empty-state">正在读取可选客户和价格表…</text>
+          <view v-for="customer in (loading || customerSelectorBusy ? [] : filteredCustomers)" :key="customer.id" class="option-row" @tap="chooseCustomer(customer)">
             <text class="option-name">{{ customer.name }}</text>
           </view>
-          <text v-if="!loading && !filteredCustomers.length" class="empty-state">没有找到客户</text>
+          <text v-if="!loading && !customerSelectorBusy && !filteredCustomers.length" class="empty-state">没有找到客户</text>
         </scroll-view>
         <text class="result-hint">最多显示 20 条，请输入更多关键词缩小范围</text>
       </view>
@@ -1704,6 +1824,11 @@ watch(() => props.resumeVersion, () => {
 </template>
 
 <style scoped>
+.finance-notice { display: flex; flex-direction: column; gap: 6rpx; padding: 18rpx 20rpx; margin: 12rpx 0 24rpx; background: #edf6f1; border-radius: 14rpx; color: #365d48; font-size: 25rpx; line-height: 1.5; }
+.finance-notice.reviewed { color: #804f10; background: #fff5e6; }
+.finance-status { display: flex; justify-content: space-between; gap: 8rpx; flex-wrap: wrap; font-weight: 700; font-size: 27rpx; }
+.previous-amount { display: block; font-size: 24rpx; line-height: 1.5; color: #62766b; font-weight: normal; }
+
 .prepayment-presets{display:flex;gap:16rpx;margin:12rpx 0}.prepayment-presets button{flex:1;margin:0;font-size:28rpx;line-height:2.4;color:#2563eb;background:#eff6ff}.prepayment-presets button.selected{color:#fff;background:#2563eb}
 .page { min-height: 100vh; padding: 28rpx; background: #f5f7f6; box-sizing: border-box; }
 .panel { padding: 28rpx; background: #fff; border-radius: 18rpx; }

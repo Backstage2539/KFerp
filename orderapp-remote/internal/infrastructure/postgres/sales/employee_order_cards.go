@@ -99,7 +99,17 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 	if err != nil {
 		return salesapp.EmployeeOrderCardsPage{}, err
 	}
+	states, err := r.financeStates(ctx, ids)
+	if err != nil {
+		return salesapp.EmployeeOrderCardsPage{}, err
+	}
 	for i := range page.Rows {
+		v := &page.Rows[i]
+		v.FinanceReview = states[v.ID]
+		if v.FinanceReview != nil {
+			v.FinanceReview.ConfirmedBy = ""
+		}
+		financeDisplay(v.FinanceReview, v.GrandTotal, &v.PaidAmount, &v.UnpaidAmount)
 		page.Rows[i].FulfillmentProgress = progress[page.Rows[i].ID]
 	}
 	return page, nil

@@ -7,6 +7,7 @@
       </div>
       <div class="toolbar">
         <input v-model="month" type="month" @change="load" />
+        <button v-if="!customerAccountActor" type="button" @click="reviewsOpen = true">订单对账</button>
         <button class="secondary" type="button" @click="load" :disabled="loading">刷新</button>
       </div>
     </section>
@@ -53,11 +54,13 @@
       <button type="button" @click="go('financeReport')">经营报告</button>
       <button type="button" @click="go('financeSettings')">财务设置</button>
     </section>
+    <FinanceOrderReviews v-if="reviewsOpen && !customerAccountActor" :month="month" @close="reviewsOpen = false" @updated="load" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import FinanceOrderReviews from './FinanceOrderReviews.vue'
 import FinanceDailyPanel from './FinanceDailyPanel.vue'
 import { fetchFinanceDashboard } from '../api/finance.js'
 import {
@@ -70,7 +73,8 @@ import {
   taxpayerTypeLabel,
 } from '../lib/finance.js'
 
-const props = defineProps({ viewParams: { type: Object, default: () => ({}) } })
+const reviewsOpen = ref(false)
+const props = defineProps({ customerAccountActor:Boolean, viewParams: { type: Object, default: () => ({}) } })
 const returnMonth = String(props.viewParams?.month || '')
 const month = ref(/^\d{4}-(0[1-9]|1[0-2])$/.test(returnMonth) ? returnMonth : currentMonth())
 const initialReturnDate = ref(String(props.viewParams?.date || ''))

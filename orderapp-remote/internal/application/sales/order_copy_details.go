@@ -155,11 +155,16 @@ func BuildOrderDetailsText(snapshot OrderCopySnapshot) string {
 	if fee := salesdomain.SalesOrderOtherFeeText(o.OtherFee, strings.Join(strings.Fields(o.OtherFeeNote), " ")); fee != "" {
 		lines = append(lines, "其他费用："+fee)
 	}
-	lines = append(lines,
-		"合计付款："+copyPaidAmount(snapshot.PayStatus, o)+"元"+totalNote,
-		"",
-		"订单详情：",
-	)
+	if review := o.FinanceReview; review != nil {
+		paid := "待财务核对"
+		if review.ActualCents != nil {
+			paid = fmt.Sprintf("%d.%02d元", *review.ActualCents/100, *review.ActualCents%100)
+		}
+		lines = append(lines, "订单应收："+copyValue(o.GrandTotal)+"元"+totalNote, "实收："+paid)
+	} else {
+		lines = append(lines, "合计付款："+copyPaidAmount(snapshot.PayStatus, o)+"元"+totalNote)
+	}
+	lines = append(lines, "", "订单详情：")
 	for i, item := range o.Items {
 		name := copyValue(copyFirst(item.CustomerProductDisplayNameSnapshot, item.ProductNameSnapshot, item.Product))
 		lines = append(lines, fmt.Sprintf("%d. %s｜%s｜%s %s", i+1, name, copySpec(item), copyQuantity(item.Qty), copyValue(item.Unit)))

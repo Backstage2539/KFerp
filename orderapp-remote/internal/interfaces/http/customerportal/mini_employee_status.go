@@ -61,6 +61,11 @@ func miniEmployeeStatusBlockReason(access miniEmployeeOrderAccess, ed *salesapp.
 	if access.row.IsVoid || ed != nil && ed.IsVoid {
 		return "订单已作废，不能修改状态"
 	}
+	if ed != nil {
+		if block := miniEmployeeFinanceBlock(ed.FinanceReview); block != "" {
+			return block
+		}
+	}
 	if access.row.ConfirmationRequired && access.row.ConfirmationStatus != "accepted" {
 		return "订单尚未确认，请先确认订单后再修改付款或发货状态"
 	}
@@ -93,7 +98,7 @@ func (h miniEmployeeOrderHandler) updateStatus(c echo.Context) error {
 		return miniEmployeeOrderNotFound(c)
 	}
 	if reason := miniEmployeeStatusBlockReason(access, form.EditData); reason != "" {
-		return c.JSON(http.StatusConflict, map[string]string{"error": reason})
+		return miniEmployeeEditConflict(c, reason)
 	}
 	if (access.row.ConfirmationRequired || access.row.DeliveryMode == "customer_stock") && req.ShipStatusID != form.EditData.ShipStatusID {
 		return c.JSON(http.StatusConflict, map[string]string{"error": "履约订单的发货状态由实际履约进度更新，请通过发货操作处理"})
@@ -118,7 +123,7 @@ func (h miniEmployeeOrderHandler) updateStatus(c echo.Context) error {
 			return c.JSON(http.StatusConflict, map[string]string{"error": constraint.Message})
 		}
 		if message, conflict := salesapp.OrderEditConflictMessage(err); conflict {
-			return c.JSON(http.StatusConflict, map[string]string{"error": message})
+			return miniEmployeeEditConflict(c, message)
 		}
 		if message, known := miniOrderKnownBusinessErrorText(err); known {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": message})

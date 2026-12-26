@@ -81,6 +81,17 @@ func (r Repository) OrderEditability(ctx context.Context, orderID int64) (salesa
 }
 
 func (r Repository) purchaseOrderEditability(ctx context.Context, q orderEditabilityQueryer, id int64, state salesapp.OrderEditState) (salesapp.OrderEditability, error) {
+	// A sales edit may need a finance correction, but it should still open the
+	// editor. A customer-initiated revision keeps the original fulfillment gate.
+	if !state.IsVoid {
+		standard, err := standardReviewOrder(ctx, q, r.schema, id)
+		if err != nil {
+			return salesapp.OrderEditability{}, err
+		}
+		if standard {
+			return salesapp.OrderEditability{CanEdit: true}, nil
+		}
+	}
 	if state.HasProductionPlan && !state.HasProduceBatch && !state.HasShipment && !state.HasStockAllocation && !state.HasStockDeduction {
 		plans, err := r.unstartedPurchasePlans(ctx, q, id)
 		if err != nil {

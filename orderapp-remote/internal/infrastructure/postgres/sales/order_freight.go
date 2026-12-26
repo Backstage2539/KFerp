@@ -11,6 +11,18 @@ import (
 )
 
 func protectFreightReceiptsTx(ctx context.Context, tx pgx.Tx, schema string, id int64, c *salesapp.SaveOrderCommand, shipping, total float64) error {
+	// Employee payment registration is distinct from reconciliation. The
+	// order-level finance guard has checked the period, version and reviewer.
+	// Neither a status nor the previous receivable is proof of cash. Even an
+	// existing receipt may legitimately differ from the newly corrected order.
+	// This path never posts, reverses or infers a receipt.
+	if c.FinanceEditable && !c.CustomerSubmission && c.EditID == id && id > 0 {
+		var previous int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT COALESCE(payment_voucher_asset_id,0) FROM %s.orders WHERE id=$1", schema), id).Scan(&previous); err != nil {
+			return err
+		}
+		return validatePaidVoucherTx(ctx, tx, schema, false, "", previous, c.PaymentVoucherAssetID, c.Actor)
+	}
 	var oldShipping, paid, goods, freight, prepay, oldTotal float64
 	var voucher, status int64
 	var statusName string

@@ -4,6 +4,7 @@ import {
   fetchEmployeeOrderDetail, updateEmployeeOrderStatus,
   type EmployeeOrder, type EmployeeOrderDetailResponse,
 } from '../api/customerPortal'
+import { employeeOrderFinance, employeePaymentOptions } from '../utils/employeeOrderFinance'
 import { employeeReceiptMethods } from '../composables/useEmployeeOrderStatus'
 import { chooseEmployeePaymentVoucher } from '../utils/employeePaymentVoucher'
 import { useSessionStore } from '../stores/session'
@@ -23,10 +24,16 @@ const voucherName = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const options = computed(() => field.value === 'pay' ? detail.value?.status_options?.pay_statuses || [] : detail.value?.status_options?.ship_statuses || [])
+const locked = computed(() => employeeOrderFinance(props.order.finance_review).locked)
+const options = computed(() => {
+  if (field.value === 'ship') return detail.value?.status_options?.ship_statuses || []
+  const pay = detail.value?.status_options?.pay_statuses || []
+  const order = detail.value?.order
+  return order?.finance_review ? employeePaymentOptions(pay, order.pay_status_id) : pay
+})
 const selectedName = computed(() => options.value.find(item => item.id === selected.value)?.name || '')
 const paid = computed(() => /已付款|已收款|已支付/.test(selectedName.value))
-const received = computed(() => selectedName.value.includes('已收款'))
+const received = computed(() => !detail.value?.order.finance_review && selectedName.value.includes('已收款'))
 watch(selected, () => {
   if (!detail.value || field.value !== 'pay') return
   prepayment.value = detail.value.order.prepayment_amount || '0'
@@ -39,11 +46,15 @@ function close() {
 }
 
 async function open(target: 'pay' | 'ship') {
-  if (loading.value || saving.value) return
+  if (loading.value || saving.value || locked.value) return
   loading.value = true
   error.value = ''
   try {
     const result = await fetchEmployeeOrderDetail(session.token, props.order.id)
+    if (employeeOrderFinance(result.order.finance_review).locked) {
+      emit('changed', props.order.id)
+      throw new Error('订单已对账，请在详情中申请财务更正')
+    }
     if (!result.can_update_status || (target === 'ship' && !result.can_update_ship_status)) {
       throw new Error(target === 'ship' ? result.ship_status_update_block_reason || '当前订单无法修改发货状态' : result.status_update_block_reason || '当前订单无法修改付款状态')
     }
@@ -64,7 +75,7 @@ async function open(target: 'pay' | 'ship') {
 }
 
 async function chooseVoucher() {
-  if (loading.value || saving.value) return
+  if (loading.value || saving.value || locked.value) return
   loading.value = true
   try {
     const asset = await chooseEmployeePaymentVoucher(session.token, props.order.id)
@@ -82,7 +93,7 @@ async function chooseVoucher() {
 
 async function save() {
   const current = detail.value?.order
-  if (!current || !field.value || saving.value || loading.value) return
+  if (!current || !field.value || saving.value || loading.value || locked.value) return
   if (!options.value.some(item => item.id === selected.value)) { error.value = '请选择状态'; return }
   const previousStatus = field.value === 'pay' ? Number(current.pay_status_id || 0) : Number(current.ship_status_id || 0)
   if (field.value === 'ship' && selected.value === previousStatus) {
@@ -126,10 +137,11 @@ async function save() {
 
 <template>
   <view class="statuses">
-    <view v-if="order.pay_status !== '无需收款'" class="status" @tap.stop="open('pay')">付款 {{ order.pay_status || '-' }} <text>⌄</text></view>
+    <view v-if="locked" class="status">付款 {{ order.pay_status || '-' }}</view>
+    <view v-else-if="order.pay_status !== '无需收款'" class="status" @tap.stop="open('pay')">付款 {{ order.pay_status || '-' }} <text>⌄</text></view>
     <view v-else class="status">无需收款</view>
     <view v-if="order.delivery_mode === 'customer_stock'" class="status">无需发货</view>
-    <view v-else-if="order.confirmation_required" class="status">发货 {{ order.ship_status || '-' }}</view>
+    <view v-else-if="locked || order.confirmation_required" class="status">发货 {{ order.ship_status || '-' }}</view>
     <view v-else class="status" @tap.stop="open('ship')">发货 {{ order.ship_status || '-' }} <text>⌄</text></view>
   </view>
   <view v-if="field" class="overlay" @tap.stop="close">

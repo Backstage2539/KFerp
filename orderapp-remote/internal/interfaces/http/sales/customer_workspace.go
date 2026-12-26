@@ -259,6 +259,8 @@ func customerEditDataForAPI(ed *OrderEditData, customer bool) map[string]any {
 	if !customer {
 		return data
 	}
+	delete(data, "finance_review")
+	delete(data, "edit_followups")
 	delete(data, "quote_source_trace")
 	delete(data, "production_source_trace")
 	raw, _ := json.Marshal(data["items"])

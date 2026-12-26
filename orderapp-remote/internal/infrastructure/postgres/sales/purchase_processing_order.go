@@ -116,7 +116,7 @@ func (r Repository) withdrawPurchasePlansTx(ctx context.Context, tx pgx.Tx, orde
 	return err
 }
 
-func (r Repository) editablePurchasedLinesTx(ctx context.Context, tx pgx.Tx, order int64) (map[int64]storedPurchaseLine, error) {
+func (r Repository) editablePurchasedLinesTx(ctx context.Context, tx pgx.Tx, order int64, keepPlanned bool) (map[int64]storedPurchaseLine, error) {
 	out := map[int64]storedPurchaseLine{}
 	if order <= 0 || !relationExistsTx(ctx, tx, r.schema+".order_purchase_processing") {
 		return out, nil
@@ -136,7 +136,7 @@ func (r Repository) editablePurchasedLinesTx(ctx context.Context, tx pgx.Tx, ord
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(out) > 0 {
+	if len(out) > 0 && !keepPlanned {
 		var locked bool
 		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.production_plan_items pi JOIN %[1]s.production_plans p ON p.id=pi.production_plan_id JOIN %[1]s.order_purchase_processing a ON a.source_item_id=(pi.sales_spec_snapshot_json->>'purchase_source_item_id')::bigint WHERE a.order_id=$1 AND p.status NOT IN('cancelled','archived'))`, r.schema), order).Scan(&locked)
 		if err != nil {

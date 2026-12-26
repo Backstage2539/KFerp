@@ -155,3 +155,13 @@ it('renders free-sample payment, fulfillment shipping and retained-order shippin
   expect(retained.status('无需发货').props.onTap).toBeUndefined()
   expect(api.detail).not.toHaveBeenCalled()
 })
+
+it.each([{ status: 'confirmed' }, { status: 'closed' }, { status: 'pending', correction_id: 71 }])(
+  'keeps registered statuses visible without a quick-edit bypass for %o', async finance_review => {
+    const ui = mount({ finance_review })
+    expect(text(ui.root)).toContain('未付款')
+    expect(text(ui.root)).toContain('未发货')
+    expect(nodes(ui.root).filter(el => el.props.class === 'status' && el.props.onTap)).toHaveLength(0)
+    expect(api.update).not.toHaveBeenCalled()
+  },
+)
