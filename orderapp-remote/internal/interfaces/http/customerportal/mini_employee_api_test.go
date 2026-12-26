@@ -2221,3 +2221,24 @@ func TestMiniEmployeeSalesOrderRegeneratesChangedOtherFee(t *testing.T) {
 		})
 	}
 }
+
+func TestMiniEmployeeOrderUpdateFreeShippingExplainsExistingReceipts(t *testing.T) {
+	const message = "费用调整将使已有真实收款超出应收，请先通过财务流程核对处理"
+	e := echo.New()
+	sales := &miniEmployeeSalesFake{
+		listResult: &salesapp.OrderListResult{Rows: []salesapp.OrderRow{{ID: 42, CustomerID: 8}}},
+		saveError:  errors.New(message),
+	}
+	registerMiniEmployeeAPI(e, employeePortalService(), sales)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, miniEmployeeLegacyFreightRequest(http.MethodPut, "/api/mini/employee/orders/42",
+		`"shipping_amount":0,"freight_protocol":"order_freight_v2","expected_freight_token":"old","freight_quote_token":"new","freight_override":{"charge_mode":"auto_current","free_shipping":true},`))
+	cmd := sales.save
+	if sales.saveCalls != 1 || cmd.EditID != 42 || cmd.ExpectedFreightToken != "old" || cmd.FreightQuoteToken != "new" || cmd.ShippingAmount != 0 ||
+		cmd.FreightOverride == nil || cmd.FreightOverride.FreeShipping == nil || !*cmd.FreightOverride.FreeShipping {
+		t.Fatalf("free shipping request did not reach SaveOrder: %+v", cmd)
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), message) {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

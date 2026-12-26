@@ -18,10 +18,19 @@ type miniOrderCopySales struct {
 	snapshot   *salesapp.OrderCopySnapshot
 }
 
-func (s *miniOrderCopySales) CopyOrderDetails(_ context.Context, id int64) (salesapp.OrderDetailsText, error) {
+type miniOrderCopyRepo struct {
+	salesapp.Repository
+	snapshot *salesapp.OrderCopySnapshot
+}
+
+func (r miniOrderCopyRepo) LoadOrderCopySnapshot(context.Context, int64) (*salesapp.OrderCopySnapshot, error) {
+	return r.snapshot, nil
+}
+
+func (s *miniOrderCopySales) CopyOrderDetails(ctx context.Context, id int64) (salesapp.OrderDetailsText, error) {
 	s.calls++
 	if s.snapshot != nil {
-		return salesapp.OrderDetailsText{OrderID: id, CustomerID: s.customerID, Text: salesapp.BuildOrderDetailsText(*s.snapshot)}, nil
+		return salesapp.NewService(miniOrderCopyRepo{snapshot: s.snapshot}).CopyOrderDetails(ctx, id)
 	}
 	return salesapp.OrderDetailsText{OrderID: id, CustomerID: s.customerID, Text: "订单号：SO-42\n付款状态：无需收款"}, nil
 }
@@ -30,11 +39,11 @@ func TestMiniOrderCopyDetailsRecipientAndCompactText(t *testing.T) {
 	for _, employee := range []bool{false, true} {
 		s := &miniOrderCopySales{customerID: 8, snapshot: &salesapp.OrderCopySnapshot{
 			PayStatus:        "未收款",
-			Order:            salesapp.OrderEditData{ID: 42, CustomerID: 8, OrderNo: "SO-20261019-0004", OrderDate: "2026-10-19", Items: []salesapp.OrderEditItem{{Product: "曲奇", Spec: "227g袋装", Qty: "1", Unit: "袋"}}},
+			Order:            salesapp.OrderEditData{ID: 42, CustomerID: 8, OrderNo: "SO-20261019-0004", OrderDate: "2026-10-19", Notes: "  周六到货  ", Items: []salesapp.OrderEditItem{{Product: "曲奇", Note: "商品行内部信息", Spec: "227g袋装", Qty: "1", Unit: "袋"}}},
 			DefaultRecipient: salesapp.OrderCopyRecipient{Name: "客户联系人", Phone: "13800000000", Address: "客户默认地址"},
 		}}
 		e := echo.New()
-		path := "/api/mini/orders/42/copy-details"
+		path := "/api/mini/orders/42/copy-details?employee=true&include_notes=1"
 		if employee {
 			s.listResult = &salesapp.OrderListResult{Rows: []salesapp.OrderRow{{ID: 42}}}
 			registerMiniEmployeeAPI(e, employeePortalService(), s)
@@ -52,6 +61,16 @@ func TestMiniOrderCopyDetailsRecipientAndCompactText(t *testing.T) {
 		var body salesapp.OrderDetailsText
 		if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(r.Body.String(), "商品行内部信息") {
+			t.Fatalf("unexpected item note in %s", r.Body.String())
+		}
+		if employee {
+			if !strings.HasSuffix(body.Text, "\n订单备注：周六到货") || strings.Count(r.Body.String(), "周六到货") != 1 {
+				t.Fatalf("expected one saved order note for employee, got %s", r.Body.String())
+			}
+		} else if strings.Contains(r.Body.String(), "周六到货") {
+			t.Fatalf("customer must not see internal order notes: %s", r.Body.String())
 		}
 		for _, want := range []string{"1. 曲奇｜227g袋装｜1 袋", "收件人：客户联系人", "电话：13800000000", "收件地址：客户默认地址"} {
 			if !strings.Contains(body.Text, want) {

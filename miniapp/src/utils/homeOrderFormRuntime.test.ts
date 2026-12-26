@@ -12,7 +12,7 @@ import type { PriceTableGroup, PriceTableOption } from './priceTables'
 
 const api = vi.hoisted(() => ({
   take: vi.fn(), base: vi.fn(), draft: vi.fn(), catalog: vi.fn(), warehouses: vi.fn(), priceTables: vi.fn(), peek: vi.fn(),
-  detail: vi.fn(), customers: vi.fn(), createOrder: vi.fn(), saveDraft: vi.fn(), deleteDraft: vi.fn(),
+  detail: vi.fn(), update: vi.fn(), customers: vi.fn(), createOrder: vi.fn(), saveDraft: vi.fn(), deleteDraft: vi.fn(),
 }))
 vi.mock('./homeOrderHandoff', async original => ({
   ...await original<typeof import('./homeOrderHandoff')>(), takeHomeOrderEntry: api.take,
@@ -24,7 +24,7 @@ vi.mock('../api/employeeEntry', () => ({
 vi.mock('../api/customerPortal', async original => ({
   ...await original<typeof import('../api/customerPortal')>(),
   fetchEmployeeOrderDraft: api.draft, fetchEmployeeOrderDetail: api.detail, fetchEmployeeCustomers: api.customers,
-  createEmployeeOrder: api.createOrder,
+  createEmployeeOrder: api.createOrder, updateEmployeeOrder: api.update,
   saveEmployeeOrderDraft: api.saveDraft, deleteEmployeeOrderDraft: api.deleteDraft,
 }))
 vi.mock('@dcloudio/uni-app', () => ({
@@ -53,7 +53,7 @@ function setup(consented = true, permissions: string[] = [], initialProps: { opt
   const component = Form as unknown as { setup: (props: object, ctx: object) => {
     form: Ref<EmployeeOrderDraftPayload>, formData: Ref<EmployeeOrderForm | undefined>,
     customerEditorOpen: Ref<boolean>, loadError: Ref<string>, productCatalogLoading: Ref<boolean>,
-    priceTablePickerDisabled: Ref<boolean>,
+    priceTablePickerDisabled: Ref<boolean>, needsPaymentVoucher: Ref<boolean>,
     namedPriceTableGroups: Ref<PriceTableGroup[]>,
     selectedNamedPriceTable(group: PriceTableGroup): PriceTableOption | undefined,
     changeNamedPriceTable(group: PriceTableGroup, event: { detail: { value: number } }): Promise<void>,
@@ -83,7 +83,7 @@ beforeEach(() => {
   vi.stubEnv('VITE_KFERP_ENVIRONMENT', 'development')
   vi.stubEnv('VITE_KFERP_API_BASE', 'https://dev.qacoohee.com/app')
   vi.stubGlobal('uni', { getStorageSync: vi.fn(), setStorageSync: vi.fn(), removeStorageSync: vi.fn(), showToast: vi.fn(),
-    setNavigationBarTitle: vi.fn(), showModal: vi.fn(), navigateTo: vi.fn() })
+    setNavigationBarTitle: vi.fn(), showModal: vi.fn(), navigateTo: vi.fn(), navigateBack: vi.fn() })
   api.base.mockResolvedValue(base)
   api.catalog.mockResolvedValue(catalog)
   api.priceTables.mockResolvedValue({ revision: 'empty', selected_price_table_ids: [], price_table_options: [] })
@@ -571,4 +571,79 @@ it.each(['edit_id', 'copy_id'])('ignores home_entry on an explicit %s route', as
   expect(api.take).not.toHaveBeenCalled()
   expect(api.detail).toHaveBeenCalledWith('employee', 25)
   expect(page.loadError.value).toBe('指定订单不存在')
+})
+
+const editableOrder = {
+  can_edit: true,
+  order: {
+    id: 19, edit_revision: 'order-r1', customer_id: 42, customer: '测试客户', order_type_id: 8, source_id: 7,
+    shipping_amount: '8.10', notes: '原单备注', freight: { edit_token: 'fee-r1', charge_mode: 'auto_current', current_receivable_cents: 810, policy: { free_shipping: false } },
+    items: [{ item_id: 23, product_id: 11, product_name: '原单商品', spec: '227g', unit: '袋', qty: '1', unit_price: '53.00', price_override: false,
+      bean_list_publication_id: 13, bean_list_version_no: '1', price_source_json: '{"version":"saved"}' }],
+  },
+}
+
+it('opens the customer catalog on the first edit, without repricing saved items on a freight-only update', async () => {
+  const pending = deferred<Partial<EmployeeOrderForm>>()
+  api.catalog.mockReturnValueOnce(pending.promise)
+  api.detail.mockResolvedValueOnce(editableOrder)
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  expect(page.form.value.items[0].unit_price).toBe(53)
+  expect(api.catalog).toHaveBeenCalledTimes(1)
+  expect(api.catalog).toHaveBeenCalledWith('employee', 42, [], [13])
+  expect(api.draft).not.toHaveBeenCalled()
+  page.form.value.notes = '新备注'
+  pending.resolve({ ...catalog, product_families: [
+    { customer_id: 0, parent_product_id: 10, name: '当前商品', specs: [{ product_id: 11, spec_label: '227g', tiers: [{ unit_price: 62, publication_id: 13 }] }] },
+  ] })
+  await settle()
+  expect(page.namedPriceTableGroups.value.length).toBe(1)
+  expect(page.form.value.items[0]).toMatchObject({ product_family_key: '0:10:0', unit_price: 53, price_override: false, item_id: 23 })
+  expect(page.form.value.notes).toBe('新备注')
+  expect(page.form.value.freight_state?.preserveExisting).toBe(true)
+  page.form.value.freight_state!.free = true
+  page.form.value.freight_state!.preserveExisting = false
+  page.freightEstimator.value = { preview: async () => ({ token: 'fee-r2' }), payload: () => ({
+    freight_override: { free_shipping: true }, shipping_amount: 0, expected_freight_token: 'fee-r1', freight_quote_token: 'fee-r2',
+  }) }
+  await page.submit()
+  expect(api.update).toHaveBeenCalledWith('employee', 19, expect.objectContaining({
+    edit_revision: 'order-r1', shipping_amount: 0, freight_override: { free_shipping: true }, expected_freight_token: 'fee-r1',
+    freight_quote_token: 'fee-r2', notes: '新备注',
+    items: [expect.objectContaining({ item_id: 23, unit_price: 53, price_source_json: '{"version":"saved"}', bean_list_publication_id: 13 })],
+  }))
+})
+
+it('allows retry of automatic edit catalog loading without discarding the order or user changes', async () => {
+  api.detail.mockResolvedValueOnce(editableOrder)
+  api.catalog.mockRejectedValueOnce(new Error('目录网络中断'))
+  const { page, load } = setup()
+  load({ edit_id: '19' })
+  await settle()
+  expect(api.catalog).toHaveBeenCalledTimes(1)
+  expect(page.productCatalogLoading.value).toBe(false)
+  expect(page.form.value.items[0].unit_price).toBe(53)
+  page.form.value.notes = '保留输入'
+  expect(await page.refreshCurrentProductCatalog()).toBe(true)
+  expect(api.catalog).toHaveBeenCalledTimes(2)
+  expect(page.form.value.notes).toBe('保留输入')
+  expect(api.detail).toHaveBeenCalledTimes(1)
+})
+
+it('evaluates voucher eligibility outside the item validation loop and still blocks a missing voucher', async () => {
+  api.detail.mockResolvedValueOnce({
+    ...editableOrder, status_options: { pay_statuses: [{id: 1, name: '未收款'}, {id: 2, name: '已付款'}] },
+    order: {...editableOrder.order, pay_status_id: 1},
+  })
+  const {page, load} = setup()
+  load({edit_id: '19'})
+  await settle()
+  expect(page.needsPaymentVoucher.value).toBe(false)
+  page.form.value.pay_status_id = 2
+  expect(page.needsPaymentVoucher.value).toBe(true)
+  await page.submit()
+  expect(uni.showToast).toHaveBeenCalledWith({title: '请上传付款凭证', icon: 'none'})
+  expect(api.update).not.toHaveBeenCalled()
 })

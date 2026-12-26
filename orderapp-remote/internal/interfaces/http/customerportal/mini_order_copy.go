@@ -22,7 +22,7 @@ func (h miniEmployeeOrderHandler) copyDetails(c echo.Context) error {
 	if err != nil {
 		return miniCopyError(c, err)
 	}
-	return c.JSON(200, data)
+	return c.JSON(200, data.WithEmployeeNotes())
 }
 func registerMiniOrderCopyAPI(e *echo.Echo, portal Service, sales EmployeeSales) {
 	e.GET("/api/mini/orders/:id/copy-details", func(c echo.Context) error {

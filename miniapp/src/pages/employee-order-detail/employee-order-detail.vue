@@ -480,9 +480,9 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text>订单日期：{{ order.order_date || '-' }}</text>
         </view>
         <view class="hero-actions">
-          <OrderDetailsCopyButton :order-id="order.id" employee />
-          <button class="copy-order-button" @tap="openCopy">复制订单</button>
+          <OrderDetailsCopyButton :order-id="order.id" employee in-grid />
           <button v-if="canEdit" :disabled="choosingCancelReason || cancelling" class="edit-order-button" @tap="openEditor">编辑订单</button>
+          <button class="copy-order-button" @tap="openCopy">复制订单</button>
           <button v-if="canCancel && !choosingCancelReason && !statusEditing" class="cancel-order-button" @tap="choosingCancelReason = true; cancelError = ''">取消订单</button>
         </view>
         <view v-if="choosingCancelReason" class="cancel-reasons">
@@ -594,13 +594,17 @@ onShow(() => { void refreshMiniappShareMenu() })
 .amount { color: #28624a; font-size: 34rpx; font-weight: 850; }
 .customer { display: block; margin-top: 12rpx; font-size: 29rpx; font-weight: 700; }
 .date-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10rpx; margin-top: 14rpx; color: #68766f; font-size: 23rpx; }
-.hero-actions { display: flex; flex-wrap: wrap; gap: 14rpx; margin-top: 20rpx; }
-.hero-actions button { flex: 1; width: auto; margin: 0; font-size: 25rpx; }
-.cancel-order-button { color: #a7352a; background: #fff; border: 1rpx solid #deb9b5; }
+.hero-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14rpx 16rpx; margin-top: 24rpx; }
+.hero-actions button { width: 100%; min-width: 0; height: 80rpx; margin: 0; padding: 0 10rpx; border-radius: 14rpx; font-size: 27rpx; line-height: 80rpx; font-weight: 600; white-space: nowrap; }
+.hero-actions button::after { border: 0; }
+.hero-actions button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.edit-order-button { background: #246348; color: #fff; }
+.edit-order-button[disabled] { opacity: .55; }
+.copy-order-button { background: #f4f6f5; color: #40564b; }
+.cancel-order-button { background: #fff4f2; color: #a4382c; }
 .cancel-reasons { margin-top: 20rpx; display: grid; grid-template-columns: 1fr 1fr; gap: 12rpx; }
 .cancel-reasons text { grid-column: span 2; font-size: 26rpx; }
 .cancel-reasons button { width: 100%; font-size: 26rpx; }
-.edit-order-button, .copy-order-button { border: 1rpx solid #28624a; background: #fff; color: #28624a; }
 .edit-block-reason { display: block; margin-top: 18rpx; padding: 14rpx 16rpx; border-radius: 10rpx; background: #f5f1e8; color: #745b2d; font-size: 22rpx; line-height: 1.5; }
 .section-title { display: block; margin-bottom: 20rpx; font-size: 30rpx; font-weight: 800; }
 .section-hint { display: block; margin: -8rpx 0 20rpx; color: #6e7d75; font-size: 23rpx; line-height: 1.6; }

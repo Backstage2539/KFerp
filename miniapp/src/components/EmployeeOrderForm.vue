@@ -154,6 +154,8 @@ const shippingBaseline = ref<EmployeeOrderShippingSnapshot>(emptyShippingSnapsho
 const receiptMethods = ['微信支付', '支付宝', '银行转账', '对公银行', '现金', 'POS刷卡', '其他']
 const freeSampleSettlement = computed(() => isFreeSampleOrder(editingSampleOrder.value,form.value.items.map(item=>Number(item.unit_price)),Number(form.value.shipping_amount || 0),preservedOutsourceTotal.value + Number(form.value.other_fee || 0),orderGrandTotal.value))
 const selectedPaymentStatus = computed(() => freeSampleSettlement.value ? '无需收款' : formData.value?.pay_statuses.find(s => s.id === form.value.pay_status_id)?.name || '')
+// WeChat can hoist a minified loop variable over the voucher import in validateOrder.
+const needsPaymentVoucher = computed(() => !newRetainedOrder.value && employeePaymentNeedsVoucher(selectedPaymentStatus.value))
 async function choosePaymentVoucher() {
   if (voucherUploading.value || saving.value) return
   voucherUploading.value = true
@@ -900,15 +902,17 @@ async function openEditCatalog() {
   productCatalogLoading.value = true
   try {
     const customerID = Number(detail.customer_id)
-    const catalog = await loadEntryForCustomer(customerID, storedPriceTables(detail))
-    if (revision !== recipientRevision) return
+    const catalog = await fetchEntryCatalog(session.token, customerID, [], storedPriceTables(detail))
+    if (revision !== recipientRevision || !formData.value || pendingEditCatalog.value !== detail) return
+    catalogRevision = catalog.selected_revision || catalog.revision
     const families = catalog.product_families || []
     const retail = /零售|retail/i.test(detail.order_type || '')
-    form.value.items = hydrateEmployeeOrderEditItems(detail.items, families, customerID, retail, editingSampleOrder.value)
+    form.value.items = hydrateEmployeeOrderEditItems(detail.items, families, customerID, retail, editingSampleOrder.value, true)
     form.value.selected_price_table_ids = catalog.selected_price_table_ids || []
-    formData.value = { ...catalog, product_families: families }
+    formData.value = { ...formData.value, product_families: families, price_table_options: catalog.price_table_options }
     pendingEditCatalog.value = undefined
   } catch (cause) {
+    if (revision !== recipientRevision) return
     uni.showToast({ title: cause instanceof Error ? cause.message : '商品目录加载失败，请重试', icon: 'none' })
   } finally {
     if (revision === recipientRevision) productCatalogLoading.value = false
@@ -1033,6 +1037,7 @@ async function loadForm() {
       applyDefaultOptions()
     }
     form.value.selected_price_table_ids = data.selected_price_table_ids || []
+    if (edit) void openEditCatalog()
     if (draftResponse?.draft) await restoreDraft(draftResponse.draft)
     if (home?.intent.kind === 'draft') await restoreDraft(home.intent.draft, home.selection)
     if (homeCustomer) {
@@ -1112,7 +1117,7 @@ function clearDraft() {
 }
 
 function validateOrder(): boolean {
-  if (!newRetainedOrder.value && employeePaymentNeedsVoucher(selectedPaymentStatus.value)) {
+  if (needsPaymentVoucher.value) {
     if ((!isEditMode.value || form.value.pay_status_id !== originalPaymentStatusID.value) && !form.value.payment_voucher_asset_id) {
       uni.showToast({ title: '请上传付款凭证', icon: 'none' })
       return false
@@ -1218,7 +1223,7 @@ async function submit() {
       pay_status_id: newRetainedOrder.value ? 0 : form.value.pay_status_id,
       prepayment_amount: newRetainedOrder.value ? 0 : Number(form.value.prepayment_amount || 0),
       payment_method: newRetainedOrder.value ? '' : form.value.payment_method || '',
-      ...(!newRetainedOrder.value && employeePaymentNeedsVoucher(selectedPaymentStatus.value) && form.value.payment_voucher_asset_id
+      ...(needsPaymentVoucher.value && form.value.payment_voucher_asset_id
         ? { payment_voucher_asset_id: form.value.payment_voucher_asset_id } : {}),
       ...(!newRetainedOrder.value && selectedPaymentStatus.value.includes('已收款') ? {
         payment_goods_amount: Number(form.value.payment_goods_amount), payment_shipping_amount: Number(form.value.payment_shipping_amount),
@@ -1468,9 +1473,13 @@ watch(() => props.resumeVersion, () => {
       <view v-if="pendingEditCatalog">
         <view v-for="item in form.items" :key="item.key" class="item-card">
           <text class="item-title">{{ item.product_name }} · {{ item.spec_label }}</text>
-          <text class="hint">{{ item.qty }} {{ displayedSalesUnit(item) }} × ¥{{ Number(item.unit_price).toFixed(2) }}</text>
+          <text class="saved-item-summary">{{ item.qty }} {{ displayedSalesUnit(item) }} × ¥{{ Number(item.unit_price).toFixed(2) }}</text>
         </view>
-        <button class="compact-action" :loading="productCatalogLoading" :disabled="productCatalogLoading || saving" @tap="openEditCatalog">编辑商品和价格表</button>
+        <text v-if="productCatalogLoading" class="hint">正在加载商品和价格表…</text>
+        <view v-else class="status-card error-card">
+          <text>商品和价格表加载失败</text>
+          <button class="status-action" :disabled="saving" @tap="openEditCatalog">重试</button>
+        </view>
       </view>
       <view v-else>
       <view v-for="(item, index) in form.items" :key="item.key" class="item-card">
@@ -1489,6 +1498,7 @@ watch(() => props.resumeVersion, () => {
           <text class="chevron">›</text>
         </view>
         <text v-if="item.validation_error" class="item-error">{{ item.validation_error }}</text>
+        <text v-else-if="isEditMode && item.item_id && !familyForItem(item) && !isFrozenConversion(item) && !editingSampleOrder" class="hint">原规格不在当前价格表。修改商品时请重新选择。</text>
 
         <text class="label">规格</text>
         <picker
@@ -1583,7 +1593,7 @@ watch(() => props.resumeVersion, () => {
         <text class="label">实收运费（元）</text>
         <input v-model="form.payment_shipping_amount" class="field" type="digit" placeholder="无运费请填 0" />
       </view>
-      <view v-if="employeePaymentNeedsVoucher(selectedPaymentStatus)">
+      <view v-if="needsPaymentVoucher">
         <text class="label">付款凭证</text>
         <button :loading="voucherUploading" :disabled="saving || voucherUploading" @tap="choosePaymentVoucher">{{ form.payment_voucher_asset_id ? '已上传 · 更换凭证' : '上传付款截图' }}</button>
       </view>
@@ -1718,6 +1728,7 @@ watch(() => props.resumeVersion, () => {
 .unit-suffix { position: absolute; top: 25rpx; right: 22rpx; color: #65736b; font-size: 24rpx; }
 .item-card { margin-bottom: 18rpx; padding: 22rpx; border: 1rpx solid #dce7e0; border-radius: 16rpx; background: #fbfdfc; }
 .item-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18rpx; }
+.saved-item-summary { display: block; margin-top: 8rpx; font-size: 24rpx; color: #62766b; }
 .item-title { color: #203b2e; font-size: 27rpx; font-weight: 750; }
 .add-item, .remove-item { margin: 0; padding: 0 20rpx; min-height: 58rpx; line-height: 58rpx; border: 1rpx solid #28624a; background: #fff; color: #28624a; font-size: 23rpx; }
 .add-item-after-list { width: 100%; margin: 2rpx 0 20rpx; border-style: dashed; }

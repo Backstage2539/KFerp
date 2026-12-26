@@ -14,7 +14,7 @@ const renderer=createRenderer<Node,Node>({createElement:type=>({type,children:[]
 // Vitest loads UniApp SFCs as SSR modules; use the actual template's client render with our host renderer.
 const source=readFileSync(new URL('../components/EmployeeFreightEstimate.vue',import.meta.url),'utf8')
 const {descriptor}=parse(source),script=compileScript(descriptor,{id:'freight-runtime'})
-const compiled=compileTemplate({id:'freight-runtime',filename:'EmployeeFreightEstimate.vue',source:descriptor.template!.content,compilerOptions:{bindingMetadata:script.bindings,isCustomElement:tag=>['scroll-view','view','text','switch'].includes(tag)}})
+const compiled=compileTemplate({id:'freight-runtime',filename:'EmployeeFreightEstimate.vue',source:descriptor.template!.content,compilerOptions:{bindingMetadata:script.bindings,isCustomElement:tag=>['scroll-view','view','text','switch','picker'].includes(tag)}})
 const renderCode=compiled.code.replace(/import \{([^}]+)\} from "vue"/g,(_all,bindings:string)=>`const {${bindings.replace(/ as /g,':')}}=Vue`).replace('export function render','function render')
 ;(Estimate as any).render=new Function('Vue',renderCode+';return render')(Vue)
 const settle=async()=>{await Promise.resolve();await Promise.resolve();await nextTick()}
@@ -47,4 +47,41 @@ it('names products missing logistics weight when gross parcel weight is needed',
  const state=ref(emptyFreightState()),p=reactive({customerId:1,address:'',items:[{product_id:1,bom_spec_id:2,qty:1,name:'测试生豆'}]}),root:Node={type:'root',children:[],props:{}},exposed=ref<any>()
  const app=renderer.createApp({setup:()=>()=>h(Estimate,{...p,token:'isolated',modelValue:state.value,'onUpdate:modelValue':v=>{state.value=v},ref:exposed})});app.provide(ssrContextKey,{modules:new Set()});app.mount(root)
  try{await settle();const quote=await exposed.value.preview();await settle();expect(quote?.estimate_known).toBe(false);expect(api.preview).toHaveBeenCalledTimes(1);expect(missingWeightItemNames(p.items,quote)).toEqual(['测试生豆']);expect(rootText(root)).toContain('本单包裹总重量（克，含包装）');expect(source).toContain('{{missingWeightItems.join(\'、\')}}')}finally{app.unmount();vi.useRealTimers()}
+})
+
+it('keeps a saved order free after editing weight or template and sends the old and new quote tokens', async () => {
+  vi.useFakeTimers()
+  api.templates.mockResolvedValue({ templates: [{ id: 12, name: '快递', active: true }] })
+  api.preview.mockReset().mockResolvedValue({ token: 'free-r2', status: 'free', policy: {free_shipping: true}, current_receivable_cents: 0 })
+  const state = ref<FreightState>({ ...emptyFreightState(), free: false, preserveExisting: true, preservedAmount: 8.1 })
+  const amount = ref(8.1), exposed = ref<any>()
+  const root: Node = { type: 'root', children: [], props: {} }
+  const app = renderer.createApp({setup: () => () => h(Estimate, {
+    token: 'isolated', orderId: 19, expectedToken: 'saved-r1', customerId: 42, items: [{product_id: 11, qty: 1}],
+    modelValue: state.value, 'onUpdate:modelValue': v => {state.value = v}, 'onAmount-change': v => {amount.value = v}, ref: exposed,
+  })})
+  app.provide(ssrContextKey, {modules: new Set()})
+  app.mount(root)
+  try {
+    await settle()
+    find(root, 'switch')!.props.onChange({detail: {value: true}})
+    await settle()
+    expect(state.value.preserveExisting).toBe(false)
+    expect(amount.value).toBe(0)
+    find(root, 'picker')!.props.onChange({detail: {value: 0}})
+    await settle()
+    expect(find(root, 'switch')!.props.checked).toBe(true)
+    const inputs = (n: Node): Node[] => n.type === 'input' ? [n] : n.children.flatMap(inputs)
+    inputs(root).find(n => n.props.type === 'number')!.props.onInput({detail: {value: '320'}})
+    await settle()
+    expect(state.value.free).toBe(true)
+    await exposed.value.preview()
+    expect(api.preview).toHaveBeenCalledWith('isolated', expect.objectContaining({
+      order_id: 19, expected_freight_token: 'saved-r1', freight_override: {charge_mode: 'auto_current', free_shipping: true, template_id: 12, parcel_weight_g: 320},
+    }))
+    expect(exposed.value.payload()).toMatchObject({
+      shipping_amount: 0, freight_protocol: 'order_freight_v2', freight_override: {free_shipping: true},
+      expected_freight_token: 'saved-r1', freight_quote_token: 'free-r2',
+    })
+  } finally { app.unmount(); vi.useRealTimers() }
 })

@@ -2286,6 +2286,8 @@ func miniOrderKnownBusinessErrorText(err error) (string, bool) {
 		return "整单优惠不能小于 0", true
 	}
 	switch strings.TrimSpace(err.Error()) {
+	case "费用调整将使已有真实收款超出应收，请先通过财务流程核对处理":
+		return strings.TrimSpace(err.Error()), true
 	case "customer required":
 		return "请选择客户", true
 	case "customer responsible employee required", "customer responsible employee not found":

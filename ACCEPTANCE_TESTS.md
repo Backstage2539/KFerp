@@ -1,3 +1,9 @@
+## PR-821 员工小程序订单备注、补选包邮与一步编辑
+
+- 员工复制详情时保留多行订单备注，空白时略过。复制新单和客户复制的行为保持原样。证据见 mini_order_copy_test.go、order_copy_details_test.go。
+- 详情主操作“编辑订单”一次进入，自动加载原客户的价格表。加载失败可重试，已录备注不丢失。原单价格 53 元，目录变为 62 元，单改运费仍保留 53 元和原规格。证据见 homeOrderFormRuntime.test.ts、employeeOrderDetailPage.test.ts。
+- 普通发货测试单原运费 8.10 元，补选包邮后运费为 0，应收 61.10 元降至 53 元。保存重开后核对状态及原商品。切换模板、填写包裹重量不取消包邮。旧报价失效，减免导致超收时保留原记录并提示核对。证据见 orderFreightRuntime.test.ts、TestMiniEmployeeOrderEditAutoFreightToFree、TestMiniEmployeeOrderUpdateFreeShippingExplainsExistingReceipts。
+
 ## PR-820 客户烘焙数量单选或自定义
 
 - 有 3、4、5 kg 档时，最低 3 kg 可点选。自定义 3 kg 及以下拦截，3.001 kg 可试算，超过三位小数不取整。

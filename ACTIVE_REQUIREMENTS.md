@@ -1,3 +1,10 @@
+### PR-821-MINIAPP-ORDER-EDIT
+
+- 分支 `codex/employee-order-edit-freight-1226`，目标开发环境，Van 验收。
+- DEV-PR821-COPY 员工复制订单详情带已保存订单备注。DEV-PR821-FREIGHT 编辑补选包邮及金额回显。DEV-PR821-EDIT 一次进入完整编辑页和窄屏操作区。
+- 开发验证通过。Go 全量、复制接口和隔离 PostgreSQL 运费测试、Vue 测试与构建、小程序测试与类型检查、微信 36 页构建通过。手册见 orderapp-remote/docs/OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md。
+- 微信开发者工具模拟订单复现了旧版点击保存时付款凭证校验异常。修复后从详情点一次进入完整表单，补选包邮，应收从 61.10 元变为 53 元，提交请求保留原行、规格和单价。独立数据库测试保存重开核对金额，过期报价被拒绝。真机与业务验收待确认，未发布微信正式版。
+
 ### PR-818-GREEN-QUICK-TOOLBAR
 
 - 分支 `codex/green-quick-toolbar`，目标开发环境。DEV-PR818-QUICK，管理员按台账配置快捷筛选，DEV-PR818-LIST，生豆首页查询和管理。Van 验收。

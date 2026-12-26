@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	authzapp "orderapp/internal/application/authz"
 	salesapp "orderapp/internal/application/sales"
+	postgressales "orderapp/internal/infrastructure/postgres/sales"
 	"orderapp/internal/interfaces/http/support"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func (r *orderCopyRepo) LoadOrderCopySnapshot(context.Context, int64) (*salesapp
 	return &s, nil
 }
 func TestOrderCopyDetailsAPIRefreshAndCustomerIsolation(t *testing.T) {
-	repo := &orderCopyRepo{snapshot: salesapp.OrderCopySnapshot{CustomerName: "棵凡咖啡", PaymentMethod: "银行转账", PayStatus: "未付款", Order: salesapp.OrderEditData{ID: 1, CustomerID: 1, OrderNo: "SO-1", TotalAmount: "100.00", ShippingAmount: "12.00", GrandTotal: "107.00", Items: []salesapp.OrderEditItem{{Product: "豆", Spec: "454g", Qty: "2", Unit: "袋"}}}}}
+	repo := &orderCopyRepo{snapshot: salesapp.OrderCopySnapshot{CustomerName: "棵凡咖啡", PaymentMethod: "银行转账", PayStatus: "未付款", Order: salesapp.OrderEditData{ID: 1, CustomerID: 1, OrderNo: "SO-1", Notes: "仅员工小程序可复制", TotalAmount: "100.00", ShippingAmount: "12.00", GrandTotal: "107.00", Items: []salesapp.OrderEditItem{{Product: "豆", Spec: "454g", Qty: "2", Unit: "袋"}}}}}
 	e := echo.New()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error { c.Set("employee_id", int64(1)); return next(c) }
@@ -44,7 +45,7 @@ func TestOrderCopyDetailsAPIRefreshAndCustomerIsolation(t *testing.T) {
 			var body map[string]any
 			json.Unmarshal(rec.Body.Bytes(), &body)
 			text, ok := body["text"].(string)
-			if len(body) != 2 || body["order_id"] != float64(1) || !ok || !strings.Contains(text, "付款状态："+status) || !strings.Contains(text, "客户名称：棵凡咖啡") || !strings.Contains(text, "付款方式：银行转账") || !strings.Contains(text, "货款：100.00元\n运费：12.00元\n合计付款："+tc.paid+"元") {
+			if strings.Contains(rec.Body.String(), "仅员工小程序可复制") || len(body) != 2 || body["order_id"] != float64(1) || !ok || !strings.Contains(text, "付款状态："+status) || !strings.Contains(text, "客户名称：棵凡咖啡") || !strings.Contains(text, "付款方式：银行转账") || !strings.Contains(text, "货款：100.00元\n运费：12.00元\n合计付款："+tc.paid+"元") {
 				t.Fatal(body)
 			}
 			if rec.Header().Get("Cache-Control") != "no-store" {
@@ -94,7 +95,7 @@ func TestOrderCopyDetailsPostgresSavedAddressAndSnapshots(t *testing.T) {
 			t.Fatal(body.Text)
 		}
 	}
-	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS prepayment_amount numeric DEFAULT 0; INSERT INTO %[1]s.pay_statuses(id,name) VALUES (30,'预付款（付款未完成）'); UPDATE %[1]s.orders SET pay_status_id=30,prepayment_amount=20.50,other_fee=8.30,other_fee_note='礼盒', grand_total=115.30 WHERE id=9001`, s))
+	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS prepayment_amount numeric DEFAULT 0; INSERT INTO %[1]s.pay_statuses(id,name) VALUES (30,'预付款（付款未完成）'); UPDATE %[1]s.orders SET pay_status_id=30,prepayment_amount=20.50,other_fee=8.30,other_fee_note='礼盒', notes='周日发货', grand_total=115.30 WHERE id=9001`, s))
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/orders/9001/copy-details", nil))
 	if rec.Code != 200 {
@@ -102,6 +103,16 @@ func TestOrderCopyDetailsPostgresSavedAddressAndSnapshots(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
+	}
+	snapshot, err := postgressales.NewRepository(pool, s).LoadOrderCopySnapshot(ctx, 9001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot == nil || snapshot.Order.Notes != "周日发货" {
+		t.Fatal("saved order note missing from copy snapshot")
+	}
+	if strings.Contains(rec.Body.String(), "周日发货") {
+		t.Fatal("internal order note leaked into web copy")
 	}
 	if !strings.Contains(body.Text, "其他费用：8.30元（礼盒）") || !strings.Contains(body.Text, "合计付款：20.50元") {
 		t.Fatal(body.Text)

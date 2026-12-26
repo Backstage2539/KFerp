@@ -647,7 +647,7 @@ export function hydrateEmployeeOrderEditItems(
   customerID = 0,
   retailOrder = false,
   sampleOrderEdit = false,
-  catalogPending = false,
+  preserveSnapshot = false,
 ): EmployeeOrderDraftItem[] {
   if (!detailItems.length) return [createEmployeeOrderItem()]
   const available = customerProductFamilies(families, customerID)
@@ -740,7 +740,11 @@ export function hydrateEmployeeOrderEditItems(
         validation_error: '',
       })
     }
-    if (catalogPending) return historical
+    // Opening the editor must never reprice a saved row. Only link its picker.
+    if (preserveSnapshot) {
+      if (family && spec) historical.product_family_key = employeeOrderProductFamilyKey(family)
+      return historical
+    }
     if (!family || !spec) {
       return {
         ...historical,

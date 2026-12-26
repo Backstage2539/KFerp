@@ -100,3 +100,18 @@ func TestOrderCopyDetailsOtherFee(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderCopyDetailsEmployeeNotes(t *testing.T) {
+	const text = "收件地址：测试路"
+	for _, tc := range []struct{ raw, want string }{
+		{"", text},
+		{" \t \n ", text},
+		{"  分两箱\n周五发货  ", text + "\n订单备注：分两箱\n周五发货"},
+	} {
+		original := OrderDetailsText{OrderID: 42, Text: text, orderNotes: tc.raw}
+		got := original.WithEmployeeNotes()
+		if got.Text != tc.want || got.OrderID != 42 || original.Text != text {
+			t.Fatalf("employee copy %q, shared copy %q, want %q", got.Text, original.Text, tc.want)
+		}
+	}
+}

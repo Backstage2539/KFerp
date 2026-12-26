@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	salesdomain "orderapp/internal/domain/sales"
-	"strings"
 )
 
 // OrderCopySnapshot reads the current saved order and the same recipient defaults
@@ -29,7 +29,17 @@ type OrderDetailsText struct {
 	OrderID    int64  `json:"order_id"`
 	Text       string `json:"text"`
 	CustomerID int64  `json:"-"`
+	orderNotes string // Internal only. Never serialize with the shared customer response.
 }
+
+// WithEmployeeNotes includes saved notes only for the authorized employee miniapp.
+func (d OrderDetailsText) WithEmployeeNotes() OrderDetailsText {
+	if notes := strings.TrimSpace(d.orderNotes); notes != "" {
+		d.Text += "\n订单备注：" + notes
+	}
+	return d
+}
+
 type OrderDetailsTextReader interface {
 	CopyOrderDetails(context.Context, int64) (OrderDetailsText, error)
 }
@@ -54,7 +64,7 @@ func (s *Service) CopyOrderDetails(ctx context.Context, id int64) (OrderDetailsT
 	if snapshot == nil || snapshot.Order.ID != id {
 		return OrderDetailsText{}, ErrOrderCopyNotFound
 	}
-	return OrderDetailsText{OrderID: id, CustomerID: snapshot.Order.CustomerID, Text: BuildOrderDetailsText(*snapshot)}, nil
+	return OrderDetailsText{OrderID: id, CustomerID: snapshot.Order.CustomerID, Text: BuildOrderDetailsText(*snapshot), orderNotes: snapshot.Order.Notes}, nil
 }
 
 var copyNumber = regexp.MustCompile(`^\d+(\.\d+)?$`)

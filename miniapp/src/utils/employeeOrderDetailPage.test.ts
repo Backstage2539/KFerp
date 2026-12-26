@@ -102,3 +102,11 @@ describe('employee order detail miniapp page contract', () => {
     expect(sectionHead).not.toContain('@tap="addItem"')
   })
 })
+
+it('keeps detail actions in two columns and opens the full form without an extra edit button', () => {
+  const copySource = readFileSync(resolve('src/components/OrderDetailsCopyButton.vue'), 'utf8')
+  expect(entrySource.includes('编辑商品和价格表')).toBe(false)
+  expect(detailSource).toMatch(/\.hero-actions\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/)
+  expect(detailSource).toMatch(/\.hero-actions button\s*\{[^}]*white-space:\s*nowrap/)
+  expect(copySource).toMatch(/\.order-details-copy\.in-grid\s*\{[^}]*white-space:\s*nowrap/)
+})

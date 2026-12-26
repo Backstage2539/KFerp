@@ -748,3 +748,73 @@ func TestNewOrderInitialReceiptAndReplay(t *testing.T) {
 		t.Fatalf("inflight result=%+v err=%v", inflightResolution.result, inflightResolution.err)
 	}
 }
+
+func TestMiniEmployeeOrderEditAutoFreightToFree(t *testing.T) {
+	pool, schema := seedPR703StockProduct(t)
+	configurePR703StockFees(t, pool, schema, 7031)
+	ctx := context.Background()
+	repo := NewRepository(pool, schema)
+	sales := salesapp.NewService(salespg.NewRepository(pool, schema))
+	fr := freightpg.NewRepository(pool, schema)
+	templates, err := repo.ListShippingFeeTemplates(ctx)
+	if err != nil || len(templates) == 0 {
+		t.Fatalf("templates=%v err=%v", templates, err)
+	}
+	if _, err = fr.SavePolicy(ctx, domain.Policy{CustomerID: 501, Scene: "sale", TemplateID: templates[0].ID, SurchargeCents: 10}, 0, "employee:703"); err != nil {
+		t.Fatal(err)
+	}
+	qc := app.FulfillmentFeeQuoteCommand{
+		CustomerID: 501, FulfillmentMode: "sale", FreightProtocol: domain.OrderProtocol, EmployeeAdjustment: true, Province: "云南省",
+		Items:           []app.FulfillmentFeeItem{{ProductID: 910, BomSpecID: 7031, BomVariantID: 7032, Qty: 1}},
+		FreightOverride: &domain.Override{ChargeMode: "auto_current"},
+	}
+	quote, err := repo.QuoteFulfillmentFees(ctx, qc)
+	if err != nil || quote.Freight == nil || quote.Freight.CurrentReceivableCents != 810 {
+		t.Fatalf("auto quote=%+v err=%v", quote.Freight, err)
+	}
+	product, price := int64(910), 53.0
+	cmd := salesapp.SaveOrderCommand{
+		Actor: "mini-employee:703:销售员", CustomerID: qc.CustomerID, OrderDate: time.Now(), DocumentDate: time.Now(), PayStatusID: 1, ShipStatusID: 1,
+		ShippingProvince: qc.Province, FreightProtocol: qc.FreightProtocol, FreightQuoteToken: quote.Freight.Token, FreightOverride: qc.FreightOverride, ShippingAmount: 8.10,
+		Items: []salesapp.OrderItemCommand{{ProductID: &product, BomSpecID: 7031, BomVariantID: 7032, Name: "测试商品", Units: 1, SalesUnit: "袋", ManualPrice: &price}},
+	}
+	result, err := sales.SaveOrder(ctx, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() *salesapp.OrderEditData {
+		t.Helper()
+		form, err := sales.OrderDetailForm(ctx, result.OrderID)
+		if err != nil || form.EditData == nil || len(form.EditData.Items) != 1 || form.EditData.Freight == nil {
+			t.Fatalf("employee detail=%+v err=%v", form.EditData, err)
+		}
+		return form.EditData
+	}
+	before := read()
+	if before.Freight.EditLocked || before.Freight.EditToken == "" || before.GrandTotal != "61.10" {
+		t.Fatalf("unexpected original order: %+v", before)
+	}
+	free := true
+	qc.OrderID, qc.ExpectedFreightToken = result.OrderID, before.Freight.EditToken
+	qc.FreightOverride = &domain.Override{ChargeMode: "auto_current", FreeShipping: &free}
+	updated, err := repo.QuoteFulfillmentFees(ctx, qc)
+	if err != nil || updated.Freight == nil || updated.Freight.ChargeMode != "free" || updated.Freight.CurrentReceivableCents != 0 {
+		t.Fatalf("free shipping quote=%+v err=%v", updated.Freight, err)
+	}
+	cmd.EditID, cmd.ExpectedEditRevision, cmd.RequirePreProductionEdit = result.OrderID, before.EditRevision, true
+	cmd.ExpectedFreightToken, cmd.FreightQuoteToken = qc.ExpectedFreightToken, updated.Freight.Token
+	cmd.FreightOverride, cmd.ShippingAmount = qc.FreightOverride, 0
+	cmd.Items[0].ItemID, cmd.Items[0].PreserveExistingSnapshot = before.Items[0].ItemID, true
+	cmd.Items[0].Unit, cmd.Items[0].PriceSourceJSON = before.Items[0].Unit, before.Items[0].PriceSourceJSON
+	if _, err = sales.SaveOrder(ctx, cmd); err != nil {
+		t.Fatalf("apply free shipping: %v", err)
+	}
+	after := read()
+	if after.ShippingAmount != "0.00" || after.GrandTotal != "53.00" || after.Freight.ChargeMode != "free" || !after.Freight.Policy.FreeShipping ||
+		after.Freight.EditToken != updated.Freight.Token || after.Items[0].UnitPrice != before.Items[0].UnitPrice || after.Items[0].BomVariantID != before.Items[0].BomVariantID {
+		t.Fatalf("reopened order=%+v freight=%+v", after, after.Freight)
+	}
+	if _, err = repo.QuoteFulfillmentFees(ctx, qc); err == nil || !strings.Contains(err.Error(), "订单运费已变化") {
+		t.Fatalf("old freight token after free shipping: %v", err)
+	}
+}
