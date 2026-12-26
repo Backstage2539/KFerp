@@ -7157,3 +7157,9 @@ DEV-PR792-02 对应分支 `codex/fulfillment-fee-header`。核对费用页顶部
 - 客户确认只选一个预设或填写一笔自定义量。例：最低档 3 kg 可以直接选，自定义必须大于 3 kg。选 4 kg 后自定义 3.5 kg，单批 3.5 kg，再选预设清空输入。
 - 验证覆盖两端互斥切换、整克精度、预览、同重量不同方式、工位切换及生产报工。扩展测试有两个 TestRoastingPartialCompletionAPI 旧版报工用例返回「请逐批填写并完成任务」，在 00af0a3ee 基线上单独复现。
 - 仅部署开发环境，沿用开发站独立客户 330，微信上传及生产发布不在本次范围。
+
+### PR-823-ROAST-BY-ROUTE
+
+- 分支 `codex/roast-by-route`，开发 Codex，验收 Van。DEV-PR823-ROUTE 按客户商品、已发布 BOM 与有效工序识别烘焙，DEV-PR823-VERIFY 孟也咖啡实际规格和隔离验证。测试通过，待开发部署及 Van 验收。
+- 旧版 15 个工单规格无烘焙入口。隔离复核客户商品和 BOM 后识别 13 个袋装规格，原来的两项 pic 保留原流程。独立库存、包装最低量与测试包材价支持浏览器混装提交、调整回显、生成计划和排产。未定价时 409 拦截，未改生产配置。
+- 验证 `scripts/verify_kferp.sh` changed、backend、frontend，37 项隔离 PostgreSQL 与接口测试，手册 OP_MANUAL_CUSTOMER_FULFILLMENT.md、OP_MANUAL_PRODUCTION.md。仅开发环境。
