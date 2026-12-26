@@ -129,7 +129,6 @@ async function commit(){
    <input v-if="!direct && !isRange && !loading && query.trim() && !exact?.code" v-model="code" placeholder="标签代表值，如 W" maxlength="16" />
    <text v-if="isRange && query.trim() && !loading && !regularChoice(field,query.trim()) && !exact" class="muted">{{ field.id==='rack' && field.scan_qr ? '保存批次后加入特殊架位' : '保存后加入特殊架位' }}</text>
   </template>
-  <picker v-else-if="field.id==='fruit_date'" mode="date" :value="String(draft)" @change="draft=$event.detail.value"><view class="row">{{ draft || '选择日期' }} ›</view></picker>
   <template v-else-if="field.kind==='image'">
    <BatchValue v-if="hasValue(draft)" :field="field" :value="draft" :removable="field.multiple && !busy" @remove="removePhoto" />
    <button size="mini" :loading="busy" :disabled="busy" @tap="photo">{{ field.multiple ? '添加照片' : '选择照片' }}</button>

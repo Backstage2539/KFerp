@@ -1,4 +1,4 @@
-export type Kind = 'text' | 'number' | 'image' | 'link' | 'range' | 'table'
+export type Kind = 'text' | 'date' | 'number' | 'image' | 'link' | 'range' | 'table'
 export interface Field { scan_qr?: boolean; multiple?:boolean; value_mode?: 'tag' | 'value'; legacy_kind?: Kind; id: string; name: string; kind: Kind; group: string; code?: string; color?: string; min?: number; max?: number; active: boolean }
 export interface Tag { id: number; name: string; code: string }
 export interface RulePart {
@@ -28,6 +28,10 @@ export function orderedGroups(config: Config): string[] {
   return [...new Set([...(config.groups ?? []), ...config.fields.map(field => field.group)])]
 }
 
+export function isDateField(field: Field | undefined): boolean {
+  return field?.kind === 'date' || (field?.kind === 'text' && field.id === 'fruit_date')
+}
+
 export function usesFieldValue(field:Field) {
   return field.kind==='text' && (field.value_mode==='value' || (!field.value_mode && field.id==='yard'))
 }
@@ -49,7 +53,7 @@ export function toggleField(selected: string[], id: string) {
   return selected.length < maxDisplayFields ? [...selected, id] : selected
 }
 
-export const kindLabels: Record<Kind, string> = { text: '文本', number: '数字', image: '图片', link: '链接', range:'数字区间', table:'表格' }
+export const kindLabels: Record<Kind, string> = { text: '文本', date: '时间', number: '数字', image: '图片', link: '链接', range:'数字区间', table:'表格' }
 export function detailPath(no: string) { return '/green/batch?no=' + encodeURIComponent(no) }
 
 export function matchingRangeValues(field: Field | undefined, query: string): string[] {

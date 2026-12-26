@@ -4,7 +4,7 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref, watch, reactive, onUnmounted } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
-import { type Batch, type Config, type Field, type Value, hasValue, orderedGroups, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
+import { type Batch, type Config, type Field, type Value, hasValue, isDateField, orderedGroups, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
 import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
 import { registerTableDraft, type LocalTable, draftPayload } from './records'
 import { useSessionStore } from '../stores/session'
@@ -198,6 +198,12 @@ onShow(() => { void refreshMiniappShareMenu() })
         <view class="dimension-grid">
           <view v-for="f in fieldsIn(group)" :key="f.id" class="dimension-card" :class="{editing:editingCard===f.id}" :style="cardStyle(f)">
             <view v-if="f.kind==='table' && (f.active || batch?.table_fields?.includes(f.id))" class="card-heading" @tap.stop="openTable(f.id)"><text class="card-name">{{ f.name }}</text><text class="batch-link">{{ !no && tableDrafts[f.id] ? tableDrafts[f.id].template.name+' · '+tableDrafts[f.id].rows.length+' 行' : '打开表格' }} ›</text></view>
+            <template v-else-if="edit && isDateField(f)">
+              <picker mode="date" fields="day" :value="String(values[f.id] ?? '')" @change="updateCard(f.id,$event.detail.value)">
+                <view class="card-heading"><text class="card-name">{{ f.name }}</text><text class="card-content">{{ values[f.id] || '选择日期' }} ›</text></view>
+              </picker>
+              <button v-if="hasValue(values[f.id])" class="clear-date" :aria-label="'清除'+f.name" @tap="updateCard(f.id)">清除</button>
+            </template>
             <view v-else-if="edit" class="card-heading" @tap="openCard(f.id)">
               <text class="card-name">{{ f.name }}</text>
               <text v-if="hasValue(values[f.id])" class="card-content">{{ cardText(f) }}</text>
@@ -244,6 +250,8 @@ onShow(() => { void refreshMiniappShareMenu() })
 </template>
 <style>
 @import "./green.css";
+.dimension-card .clear-date {margin:0;padding:8rpx 0;background:transparent;color:inherit;text-align:left;line-height:1.5;font-size:24rpx}
+.clear-date::after {border:none}
 .batch-note-input {width:100%;min-height:80rpx;box-sizing:border-box}
 .batch-note-text {white-space:pre-wrap;overflow-wrap:anywhere}
 </style>

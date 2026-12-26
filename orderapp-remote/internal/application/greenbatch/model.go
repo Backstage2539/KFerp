@@ -99,7 +99,7 @@ type Save struct {
 func Initial() Config {
 	fields := []Field{
 		{ID: "farmer", Name: "农户", Kind: "text", Group: "鲜果信息", Active: true}, {ID: "plot", Name: "地块", Kind: "text", Group: "鲜果信息", Active: true},
-		{ID: "variety", Name: "品种", Kind: "text", Group: "鲜果信息", Active: true}, {ID: "fruit_date", Name: "鲜果日期", Kind: "text", Group: "鲜果信息", Active: true},
+		{ID: "variety", Name: "品种", Kind: "text", Group: "鲜果信息", Active: true}, {ID: "fruit_date", Name: "鲜果日期", Kind: "date", Group: "鲜果信息", Active: true},
 		{ID: "quantity", Name: "鲜果数量", Kind: "number", Group: "鲜果信息", Active: true}, {ID: "ripeness", Name: "成熟度", Kind: "text", Group: "鲜果信息", Active: true},
 		{ID: "process", Name: "处理法", Kind: "text", Group: "加工与干燥", Active: true}, {ID: "special", Name: "特殊处理法", Kind: "text", Group: "加工与干燥", Active: true},
 		{ID: "secondary", Name: "二次处理法", Kind: "text", Group: "加工与干燥", Active: true}, {ID: "drying", Name: "干燥方式", Kind: "text", Group: "加工与干燥", Active: true},
@@ -205,6 +205,11 @@ func (c *Config) Apply(change Change, newID string) error {
 	return nil
 }
 
+// Older ledgers store the built-in fruit date as a text dimension.
+func (f Field) isDate() bool {
+	return f.Kind == "date" || (f.Kind == "text" && f.ID == "fruit_date")
+}
+
 // References returned here are checked inside the same transaction as the batch.
 func (f Field) Validate(raw json.RawMessage) ([]string, error) {
 	if f.Kind == "image" && len(raw) > 0 && raw[0] == '[' {
@@ -231,7 +236,7 @@ func (f Field) Validate(raw json.RawMessage) ([]string, error) {
 		if string(raw) != "null" && json.Unmarshal(raw, &n) == nil && (f.ID != "quantity" || n >= 0) {
 			return nil, nil
 		}
-	case "text", "image", "range":
+	case "text", "date", "image", "range":
 		var s string
 		if string(raw) == "null" || json.Unmarshal(raw, &s) != nil {
 			break
@@ -242,10 +247,11 @@ func (f Field) Validate(raw json.RawMessage) ([]string, error) {
 			}
 			break
 		}
-		if f.ID == "fruit_date" {
-			if _, err := time.Parse("2006-01-02", s); err != nil {
-				break
+		if f.isDate() {
+			if _, err := time.Parse(time.DateOnly, s); err != nil {
+				return nil, invalid(f.Name + "需使用有效的年-月-日")
 			}
+			return nil, nil
 		}
 		if utf8.RuneCountInString(s) <= 4000 {
 			return nil, nil

@@ -124,3 +124,26 @@ it('discards slower results from a prior sort and preserves a submitted keyword 
   expect(text(root)).toContain('搜索 萨琪姆')
  }finally{app.unmount()}
 })
+
+it('opens a date shortcut as a day picker, applying that day with the current rack and query', async () => {
+  const { root, app, tap, hide, show } = await mount()
+  try {
+    api.getConfig.mockResolvedValue({
+      ...cfg, quick_filters: ['fermentation', 'rack'],
+      fields: [...cfg.fields, { id: 'fermentation', name: '开始发酵时间', kind: 'date', group: '加工', active: true }],
+    })
+    hide()
+    await show()
+    await tap('扫一扫')
+    await tap('最新添加')
+    await tap('最近更新')
+    const picker = find(root, n => n.type === 'picker' && n.props.mode === 'date')[0]
+    expect(picker, '首页日期快捷筛选').toBeDefined()
+    await picker.props.onChange({ detail: { value: '2028-02-29' } })
+    await settle()
+    expect(api.queryBatches).toHaveBeenLastCalledWith('', 'updated', 'desc', '', { rack: '0001', fermentation: '2028-02-29' })
+    expect(text(root)).toContain('开始发酵时间 2028-02-29')
+    await tap('移除开始发酵时间筛选')
+    expect(api.queryBatches).toHaveBeenLastCalledWith('', 'updated', 'desc', '', { rack: '0001' })
+  } finally { app.unmount() }
+})

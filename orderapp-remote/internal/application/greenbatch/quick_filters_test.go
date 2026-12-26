@@ -19,7 +19,7 @@ func TestQuickFilters(t *testing.T) {
 	}
 	check(1, "variety", "process", "rack")
 	display := slices.Clone(cfg.Defaults)
-	for _, invalid := range [][]string{nil, {"rack", "rack"}, {"photo"}, {"quantity"}, {"fruit_date"}, {"unknown"}, {"variety", "process", "rack", "farmer"}} {
+	for _, invalid := range [][]string{nil, {"rack", "rack"}, {"photo"}, {"quantity"}, {"unknown"}, {"variety", "process", "rack", "farmer"}} {
 		if err := cfg.Apply(cmd(invalid, 1), ""); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("accepted invalid selection %v: %v", invalid, err)
 		}

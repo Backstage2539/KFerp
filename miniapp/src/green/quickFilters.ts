@@ -1,7 +1,7 @@
-import type { Config, Field } from '../utils/greenBatch'
+import { isDateField, type Config, type Field } from '../utils/greenBatch'
 
 export function eligibleFields(config: Config): Field[] {
-  return config.fields.filter(f => f.active && (f.kind === 'range' || (f.kind === 'text' && config.tag_fields?.includes(f.id))))
+  return config.fields.filter(f => f.active && (isDateField(f) || f.kind === 'range' || (f.kind === 'text' && config.tag_fields?.includes(f.id))))
 }
 
 function availableIds(config: Config, ids: string[]) {

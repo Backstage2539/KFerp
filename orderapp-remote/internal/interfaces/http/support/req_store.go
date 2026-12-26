@@ -325,6 +325,8 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_product", code: "PR-805-CUSTOMER-NOTES-RETAINED-WAREHOUSES", title: "客户同工序多条备注及购货留厂选客户仓", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_PRODUCTION.md, docs/OP_MANUAL_ORDER_SALES.md"},
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
+		{table: "req_product", code: "PR-822-GREEN-DATE-DIMENSIONS", title: "生豆批次时间维度与按日筛选", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
+		{table: "req_dev", code: "DEV-PR822-DATE", title: "PR-822 配置时间维度，按日历日期录入及筛选", status: "review", assignee: "Codex", evidence: "internal/application/greenbatch, miniapp/src/green"},
 		{table: "req_product", code: "PR-821-MINIAPP-ORDER-EDIT", title: "员工小程序复制订单备注、补选包邮与一步编辑", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md"},
 		{table: "req_dev", code: "DEV-PR821-COPY", title: "PR-821 员工复制订单详情带已保存备注，客户侧隔离", status: "review", assignee: "Codex", evidence: "mini_order_copy_test.go, order_copy_details_test.go"},
 		{table: "req_dev", code: "DEV-PR821-FREIGHT", title: "PR-821 编辑普通发货订单补选包邮，校验报价和实收", status: "review", assignee: "Codex", evidence: "orderFreightRuntime.test.ts, mini_employee_api_test.go"},

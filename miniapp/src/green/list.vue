@@ -6,7 +6,7 @@ import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app'
 import { fetchMe,logoutEmployee } from '../api/customerPortal'
 import { isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
-import { localTime, cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
+import { isDateField, localTime, cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
 import { quickFilterIds, validFilters } from './quickFilters'
 import LedgerFilter from './LedgerFilter.vue'
 import { scanRack } from './rackScan'
@@ -39,10 +39,10 @@ const quickId = ref('')
 const filters = ref<Record<string,string>>({})
 const photos = ref(false)
 const exporting = ref(false)
-const fieldNames = computed(() => new Map(config.value?.fields.map(f => [f.id, f.name])))
-const quick = computed(() => config.value ? quickFilterIds(config.value).map(id => ({ id, name: fieldNames.value.get(id) })) : [])
+const fieldById = computed(() => new Map(config.value?.fields.map(f => [f.id, f])))
+const quick = computed(() => config.value ? quickFilterIds(config.value).map(id => fieldById.value.get(id)!) : [])
 const chips = computed(() => Object.entries(filters.value).map(([id,value]) => ({
-  id, value, name: fieldNames.value.get(id) || (id === 'rack' ? '晒架号' : id),
+  id, value, name: fieldById.value.get(id)?.name || (id === 'rack' ? '晒架号' : id),
 })))
 const filtered = computed(() => !!applied.value || chips.value.length > 0)
 const dirty = computed(() => query.value.trim() !== applied.value)
@@ -74,6 +74,9 @@ function applyFilters(next: Record<string,string>) {
   if (next.rack !== scannedRack) scannedRack = undefined
   filters.value = next
   return load()
+}
+function applyQuickDate(id: string, date: string) {
+  if (date && date !== filters.value[id]) return applyFilters({ ...filters.value, [id]: date })
 }
 function removeFilter(id: string) {
   const next = { ...filters.value }
@@ -319,10 +322,18 @@ onShow(() => { void refreshMiniappShareMenu() })
           <button class="tool-button primary create-batch" @tap="go('/green/batch')"><text class="plus">＋</text>新建批次</button>
         </view>
         <view v-if="quick.length" class="quick-strip">
-          <button v-for="item in quick" :key="item.id" class="tool-button quick-item" :aria-label="item.name"
-            :class="{ 'is-active': filters[item.id] }" @tap="openPanel('filter', item.id)">
-            <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
-          </button>
+          <template v-for="item in quick" :key="item.id">
+            <picker v-if="isDateField(item)" class="quick-date" mode="date" :value="filters[item.id]" :aria-label="item.name"
+              @change="applyQuickDate(item.id, $event.detail.value)">
+              <view class="tool-button quick-item" :class="{ 'is-active': filters[item.id] }">
+                <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
+              </view>
+            </picker>
+            <button v-else class="tool-button quick-item" :aria-label="item.name"
+              :class="{ 'is-active': filters[item.id] }" @tap="openPanel('filter', item.id)">
+              <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
+            </button>
+          </template>
           <button class="tool-button all-filters" :class="{ 'is-active': chips.length }" aria-label="全部筛选" @tap="openPanel('filter')">
             <view class="funnel-icon" />筛选<text v-if="chips.length">{{ chips.length }}</text>
           </button>
@@ -427,6 +438,8 @@ onShow(() => { void refreshMiniappShareMenu() })
 .scan-line {position:absolute;top:50%;left:-4rpx;width:34rpx;height:3rpx;background:currentColor;transform:translateY(-50%);z-index:1}
 .quick-strip {align-items:stretch;gap:10rpx;margin-top:14rpx}
 .batch-list .quick-item,.batch-list .all-filters {background:#f1f4f2;flex:1;gap:9rpx;font-size:26rpx;min-height:42px;padding:6rpx 5rpx;box-sizing:border-box}
+.quick-date {flex:1;min-width:0}
+.quick-date .quick-item {height:100%}
 .quick-name {min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .batch-list .all-filters {background:white;box-shadow:inset 0 0 0 1px #dce5df;flex:none;min-width:145rpx;padding-inline:12rpx}
 .down-arrow,.next-arrow {width:11rpx;height:11rpx;border-right:3rpx solid currentColor;border-bottom:3rpx solid currentColor;transform:rotate(45deg);margin:-6rpx 4rpx 0 2rpx;flex-shrink:0}

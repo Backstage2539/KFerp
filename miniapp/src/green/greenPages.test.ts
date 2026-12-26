@@ -101,9 +101,8 @@ it('accepts optional named text and fruit date for numbering and previews their 
  const {root,app,tap}=await mount(Batch)
  try {
   await vi.waitFor(()=>expect(api.previewNumber).toHaveBeenCalledWith(1,{},{ }))
-  await tap('鲜果日期')
   find(root,n=>n.type==='picker' && n.props.mode==='date')[0].props.onChange({detail:{value:'2026-12-18'}})
-  await tap('保存卡片')
+  await settle()
   const input=find(root,n=>n.props.placeholder==='填写编号')[0]
   input.props.onInput({detail:{value:'田007'}})
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　1218-田007-01'))
@@ -391,6 +390,68 @@ it('copies an exact rack candidate and shows an unmatched historical value witho
    expect(api.saveBatch).toHaveBeenLastCalledWith('',expect.objectContaining({values:hint?{}:{rack:raw}}))
   } finally {app.unmount()}
  }
+})
+
+it('creates a single calendar date dimension in the selected category', async () => {
+ const ferment = {id:'ferment_start', name:'开始发酵时间', kind:'date', group:'发酵', code:'FS', active:true}
+ api.getSettings.mockResolvedValue({...config, groups:['发酵'], fields:[ferment]})
+ api.changeConfig.mockResolvedValue({...config, version:2})
+ const {app,root,tap} = await mount(Settings)
+ try {
+  await tap('维度管理')
+  await tap('添加维度')
+  const picker = find(root,n=>n.type==='picker' && text(n).includes('数据类型'))[0]
+  expect(picker.props.range).toContain('时间')
+  picker.props.onChange({detail:{value:picker.props.range.indexOf('时间')}})
+  find(root,n=>n.props.placeholder==='维度名称')[0].props['onUpdate:modelValue']('开始发酵时间')
+  find(root,n=>n.props.placeholder==='字母或数字，如 B')[0].props['onUpdate:modelValue']('FS')
+  await settle()
+  expect(text(root)).not.toContain('允许多选')
+  await tap('保存维度')
+  expect(api.changeConfig).toHaveBeenLastCalledWith(expect.objectContaining({action:'add',kind:'date',group:'发酵',name:'开始发酵时间',code:'FS',multiple:false}))
+ } finally { app.unmount() }
+})
+
+it('edits a calendar date directly on the batch card and clears the draft independently', async () => {
+ const ferment = {id:'ferment_start', name:'开始发酵时间', kind:'date', group:'发酵', code:'FS', active:true}
+ const prior = {no:'GB-01',version:1,display:null,values:{ferment_start:'2028-02-28'}}
+ api.getConfig.mockResolvedValue({...config,fields:[ferment]})
+ api.getBatch.mockResolvedValue(prior)
+ api.saveBatch.mockClear().mockImplementation(async (_no, cmd)=>({...prior,...cmd,version:2}))
+ api.findTags.mockClear()
+ const {app,root,tap} = await mount(Batch,{no:'GB-01'})
+ try {
+  expect(text(root)).toContain('2028-02-28')
+  await tap('编辑批次')
+  const datePicker = () => find(root,n=>n.type==='picker' && n.props.mode==='date')[0]
+  expect(datePicker()?.props.value).toBe('2028-02-28')
+  datePicker().props.onChange({detail:{value:'2028-02-29'}})
+  await settle()
+  expect(text(datePicker())).toContain('2028-02-29')
+  expect(api.saveBatch).not.toHaveBeenCalled()
+  await tap('清除开始发酵时间')
+  expect(text(datePicker())).toContain('选择日期')
+  await tap('保存批次')
+  expect(api.saveBatch).toHaveBeenLastCalledWith('GB-01',expect.objectContaining({values:{}}))
+  expect(api.findTags).not.toHaveBeenCalled()
+ } finally { app.unmount() }
+})
+
+it('uses a custom date field and its own code in the numbering rule', async () => {
+ const ferment = {id:'ferment_start', name:'开始发酵时间', kind:'date', group:'发酵', code:'FS', active:true}
+ api.getSettings.mockResolvedValue({...config,fields:[ferment]})
+ api.changeConfig.mockResolvedValue({...config,version:2})
+ const {root,app,tap} = await mount(Settings)
+ try {
+  await tap('批次号管理')
+  await tap('选择编号维度')
+  const opts = vi.mocked(uni.navigateTo).mock.lastCall?.[0]!
+  opts.events!.selectField(ferment.id)
+  await settle()
+  expect(text(root)).toContain('FS260307')
+  await tap('保存默认规则')
+  expect(api.changeConfig).toHaveBeenLastCalledWith({action:'rule',version:1,rule:[{kind:'date',field:ferment.id,format:'YMD'}]})
+ } finally { app.unmount() }
 })
 
 it('maintains group, bounds and card color in dimension settings',async()=>{

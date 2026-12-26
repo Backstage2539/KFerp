@@ -56,7 +56,7 @@ function move(index: number, delta: -1 | 1) {
         <button class="quick-button quick-action quick-remove" :aria-label="'移除'+field.name" :disabled="busy" @tap="draft.splice(i,1)">×</button>
       </view>
       <button v-if="canAdd" class="quick-button quick-add" :disabled="busy" aria-label="添加快捷项" @tap="pickerIndex=slots.length">＋ 添加快捷项</button>
-      <text v-if="!available.length" class="quick-none">暂无可选维度，请先在维度管理中启用标签或数字区间。</text>
+      <text v-if="!available.length" class="quick-none">暂无可选维度，请先启用标签、数字区间或时间维度。</text>
     </view>
     <text v-if="slots.length" class="quick-note">点名称可更换维度，用箭头调整顺序。</text>
     <text class="quick-heading">首页预览</text>

@@ -195,3 +195,44 @@ it('keeps the selected rack in place while saved special values load', async () 
   await tick()
   expect(labels(root, 'ledger-choice')).toEqual([...before, '2f'])
 })
+
+const datesConfig: Config = {
+  ...config, fields: [
+    { id: 'ferment', name: '开始发酵时间', active: true, group: '加工', kind: 'date' },
+    { id: 'fruit_date', name: '鲜果日期', active: true, group: '鲜果信息', kind: 'text' },
+    ...config.fields,
+  ],
+}
+
+it('chooses exact calendar days in a combined draft without requesting tags or opening a keyboard', async () => {
+  const filters = { fruit_date: '2028-02-29', rack: '0001' }
+  const { root, tap, applied } = await mount('', filters, datesConfig)
+  const picker = () => find(root, n => n.type === 'picker' && n.props.mode === 'date')[0]
+  expect(picker()?.props.value).toBe('2028-02-29')
+  expect(find(root, n => n.type === 'input')).toHaveLength(0)
+  await tap('不限')
+  await tap('开始发酵时间')
+  picker().props.onChange({ detail: { value: '2028-03-01' } })
+  await tick()
+  expect(findTags).not.toHaveBeenCalled()
+  expect(applied).not.toHaveBeenCalled()
+  expect(filters).toEqual({ fruit_date: '2028-02-29', rack: '0001' })
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({ rack: '0001', ferment: '2028-03-01' })
+})
+
+it('preserves the previous calendar day when the draft is cancelled or the picker confirms the same day', async () => {
+  const filters = { fruit_date: '2028-02-29' }
+  const { root, tap, applied, closed } = await mount('', filters, datesConfig)
+  const picker = find(root, n => n.type === 'picker' && n.props.mode === 'date')[0]
+  expect(picker).toBeDefined()
+  picker.props.onChange({ detail: { value: '2028-02-29' } })
+  await tick()
+  expect(labels(root, 'ledger-chip')).toEqual(['鲜果日期 2028-02-29×'])
+  picker.props.onChange({ detail: { value: '2028-03-01' } })
+  await tick()
+  await tap('关闭筛选')
+  expect(applied).not.toHaveBeenCalled()
+  expect(closed).toHaveBeenCalledTimes(1)
+  expect(filters.fruit_date).toBe('2028-02-29')
+})

@@ -124,8 +124,8 @@ func (c Config) validateRule(parts []RulePart) ([]RulePart, error) {
 			p = RulePart{Kind: p.Kind, Field: p.Field, Code: code}
 		case "date":
 			f, active := c.Active(p.Field)
-			if f.Kind == "table" || p.Field != "fruit_date" || !active || dateLayouts[p.Format] == "" {
-				return nil, invalid("请选择鲜果日期和有效的年月日格式")
+			if !active || !f.isDate() || dateLayouts[p.Format] == "" {
+				return nil, invalid("请选择日期维度和有效的年月日格式")
 			}
 			p = RulePart{Kind: "date", Field: p.Field, Format: p.Format, Code: f.Code}
 			if seenCodes[p.Code] {
@@ -159,7 +159,7 @@ func (p RulePart) InputSegment(raw string) (string, error) {
 		day, err := time.Parse("2006-01-02", raw)
 		layout := dateLayouts[p.Format]
 		if err != nil || layout == "" {
-			return "", invalid("请选择有效的鲜果日期和编号日期格式")
+			return "", invalid("请选择有效的日期和编号日期格式")
 		}
 		return day.Format(layout), nil
 	default:

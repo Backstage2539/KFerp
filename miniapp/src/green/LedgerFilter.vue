@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { errorText, findTags } from './api'
 import { eligibleFields } from './quickFilters'
-import { matchingRangeValues, orderedGroups, type Config } from '../utils/greenBatch'
+import { isDateField, matchingRangeValues, orderedGroups, type Config } from '../utils/greenBatch'
 
 const props = defineProps<{ config: Config; filters: Record<string, string>; quickId: string }>()
 const emit = defineEmits<{ apply: [filters: Record<string, string>]; close: [] }>()
@@ -79,8 +79,8 @@ watch([current, keyword], ([field, term], _, cancel) => {
   limit.value = 100
   more.value = false
   error.value = ''
-  busy.value = !!field
-  if (!field) return
+  busy.value = !!field && !isDateField(field)
+  if (!busy.value) return
   const timer = setTimeout(() => void load(1, request), term ? 150 : 0)
   cancel(() => {
     clearTimeout(timer)
@@ -148,7 +148,15 @@ function rememberScroll(event: { detail: { scrollTop: number } }) {
             </button>
           </view>
         </scroll-view>
-        <view class="ledger-values">
+        <view v-if="isDateField(current)" class="ledger-values ledger-date">
+          <picker mode="date" :value="draft[fieldId]" :aria-label="'选择' + current.name"
+            @change="draft[fieldId] = $event.detail.value">
+            <view class="ledger-date-value"><text>{{ draft[fieldId] || '选择日期' }}</text><text>›</text></view>
+          </picker>
+          <button class="ledger-action ledger-choice" :class="{ 'ledger-on': !draft[fieldId] }"
+            aria-label="不限" @tap="choose('')">不限</button>
+        </view>
+        <view v-else class="ledger-values">
           <view class="ledger-search">
             <view class="ledger-lens" />
             <input class="ledger-input" :value="query" :placeholder="'搜索' + current.name"

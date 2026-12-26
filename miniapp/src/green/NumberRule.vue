@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { orderedGroups, type Config, type RulePart } from '../utils/greenBatch'
+import { isDateField, orderedGroups, type Config, type RulePart } from '../utils/greenBatch'
 
 const props = defineProps<{ config: Config; busy: boolean }>()
 const emit = defineEmits<{ save: [parts: RulePart[]] }>()
@@ -12,8 +12,8 @@ watch(() => props.config.rule, rule => {
 }, { immediate: true })
 
 const eligible = computed(() => props.config.fields.filter(field => field.active && (
-  field.kind === 'range' || field.kind === 'number' ||
-  field.kind === 'text' && (field.id === 'fruit_date' || props.config.tag_fields?.includes(field.id))
+  isDateField(field) || field.kind === 'range' || field.kind === 'number' ||
+  field.kind === 'text' && props.config.tag_fields?.includes(field.id)
 )))
 const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.length) && parts.value.every(part => {
   if (part.kind === 'date') return !!part.format
@@ -23,7 +23,7 @@ const canSave = computed(() => (parts.value.length > 0 || !!props.config.rule?.l
 function addField(id: string) {
   const field = eligible.value.find(f => f.id === id)
   if (!field || parts.value.some(part => part.field === id)) return
-  if (id === 'fruit_date') {
+  if (isDateField(field)) {
     parts.value.push({kind:'date',field:id,format:'YMD'})
   } else {
     parts.value.push({field:id,code:field.code,...(field.kind==='range'||field.kind==='number'?{kind:field.kind}:{})})
@@ -77,7 +77,7 @@ function fieldName(id: string) { return props.config.fields.find(field => field.
             <checkbox :value="unit.code" :checked="!!part.format?.includes(unit.code)" color="#28624a" />{{ unit.label }}
           </label>
         </checkbox-group>
-        <text class="muted">{{ part.format ? '2026-03-07 入号为 ' + (config.fields.find(f=>f.id==='fruit_date')?.code || '') + sampleDate(part.format) : '请选择至少一个日期部分' }}</text>
+        <text class="muted">{{ part.format ? '2026-03-07 入号为 ' + (config.fields.find(f=>f.id===part.field)?.code || '') + sampleDate(part.format) : '请选择至少一个日期部分' }}</text>
       </template>
       <template v-else-if="part.kind === 'text'">
         <input v-model="part.name" placeholder="名称，如 编号" maxlength="60" />

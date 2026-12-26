@@ -77,7 +77,7 @@ func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, erro
 	sql := `SELECT ` + strings.ReplaceAll(columns, "green_batches.no", "b.no") + `, ` + filledTableFields + `,
  NULLIF(b.updated_at,'epoch'::timestamptz), ` + col + `,id FROM @.green_batches b WHERE deleted_at IS NULL AND
  ($1='' OR strpos(lower(no),lower($1))>0 OR strpos(lower(note),lower($1))>0 OR EXISTS (SELECT 1 FROM jsonb_each(vals) v JOIN jsonb_array_elements((SELECT config->'fields' FROM @.green_batch_config WHERE singleton)) f
-  ON f->>'id'=v.key AND coalesce(f->>'legacy_kind',f->>'kind') IN ('text','range','number','link') CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(v.value)='array' THEN v.value ELSE jsonb_build_array(v.value) END) x WHERE strpos(lower(x),lower($1))>0)
+  ON f->>'id'=v.key AND coalesce(f->>'legacy_kind',f->>'kind') IN ('text','date','range','number','link') CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(v.value)='array' THEN v.value ELSE jsonb_build_array(v.value) END) x WHERE strpos(lower(x),lower($1))>0)
  OR EXISTS(SELECT FROM jsonb_array_elements(issued) i WHERE i->>'kind'='text' AND strpos(lower(i->>'value'),lower($1))>0)
  OR EXISTS(SELECT FROM @.green_record_tables t JOIN @.green_record_rows r ON r.table_id=t.id CROSS JOIN LATERAL jsonb_each_text(r.vals) v JOIN jsonb_array_elements(t.cols) col ON col->>'id'=v.key AND col->>'kind'<>'image' AND NOT coalesce((col->>'deleted')::boolean,false)
  WHERE t.batch_no=b.no AND strpos(lower(v.value),lower($1))>0))

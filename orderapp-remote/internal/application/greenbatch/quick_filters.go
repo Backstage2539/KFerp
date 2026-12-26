@@ -4,7 +4,7 @@ import "slices"
 
 func (c Config) filterable(id string) bool {
 	field, ok := c.Active(id)
-	return ok && (field.Kind == "range" || (field.Kind == "text" && slices.Contains(c.TagFields, id)))
+	return ok && (field.isDate() || field.Kind == "range" || (field.Kind == "text" && slices.Contains(c.TagFields, id)))
 }
 
 // NormalizeQuickFilters upgrades legacy ledgers and drops shortcuts that have

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
-import {cardStyle,usesFieldValue,kindLabels,orderedGroups,type Config,type Field,type Kind} from '../utils/greenBatch'
+import {cardStyle,isDateField,usesFieldValue,kindLabels,orderedGroups,type Config,type Field,type Kind} from '../utils/greenBatch'
 import {useDimensionDrag} from './dimensionDrag'
 import TagPicker from './TagPicker.vue'
 const props=defineProps<{config:Config;busy:boolean;scrollTop:number}>()
@@ -64,7 +64,7 @@ function save(){
   <text class="label">{{ current?'编辑维度':'新增维度' }}</text>
   <input v-model="name" placeholder="维度名称" maxlength="60" />
   <picker :range="groups" :value="groups.indexOf(group)" @change="group=groups[Number($event.detail.value)]"><view class="row">所属分类　{{ group }} ›</view></picker>
-  <picker v-if="!current" :range="labels" @change="kind=kinds[Number($event.detail.value)]"><view class="row">数据类型　{{ kindLabels[kind] }} ›</view></picker>
+  <picker v-if="!current" :range="labels" :value="kinds.indexOf(kind)" @change="kind=kinds[Number($event.detail.value)]"><view class="row">数据类型　{{ kindLabels[kind] }} ›</view></picker>
   <text class="muted">维度代号</text><input v-model="code" placeholder="字母或数字，如 B" maxlength="16" />
   <view v-if="kind==='range'" class="row"><input v-model="min" placeholder="最小整数" /><text>至</text><input v-model="max" placeholder="最大整数" /></view>
   <label v-if="kind==='text' && current?.id!=='fruit_date'" class="row">用录入值直接编号<switch :checked="direct" @change="setDirect" /></label>
@@ -74,7 +74,7 @@ function save(){
   <view class="dimension-grid"><text v-for="c in colors" :key="c" class="swatch" :style="{backgroundColor:c}" @tap="color=c">{{ color.toUpperCase()===c?'✓':'' }}</text></view>
   <input v-model="color" placeholder="#DAECDC" maxlength="7" />
   <view class="toolbar"><button @tap="edit=''">取消</button><button class="primary" :disabled="busy || !canSave" @tap="save">保存维度</button></view>
-  <text v-if="current" class="muted">数据类型 · {{ kindLabels[current.kind] }}</text>
+  <text v-if="current" class="muted">数据类型 · {{ kindLabels[isDateField(current) ? 'date' : current.kind] }}</text>
   <TagPicker v-if="current && current.kind==='range'" :field="current.id" manage range />
   <template v-if="current && current.kind==='text' && current.id!=='fruit_date'">
    <view class="row"><text>标签录入</text><switch :checked="config.tag_fields?.includes(current.id)" :disabled="busy || config.rule?.some(p=>p.field===current?.id)" @change="toggleTags(current.id,$event)" /></view>

@@ -1,3 +1,9 @@
+### PR-822-GREEN-DATE-DIMENSIONS
+
+- 分支 `codex/green-date-dimensions`，目标开发环境，验收人 Van。
+- DEV-PR822-DATE 支持时间维度的设置、日期录入、批次详情和按日筛选。验证覆盖旧鲜果日期、快捷筛选及组合条件。
+- 小程序 769 项测试、类型检查、36 页开发构建、Go 全量和隔离 PostgreSQL 的 268 项用例通过。ERP 手册测试与前端构建通过。微信开发者工具用模拟批次核对按指定日期筛出一条记录、选闰日并保存批次。真机业务验收待 Van 确认。
+
 ### PR-821-MINIAPP-ORDER-EDIT
 
 - 分支 `codex/employee-order-edit-freight-1226`，目标开发环境，Van 验收。

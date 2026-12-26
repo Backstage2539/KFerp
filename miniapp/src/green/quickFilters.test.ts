@@ -21,3 +21,16 @@ it('keeps exact active filters when shortcuts change but drops stale manual filt
   expect(validFilters(next,{rack:'00001',variety:'萨琪姆',process:'水洗',inactive:'1'})).toEqual({rack:'00001',variety:'萨琪姆'})
   expect(defaultQuickFilters(next)).toEqual(['variety','rack'])
 })
+it('includes active date fields in quick and full filters, including older fruit date configurations', () => {
+  const dateConfig: Config = {
+    ...config, quick_filters: ['ferment', 'fruit_date', 'old_date'],
+    fields: [...config.fields,
+      { id: 'ferment', name: '开始发酵时间', group: '加工', active: true, kind: 'date' },
+      { id: 'fruit_date', name: '鲜果日期', group: '收果', active: true, kind: 'text' },
+      { id: 'old_date', name: '已停用日期', group: '加工', active: false, kind: 'date' },
+    ],
+  }
+  expect(quickFilterIds(dateConfig)).toEqual(['ferment', 'fruit_date'])
+  expect(validFilters(dateConfig, { ferment: '2028-02-29', fruit_date: '2028-02-28', old_date: '2028-02-27' }))
+    .toEqual({ ferment: '2028-02-29', fruit_date: '2028-02-28' })
+})

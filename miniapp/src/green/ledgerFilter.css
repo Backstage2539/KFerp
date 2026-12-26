@@ -194,3 +194,16 @@
   font-weight: 600;
   border-radius: 16rpx;
 }
+
+.ledger-date { box-sizing: border-box; padding-top: 20rpx; }
+.ledger-date-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 84rpx;
+  padding: 0 24rpx;
+  margin-bottom: 14rpx;
+  border: 2rpx solid #b6ccbf;
+  border-radius: 16rpx;
+  color: #19654a;
+}
