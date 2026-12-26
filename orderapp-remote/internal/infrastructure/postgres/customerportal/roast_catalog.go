@@ -19,8 +19,24 @@ type roastEdge struct {
 	Kind                                 string
 }
 
+// Match a single processing step on the current published recipe. A route
+// can also contain sorting or other operations before or after roasting.
+// Use the same resolution for the catalogue and for the frozen plan.
+const roastRouteSteps = `WITH matching_steps AS (
+ SELECT p.route_id,o.id operation_id,coalesce(o.status='active',false) active,
+ CASE WHEN coalesce(nullif(trim(o.name),''),p.operation) ~ '烘焙|烘烤' OR lower(trim(o.code)) IN ('roast','roasting') THEN 'roast'
+      WHEN coalesce(nullif(trim(o.name),''),p.operation) ~ '研磨|磨粉' OR lower(trim(o.code)) IN ('grind','grinding') THEN 'grind'
+ END step
+ FROM %[1]s.process_route_operations p
+ JOIN %[1]s.process_routes route ON route.id=p.route_id AND route.status='active'
+ LEFT JOIN %[1]s.manufacturing_operations o ON o.id=p.operation_id
+ ), route_steps AS (
+ SELECT route_id, min(operation_id) FILTER (WHERE step IS NOT NULL) operation_id, min(step) step
+ FROM matching_steps GROUP BY route_id HAVING bool_and(active) AND count(step)=1
+ )`
+
 func (r Repository) roastCatalogTx(ctx context.Context, tx pgx.Tx, customer int64) (map[int64]roastEdge, error) {
-	const query = `WITH available AS (
+	const query = roastRouteSteps + `, available AS (
  SELECT t.id,v.config,c.id product,variant.id variant,variant.bom_spec_id spec,variant.inventory_unit unit,c.product_kind
  FROM %[1]s.processing_work_order_types t
  JOIN %[1]s.processing_work_order_type_versions v ON v.id=t.published_version_id AND v.type_id=t.id
@@ -31,18 +47,21 @@ func (r Repository) roastCatalogTx(ctx context.Context, tx pgx.Tx, customer int6
  JOIN %[1]s.production_bom_version_variants variant ON variant.version_id=ver.id AND variant.id=(v.config->>'bom_variant_id')::bigint AND variant.bom_spec_id=(v.config->>'bom_spec_id')::bigint
  WHERE t.active AND v.config->'customer_ids' @> to_jsonb(ARRAY[$1::bigint])
  ), semi AS (
- SELECT m.id,ver.id version FROM %[1]s.materials m
+ SELECT m.id,ver.id version,rs.step FROM %[1]s.materials m
  JOIN %[1]s.production_bom_output_bindings b ON b.output_type='material' AND b.output_id=m.id AND b.is_default
  JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.status='active' AND bom.output_type='material' AND bom.output_material_id=m.id
  JOIN %[1]s.production_bom_versions ver ON ver.id=b.bom_version_id AND ver.bom_id=bom.id AND ver.status='published'
+ JOIN route_steps rs ON rs.route_id=ver.process_route_id
  WHERE m.deprecated_at IS NULL AND m.is_semi_finished AND m.owner_customer_id=$1
  ), roasted AS (
  SELECT DISTINCT s.id FROM semi s JOIN %[1]s.production_bom_version_items i ON i.version_id=s.version AND COALESCE(i.variant_id,0)=0
  JOIN %[1]s.materials m ON m.id=i.material_id AND NOT m.is_semi_finished
- WHERE lower(trim(m.kind)) IN ('bean','raw_bean','raw-bean','green_bean','green-bean','生豆')
+ WHERE s.step='roast' AND m.deprecated_at IS NULL AND coalesce(m.owner_customer_id,0) IN (0,$1)
+ AND coalesce(i.component_type,'material')='material'
  ), source AS (
  SELECT id roasted_id,id material_id,0::bigint grind_id FROM roasted
- UNION ALL SELECT r.id,s.id,s.id FROM semi s JOIN %[1]s.production_bom_version_items i ON i.version_id=s.version AND COALESCE(i.variant_id,0)=0 JOIN roasted r ON r.id=i.material_id WHERE s.id<>r.id
+ UNION ALL SELECT r.id,s.id,s.id FROM semi s JOIN %[1]s.production_bom_version_items i ON i.version_id=s.version AND COALESCE(i.variant_id,0)=0 JOIN roasted r ON r.id=i.material_id
+ WHERE s.step='grind' AND s.id<>r.id AND coalesce(i.component_type,'material')='material'
  ), bags AS (
  SELECT a.*,s.*,CASE WHEN s.grind_id>0 OR a.product_kind='drip_bag' THEN 'filter' ELSE 'bean' END kind FROM available a
  JOIN %[1]s.production_bom_version_items i ON i.variant_id=a.variant AND COALESCE(i.component_type,'material') NOT IN ('product','finished_product')
@@ -81,14 +100,16 @@ type roastMaterial struct {
 
 func (r Repository) roastMaterialTx(ctx context.Context, tx pgx.Tx, customer, id, source int64) (roastMaterial, error) {
 	m := roastMaterial{ID: id}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT v.id,m.unit,COALESCE((SELECT operation_id FROM %[1]s.process_route_operations WHERE route_id=v.process_route_id AND operation_id>0 ORDER BY seq,id LIMIT 1),0),
+	rows, err := tx.Query(ctx, fmt.Sprintf(roastRouteSteps+` SELECT v.id,m.unit,rs.operation_id,
  i.material_id,x.name,x.unit,coalesce(nullif(i.consume_unit,''),'ratio_pct'),i.qty_per_unit::float8,i.ratio_pct::float8,coalesce(nullif(i.material_loss_rate,0),v.material_loss_rate,0)::float8,coalesce(x.owner_customer_id,0)
  FROM %[1]s.production_bom_output_bindings b
  JOIN %[1]s.production_bom_versions v ON v.id=b.bom_version_id AND v.status='published' AND v.bom_id=b.bom_id
- JOIN %[1]s.materials m ON m.id=b.output_id AND m.owner_customer_id=$2 AND m.deprecated_at IS NULL
+ JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.output_type='material' AND bom.output_material_id=b.output_id AND bom.status='active'
+ JOIN route_steps rs ON rs.route_id=v.process_route_id AND rs.step=CASE WHEN $3::bigint=0 THEN 'roast' ELSE 'grind' END
+ JOIN %[1]s.materials m ON m.id=b.output_id AND m.owner_customer_id=$2 AND m.is_semi_finished AND m.deprecated_at IS NULL
  JOIN %[1]s.production_bom_version_items i ON i.version_id=v.id AND coalesce(i.variant_id,0)=0
  JOIN %[1]s.materials x ON x.id=i.material_id AND x.deprecated_at IS NULL
- WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default ORDER BY i.id FOR SHARE OF b,v,m,x`, r.schema), id, customer)
+ WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default ORDER BY i.id FOR SHARE OF b,bom,v,m,x`, r.schema), id, customer, source)
 	if err != nil {
 		return m, err
 	}
