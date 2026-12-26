@@ -53,16 +53,15 @@ async function submit() {
     </div>
     <div v-if="order.capacities.length" class="batch-choice">
       <div class="group" role="group" aria-label="烘焙数量">
-        <span>烘焙数量（可多选）</span>
-        <button v-for="g in order.capacities" :key="g" type="button" :aria-pressed="order.presets.includes(g)" @click="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
-        <label class="custom-kg">自定义
+        <span>烘焙数量</span>
+        <button v-for="g in order.capacities" :key="g" type="button" :aria-pressed="g===order.preset" @click="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
+        <label class="custom-kg"><span>或</span> 自定义
           <input type="text" inputmode="decimal" aria-label="自定义烘焙数量（kg）" :aria-invalid="!!order.customError"
             :placeholder="'大于 '+order.capacities[0]/1000" :value="order.customKg" @input="order.setCustomKg($event.target.value,true)" /> kg
         </label>
-        <strong v-if="order.input" class="total">合计 {{ roastWeight(order.input) }}</strong>
       </div>
       <p v-if="order.customError" class="alert" role="alert">{{ order.customError }}</p>
-      <p v-else-if="!order.input">可单独填写自定义数量，也可与所选档位相加。按预计熟豆量自动装满。</p>
+      <p v-else-if="!order.input">选择一个档位，或输入自定义数量。按预计熟豆量自动装满。</p>
     </div>
     <section v-if="order.plan" class="balance" aria-label="预计熟豆分配" aria-live="polite">
       <div class="stats">
@@ -163,7 +162,6 @@ async function submit() {
 .custom-kg{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#44596d}
 .custom-kg input{width:92px;text-align:center}
 .custom-kg input[aria-invalid=true]{border-color:#bf5339}
-.batch-choice .total{margin-left:auto;color:#13724b}
 .balance,.boxing{padding:14px;border-radius:10px;background:#f3f7f9}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .stats strong{font-size:18px;color:#172638}

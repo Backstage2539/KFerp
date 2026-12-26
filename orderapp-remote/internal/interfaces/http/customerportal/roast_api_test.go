@@ -130,12 +130,12 @@ func TestMiniRoastDoesNotReturnEmployeeReview(t *testing.T) {
 }
 
 func TestMiniRoastQuantitySelection(t *testing.T) {
-	body := strings.Replace(miniRoastPayload, `"input_g":4000`, `"input_g":10500,"preset_g":[3000,4000],"custom_g":3500`, 1)
+	body := strings.Replace(miniRoastPayload, `"input_g":4000`, `"input_g":3500,"custom":true`, 1)
 	for _, suffix := range []string{"/preview", ""} {
 		var got app.CreateProcessingRequestCommand
 		miniRoastRequest(t, fakeService{processingCmd: &got}, http.MethodPost, suffix, body, true, http.StatusOK)
 		buf, _ := json.Marshal(got.RoastBatch)
-		if !strings.Contains(string(buf), `"custom_g":3500`) || !strings.Contains(string(buf), `"preset_g":[3000,4000]`) {
+		if !strings.Contains(string(buf), `"custom":true`) || !strings.Contains(string(buf), `"input_g":3500`) {
 			t.Fatalf("lost batch selection for %s: %s", suffix, buf)
 		}
 	}

@@ -326,7 +326,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR805-NOTES", title: "客户同工序多条图文备注与开工快照", status: "done", assignee: "Codex", evidence: "customer_operation_notes_api_test.go"},
 		{table: "req_dev", code: "DEV-PR805-WAREHOUSES", title: "留厂订单可选本客户启用仓库及入库归属", status: "done", assignee: "Codex", evidence: "customer_stock_entry"},
 		{table: "req_product", code: "PR-817-GREEN-MILESTONES", title: "生豆分类排序、跨分类移动与批次里程碑", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_GREEN_BATCHES.md"},
-		{table: "req_product", code: "PR-820-CUSTOMER-ROAST-QUANTITY", title: "客户烘焙数量支持产能档和自定义数量，自定义量须高于最低档", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
+		{table: "req_product", code: "PR-820-CUSTOMER-ROAST-QUANTITY", title: "客户烘焙数量单选产能档或自定义，自定义量须高于最低档", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
 		{table: "req_dev", code: "DEV-PR820-QUANTITY", title: "PR-820 两端烘焙量录入、最低档校验与排产衔接", status: "review", assignee: "Codex", evidence: "roast-order.test.js, roast_fixture_test.go"},
 		{table: "req_product", code: "PR-819-CUSTOMER-ROAST-PJ", title: "客户来料烘焙按成品选档，同批分装、挂耳和装盒", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
 		{table: "req_dev", code: "DEV-PR819-STATIONS", title: "PR-819 工位工序最低生产量与按规格调整", status: "review", assignee: "Codex", evidence: "processing_minimum_test.go, workstation-minimums.test.js"},

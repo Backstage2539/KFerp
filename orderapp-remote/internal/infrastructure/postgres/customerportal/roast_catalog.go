@@ -140,50 +140,6 @@ type roastWork struct {
 	Ordered  []roastProduct
 }
 
-// Single-preset requests predate the component fields. An unrecognised
-// input_g must never silently turn a retired preset into a custom quantity.
-func resolveRoastSelection(in *app.RoastInput, caps []int64) (*app.RoastPreview, error) {
-	b := &app.RoastPreview{InputG: in.InputG, CapacityG: caps, Lines: []app.RoastLine{}, Options: []app.RoastOption{}}
-	if len(caps) == 0 {
-		b.Error = "暂无可用的烘焙档位，请联系工厂"
-		return b, nil
-	}
-	if len(in.PresetG) == 0 && in.CustomG == nil {
-		if in.InputG != 0 && !slices.Contains(caps, in.InputG) {
-			return nil, app.ProcessingQuantityError("烘焙档位已变更，请重新选择")
-		}
-		return b, nil
-	}
-	const maxGrams = 1<<53 - 1 // Input and the displayed gram total must be exact on both clients.
-	if in.InputG <= 0 || in.InputG > maxGrams || len(in.PresetG) > len(caps) {
-		return nil, app.ProcessingQuantityError("请核对烘焙总量")
-	}
-	var total int64
-	if in.CustomG != nil {
-		minG := slices.Min(caps)
-		if *in.CustomG <= minG {
-			return nil, app.ProcessingQuantityError(fmt.Sprintf("自定义烘焙数量必须大于最低产能 %g kg", float64(minG)/1000))
-		}
-		b.CustomG = *in.CustomG
-		total = b.CustomG
-	}
-	b.PresetG = slices.Clone(in.PresetG)
-	slices.Sort(b.PresetG)
-	for i, g := range b.PresetG {
-		if g <= 0 || !slices.Contains(caps, g) || (i > 0 && g == b.PresetG[i-1]) {
-			return nil, app.ProcessingQuantityError("烘焙档位已变更或重复，请重新选择")
-		}
-		if g > maxGrams-total {
-			return nil, app.ProcessingQuantityError("请核对烘焙总量")
-		}
-		total += g
-	}
-	if total != in.InputG {
-		return nil, app.ProcessingQuantityError("各项烘焙数量与合计不一致，请重新试算")
-	}
-	return b, nil
-}
-
 func (r Repository) roastOptionsTx(ctx context.Context, tx pgx.Tx, cmd app.CreateProcessingRequestCommand, edges map[int64]roastEdge) (*roastWork, error) {
 	root := edges[cmd.WorkOrderTypeID]
 	if root.Kind != "bean" || cmd.RoastBatch == nil {
@@ -197,15 +153,23 @@ func (r Repository) roastOptionsTx(ctx context.Context, tx pgx.Tx, cmd app.Creat
 	if err != nil {
 		return nil, err
 	}
-	b, err := resolveRoastSelection(cmd.RoastBatch, caps)
-	if err != nil {
-		return nil, err
-	}
-	if b.InputG != 0 && b.Error == "" {
+	b := &app.RoastPreview{InputG: cmd.RoastBatch.InputG, Custom: cmd.RoastBatch.Custom, CapacityG: caps, Lines: []app.RoastLine{}, Options: []app.RoastOption{}}
+	// Both modes use one gram quantity. Legacy orders are always presets, so
+	// retiring a preset cannot silently reclassify it as a custom batch.
+	switch {
+	case len(caps) == 0:
+		b.Error = "暂无可用的烘焙档位，请联系工厂"
+	case b.Custom && b.InputG <= caps[0]:
+		return nil, app.ProcessingQuantityError(fmt.Sprintf("自定义烘焙数量必须大于最低产能 %g kg", float64(caps[0])/1000))
+	case b.InputG > 1<<53-1:
+		return nil, app.ProcessingQuantityError("请核对烘焙数量")
+	case !b.Custom && b.InputG != 0 && !slices.Contains(caps, b.InputG):
+		return nil, app.ProcessingQuantityError("烘焙档位已变更，请重新选择")
+	case b.InputG > 0:
 		b.OutputG = int64(math.Floor(float64(b.InputG)/raw.Rate + 1e-8))
 	}
 	w := &roastWork{Batch: b, Raw: raw, Products: map[int64]roastProduct{}, Plan: prod.RoastBatchPlan{
-		CustomerID: cmd.CustomerID, InputG: b.InputG, PresetG: b.PresetG, CustomG: b.CustomG, RoastedG: b.OutputG,
+		CustomerID: cmd.CustomerID, InputG: b.InputG, Custom: b.Custom, RoastedG: b.OutputG,
 		RoastMaterialID: raw.ID, RoastOperationID: raw.OperationID,
 	}}
 	ids := []int64{}

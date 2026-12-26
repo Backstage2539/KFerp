@@ -13,10 +13,9 @@ import (
 )
 
 type roastPreset struct {
-	InputG      int64   `json:"roast_input_g"`
-	OperationID int64   `json:"roast_operation_id"`
-	PresetG     []int64 `json:"roast_preset_g,omitempty"`
-	CustomG     int64   `json:"roast_custom_g,omitempty"`
+	InputG      int64 `json:"roast_input_g"`
+	OperationID int64 `json:"roast_operation_id"`
+	Custom      bool  `json:"roast_custom,omitempty"`
 }
 
 func processingRoastPreset(item app.ProductionPlanItem) roastPreset {
@@ -25,59 +24,6 @@ func processingRoastPreset(item app.ProductionPlanItem) roastPreset {
 		_ = json.Unmarshal([]byte(item.SalesSpecSnapshotJSON), &p)
 	}
 	return p
-}
-
-// A single legacy preset has only roast_input_g. New requests specify one
-// card per selected preset and at most one additional custom card. The custom
-// card may weigh the same as a preset without being interchangeable with it.
-func (p roastPreset) validateBatches(rows []app.ProductionPlanOperationSplit, complete bool) error {
-	if len(p.PresetG) == 0 && p.CustomG == 0 {
-		p.PresetG = []int64{p.InputG}
-	}
-	invalid := errors.New("客户烘焙的各批重量与确认总量不符，请核对工单")
-	if p.CustomG < 0 || p.CustomG > p.InputG {
-		return invalid
-	}
-	remaining := p.InputG - p.CustomG
-	presets := make(map[int64]bool, len(p.PresetG))
-	for _, g := range p.PresetG {
-		if g <= 0 || g > remaining || presets[g] {
-			return invalid
-		}
-		presets[g] = true
-		remaining -= g
-	}
-	if remaining != 0 {
-		return invalid
-	}
-
-	for _, row := range rows {
-		unit := strings.ToLower(strings.TrimSpace(row.BatchSizeUnit))
-		switch unit {
-		case "kg", "千克", "公斤", "g", "克":
-		default:
-			return errors.New("客户烘焙须选择以克或千克计量的整批产能")
-		}
-		g := row.PlannedQtyG
-		if row.SchedulingMode != "batch" || row.PlannedBatchCount != 1 || row.PlannedQty != row.BatchSizeQty || g <= 0 || math.Abs(row.BatchSizeQty*productionWeightUnitGrams(unit)-float64(g)) > 1e-6 {
-			return errors.New("客户烘焙须按每个确认的重量各安排一批")
-		}
-		if row.CustomBatchSizeQty != nil {
-			if p.CustomG != g || *row.CustomBatchSizeQty != row.BatchSizeQty {
-				return errors.New("自定义烘焙数量与客户确认的批次不符")
-			}
-			p.CustomG = 0
-		} else {
-			if !presets[g] {
-				return fmt.Errorf("客户未选择 %d g 烘焙档或该档已安排", g)
-			}
-			delete(presets, g)
-		}
-	}
-	if complete && (len(presets) > 0 || p.CustomG > 0) {
-		return errors.New("请补齐客户确认的所有烘焙批次")
-	}
-	return nil
 }
 
 func processingOperation(item app.ProductionPlanItem, operationID int64) bool {
@@ -90,6 +36,21 @@ func processingOperation(item app.ProductionPlanItem, operationID int64) bool {
 }
 
 func validateProcessingSplit(item app.ProductionPlanItem, row app.ProductionPlanOperationSplit) error {
+	p := processingRoastPreset(item)
+	if p.InputG > 0 && p.OperationID == row.OperationID {
+		switch strings.ToLower(strings.TrimSpace(row.BatchSizeUnit)) {
+		case "g", "克", "kg", "千克", "公斤":
+		default:
+			return errors.New("客户烘焙须选择以克或千克计量的整批产能")
+		}
+		if p.Custom != (row.CustomBatchSizeQty != nil) || (p.Custom && *row.CustomBatchSizeQty != row.BatchSizeQty) {
+			return errors.New("请保持客户确认的烘焙档或自定义重量")
+		}
+		if row.SchedulingMode != "batch" || row.PlannedBatchCount != 1 || row.PlannedQtyG != p.InputG ||
+			row.PlannedQty != row.BatchSizeQty || math.Abs(row.BatchSizeQty*productionWeightUnitGrams(row.BatchSizeUnit)-float64(p.InputG)) > 1e-6 {
+			return fmt.Errorf("客户烘焙须按确认的 %d g 整批安排 1 批", p.InputG)
+		}
+	}
 	if !processingOperation(item, row.OperationID) {
 		return nil
 	}
@@ -109,7 +70,7 @@ func validateProcessingSplit(item app.ProductionPlanItem, row app.ProductionPlan
 	return fmt.Errorf("该工位不适用于本次代加工规格，请重新选择")
 }
 
-// A confirmed customer request fixes the piece target and each roast batch. Flexible
+// A confirmed customer request fixes the piece target and roast quantity. Flexible
 // over/under-allocation remains available for ordinary production tasks.
 func validateProcessingAllocations(item app.ProductionPlanItem, splits []app.ProductionPlanOperationSplit, complete bool) error {
 	p := processingRoastPreset(item)
@@ -124,11 +85,8 @@ func validateProcessingAllocations(item app.ProductionPlanItem, splits []app.Pro
 		}
 		seen[op.OperationID] = true
 		matches := operationSplitsForSnapshotOperation(op, splits)
-		if roast {
-			if err := p.validateBatches(matches, complete); err != nil {
-				return err
-			}
-			continue
+		if roast && len(matches) > 1 {
+			return fmt.Errorf("客户烘焙须整批安排，不能拆分")
 		}
 		var assigned float64
 		for _, s := range matches {
@@ -138,9 +96,11 @@ func validateProcessingAllocations(item app.ProductionPlanItem, splits []app.Pro
 			}
 			assigned += s.PlannedQty
 		}
-		target := productionPlanItemCountTarget(item)
-		if assigned > target || (complete && assigned != target) {
-			return fmt.Errorf("工序“%s”须按代加工确认数量 %g 安排", op.Operation, target)
+		if !roast {
+			target := productionPlanItemCountTarget(item)
+			if assigned > target || (complete && assigned != target) {
+				return fmt.Errorf("工序“%s”须按代加工确认数量 %g 安排", op.Operation, target)
+			}
 		}
 	}
 	if p.InputG > 0 && !seen[p.OperationID] {
@@ -165,9 +125,9 @@ func validateProcessingStationsTx(ctx context.Context, tx pgx.Tx, schema string,
 			continue
 		}
 		for _, s := range operationSplitsForSnapshotOperation(op, splits) {
-			// Saving a custom batch stores the actual batch size on the split.
-			// Its base capacity still has to be an enabled, whole-gram roast preset.
-			custom := op.OperationID == p.OperationID && p.CustomG > 0 && s.CustomBatchSizeQty != nil && s.PlannedQtyG == p.CustomG
+			// A custom split stores the customer weight rather than the reference
+			// preset size. The reference must still be an active whole-gram capacity.
+			custom := p.Custom && op.OperationID == p.OperationID && s.CustomBatchSizeQty != nil && s.PlannedQtyG == p.InputG
 			var active bool
 			err := tx.QueryRow(ctx, fmt.Sprintf(`
  SELECT true FROM %[1]s.manufacturing_workstation_capacities c

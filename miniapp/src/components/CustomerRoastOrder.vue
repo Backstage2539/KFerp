@@ -60,20 +60,17 @@ async function submit() {
     </view>
     <view v-if="order.capacities.length" class="batches">
       <view class="group">
-        <text>烘焙数量</text><text class="note">可多选</text>
-        <text v-if="order.input" class="total">合计 {{ roastWeight(order.input) }}</text>
+        <text>烘焙数量</text>
+        <button v-for="g in order.capacities" :key="g" :class="{chosen:g===order.preset}" :disabled="saving" @tap="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
       </view>
-      <view class="group">
-        <button v-for="g in order.capacities" :key="g" :class="{chosen:order.presets.includes(g)}" :disabled="saving" @tap="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
-        <view class="custom-kg" :class="{invalid:!!order.customError}">
-          <text>自定义</text>
-          <input type="digit" aria-label="自定义烘焙数量（kg）" :disabled="saving" :value="order.customKg"
-            :placeholder="'大于 '+order.capacities[0]/1000" @input="inputKilograms" />
-          <text>kg</text>
-        </view>
+      <view class="custom-kg" :class="{invalid:!!order.customError}">
+        <text>自定义</text>
+        <input type="digit" aria-label="自定义烘焙数量（kg）" :disabled="saving" :value="order.customKg"
+          :placeholder="'大于 '+order.capacities[0]/1000" @input="inputKilograms" />
+        <text>kg</text>
       </view>
       <text v-if="order.customError" class="alert">{{ order.customError }}</text>
-      <text v-else-if="!order.input" class="note">可单独填写自定义数量，也可与所选档位相加。按预计熟豆量自动装满。</text>
+      <text v-else-if="!order.input" class="note">选择一个档位，或输入自定义数量。按预计熟豆量自动装满。</text>
     </view>
     <view v-if="order.plan" class="balance">
       <view class="stats">
@@ -149,7 +146,6 @@ async function submit() {
 .heading,.group,.counter,.stats{display:flex;align-items:center;gap:14rpx;flex-wrap:wrap}
 .heading{flex-wrap:nowrap}
 .batches{display:flex;flex-direction:column;gap:12rpx}
-.batches .total{color:#13724b;font-weight:650;margin-left:auto}
 .custom-kg{display:flex;align-items:center;gap:10rpx;font-size:25rpx;color:#44596d}
 .custom-kg input{box-sizing:border-box;width:146rpx;height:70rpx;border-radius:14rpx;border:2rpx solid #d1dfd9;text-align:center;color:#172638}
 .custom-kg.invalid input{border-color:#bf5339}

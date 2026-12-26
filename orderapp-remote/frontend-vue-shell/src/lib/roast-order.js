@@ -3,22 +3,10 @@
 const byType = (batch, id) => batch?.options?.find(option => option.work_order_type_id === id)
 const label = option => [option?.product_name, option?.spec_name].filter(Boolean).join(' ') || '未记录规格'
 export const roastWeight = grams => Number.isFinite(grams) ? grams / 1000 + ' kg' : '—'
-// Keep the individual selections when a saved order is opened. Older orders
-// only recorded input_g, which was always a single workstation preset.
-function selectedPresets(batch) {
-  if (batch?.preset_g?.length) return [...batch.preset_g].sort((a,b)=>a-b)
-  return batch?.input_g && !batch.custom_g ? [batch.input_g] : []
-}
-
-export function roastComposition(batch) {
-  const parts=selectedPresets(batch).map(roastWeight)
-  if (batch?.custom_g) parts.push('自定义 '+roastWeight(batch.custom_g))
-  return parts.length>1 || batch?.custom_g ? parts.join(' + ') : ''
-}
-
+// Parse decimal kg as a whole gram count; never round sub-gram input.
 function kilogramsToGrams(value) {
   if (!/^\d+(?:\.\d{1,3})?$/.test(value)) return NaN
-  const [kg, fraction='']=value.split('.')
+  const [kg, fraction=''] = value.split('.')
   return Number(kg + fraction.padEnd(3,'0'))
 }
 
@@ -77,7 +65,7 @@ export class RoastOrder {
     this.quote = quote
     this.product = null
     this.draft = []
-    this.presets = []
+    this.preset = 0
     this.customKg = ''
     this.catalog = null
     this.preview = null
@@ -93,18 +81,16 @@ export class RoastOrder {
   }
   get customError() {
     if (!this.customKg) return ''
-    const g = kilogramsToGrams(this.customKg)
-    if (!Number.isSafeInteger(g)) return '请按 kg 输入自定义数量，最多 3 位小数。'
+    const grams = kilogramsToGrams(this.customKg)
+    if (!Number.isSafeInteger(grams)) return '请输入 kg 数量，最多 3 位小数。'
     const minimum = this.capacities[0]
     if (!minimum) return '暂无可用的烘焙档，请联系工厂。'
-    if (g <= minimum) return '自定义烘焙数量必须大于最低产能 '+roastWeight(minimum)+'。'
-    if (!Number.isSafeInteger(g + this.presetTotal)) return '请核对烘焙总量。'
+    if (grams <= minimum) return '自定义烘焙数量必须大于最低产能 ' + roastWeight(minimum) + '。'
     return ''
   }
-  get presetTotal() { return this.presets.reduce((sum,g)=>sum+g,0) }
   get input() {
-    if (this.customError) return 0
-    return this.presetTotal + (this.customKg ? kilogramsToGrams(this.customKg) : 0)
+    if (!this.customKg) return this.preset
+    return this.customError ? 0 : kilogramsToGrams(this.customKg)
   }
   get plan() { return this.input > 0 ? this.preview?.roast_batch : null }
   get summary() { return roastSummary(this.plan) }
@@ -121,12 +107,9 @@ export class RoastOrder {
   }
   get ready() {
     const plan = this.plan
-    const confirmed = selectedPresets(plan)
     return Boolean(!this.pending && !this.error && this.preview?.can_submit &&
-      plan?.revision && !plan.error && !this.customError &&
-      (plan.custom_g || 0) === (this.customKg ? kilogramsToGrams(this.customKg) : 0) &&
-      confirmed.length === this.presets.length &&
-      this.presets.every((g,i)=>confirmed[i] === g && this.capacities.includes(g)) &&
+      plan?.revision && !plan.error && !!plan.custom === !!this.customKg &&
+      (this.customKg ? !this.customError : this.capacities.includes(this.preset)) &&
       plan.input_g === this.input && plan.lines?.some(line=>line.qty > 0) &&
       plan.lines.length === this.draft.length && plan.lines.every((line,i) => {
         const entered = this.draft[i]
@@ -177,8 +160,8 @@ export class RoastOrder {
 
   start(product, previous) {
     this.product = product
-    this.presets = selectedPresets(previous)
-    this.customKg = previous?.custom_g ? String(previous.custom_g / 1000) : ''
+    this.preset = previous?.custom ? 0 : previous?.input_g || 0
+    this.customKg = previous?.custom ? String(previous.input_g / 1000) : ''
     this.draft = previous?.lines?.map(l=>({
       work_order_type_id:l.work_order_type_id, qty:l.fill ? 0 : l.qty, fill:!!l.fill,
       ...(l.box_type_id ? {box_type_id:l.box_type_id} : {}),
@@ -199,13 +182,13 @@ export class RoastOrder {
     return this.changed()
   }
   chooseBatch(grams) {
-    if (!this.capacities.includes(grams)) return
-    this.presets = this.presets.includes(grams)
-      ? this.presets.filter(g=>g!==grams)
-      : [...this.presets,grams].sort((a,b)=>a-b)
+    if (grams === this.preset || !this.capacities.includes(grams)) return
+    this.customKg = ''
+    this.preset = grams
     return this.changed()
   }
   setCustomKg(value,debounce=false) {
+    this.preset = 0
     this.customKg = String(value ?? '').trim()
     return this.changed(debounce)
   }
@@ -247,8 +230,7 @@ export class RoastOrder {
     const p = this.product
     const roast_batch = this.input ? {
       input_g:this.input,
-      ...(this.presets.length > 1 || (this.presets.length && this.customKg) ? {preset_g:[...this.presets]} : {}),
-      ...(this.customKg ? {custom_g:kilogramsToGrams(this.customKg)} : {}),
+      ...(this.customKg ? {custom:true} : {}),
       lines:this.draft.map(l=>({...l,qty:Number(l.qty)})),
       ...(this.ready ? {revision:this.plan.revision} : {}),
     } : {}
@@ -297,7 +279,7 @@ export class RoastOrder {
           const menu = await this.quote({...this.payload(),roast_batch:{}})
           if (mine !== this.sequence || !menu?.roast_batch) return
           this.catalog = menu.roast_batch
-          this.presets = this.presets.filter(g=>this.capacities.includes(g))
+          if (!this.capacities.includes(this.preset)) this.preset = 0
           if (!this.capacities.length) this.customKg = ''
         } catch {
           // Keep the original rejection and offer a manual retry.

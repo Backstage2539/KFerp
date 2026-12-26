@@ -150,20 +150,20 @@ test('capacity shortage and excess remain warnings but WIP and pending transfers
  assert.equal(unarranged.state.canSubmit.value, false)
 })
 
-test('confirmed customer roasting flags missing or duplicated batches even if the total quantity matches',async()=>{
+test('a customer roast must be assigned to exactly one batch before submission',async()=>{
  const op={operation_id:9,seq:1,operation:'烘焙'}
- const item={id:10,planned_g:8000,process_snapshot_json:{operations:[op]},
-   sales_spec_snapshot_json:{roast_input_g:8000,roast_operation_id:9,roast_preset_g:[4000],roast_custom_g:4000}}
+ const item={id:10,planned_g:3750,process_snapshot_json:{operations:[op]},
+   sales_spec_snapshot_json:{roast_input_g:3750,roast_operation_id:9,roast_custom:true}}
  const capacities=[{id:3,workstation_id:2,status:'active',batch_size_qty:4,batch_size_unit:'kg',applicable_operation_ids:[9]}]
- const base={production_plan_item_id:10,operation_seq:1,operation_id:9,workstation_capacity_id:3,
-    batch_size_qty:4,batch_size_unit:'kg',planned_qty:4,planned_batch_count:1}
- const props=reactive({detail:{status:'draft',items:[item]},rows:[base,{...base}],capacities,submissionReady:true,
+ const row={production_plan_item_id:10,operation_seq:1,operation_id:9,workstation_capacity_id:3,
+    batch_size_qty:3.75,custom_batch_size_qty:3.75,batch_size_unit:'kg',planned_qty:3.75,planned_batch_count:1}
+ const props=reactive({detail:{status:'draft',items:[item]},rows:[row],capacities,submissionReady:true,
    preview:{operation_coverage:[{production_plan_item_id:10,operation_seq:1,operation_id:9,status:'matched'}]}})
  const {state}=await loadSetup('ProductionPlanCapacityWorkspace',props)
  assert.match(state.readinessHint.value,/客户确认/)
- assert.equal(state.canSubmit.value,false)
- props.rows[1].custom_batch_size_qty=4
  assert.equal(state.canSubmit.value,true)
- props.rows.pop()
+ props.rows.push({...row})
+ assert.equal(state.canSubmit.value,false)
+ props.rows.length=0
  assert.equal(state.canSubmit.value,false)
 })

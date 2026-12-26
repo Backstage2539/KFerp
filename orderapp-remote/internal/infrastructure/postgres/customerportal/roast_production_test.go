@@ -16,23 +16,15 @@ import (
 	dbsales "orderapp/internal/infrastructure/postgres/sales"
 )
 
-type roastGraphCase struct {
-	roastedG     int
-	fewerSingles bool
-	combined     bool
-}
-
 func TestRoastProductionGraph(t *testing.T) {
 	for _, actual := range []int{3200, 2434, 3154} {
-		t.Run(fmt.Sprint(actual), func(t *testing.T) { testRoastProductionGraph(t, roastGraphCase{roastedG: actual}) })
+		t.Run(fmt.Sprint(actual), func(t *testing.T) { testRoastProductionGraph(t, actual, false, false) })
 	}
-	t.Run("actual_98", func(t *testing.T) { testRoastProductionGraph(t, roastGraphCase{roastedG: 3200, fewerSingles: true}) })
-	t.Run("preset_and_custom", func(t *testing.T) { testRoastProductionGraph(t, roastGraphCase{roastedG: 3200, combined: true}) })
+	t.Run("actual_98", func(t *testing.T) { testRoastProductionGraph(t, 3200, true, false) })
+	t.Run("custom", func(t *testing.T) { testRoastProductionGraph(t, 3200, false, true) })
 }
 
-func testRoastProductionGraph(t *testing.T, tc roastGraphCase) {
-	t.Helper()
-	roasted, fewerSingles := tc.roastedG, tc.fewerSingles
+func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bool) {
 	pool, schema, cmd := seedRoastExample(t)
 	expectedGrind, expectedBoxes := int64(1730), int64(170)
 	if fewerSingles {
@@ -40,23 +32,17 @@ func testRoastProductionGraph(t *testing.T, tc roastGraphCase) {
 		expectedGrind, expectedBoxes = 1000, 100
 	}
 	ctx := context.Background()
-	var smallCapacity int64
-	if tc.combined {
-		err := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.manufacturing_workstation_capacities(workstation_id,code,name,status,batch_size_qty,batch_size_unit,standard_minutes,cost_method,production_capacity,scheduling_mode)
- SELECT id,'small','1.5 kg','active',1.5,'kg',18,'time',1,'batch' FROM %[1]s.manufacturing_workstations WHERE name='咖啡烘焙' RETURNING id`, schema)).Scan(&smallCapacity)
-		if err != nil {
+	if custom {
+		// Keep the same 4 kg order and yield, but make 3 kg the only enabled preset.
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.manufacturing_workstation_capacities SET batch_size_qty=3 WHERE code='咖啡烘焙'`, schema)); err != nil {
 			t.Fatal(err)
 		}
-		customG := int64(2500)
-		cmd.RoastBatch.PresetG, cmd.RoastBatch.CustomG = []int64{1500}, &customG
+		cmd.RoastBatch.Custom = true
 	}
 	portal := NewRepository(pool, schema)
 	b, err := portal.PreviewProcessingRequest(ctx, cmd)
 	if err != nil || b.RoastBatch == nil || !b.CanSubmit {
 		t.Fatalf("preview %v %v", b.RoastBatch, err)
-	}
-	if tc.combined && (b.PricingQuote.TotalAmount != 64 || b.RoastBatch.OutputG != 3200 || b.RoastBatch.RemainingG != 16) {
-		t.Fatalf("combined preview: batch=%+v fees=%+v", b.RoastBatch, b.PricingQuote)
 	}
 	cmd.RoastBatch.Revision = b.RoastBatch.Revision
 	j, err := portal.CreateProcessingRequest(ctx, cmd)
@@ -99,21 +85,14 @@ func testRoastProductionGraph(t *testing.T, tc roastGraphCase) {
 	for _, it := range detail.Items {
 		row := app.ProductionPlanOperationSplit{ProductionPlanItemID: it.ID, OperationSeq: 1, PlannedQty: it.PlannedInventoryQty}
 		err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT op.operation_id,w.workstation_id,c.id FROM %[1]s.process_route_operations op JOIN %[1]s.manufacturing_workstation_operations w USING(operation_id)
-  JOIN %[1]s.manufacturing_workstation_capacities c ON c.workstation_id=w.workstation_id WHERE op.route_id=$1 ORDER BY c.batch_size_qty DESC`, schema), it.ProcessRouteID).Scan(&row.OperationID, &row.WorkstationID, &row.WorkstationCapacityID)
+  JOIN %[1]s.manufacturing_workstation_capacities c ON c.workstation_id=w.workstation_id WHERE op.route_id=$1`, schema), it.ProcessRouteID).Scan(&row.OperationID, &row.WorkstationID, &row.WorkstationCapacityID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if it.OutputType == "material" {
 			row.PlannedQty = 4
 			row.PlannedBatchCount = 1
-			if it.PlannedG == 4000 && tc.combined {
-				preset := row
-				preset.WorkstationCapacityID = smallCapacity
-				preset.PlannedQty = 1.5
-				splits = append(splits, preset)
-				qty := 2.5
-				row.PlannedQty, row.CustomBatchSizeQty = qty, &qty
-			} else if it.PlannedG != 4000 {
+			if custom || it.PlannedG != 4000 {
 				qty := float64(it.PlannedG) / 1000
 				row.CustomBatchSizeQty = &qty
 				row.PlannedQty = qty
@@ -157,8 +136,30 @@ func testRoastProductionGraph(t *testing.T, tc roastGraphCase) {
 		}
 		return snap["roast_priority"].(float64)
 	}
-	report := func(w app.WorkOrderRow, card int64, outputG int) {
-		t.Helper()
+	sort.Slice(released.WorkOrders, func(i, j int) bool { return priority(released.WorkOrders[i]) < priority(released.WorkOrders[j]) })
+	for _, w := range released.WorkOrders {
+		if (roasted != 3200 || fewerSingles) && priority(w) > 3 {
+			var suggested *float64
+			if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT (sales_spec_snapshot_json->'roast_shortfall'->>'suggested')::float8 FROM %s.work_orders WHERE id=$1`, schema), w.ID).Scan(&suggested); err != nil {
+				t.Fatal(err)
+			}
+			if suggested != nil {
+				if _, err = prod.StartWorkOrder(ctx, app.WorkOrderStartCommand{ID: w.ID, Operator: "员工"}); err == nil {
+					t.Fatal("未确认少产直接开工")
+				}
+				err = prod.ConfirmRoastShortfall(ctx, app.ConfirmRoastShortfallCommand{ID: w.ID, Suggested: *suggested, Note: "实际烘焙损耗", Operator: "员工"})
+				if roasted == 2434 {
+					if err == nil || !strings.Contains(err.Error(), "最低生产量") {
+						t.Fatal("未拦截 98 袋", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal("调整生产量", *suggested, err)
+				}
+			}
+		}
+		card := id(`SELECT id FROM %s.job_cards WHERE work_order_id=$1 ORDER BY sequence_no,id LIMIT 1`, w.ID)
 		preview, e := prod.PreviewOperationStart(ctx, card)
 		if e != nil || preview.BlockedReason != "" {
 			t.Fatalf("%s 开工预检 %s %v", w.OutputName, preview.BlockedReason, e)
@@ -187,58 +188,20 @@ func testRoastProductionGraph(t *testing.T, tc roastGraphCase) {
 			preview.PlannedQty = 98
 		}
 		if priority(w) == 1 {
-			preview.PlannedQty = float64(outputG) / 1000
+			preview.PlannedQty = float64(roasted) / 1000
 		}
 		_, e = prod.TransitionJobCard(ctx, app.JobCardActionCommand{ID: card, Action: "complete", ComponentActuals: actual, ExecutionBatchID: id(`SELECT COALESCE(max(id),0) FROM %s.production_execution_batches WHERE job_card_id=$1`, card), EmployeeID: employee, Operator: "员工", ActualInputQty: preview.InputQty, InputUnit: preview.InputUnit, OutputUnit: preview.OutputUnit, ActualOutputPresent: true, ActualOutputQty: preview.PlannedQty, ExpectedVersion: preview.Version, DifferenceReason: "试产损耗", RequestID: fmt.Sprint("complete-", card)})
 		if e != nil {
 			t.Fatalf("%s 完工失败 %v (%v %s → %v %s)", w.OutputName, e, preview.InputQty, preview.InputUnit, preview.PlannedQty, preview.OutputUnit)
 		}
-	}
-	sort.Slice(released.WorkOrders, func(i, j int) bool { return priority(released.WorkOrders[i]) < priority(released.WorkOrders[j]) })
-	for _, w := range released.WorkOrders {
-		if (roasted != 3200 || fewerSingles) && priority(w) > 3 {
-			var suggested *float64
-			if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT (sales_spec_snapshot_json->'roast_shortfall'->>'suggested')::float8 FROM %s.work_orders WHERE id=$1`, schema), w.ID).Scan(&suggested); err != nil {
-				t.Fatal(err)
+		if custom && priority(w) == 1 {
+			if n := id(`SELECT count(*) FROM %s.job_cards WHERE work_order_id=$1 HAVING bool_and(planned_input_qty=4000 AND custom_batch_size_qty=4 AND planned_batch_count=1)`, w.ID); n != 1 {
+				t.Fatal("自定义 4 kg 应整批下达一张烘焙任务卡")
 			}
-			if suggested != nil {
-				if _, err = prod.StartWorkOrder(ctx, app.WorkOrderStartCommand{ID: w.ID, Operator: "员工"}); err == nil {
-					t.Fatal("未确认少产直接开工")
-				}
-				err = prod.ConfirmRoastShortfall(ctx, app.ConfirmRoastShortfallCommand{ID: w.ID, Suggested: *suggested, Note: "实际烘焙损耗", Operator: "员工"})
-				if roasted == 2434 {
-					if err == nil || !strings.Contains(err.Error(), "最低生产量") {
-						t.Fatal("未拦截 98 袋", err)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatal("调整生产量", *suggested, err)
-				}
-			}
-		}
-		if tc.combined && priority(w) == 1 {
-			// One customer allocation and one work order, with one card per selected input.
-			if n := id(`SELECT count(*) FROM %s.job_cards WHERE work_order_id=$1`, w.ID); n != 2 {
-				t.Fatalf("expected 2 roast cards, got %d", n)
-			}
-			preset := id(`SELECT id FROM %s.job_cards WHERE work_order_id=$1 AND planned_input_qty=1500 AND custom_batch_size_qty IS NULL`, w.ID)
-			custom := id(`SELECT id FROM %s.job_cards WHERE work_order_id=$1 AND planned_input_qty=2500 AND custom_batch_size_qty=2.5`, w.ID)
-			report(w, preset, 1200)
-			if g := id(`SELECT sum(consumed_g) FROM %s.work_order_material_reservations WHERE work_order_id=$1`, w.ID); g != 1500 {
-				t.Fatalf("first batch consumed %d g", g)
-			}
-			report(w, custom, 2000)
 			if g := id(`SELECT sum(consumed_g) FROM %s.work_order_material_reservations WHERE work_order_id=$1`, w.ID); g != 4000 {
-				t.Fatalf("combined batches consumed %d g", g)
+				t.Fatalf("自定义 4 kg 实耗 %d g", g)
 			}
-			if g := id(`SELECT sum(finished_g) FROM %s.production_material_receipts WHERE work_order_id=$1`, w.ID); g != 3200 {
-				t.Fatalf("combined batches received %d g", g)
-			}
-			continue
 		}
-		card := id(`SELECT id FROM %s.job_cards WHERE work_order_id=$1 ORDER BY sequence_no,id LIMIT 1`, w.ID)
-		report(w, card, roasted)
 	}
 
 	if roasted == 2434 {

@@ -217,7 +217,7 @@ test('customer custom roast stays fixed after switching capacity units and reope
   state.workstationCapacities.value=[kg,grams]
   const operation={sequence_no:1,operation_id:9,operation:'烘焙'}
   const saved={...operation,workstation_capacity_id:501,batch_size_qty:3.625,custom_batch_size_qty:3.625,batch_size_unit:'kg',planned_input_qty:3625,planned_batch_count:1}
-  const item={...order(18,[saved]),planned_g:3625,sales_spec_snapshot_json:JSON.stringify({roast_input_g:3625,roast_operation_id:9,roast_custom_g:3625})}
+  const item={...order(18,[saved]),planned_g:3625,sales_spec_snapshot_json:JSON.stringify({roast_input_g:3625,roast_operation_id:9,roast_custom:true})}
   state.openWorkOrderSplitDrawer(item)
   const split=state.workOrderSplitRows.value[0]
   split.workstation_capacity_id=502

@@ -562,12 +562,12 @@ it('shows the exact packaging gap and disables submission without requiring date
   } finally {view.app.unmount()}
 })
 
-it('combines roast presets with a custom weight strictly above the smallest enabled preset',async()=>{
+it('switches between a roast preset and a custom weight strictly above the smallest enabled preset',async()=>{
   api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_required:true}]})
   api.quote.mockImplementation(async (_token,{roast_batch:b})=>({
     can_submit:!!b.input_g,
-    roast_batch:{...b,revision:'current',capacity_g:[4000,3000],output_g:6000,remaining_g:0,options:[],
-      lines:b.lines?.map((line:{fill:boolean})=>({...line,qty:12,maximum_qty:12}))}
+    roast_batch:{...b,revision:'current',capacity_g:[4000,3000],output_g:2800,remaining_g:300,options:[],
+      lines:b.lines?.map((line:{fill:boolean})=>({...line,qty:5,maximum_qty:5}))}
   }))
   api.create.mockResolvedValue({id:820,request_no:'PJ-820',status:'awaiting_schedule'})
   const view=mount(ProcessingCreate)
@@ -579,15 +579,16 @@ it('combines roast presets with a custom weight strictly above the smallest enab
     expect(custom).toBeTruthy()
     click(button('4 kg'));await settle()
     click(button('3 kg'));await settle()
-    expect(text(view.root)).toContain('7 kg')
-    click(button('3 kg'));await settle()
+    expect(api.quote.mock.calls.at(-1)?.[1].roast_batch.input_g).toBe(3000)
+    click(button('4 kg'));await settle()
     custom.props.onInput({detail:{value:'3'}});await settle()
     expect(text(view.root)).toMatch(/必须大于.*3 kg/)
     expect(button('确认提交')?.props.disabled ?? true).toBeTruthy()
     custom.props.onInput({detail:{value:'3.5'}});await new Promise(r=>setTimeout(r,300));await settle()
-    expect(text(view.root)).toMatch(/合计\s*7.5 kg/)
+    expect(api.quote.mock.calls.at(-1)?.[1].roast_batch.input_g).toBe(3500)
+    expect(text(view.root)).toContain('2800 g')
     click(button('确认提交'));await settle()
     expect(api.create).toHaveBeenCalledTimes(1)
-    expect(api.create.mock.calls[0][1].roast_batch).toMatchObject({input_g:7500,preset_g:[4000],custom_g:3500,revision:'current'})
+    expect(api.create.mock.calls[0][1].roast_batch).toMatchObject({input_g:3500,custom:true,revision:'current'})
   }finally{view.app.unmount()}
 })

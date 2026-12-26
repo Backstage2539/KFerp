@@ -4,8 +4,7 @@ import "math"
 
 // RoastInput only carries intent. Prices, output, options and material use are always resolved in the current transaction.
 type RoastInput struct {
-	PresetG  []int64       `json:"preset_g,omitempty"`
-	CustomG  *int64        `json:"custom_g,omitempty"`
+	Custom   bool          `json:"custom,omitempty"`
 	InputG   int64         `json:"input_g"`
 	Lines    []RoastChoice `json:"lines"`
 	Revision string        `json:"revision"`
@@ -54,8 +53,7 @@ type RoastLine struct {
 	ActualBoxQty   *float64 `json:"actual_box_qty,omitempty"`
 }
 type RoastPreview struct {
-	PresetG          []int64       `json:"preset_g,omitempty"`
-	CustomG          int64         `json:"custom_g,omitempty"`
+	Custom           bool          `json:"custom,omitempty"`
 	InputG           int64         `json:"input_g"`
 	CapacityG        []int64       `json:"capacity_g"`
 	OutputG          int64         `json:"output_g"`

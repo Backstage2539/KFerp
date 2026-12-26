@@ -26,8 +26,7 @@ func TestRoastSelectedQuantities(t *testing.T) {
 		c.RoastBatch.Lines = []app.RoastChoice{{TypeID: c.WorkOrderTypeID, Fill: true}}
 	}
 	for _, invalid := range []string{
-		`{"input_g":3000,"custom_g":3000}`, `{"input_g":2999,"custom_g":2999}`, `{"input_g":4000,"custom_g":0}`,
-		`{"input_g":4000,"preset_g":[3000],"custom_g":1000}`, `{"input_g":4000,"preset_g":[4000],"custom_g":-1}`,
+		`{"input_g":3000,"custom":true}`, `{"input_g":2999,"custom":true}`, `{"input_g":0,"custom":true}`,
 	} {
 		set(invalid)
 		if _, e := r.PreviewProcessingRequest(ctx, c); e == nil || !strings.Contains(e.Error(), "大于") || !strings.Contains(e.Error(), "3 kg") {
@@ -38,9 +37,7 @@ func TestRoastSelectedQuantities(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
-		`{"input_g":3500}`, `{"input_g":4000,"preset_g":[3000]}`, `{"input_g":4000,"preset_g":[2000,2000]}`,
-		`{"input_g":6000,"preset_g":[3000,3000]}`, `{"input_g":4000,"custom_g":3500}`, `{"input_g":0,"custom_g":4000}`,
-		`{"input_g":9223372036854775807,"custom_g":9223372036854775807}`,
+		`{"input_g":3500}`, `{"input_g":7000}`, `{"input_g":9223372036854775807,"custom":true}`,
 	} {
 		set(bad)
 		if _, e := r.PreviewProcessingRequest(ctx, c); e == nil {
@@ -52,9 +49,7 @@ func TestRoastSelectedQuantities(t *testing.T) {
 		want int64
 	}{
 		{`{"input_g":3000}`, 2400},
-		{`{"input_g":3001,"custom_g":3001}`, 2400},
-		{`{"input_g":7000,"preset_g":[3000,4000]}`, 5600},
-		{`{"input_g":10500,"preset_g":[3000,4000],"custom_g":3500}`, 8400},
+		{`{"input_g":3001,"custom":true}`, 2400},
 	} {
 		set(tc.data)
 		v, err := r.PreviewProcessingRequest(ctx, c)
@@ -67,12 +62,12 @@ func TestRoastSelectedQuantities(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	set(`{"input_g":4000,"custom_g":4000}`)
+	set(`{"input_g":4000,"custom":true}`)
 	c.RoastBatch.Revision = orig.RoastBatch.Revision
 	if _, e = r.CreateProcessingRequest(ctx, c); e == nil {
 		t.Fatal("custom must not reuse a preset preview")
 	}
-	set(`{"input_g":3500,"custom_g":3500}`)
+	set(`{"input_g":3500,"custom":true}`)
 	v, e := r.PreviewProcessingRequest(ctx, c)
 	if e != nil || !v.CanSubmit || v.PricingQuote.TotalAmount != 40 || v.RoastBatch.RemainingG != 300 {
 		t.Fatal("custom", v.RoastBatch, e)
@@ -82,8 +77,9 @@ func TestRoastSelectedQuantities(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var input, custom, plan int64
-	if e = pool.QueryRow(ctx, fmt.Sprintf(`SELECT sum(m.reserved_g), (r.roast_batch->>'custom_g')::bigint,(r.roast_plan->>'custom_g')::bigint FROM %[1]s.processing_job_requests r JOIN %[1]s.customer_processing_material_reservations m ON m.request_id=r.id WHERE r.id=$1 GROUP BY r.id`, schema), job.ID).Scan(&input, &custom, &plan); e != nil || input != 3500 || custom != 3500 || plan != 3500 {
+	var input int64
+	var custom, plan bool
+	if e = pool.QueryRow(ctx, fmt.Sprintf(`SELECT sum(m.reserved_g), (r.roast_batch->>'custom')::boolean,(r.roast_plan->>'custom')::boolean FROM %[1]s.processing_job_requests r JOIN %[1]s.customer_processing_material_reservations m ON m.request_id=r.id WHERE r.id=$1 GROUP BY r.id`, schema), job.ID).Scan(&input, &custom, &plan); e != nil || input != 3500 || !custom || !plan {
 		t.Fatal(input, custom, plan, e)
 	}
 }

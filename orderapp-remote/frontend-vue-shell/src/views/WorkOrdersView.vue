@@ -135,14 +135,14 @@
             <button class="secondary compact" type="button" @click="autoSplitWorkOrderOperation(operation)" :disabled="!applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow).length">自动拆分</button>
             <button v-if="!processingRoastGrams(workOrderSplitRow, operation)" class="secondary compact" type="button" @click="addWorkOrderOperationSplit(operation)">添加拆分</button>
           </div>
-          <p v-if="processingRoastGrams(workOrderSplitRow, operation)" class="split-variance">{{ processingRoastLabel(workOrderSplitRow, operation) }}，每批可调整工位。</p>
+          <p v-if="processingRoastGrams(workOrderSplitRow, operation)" class="split-variance">{{ processingRoastLabel(workOrderSplitRow, operation) }}。</p>
           <p v-else class="split-variance">{{ workOrderVarianceLabel(operation) }}。产能少安排或超安排仅作提示，不阻止保存。</p>
           <div class="split-row" v-for="(split, splitIndex) in workOrderSplitRowsForOperation(operation)" :key="split.local_key || split.id || `${operation.seq}-${splitIndex}`">
             <label>
               <span>{{ processingRoastGrams(workOrderSplitRow, operation) && split.custom_batch_size_qty != null ? '自定义投料 · 参考产能' : '工位产能' }}</span>
               <select v-model.number="split.workstation_capacity_id" @change="applyWorkOrderSplitCapacity(split)">
                 <option v-if="!processingRoastGrams(workOrderSplitRow, operation)" value="0">选择工位产能，例如 布勒 18kg / 智烘 4kg</option>
-                <option v-for="capacity in applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow, split)" :key="capacity.id" :value="capacity.id">{{ capacityOptionLabel(capacity) }}</option>
+                <option v-for="capacity in applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow)" :key="capacity.id" :value="capacity.id">{{ capacityOptionLabel(capacity) }}</option>
               </select>
             </label>
             <label v-if="split.scheduling_mode === 'quantity'">
@@ -172,7 +172,7 @@
                 class="split-batch-card"
                 :class="{ underfilled: batch.underfilled }"
               >
-                <strong>{{ processingRoastGrams(workOrderSplitRow, operation) ? '第' + (splitIndex + 1) + '批' : batch.label }}</strong>
+                <strong>{{ batch.label }}</strong>
                 <span>{{ batch.workstation_capacity_name || split.workstation_capacity_name || '工位产能' }}</span>
                 <small>单批标准 {{ splitQtyText(batch.batch_size_qty, batch.batch_size_unit) }}</small>
                 <small>本批计划 {{ splitQtyText(batch.planned_qty, batch.batch_size_unit) }}</small>
