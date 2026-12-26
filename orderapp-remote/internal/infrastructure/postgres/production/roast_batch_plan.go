@@ -19,6 +19,8 @@ type RoastBatchPlan struct {
 	RequestID        int64            `json:"request_id"`
 	CustomerID       int64            `json:"customer_id"`
 	InputG           int64            `json:"input_g"`
+	PresetG          []int64          `json:"preset_g,omitempty"`
+	CustomG          int64            `json:"custom_g,omitempty"`
 	RoastedG         int64            `json:"roasted_g"`
 	RoastMaterialID  int64            `json:"roast_material_id"`
 	RoastOperationID int64            `json:"roast_operation_id"`
@@ -43,6 +45,10 @@ func (p RoastBatchPlan) checkSelection(selected map[int64]bool) error {
 	if p.RequestID <= 0 || p.CustomerID <= 0 || p.InputG <= 0 || p.RoastedG <= 0 || p.RoastMaterialID <= 0 || p.RoastOperationID <= 0 || len(p.Nodes) < 2 {
 		return errors.New("客户烘焙工单缺少已确认的加工方案")
 	}
+	selection := roastPreset{InputG: p.InputG, PresetG: p.PresetG, CustomG: p.CustomG}
+	if err := selection.validateBatches(nil, false); err != nil {
+		return err
+	}
 	for _, n := range p.Nodes {
 		if !selected[n.RequestItemID] {
 			return errors.New("同一客户烘焙工单的所有产出必须一起排产，请选中整单")
@@ -60,6 +66,8 @@ type roastPlanItem struct {
 	RoastBatchNode
 	RequestID        int64
 	InputG           int64
+	PresetG          []int64
+	CustomG          int64
 	RoastOperationID int64
 	Priority         int
 }
@@ -207,6 +215,7 @@ func (e *manufacturingExpansion) addRoastBatchTx(ctx context.Context, tx pgx.Tx,
 					return fmt.Errorf("预计熟豆与冻结产量不符，请核对烘焙档位")
 				}
 				row.InputG = p.InputG
+				row.PresetG, row.CustomG = p.PresetG, p.CustomG
 				row.RoastOperationID = p.RoastOperationID
 				item.PlannedG = p.InputG
 			}
@@ -295,6 +304,12 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		}
 		if n.InputG > 0 {
 			set("roast_input_g", n.InputG)
+			if len(n.PresetG) > 0 {
+				set("roast_preset_g", n.PresetG)
+			}
+			if n.CustomG > 0 {
+				set("roast_custom_g", n.CustomG)
+			}
 			set("roast_operation_id", n.RoastOperationID)
 			it.PlannedG = n.InputG
 		}

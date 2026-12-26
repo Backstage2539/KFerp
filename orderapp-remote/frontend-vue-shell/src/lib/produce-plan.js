@@ -1216,14 +1216,76 @@ export function processingRoastGrams(item = {}, operation = {}) {
   return Number(snapshot.roast_operation_id) === operationIDOf(operation) ? Number(snapshot.roast_input_g || 0) : 0
 }
 
+// Confirmed loads use grams independently of the selected workstation's unit.
+// Earlier requests only froze the weight of one preset.
+function confirmedRoastLoads(item, operation) {
+  const total = processingRoastGrams(item, operation)
+  if (!total) return null
+  const snapshot = parsedProductionPlanSnapshot(item.sales_spec_snapshot_json)
+  const presets = snapshot.roast_preset_g || []
+  const custom = Number(snapshot.roast_custom_g || 0)
+  if (!Array.isArray(presets) || new Set(presets).size !== presets.length) return []
+  const loads = presets.map(value => ({ grams: Number(value), custom: false }))
+  if (custom) loads.push({ grams: custom, custom: true })
+  if (!loads.length) return [{ grams: total, custom: false }]
+  if (loads.some(load => !Number.isSafeInteger(load.grams) || load.grams <= 0) ||
+      loads.reduce((sum, load) => sum + load.grams, 0) !== total) return []
+  return loads
+}
+
+export function processingRoastLabel(item, operation) {
+  const loads = confirmedRoastLoads(item, operation)
+  if (!loads) return ''
+  if (!loads.length) return '客户确认的烘焙量与批次不符，请核对工单'
+  return '客户确认投料 ' + loads.map(load => (load.custom ? '自定义 ' : '') + load.grams / 1000 + ' kg').join(' + ')
+}
+
+function roastCapacityGrams(capacity) {
+  if ((capacity.scheduling_mode || 'batch') !== 'batch' || !isWeightCapacityUnit(capacity.batch_size_unit)) return 0
+  const grams = plannedCapacitySplitQtyG(capacity.batch_size_qty, capacity.batch_size_unit)
+  return grams > 0 && qtyFromGForCapacityUnit(grams, capacity.batch_size_unit) === Number(capacity.batch_size_qty) ? grams : 0
+}
+
+function matchesRoastLoad(load, capacity, split) {
+  const preset = roastCapacityGrams(capacity)
+  if (!preset || (!load.custom && load.grams !== preset)) return false
+  if (!split) return true
+  const qty = qtyFromGForCapacityUnit(load.grams, split.batch_size_unit)
+  return qty > 0 && Number(split.batch_size_qty) === qty && (split.custom_batch_size_qty != null) === load.custom &&
+    (!load.custom || Number(split.custom_batch_size_qty) === qty) &&
+    Number(split.planned_qty) === qty && Number(split.planned_batch_count || 1) === 1
+}
+
+export function roastAllocationError(item, operation, rows) {
+  const loads = confirmedRoastLoads(item, operation)
+  if (!loads) return ''
+  const message = '请按客户确认的重量各安排一批，可用自动拆分重新安排'
+  if (!loads.length || loads.length !== rows.length) return message
+  for (const row of rows) {
+    const index = loads.findIndex(load => matchesRoastLoad(load, row, row))
+    if (index === -1) return message
+    loads.splice(index, 1)
+  }
+  return ''
+}
+
+// Keep the confirmed custom input when changing from kg to g (or back).
+// An ordinary task retains the existing reset-on-capacity-change behaviour.
+export function selectOperationCapacity(split, capacity, item = {}, refresh = false) {
+  const operation = productionPlanItemOperations(item).find(op => capacitySplitMatchesOperation(split, op)) || split
+  const loads = confirmedRoastLoads(item, operation)
+  if (refresh && !loads) return applyCapacityBatchSnapshot(split, capacity, true)
+  const custom = split.custom_batch_size_qty != null && loads?.find(load => load.custom)
+  // Do not turn a changed station preset into another customer-selected load.
+  if (refresh && loads && !custom && roastCapacityGrams(split) !== roastCapacityGrams(capacity)) return split
+  const quantity = custom ? qtyFromGForCapacityUnit(custom.grams, capacity.batch_size_unit) : null
+  return applyCapacityBatchSnapshot({ ...split, custom_batch_size_qty: quantity }, capacity)
+}
+
 function processingCapacityError(item, operation, capacity, split) {
-  const grams = processingRoastGrams(item, operation)
-  if (grams) {
-    const preset = plannedCapacitySplitQtyG(capacity.batch_size_qty, capacity.batch_size_unit)
-    if ((capacity.scheduling_mode || 'batch') !== 'batch' || !isWeightCapacityUnit(capacity.batch_size_unit) || preset !== grams ||
-        (split && (split.custom_batch_size_qty != null || Number(split.planned_qty) !== Number(capacity.batch_size_qty) || Number(split.planned_batch_count || 1) !== 1))) {
-      return `须选择 ${grams} g 对应的烘焙产能，整批安排 1 批`
-    }
+  const loads = confirmedRoastLoads(item, operation)
+  if (loads && !loads.some(load => matchesRoastLoad(load, capacity, split))) {
+    return '须按客户确认的烘焙数量逐批选择对应的工位产能，每行整批安排 1 批'
   }
   const rules = item?.processing_minimums?.filter(row => Number(row.operation_id) === operationIDOf(operation))
   if (!rules?.length) return ''
@@ -1239,19 +1301,21 @@ function processingCapacityError(item, operation, capacity, split) {
   return ''
 }
 
-export function applicableOperationCapacities(operation = {}, capacities = [], item = {}) {
+export function applicableOperationCapacities(operation = {}, capacities = [], item = {}, split = null) {
+  const frozenSplit = split && processingRoastGrams(item, operation) ? split : null
   return (capacities || [])
     .filter((capacity) => String(capacity?.status || 'active').trim() === 'active')
     .filter((capacity) => capacity?.workstation_status !== 'inactive')
     .filter((capacity) => capacity?.scheduling_mode === 'quantity' || Number(capacity?.batch_size_qty || 0) > 0)
     .filter((capacity) => capacityAppliesToOperation(capacity, operation))
-    .filter((capacity) => !processingCapacityError(item, operation, capacity))
+    .filter((capacity) => !processingCapacityError(item, operation, capacity, frozenSplit))
 }
 
 export function operationCapacityAutoSplitError(item = {}, operation = {}, capacities = []) {
   if (productionPlanItemTargetG(item) <= 0 && Number(item.sales_spec_count || 0) <= 0) return '当前计划行缺少计划产量，无法自动拆分'
+  const loads = confirmedRoastLoads(item, operation)
+  if (loads) return scheduleRoastLoads(item, operation, capacities, loads).error || ''
   if (!applicableOperationCapacities(operation, capacities, item).length) {
-    if (processingRoastGrams(item, operation)) return '没有匹配客户烘焙档的启用产能，请检查工位设置'
     if (item.processing_minimums?.some(row => Number(row.operation_id) === operationIDOf(operation))) return '当前数量没有满足最低生产量的可用工位，请检查工位设置'
     return '当前工序没有可用的工位产能，或工位产能未绑定该工序'
   }
@@ -1332,14 +1396,39 @@ export function maxAssignableQtyForCapacitySplit(split = {}, rows = [], target =
   return qtyFromGForCapacityUnit(remainingG, split.batch_size_unit, specG)
 }
 
+function scheduleRoastLoads(item, operation, capacities, loads) {
+  if (!loads.length) return { error: '客户确认的烘焙量与批次不符，请核对工单' }
+  const eligible = applicableOperationCapacities(operation, capacities, item)
+  const rows = []
+  for (const load of loads) {
+    // A custom amount borrows the closest enabled capacity's time/cost, not its quantity.
+    const capacity = eligible.filter(c => matchesRoastLoad(load, c))
+      .sort((a,b) => Math.abs(roastCapacityGrams(a) - load.grams) - Math.abs(roastCapacityGrams(b) - load.grams) ||
+        Number(a.workstation_id) - Number(b.workstation_id) || Number(a.id) - Number(b.id))[0]
+    if (!capacity) return { error: `没有匹配客户烘焙量 ${load.grams} g 的启用产能，请检查工位设置` }
+    rows.push(applyCapacityBatchSnapshot({
+      production_plan_item_id: Number(item.id || item.production_plan_item_id || 0),
+      operation_seq: operationSeqOf(operation),
+      operation_id: operationIDOf(operation),
+      operation: operationNameOf(operation),
+      item_target_g: productionPlanItemOutputTargetG(item),
+      batch_input: true, planned_batch_count: 1, batch_count_source: 'auto',
+      ...(load.custom ? { custom_batch_size_qty: qtyFromGForCapacityUnit(load.grams, capacity.batch_size_unit) } : {}),
+      note: '',
+    }, capacity))
+  }
+  return { rows }
+}
+
 export function buildOperationCapacityAutoSplits(item = {}, operation = {}, capacities = [], { wholeBatches = true } = {}) {
   const inputTargetG = productionPlanItemTargetG(item)
   const outputTargetG = productionPlanItemOutputTargetG(item)
   if (inputTargetG <= 0 && Number(item.sales_spec_count || 0) <= 0) return []
+  const loads = confirmedRoastLoads(item, operation)
+  if (loads) return scheduleRoastLoads(item, operation, capacities, loads).rows || []
   const candidates = []
   for (const capacity of applicableOperationCapacities(operation, capacities, item)) {
-    const { batchBaseQty, targetBaseQty: base } = capacityBaseQty(capacity, item)
-    const targetBaseQty = processingRoastGrams(item, operation) || base
+    const { batchBaseQty, targetBaseQty } = capacityBaseQty(capacity, item)
     if (!(batchBaseQty > 0 && targetBaseQty > 0)) continue
     const byQuantity = capacity.scheduling_mode === 'quantity'
     const batches = byQuantity ? 1 : Math.ceil(targetBaseQty / batchBaseQty)

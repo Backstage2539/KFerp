@@ -50,12 +50,20 @@ async function submit() {
         <button v-for="p in products" :key="p.id" type="button" :aria-pressed="p.id===order.product?.id"
           @click="order.switchProduct(p)">{{ p.spec_name || p.name }}</button>
       </div>
-      <div v-if="order.capacities.length" class="group" role="group" aria-label="烘焙数量">
-        <span>烘焙数量</span>
-        <button v-for="g in order.capacities" :key="g" type="button" :aria-pressed="g===order.input" @click="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
-      </div>
     </div>
-    <p v-if="order.product && !order.input && order.capacities.length">选择本次烘焙的生豆重量，将按预计熟豆量装满。可再调整袋数。</p>
+    <div v-if="order.capacities.length" class="batch-choice">
+      <div class="group" role="group" aria-label="烘焙数量">
+        <span>烘焙数量（可多选）</span>
+        <button v-for="g in order.capacities" :key="g" type="button" :aria-pressed="order.presets.includes(g)" @click="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
+        <label class="custom-kg">自定义
+          <input type="text" inputmode="decimal" aria-label="自定义烘焙数量（kg）" :aria-invalid="!!order.customError"
+            :placeholder="'大于 '+order.capacities[0]/1000" :value="order.customKg" @input="order.setCustomKg($event.target.value,true)" /> kg
+        </label>
+        <strong v-if="order.input" class="total">合计 {{ roastWeight(order.input) }}</strong>
+      </div>
+      <p v-if="order.customError" class="alert" role="alert">{{ order.customError }}</p>
+      <p v-else-if="!order.input">可单独填写自定义数量，也可与所选档位相加。按预计熟豆量自动装满。</p>
+    </div>
     <section v-if="order.plan" class="balance" aria-label="预计熟豆分配" aria-live="polite">
       <div class="stats">
         <div>预计产出<strong>{{ order.plan.output_g }} g</strong></div>
@@ -151,6 +159,11 @@ async function submit() {
 .roast button:disabled{cursor:default;opacity:.55}
 .roast button[aria-pressed=true]{background:#eaf6ef;color:#13724b;border-color:#13724b;font-weight:600}
 .roast .link{color:#13724b;border:none;padding:4px}
+.batch-choice{display:grid;gap:6px}
+.custom-kg{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#44596d}
+.custom-kg input{width:92px;text-align:center}
+.custom-kg input[aria-invalid=true]{border-color:#bf5339}
+.batch-choice .total{margin-left:auto;color:#13724b}
 .balance,.boxing{padding:14px;border-radius:10px;background:#f3f7f9}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .stats strong{font-size:18px;color:#172638}

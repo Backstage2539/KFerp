@@ -561,3 +561,33 @@ it('shows the exact packaging gap and disables submission without requiring date
     expect(find(view.root,n=>n.type==='button' && text(n)==='确认提交')[0].props.disabled).toBe(true)
   } finally {view.app.unmount()}
 })
+
+it('combines roast presets with a custom weight strictly above the smallest enabled preset',async()=>{
+  api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_required:true}]})
+  api.quote.mockImplementation(async (_token,{roast_batch:b})=>({
+    can_submit:!!b.input_g,
+    roast_batch:{...b,revision:'current',capacity_g:[4000,3000],output_g:6000,remaining_g:0,options:[],
+      lines:b.lines?.map((line:{fill:boolean})=>({...line,qty:12,maximum_qty:12}))}
+  }))
+  api.create.mockResolvedValue({id:820,request_no:'PJ-820',status:'awaiting_schedule'})
+  const view=mount(ProcessingCreate)
+  const button=(label:string)=>find(view.root,el=>el.type==='button' && text(el).includes(label))[0]
+  useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+  try{
+    await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+    const custom=find(view.root,n=>n.type==='input' && n.props.type==='digit')[0]
+    expect(custom).toBeTruthy()
+    click(button('4 kg'));await settle()
+    click(button('3 kg'));await settle()
+    expect(text(view.root)).toContain('7 kg')
+    click(button('3 kg'));await settle()
+    custom.props.onInput({detail:{value:'3'}});await settle()
+    expect(text(view.root)).toMatch(/必须大于.*3 kg/)
+    expect(button('确认提交')?.props.disabled ?? true).toBeTruthy()
+    custom.props.onInput({detail:{value:'3.5'}});await new Promise(r=>setTimeout(r,300));await settle()
+    expect(text(view.root)).toMatch(/合计\s*7.5 kg/)
+    click(button('确认提交'));await settle()
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create.mock.calls[0][1].roast_batch).toMatchObject({input_g:7500,preset_g:[4000],custom_g:3500,revision:'current'})
+  }finally{view.app.unmount()}
+})

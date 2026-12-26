@@ -121,3 +121,49 @@ test('repeated operations use their own sequence coverage and saved route positi
   const groups = plan.buildProductionPlanCapacityGroups({items:[item]}, {operation_coverage:coverage})
   assert.deepEqual(groups.map(group=>[group.operation,group.tasks[0].required_qty]), [['分选',2],['研磨',0],['分选',6]])
 })
+
+const roastTask = (presets, custom = 0) => {
+  const planned_g = presets.reduce((a,b)=> a+b, custom)
+  return { id: 468, planned_g, planned_output_g: planned_g * .8,
+    sales_spec_snapshot_json: JSON.stringify({roast_operation_id:9,roast_input_g:planned_g,roast_preset_g:presets,roast_custom_g:custom}) }
+}
+const roastCaps = [
+  {...cap,id:31,batch_size_qty:3},
+  {...cap,id:32,batch_size_qty:4000,batch_size_unit:'g'},
+  {...cap,id:33,batch_size_qty:5},
+  {...cap,id:34,batch_size_qty:3.75,status:'inactive'},
+  {...cap,id:35,batch_size_qty:3.75,workstation_status:'inactive'},
+  {...cap,id:36,batch_size_qty:3.75,scheduling_mode:'quantity'},
+  {...cap,id:37,batch_size_qty:3.75,applicable_operation_ids:[5]},
+  {...cap,id:38,batch_size_qty:3750,batch_size_unit:'袋'},
+]
+test('confirmed roast presets and a custom load remain separate single batches, even on one oven',()=>{
+  const target = roastTask([3000,4000],3750)
+  const rows = plan.buildOperationCapacityAutoSplits(target,op,roastCaps)
+  assert.deepEqual(rows.map(r=>[r.workstation_capacity_id,r.planned_batch_count,r.planned_qty,r.custom_batch_size_qty]),
+    [[31,1,3,undefined],[32,1,4000,undefined],[32,1,3750,3750]])
+  assert.equal(rows.reduce((g,r)=>g+plan.plannedCapacitySplitMetrics(r).planned_qty_g,0),10750)
+  for(const r of rows)assert.equal(plan.capacitySplitAvailabilityError(r,target,op,roastCaps),'')
+  const payload=plan.buildProductionPlanOperationSplitPayload(rows)
+  assert.deepEqual(payload.items.map(row=>row.custom_batch_size_qty),[undefined,undefined,3750])
+  assert.deepEqual(plan.applicableOperationCapacities(op,roastCaps,target,rows[0]).map(c=>c.id),[31])
+  assert.deepEqual(plan.applicableOperationCapacities(op,roastCaps,target,rows[2]).map(c=>c.id),[31,32,33])
+  for(const changes of [{planned_batch_count:2},{planned_qty:3710},{custom_batch_size_qty:3710},{custom_batch_size_qty:null}]){
+    assert.match(plan.capacitySplitAvailabilityError({...rows[2],...changes},target,op,roastCaps),/烘焙/)
+  }
+})
+
+test('custom roast keeps exact grams even beyond presets, invalid or missing batches never generate a partial schedule',()=>{
+  const target=roastTask([],12505)
+  const [row]=plan.buildOperationCapacityAutoSplits(target,op,roastCaps)
+  assert.equal(row?.planned_qty,12.505)
+  assert.equal(row.custom_batch_size_qty,12.505)
+  assert.equal(row.planned_batch_count,1)
+  assert.equal(plan.capacitySplitAvailabilityError(row,target,op,roastCaps),'')
+  const invalid=roastTask([4000,5000],3750)
+  const lacking=roastCaps.filter(c=>c.id!==32)
+  assert.deepEqual(plan.buildOperationCapacityAutoSplits(invalid,op,lacking),[])
+  assert.match(plan.operationCapacityAutoSplitError(invalid,op,lacking),/4000 g/)
+  const inconsistent={...target,sales_spec_snapshot_json:JSON.stringify({roast_operation_id:9,roast_input_g:12000,roast_preset_g:[3000],roast_custom_g:9500})}
+  assert.deepEqual(plan.buildOperationCapacityAutoSplits(inconsistent,op,roastCaps),[])
+})

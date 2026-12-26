@@ -310,6 +310,7 @@
         <section class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
         <section v-if="roastBatch" class="processing-detail-item roast-result">
           <strong>烘焙 {{ roastWeight(roastBatch.input_g) }}</strong>
+          <div v-if="roastComposition(roastBatch)">{{ roastComposition(roastBatch) }}</div>
           <div>预计熟豆 {{ roastBatch.output_g }} g · 预计余料 {{ roastBatch.remaining_g }} g</div>
           <div v-if="roastBatch.actual_output_g != null">实际熟豆 {{ roastBatch.actual_output_g }} g <span v-if="roastBatch.actual_remaining_g != null">· 实际余料 {{ roastBatch.actual_remaining_g }} g</span></div>
           <div v-for="(line,index) in roastResults(roastBatch)" :key="index">
@@ -437,7 +438,7 @@ import { capabilityCodes, customerWorkspaceMenu, customerWorkspaceCapability, cu
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
 import RoastOrderForm from '../components/RoastOrderForm.vue'
-import { replacementProducts, roastResults, roastWeight } from '../lib/roast-order'
+import { replacementProducts, roastComposition, roastResults, roastWeight } from '../lib/roast-order'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { increasedQuantity, processingMaterialQuantities, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
