@@ -309,7 +309,7 @@
         <ProcessingQuote v-if="canReadCharges" :quote="selectedProcessingRequest.pricing_quote" />
         <section class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
         <section v-if="roastBatch" class="processing-detail-item roast-result">
-          <strong>烘焙 {{ roastWeight(roastBatch.input_g) }}</strong>
+          <strong>{{ roastBatch.custom ? '自定义烘焙' : '烘焙' }} {{ roastWeight(roastBatch.input_g) }}</strong>
           <div>预计熟豆 {{ roastBatch.output_g }} g · 预计余料 {{ roastBatch.remaining_g }} g</div>
           <div v-if="roastBatch.actual_output_g != null">实际熟豆 {{ roastBatch.actual_output_g }} g <span v-if="roastBatch.actual_remaining_g != null">· 实际余料 {{ roastBatch.actual_remaining_g }} g</span></div>
           <div v-for="(line,index) in roastResults(roastBatch)" :key="index">

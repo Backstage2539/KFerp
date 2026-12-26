@@ -19,6 +19,7 @@ type RoastBatchPlan struct {
 	RequestID        int64            `json:"request_id"`
 	CustomerID       int64            `json:"customer_id"`
 	InputG           int64            `json:"input_g"`
+	Custom           bool             `json:"custom,omitempty"`
 	RoastedG         int64            `json:"roasted_g"`
 	RoastMaterialID  int64            `json:"roast_material_id"`
 	RoastOperationID int64            `json:"roast_operation_id"`
@@ -60,6 +61,7 @@ type roastPlanItem struct {
 	RoastBatchNode
 	RequestID        int64
 	InputG           int64
+	Custom           bool
 	RoastOperationID int64
 	Priority         int
 }
@@ -207,6 +209,7 @@ func (e *manufacturingExpansion) addRoastBatchTx(ctx context.Context, tx pgx.Tx,
 					return fmt.Errorf("预计熟豆与冻结产量不符，请核对烘焙档位")
 				}
 				row.InputG = p.InputG
+				row.Custom = p.Custom
 				row.RoastOperationID = p.RoastOperationID
 				item.PlannedG = p.InputG
 			}
@@ -295,6 +298,9 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		}
 		if n.InputG > 0 {
 			set("roast_input_g", n.InputG)
+			if n.Custom {
+				set("roast_custom", true)
+			}
 			set("roast_operation_id", n.RoastOperationID)
 			it.PlannedG = n.InputG
 		}

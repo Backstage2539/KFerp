@@ -209,3 +209,23 @@ test('roast shortages take priority over opening a workstation and require a rea
   await state.confirmShortfall()
   assert.equal(sends.length,1)
 })
+
+test('customer custom roast stays fixed after switching capacity units and reopening orders',async()=>{
+  const {state}=await setup()
+  const kg={id:501,workstation_id:100,name:'4kg',batch_size_qty:4,batch_size_unit:'kg',status:'active',applicable_operation_ids:[9]}
+  const grams={...kg,id:502,workstation_id:101,name:'5000g',batch_size_qty:5000,batch_size_unit:'g'}
+  state.workstationCapacities.value=[kg,grams]
+  const operation={sequence_no:1,operation_id:9,operation:'烘焙'}
+  const saved={...operation,workstation_capacity_id:501,batch_size_qty:3.625,custom_batch_size_qty:3.625,batch_size_unit:'kg',planned_input_qty:3625,planned_batch_count:1}
+  const item={...order(18,[saved]),planned_g:3625,sales_spec_snapshot_json:JSON.stringify({roast_input_g:3625,roast_operation_id:9,roast_custom:true})}
+  state.openWorkOrderSplitDrawer(item)
+  const split=state.workOrderSplitRows.value[0]
+  split.workstation_capacity_id=502
+  state.applyWorkOrderSplitCapacity(split)
+  assert.equal(split.custom_batch_size_qty,3625)
+  assert.equal(state.workOrderSplitInputError(split),'')
+  assert.equal(buildWorkOrderOperationSplitPayload([split]).items[0].custom_batch_size_qty,3625)
+  split.workstation_capacity_id=501
+  state.applyWorkOrderSplitCapacity(split)
+  assert.equal(split.custom_batch_size_qty,3.625)
+})

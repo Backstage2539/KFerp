@@ -3,6 +3,13 @@
 const byType = (batch, id) => batch?.options?.find(option => option.work_order_type_id === id)
 const label = option => [option?.product_name, option?.spec_name].filter(Boolean).join(' ') || '未记录规格'
 export const roastWeight = grams => Number.isFinite(grams) ? grams / 1000 + ' kg' : '—'
+// Parse decimal kg as a whole gram count; never round sub-gram input.
+function kilogramsToGrams(value) {
+  if (!/^\d+(?:\.\d{1,3})?$/.test(value)) return NaN
+  const [kg, fraction=''] = value.split('.')
+  return Number(kg + fraction.padEnd(3,'0'))
+}
+
 const fillLine = id => ({work_order_type_id:id, qty:0, fill:true})
 const colors = ['#27835b','#4380a5','#c28942','#9169a7']
 const key = () => 'roast-' + Date.now() + '-' + Math.random().toString(36).slice(2, 11)
@@ -58,7 +65,8 @@ export class RoastOrder {
     this.quote = quote
     this.product = null
     this.draft = []
-    this.input = 0
+    this.preset = 0
+    this.customKg = ''
     this.catalog = null
     this.preview = null
     this.error = ''
@@ -71,9 +79,23 @@ export class RoastOrder {
   get capacities() {
     return [...new Set((this.catalog?.capacity_g || []).filter(n => n > 0))].sort((a,b)=>a-b)
   }
+  get customError() {
+    if (!this.customKg) return ''
+    const grams = kilogramsToGrams(this.customKg)
+    if (!Number.isSafeInteger(grams)) return '请输入 kg 数量，最多 3 位小数。'
+    const minimum = this.capacities[0]
+    if (!minimum) return '暂无可用的烘焙档，请联系工厂。'
+    if (grams <= minimum) return '自定义烘焙数量必须大于最低产能 ' + roastWeight(minimum) + '。'
+    return ''
+  }
+  get input() {
+    if (!this.customKg) return this.preset
+    return this.customError ? 0 : kilogramsToGrams(this.customKg)
+  }
   get plan() { return this.input > 0 ? this.preview?.roast_batch : null }
   get summary() { return roastSummary(this.plan) }
   get problem() {
+    if (this.customError) return ''
     if (this.error || this.pending) return this.error
     const reason = this.preview?.roast_batch?.error
     if (reason) return this.plan?.lines?.some(line=>line.error===reason) ? '' : reason
@@ -86,7 +108,8 @@ export class RoastOrder {
   get ready() {
     const plan = this.plan
     return Boolean(!this.pending && !this.error && this.preview?.can_submit &&
-      plan?.revision && !plan.error && this.capacities.includes(this.input) &&
+      plan?.revision && !plan.error && !!plan.custom === !!this.customKg &&
+      (this.customKg ? !this.customError : this.capacities.includes(this.preset)) &&
       plan.input_g === this.input && plan.lines?.some(line=>line.qty > 0) &&
       plan.lines.length === this.draft.length && plan.lines.every((line,i) => {
         const entered = this.draft[i]
@@ -137,7 +160,8 @@ export class RoastOrder {
 
   start(product, previous) {
     this.product = product
-    this.input = previous?.input_g || 0
+    this.preset = previous?.custom ? 0 : previous?.input_g || 0
+    this.customKg = previous?.custom ? String(previous.input_g / 1000) : ''
     this.draft = previous?.lines?.map(l=>({
       work_order_type_id:l.work_order_type_id, qty:l.fill ? 0 : l.qty, fill:!!l.fill,
       ...(l.box_type_id ? {box_type_id:l.box_type_id} : {}),
@@ -158,9 +182,15 @@ export class RoastOrder {
     return this.changed()
   }
   chooseBatch(grams) {
-    if (grams === this.input || !this.capacities.includes(grams)) return
-    this.input = grams
+    if (grams === this.preset || !this.capacities.includes(grams)) return
+    this.customKg = ''
+    this.preset = grams
     return this.changed()
+  }
+  setCustomKg(value,debounce=false) {
+    this.preset = 0
+    this.customKg = String(value ?? '').trim()
+    return this.changed(debounce)
   }
   setQuantity(index,qty,debounce=false) {
     const line = this.draft[index]
@@ -200,6 +230,7 @@ export class RoastOrder {
     const p = this.product
     const roast_batch = this.input ? {
       input_g:this.input,
+      ...(this.customKg ? {custom:true} : {}),
       lines:this.draft.map(l=>({...l,qty:Number(l.qty)})),
       ...(this.ready ? {revision:this.plan.revision} : {}),
     } : {}
@@ -220,13 +251,15 @@ export class RoastOrder {
     this.dispose()
     this.retryKey = key()
     this.error = ''
-    if (this.draft.some(quantityError)) return
+    if (this.customError || this.draft.some(quantityError)) return
+    if (!this.input && this.catalog) return
     if (!debounce) return this.refresh()
     this.pending = true
     this.timer = setTimeout(()=>this.refresh(),220)
   }
   async refresh() {
     this.dispose()
+    if (this.customError) return
     const mine = this.sequence
     this.error = ''
     this.pending = true
@@ -241,12 +274,13 @@ export class RoastOrder {
       this.error = e?.message || '试算失败，请重试。'
       // A selected capacity may disappear before submit. Requery the menu
       // independently, never replacing an operator's choice with the first slot.
-      if (this.input && (e?.status === 400 || e?.statusCode === 400 || /烘焙档/.test(this.error))) {
+      if (this.input && (e?.status === 400 || e?.statusCode === 400 || /烘焙档|最低产能/.test(this.error))) {
         try {
           const menu = await this.quote({...this.payload(),roast_batch:{}})
           if (mine !== this.sequence || !menu?.roast_batch) return
           this.catalog = menu.roast_batch
-          if (!this.capacities.includes(this.input)) this.input = 0
+          if (!this.capacities.includes(this.preset)) this.preset = 0
+          if (!this.capacities.length) this.customKg = ''
         } catch {
           // Keep the original rejection and offer a manual retry.
         }

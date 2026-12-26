@@ -121,3 +121,53 @@ test('repeated operations use their own sequence coverage and saved route positi
   const groups = plan.buildProductionPlanCapacityGroups({items:[item]}, {operation_coverage:coverage})
   assert.deepEqual(groups.map(group=>[group.operation,group.tasks[0].required_qty]), [['分选',2],['研磨',0],['分选',6]])
 })
+
+const roastTask = (grams, custom) => ({
+  id: 468, planned_g: grams, planned_output_g: Math.floor(grams * .8),
+  sales_spec_snapshot_json: JSON.stringify({roast_operation_id: 9, roast_input_g: grams, roast_custom: custom}),
+})
+const roastCaps = [
+  {...cap, id:31, batch_size_qty:3},
+  {...cap, id:32, batch_size_qty:4000, batch_size_unit:'g'},
+  {...cap, id:33, batch_size_qty:5},
+  {...cap, id:34, batch_size_qty:3.75, status:'inactive'},
+  {...cap, id:35, batch_size_qty:3.75, workstation_status:'inactive'},
+  {...cap, id:36, batch_size_qty:3.75, scheduling_mode:'quantity'},
+  {...cap, id:37, batch_size_qty:3.75, applicable_operation_ids:[5]},
+  {...cap, id:38, batch_size_qty:3750, batch_size_unit:'袋'},
+]
+
+test('a confirmed custom roast uses one exact batch and the nearest eligible station, regardless of its preset', () => {
+  const target = roastTask(3750, true)
+  const rows = plan.buildOperationCapacityAutoSplits(target, op, roastCaps)
+  assert.equal(rows.length, 1)
+  const [row] = rows
+  assert.equal(row.workstation_capacity_id, 32)
+  assert.equal(row.planned_batch_count, 1)
+  assert.equal(row.planned_qty, 3750)
+  assert.equal(row.custom_batch_size_qty, 3750)
+  assert.equal(plan.plannedCapacitySplitMetrics(row).planned_qty_g, 3750)
+  assert.equal(plan.capacitySplitAvailabilityError(row, target, op, roastCaps), '')
+  assert.deepEqual(plan.applicableOperationCapacities(op, roastCaps, target).map(c=>c.id), [31,32,33])
+  assert.equal(plan.buildProductionPlanOperationSplitPayload(rows).items[0].custom_batch_size_qty, 3750)
+  for (const changes of [{planned_batch_count:2}, {planned_qty:3710}, {custom_batch_size_qty:3710}, {custom_batch_size_qty:null}]) {
+    assert.match(plan.capacitySplitAvailabilityError({...row,...changes}, target, op, roastCaps), /烘焙/)
+  }
+  const [large] = plan.buildOperationCapacityAutoSplits(roastTask(12505, true), op, roastCaps)
+  assert.equal(large.custom_batch_size_qty, 12.505)
+  assert.equal(large.planned_batch_count, 1)
+})
+
+test('a single preset and a custom roast of the same weight retain distinct input modes', () => {
+  for (const custom of [true, false, undefined]) {
+    const target = roastTask(4000, custom)
+    const [row] = plan.buildOperationCapacityAutoSplits(target, op, roastCaps)
+    assert.equal(row.planned_batch_count, 1)
+    assert.equal(row.workstation_capacity_id, 32)
+    assert.equal(row.custom_batch_size_qty, custom ? 4000 : undefined)
+    assert.equal(plan.capacitySplitAvailabilityError(row, target, op, roastCaps), '')
+    const switched = {...row, custom_batch_size_qty: custom ? null : 4000}
+    assert.match(plan.capacitySplitAvailabilityError(switched, target, op, roastCaps), /烘焙/)
+  }
+  assert.deepEqual(plan.buildOperationCapacityAutoSplits(roastTask(3750, false), op, roastCaps), [])
+})

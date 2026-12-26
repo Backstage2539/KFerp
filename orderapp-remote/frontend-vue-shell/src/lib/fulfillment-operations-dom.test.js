@@ -704,3 +704,34 @@ test('只有具备工位配置权限的内部员工能从缺项跳到工位配�
     globalThis.fetch = original
   }
 })
+
+test('烘焙数量选档或输入千克，最低档可以点选但不能自定义同重', async()=>{
+  const {component}=await loadComponent('../components/RoastOrderForm.vue')
+  const original=globalThis.fetch
+  const p={id:7,version_id:12,product_id:24,bom_spec_id:9,product_name:'普咖一号',spec_name:'500 g'}
+  const submissions=[]
+  globalThis.fetch=async(url,opts)=>{
+    const body=JSON.parse(opts.body), b=body.roast_batch
+    if(!String(url).endsWith('/preview')){submissions.push(b);return response({request:{id:88}})}
+    return response({can_submit:!!b.input_g,roast_batch:{...b,capacity_g:[4000,3000],revision:'rv',
+      output_g:(b.input_g||0)*.8,remaining_g:0,options:[],lines:b.lines?.map(l=>({...l,qty:7}))}})
+  }
+  const app=createApp(component,{base:'/api/customer-processing/portal',products:[p]})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const custom=document.querySelector('input[aria-label="自定义烘焙数量（kg）"]')
+    assert.ok(custom)
+    const enter=qty=>{custom.value=qty;custom.dispatchEvent(new Event('input'))}
+    button('3 kg').click();await flush()
+    assert.equal(button('确认提交').disabled,false)
+    enter('3');await flush()
+    assert.match(document.body.textContent,/必须大于.*3 kg/)
+    assert.equal(submissions.length,0)
+    enter('4.5');await new Promise(r=>setTimeout(r,300));await flush()
+    assert.equal(button('3 kg').getAttribute('aria-pressed'),'false')
+    assert.match(document.body.textContent,/3600 g/)
+    button('确认提交').click();await flush()
+    assert.equal(submissions[0].custom,true)
+    assert.equal(submissions[0].input_g,4500)
+  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})

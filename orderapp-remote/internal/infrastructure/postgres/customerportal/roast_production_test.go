@@ -18,12 +18,13 @@ import (
 
 func TestRoastProductionGraph(t *testing.T) {
 	for _, actual := range []int{3200, 2434, 3154} {
-		t.Run(fmt.Sprint(actual), func(t *testing.T) { testRoastProductionGraph(t, actual, false) })
+		t.Run(fmt.Sprint(actual), func(t *testing.T) { testRoastProductionGraph(t, actual, false, false) })
 	}
-	t.Run("actual_98", func(t *testing.T) { testRoastProductionGraph(t, 3200, true) })
+	t.Run("actual_98", func(t *testing.T) { testRoastProductionGraph(t, 3200, true, false) })
+	t.Run("custom", func(t *testing.T) { testRoastProductionGraph(t, 3200, false, true) })
 }
 
-func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles bool) {
+func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bool) {
 	pool, schema, cmd := seedRoastExample(t)
 	expectedGrind, expectedBoxes := int64(1730), int64(170)
 	if fewerSingles {
@@ -31,6 +32,13 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles bool) {
 		expectedGrind, expectedBoxes = 1000, 100
 	}
 	ctx := context.Background()
+	if custom {
+		// Keep the same 4 kg order and yield, but make 3 kg the only enabled preset.
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.manufacturing_workstation_capacities SET batch_size_qty=3 WHERE code='咖啡烘焙'`, schema)); err != nil {
+			t.Fatal(err)
+		}
+		cmd.RoastBatch.Custom = true
+	}
 	portal := NewRepository(pool, schema)
 	b, err := portal.PreviewProcessingRequest(ctx, cmd)
 	if err != nil || b.RoastBatch == nil || !b.CanSubmit {
@@ -84,7 +92,7 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles bool) {
 		if it.OutputType == "material" {
 			row.PlannedQty = 4
 			row.PlannedBatchCount = 1
-			if it.PlannedG != 4000 {
+			if custom || it.PlannedG != 4000 {
 				qty := float64(it.PlannedG) / 1000
 				row.CustomBatchSizeQty = &qty
 				row.PlannedQty = qty
@@ -186,6 +194,14 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles bool) {
 		if e != nil {
 			t.Fatalf("%s 完工失败 %v (%v %s → %v %s)", w.OutputName, e, preview.InputQty, preview.InputUnit, preview.PlannedQty, preview.OutputUnit)
 		}
+		if custom && priority(w) == 1 {
+			if n := id(`SELECT count(*) FROM %s.job_cards WHERE work_order_id=$1 HAVING bool_and(planned_input_qty=4000 AND custom_batch_size_qty=4 AND planned_batch_count=1)`, w.ID); n != 1 {
+				t.Fatal("自定义 4 kg 应整批下达一张烘焙任务卡")
+			}
+			if g := id(`SELECT sum(consumed_g) FROM %s.work_order_material_reservations WHERE work_order_id=$1`, w.ID); g != 4000 {
+				t.Fatalf("自定义 4 kg 实耗 %d g", g)
+			}
+		}
 	}
 
 	if roasted == 2434 {
@@ -225,5 +241,8 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles bool) {
 	}
 	if q := id(`SELECT sum(remaining_units) FROM %s.stock_batches WHERE item_type='finished_product' AND item_id=$1 AND owner_customer_id=$2`, j.Items[2].ProductID, cmd.CustomerID); q != 3 {
 		t.Fatalf("实际散袋 %d", q)
+	}
+	if q := id(`SELECT sum(remaining_units) FROM %s.stock_batches WHERE item_type='finished_product' AND item_id=$1 AND owner_customer_id=$2`, j.Items[3].ProductID, cmd.CustomerID); q != 17 {
+		t.Fatalf("实际装盒 %d", q)
 	}
 }

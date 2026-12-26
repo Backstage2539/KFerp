@@ -15,6 +15,7 @@ import (
 type roastPreset struct {
 	InputG      int64 `json:"roast_input_g"`
 	OperationID int64 `json:"roast_operation_id"`
+	Custom      bool  `json:"roast_custom,omitempty"`
 }
 
 func processingRoastPreset(item app.ProductionPlanItem) roastPreset {
@@ -37,8 +38,17 @@ func processingOperation(item app.ProductionPlanItem, operationID int64) bool {
 func validateProcessingSplit(item app.ProductionPlanItem, row app.ProductionPlanOperationSplit) error {
 	p := processingRoastPreset(item)
 	if p.InputG > 0 && p.OperationID == row.OperationID {
-		if row.SchedulingMode != "batch" || row.CustomBatchSizeQty != nil || row.PlannedBatchCount != 1 || row.PlannedQtyG != p.InputG || row.PlannedQty != row.BatchSizeQty || math.Abs(row.BatchSizeQty*productionWeightUnitGrams(row.BatchSizeUnit)-float64(p.InputG)) > 1e-6 {
-			return fmt.Errorf("客户烘焙须选择 %d g 对应的工位产能，整批安排 1 批", p.InputG)
+		switch strings.ToLower(strings.TrimSpace(row.BatchSizeUnit)) {
+		case "g", "克", "kg", "千克", "公斤":
+		default:
+			return errors.New("客户烘焙须选择以克或千克计量的整批产能")
+		}
+		if p.Custom != (row.CustomBatchSizeQty != nil) || (p.Custom && *row.CustomBatchSizeQty != row.BatchSizeQty) {
+			return errors.New("请保持客户确认的烘焙档或自定义重量")
+		}
+		if row.SchedulingMode != "batch" || row.PlannedBatchCount != 1 || row.PlannedQtyG != p.InputG ||
+			row.PlannedQty != row.BatchSizeQty || math.Abs(row.BatchSizeQty*productionWeightUnitGrams(row.BatchSizeUnit)-float64(p.InputG)) > 1e-6 {
+			return fmt.Errorf("客户烘焙须按确认的 %d g 整批安排 1 批", p.InputG)
 		}
 	}
 	if !processingOperation(item, row.OperationID) {
@@ -60,7 +70,7 @@ func validateProcessingSplit(item app.ProductionPlanItem, row app.ProductionPlan
 	return fmt.Errorf("该工位不适用于本次代加工规格，请重新选择")
 }
 
-// A confirmed customer request fixes the piece target and roast preset. Flexible
+// A confirmed customer request fixes the piece target and roast quantity. Flexible
 // over/under-allocation remains available for ordinary production tasks.
 func validateProcessingAllocations(item app.ProductionPlanItem, splits []app.ProductionPlanOperationSplit, complete bool) error {
 	p := processingRoastPreset(item)
@@ -115,6 +125,9 @@ func validateProcessingStationsTx(ctx context.Context, tx pgx.Tx, schema string,
 			continue
 		}
 		for _, s := range operationSplitsForSnapshotOperation(op, splits) {
+			// A custom split stores the customer weight rather than the reference
+			// preset size. The reference must still be an active whole-gram capacity.
+			custom := p.Custom && op.OperationID == p.OperationID && s.CustomBatchSizeQty != nil && s.PlannedQtyG == p.InputG
 			var active bool
 			err := tx.QueryRow(ctx, fmt.Sprintf(`
  SELECT true FROM %[1]s.manufacturing_workstation_capacities c
@@ -123,8 +136,9 @@ func validateProcessingStationsTx(ctx context.Context, tx pgx.Tx, schema string,
  JOIN %[1]s.manufacturing_operations o ON o.id=l.operation_id
  WHERE c.status='active' AND w.status='active' AND o.status='active'
  AND c.id=$1 AND w.id=$2 AND o.id=$3 AND c.scheduling_mode=$4 AND c.batch_size_unit=$5
- AND (c.scheduling_mode='quantity' OR c.batch_size_qty=$6)
- FOR SHARE OF w,c,l,o`, schema), s.WorkstationCapacityID, s.WorkstationID, op.OperationID, s.SchedulingMode, s.BatchSizeUnit, s.BatchSizeQty).Scan(&active)
+ AND (c.scheduling_mode='quantity' OR c.batch_size_qty=$6
+      OR ($7::boolean AND c.batch_size_qty>0 AND c.batch_size_qty*$8=trunc(c.batch_size_qty*$8)))
+ FOR SHARE OF w,c,l,o`, schema), s.WorkstationCapacityID, s.WorkstationID, op.OperationID, s.SchedulingMode, s.BatchSizeUnit, s.BatchSizeQty, custom, productionWeightUnitGrams(s.BatchSizeUnit)).Scan(&active)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("工位或工序产能已变更，请重新选择")
 			}

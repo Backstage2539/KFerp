@@ -21,6 +21,10 @@ let active = true
 if (props.previous || props.products.length === 1) order.start(props.products[0],props.previous?.roast_batch)
 onBeforeUnmount(()=>{active=false;order.dispose()})
 
+function inputKilograms(event:unknown) {
+  order.setCustomKg((event as {detail:{value:string}}).detail.value,true)
+}
+
 function inputQty(index:number, event:unknown) {
   const value = (event as {detail:{value:string}}).detail.value
   order.setQuantity(index,value,true)
@@ -54,11 +58,20 @@ async function submit() {
       <text>包装规格</text>
       <button v-for="p in products" :key="p.id" :class="{chosen:p.id===order.product?.id}" :disabled="saving" @tap="order.switchProduct(p)">{{ p.spec_name || p.name }}</button>
     </view>
-    <view v-if="order.capacities.length" class="group">
-      <text>烘焙数量</text>
-      <button v-for="g in order.capacities" :key="g" :class="{chosen:g===order.input}" :disabled="saving" @tap="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
+    <view v-if="order.capacities.length" class="batches">
+      <view class="group">
+        <text>烘焙数量</text>
+        <button v-for="g in order.capacities" :key="g" :class="{chosen:g===order.preset}" :disabled="saving" @tap="order.chooseBatch(g)">{{ roastWeight(g) }}</button>
+      </view>
+      <view class="custom-kg" :class="{invalid:!!order.customError}">
+        <text>自定义</text>
+        <input type="digit" aria-label="自定义烘焙数量（kg）" :disabled="saving" :value="order.customKg"
+          :placeholder="'大于 '+order.capacities[0]/1000" @input="inputKilograms" />
+        <text>kg</text>
+      </view>
+      <text v-if="order.customError" class="alert">{{ order.customError }}</text>
+      <text v-else-if="!order.input" class="note">选择一个档位，或输入自定义数量。按预计熟豆量自动装满。</text>
     </view>
-    <text v-if="order.product && !order.input && order.capacities.length" class="note">选择本次烘焙的生豆重量，将按预计熟豆量装满。可再调整袋数。</text>
     <view v-if="order.plan" class="balance">
       <view class="stats">
         <view>预计产出<text>{{ order.plan.output_g }} g</text></view>
@@ -132,6 +145,10 @@ async function submit() {
 .roast{padding:28rpx 24rpx;color:#172638;border-radius:22rpx;border:1rpx solid #e2eae7;background:white;font-size:27rpx;line-height:1.5;font-variant-numeric:tabular-nums}
 .heading,.group,.counter,.stats{display:flex;align-items:center;gap:14rpx;flex-wrap:wrap}
 .heading{flex-wrap:nowrap}
+.batches{display:flex;flex-direction:column;gap:12rpx}
+.custom-kg{display:flex;align-items:center;gap:10rpx;font-size:25rpx;color:#44596d}
+.custom-kg input{box-sizing:border-box;width:146rpx;height:70rpx;border-radius:14rpx;border:2rpx solid #d1dfd9;text-align:center;color:#172638}
+.custom-kg.invalid input{border-color:#bf5339}
 .title{font-size:35rpx;font-weight:700}
 .badge{flex-shrink:0;background:#eaf6ef;color:#13724b;padding:5rpx 12rpx;border-radius:10rpx;font-size:24rpx}
 .name{font-size:29rpx;font-weight:650}

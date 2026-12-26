@@ -135,3 +135,58 @@ test('a catalog handoff with an updated SKU may not be silently substituted duri
   assert.throws(()=>replacementProducts(batch,[{...product,roast_downstream:true}]),/原工单规格/)
   assert.deepEqual(replacementProducts(batch,[{...product,product_id:99},product]),[product])
 })
+
+test('select one preset or enter one custom kg amount, never add them',async()=>{
+  const order=new RoastOrder(async({roast_batch:b})=>quote(b,{custom:b.custom}))
+  await order.start(product)
+  await order.chooseBatch(4000)
+  await order.chooseBatch(3000)
+  assert.equal(order.input,3000)
+  await order.chooseBatch(3000)
+  assert.equal(order.input,3000)
+  await order.setQuantity(0,'2')
+  await order.setCustomKg('3.501')
+  assert.equal(order.input,3501)
+  assert.equal(order.ready,true)
+  const saved=order.plan
+  assert.equal(order.payload().roast_batch.custom,true)
+  await order.start(product,saved)
+  assert.equal(order.customKg,'3.501')
+  assert.equal(order.rows[0].amount,2)
+  await order.setCustomKg('4')
+  assert.equal(order.input,4000)
+  assert.equal(order.ready,true)
+  await order.chooseBatch(4000)
+  assert.equal(order.input,4000)
+  assert.equal(order.customKg,'')
+  assert.equal(order.payload().roast_batch.custom,undefined)
+  await order.setCustomKg('3.5')
+  await order.setCustomKg('')
+  assert.equal(order.input,0)
+  assert.equal(order.ready,false)
+})
+
+test('custom entry rejects the minimum even when it matches a preset, clears the old quote and checks the mode', async()=>{
+  let count=0
+  const order=new RoastOrder(async({roast_batch:b})=>{count++;return quote(b,{custom:b.custom})})
+  await order.start(product)
+  await order.chooseBatch(3000)
+  assert.equal(order.ready,true)
+  const base=count
+  for(const qty of ['3','0','2.999','-4','3.0001','1e5','x']){
+    await order.setCustomKg(qty)
+    assert.equal(order.ready,false)
+    assert.equal(order.plan,null)
+    assert.equal(count,base)
+    assert.ok(order.customError)
+  }
+  await order.setCustomKg('3.000')
+  assert.match(order.customError,/大于.*3 kg/)
+  await order.setCustomKg('3.001')
+  assert.equal(order.input,3001)
+  assert.equal(order.ready,true)
+  order.plan.custom=false
+  assert.equal(order.ready,false)
+  await order.chooseBatch(3000)
+  assert.equal(order.ready,true)
+})

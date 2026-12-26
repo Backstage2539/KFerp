@@ -133,14 +133,15 @@
             <strong>{{ operation.seq || operation.sequence_no || '-' }}. {{ operation.operation || '工序' }}</strong>
             <span>{{ operation.workstation || '工位待定' }}</span>
             <button class="secondary compact" type="button" @click="autoSplitWorkOrderOperation(operation)" :disabled="!applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow).length">自动拆分</button>
-            <button class="secondary compact" type="button" :disabled="!!processingRoastGrams(workOrderSplitRow, operation) && workOrderSplitRowsForOperation(operation).length > 0" @click="addWorkOrderOperationSplit(operation)">添加拆分</button>
+            <button v-if="!processingRoastGrams(workOrderSplitRow, operation)" class="secondary compact" type="button" @click="addWorkOrderOperationSplit(operation)">添加拆分</button>
           </div>
-          <p class="split-variance">{{ workOrderVarianceLabel(operation) }}。产能少安排或超安排仅作提示，不阻止保存。</p>
+          <p v-if="processingRoastGrams(workOrderSplitRow, operation)" class="split-variance">{{ processingRoastLabel(workOrderSplitRow, operation) }}。</p>
+          <p v-else class="split-variance">{{ workOrderVarianceLabel(operation) }}。产能少安排或超安排仅作提示，不阻止保存。</p>
           <div class="split-row" v-for="(split, splitIndex) in workOrderSplitRowsForOperation(operation)" :key="split.local_key || split.id || `${operation.seq}-${splitIndex}`">
             <label>
-              <span>工位产能</span>
+              <span>{{ processingRoastGrams(workOrderSplitRow, operation) && split.custom_batch_size_qty != null ? '自定义投料 · 参考产能' : '工位产能' }}</span>
               <select v-model.number="split.workstation_capacity_id" @change="applyWorkOrderSplitCapacity(split)">
-                <option value="0">选择工位产能，例如 布勒 18kg / 智烘 4kg</option>
+                <option v-if="!processingRoastGrams(workOrderSplitRow, operation)" value="0">选择工位产能，例如 布勒 18kg / 智烘 4kg</option>
                 <option v-for="capacity in applicableOperationCapacities(operation, activeWorkstationCapacities, workOrderSplitRow)" :key="capacity.id" :value="capacity.id">{{ capacityOptionLabel(capacity) }}</option>
               </select>
             </label>
@@ -161,7 +162,7 @@
               <span>计划工序成本</span>
               <strong>{{ plannedCapacitySplitMetrics(split).planned_operation_cost ?? '未配置参考速度' }}</strong>
             </div>
-            <button class="secondary compact danger-text" type="button" @click="removeWorkOrderOperationSplit(split)">删除</button>
+            <button v-if="!processingRoastGrams(workOrderSplitRow, operation)" class="secondary compact danger-text" type="button" @click="removeWorkOrderOperationSplit(split)">删除</button>
             <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id && !processingRoastGrams(workOrderSplitRow, operation)" :split="split" :rows="workOrderSplitRowsForOperation(operation)" :item="workOrderSplitRow" :capacities="workstationCapacities" :disabled="workOrderSplitSaving" :can-save-preset="canSaveCapacityPreset" @update="Object.assign(split, $event)" @preset-saved="addWorkOrderCapacityPreset" />
             <p v-if="workOrderSplitInputError(split)" class="split-validation" role="alert">{{ workOrderSplitInputError(split) }}</p>
             <div v-if="splitBatchCards(split).length" class="split-batch-cards" aria-label="自动批次卡片">
@@ -180,7 +181,7 @@
               </div>
             </div>
           </div>
-          <div v-if="!workOrderSplitRowsForOperation(operation).length" class="muted section-hint">暂无拆分，保存空拆分会恢复为按工序生成一张工序卡。</div>
+          <div v-if="!workOrderSplitRowsForOperation(operation).length" class="muted section-hint">{{ processingRoastGrams(workOrderSplitRow, operation) ? '请检查工位产能并重新自动拆分。' : '暂无拆分，保存空拆分会恢复为按工序生成一张工序卡。' }}</div>
         </div>
         <div v-if="!workOrderSplitOperations.length" class="muted section-hint">暂无工序快照</div>
         <div class="drawer-actions">
@@ -264,7 +265,9 @@ import { loadProductionPlanWorkOrders } from '../lib/production-plan-work-orders
 import {
   applicableOperationCapacities,
   processingRoastGrams,
-  applyCapacityBatchSnapshot,
+  selectOperationCapacity,
+  processingRoastLabel,
+  roastAllocationError,
   workOrderCapacitySummary,
   capacitySplitAvailabilityError,
   isLegacyPartialCapacitySplit,
@@ -910,7 +913,7 @@ function removeWorkOrderOperationSplit(split) {
 function applyWorkOrderSplitCapacity(split) {
   const capacity = workstationCapacities.value.find((row) => Number(row.id || 0) === Number(split.workstation_capacity_id || 0))
   if (!capacity) return
-  Object.assign(split, applyCapacityBatchSnapshot({ ...split, custom_batch_size_qty: null }, capacity))
+  Object.assign(split, selectOperationCapacity(split, capacity, workOrderSplitRow.value || {}))
   split.spec_g = Number(split.spec_g || workOrderSplitRow.value?.spec_g || 0)
   split.sales_spec_count = Number(split.sales_spec_count || workOrderSplitRow.value?.sales_spec_count || 0)
   split.item_target_g = Number(split.item_target_g || productionPlanItemTargetG(workOrderSplitRow.value || {}))
@@ -1022,6 +1025,10 @@ async function saveWorkOrderOperationSplits() {
   try {
     const invalid = workOrderSplitRows.value.map(workOrderSplitInputError).find(Boolean)
     if (invalid) throw new Error(invalid)
+    for (const operation of workOrderSplitOperations.value) {
+      const issue = roastAllocationError(workOrderSplitRow.value, operation, workOrderSplitRowsForOperation(operation))
+      if (issue) throw new Error(issue)
+    }
     const payload = buildWorkOrderOperationSplitPayload(workOrderSplitRows.value)
     await apiSend(endpoint, { body: payload })
     await load()

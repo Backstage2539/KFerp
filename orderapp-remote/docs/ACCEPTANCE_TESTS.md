@@ -1,3 +1,10 @@
+## PR-820 客户烘焙数量单选或自定义
+
+- 有 3、4、5 kg 档时，最低 3 kg 可点选。自定义 3 kg 及以下拦截，3.001 kg 可试算，超过三位小数不取整。
+- 先点 4 kg 再点 3 kg 只选 3 kg。选 4 kg 后填自定义 3.5 kg，仅按 3.5 kg 试算，按 80% 出成得 2,800 g，500 g 装 5 袋余 300 g。再点 4 kg 清空自定义输入，装 6 袋余 200 g。
+- 过期预览、重开调整、停用预设和自定义量下限分别验证。单批按确认的投料方式排产，验证占料、入库与费用。
+- 验证见 roast_selection_test.go、roast_api_test.go、roast_production_test.go、roast-order.test.js 和 customerNavigationRuntime.test.ts。
+
 ## PR-819 客户来料烘焙与同批多规格工单
 
 - 4 kg 示例产出 3,200 g，500 g 装满 6 袋。混装 2 袋 500 g、2 袋 227 g、173 袋挂耳，装 17 盒余 3 袋和 16 g。

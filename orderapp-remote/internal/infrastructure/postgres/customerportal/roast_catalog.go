@@ -153,17 +153,25 @@ func (r Repository) roastOptionsTx(ctx context.Context, tx pgx.Tx, cmd app.Creat
 	if err != nil {
 		return nil, err
 	}
-	b := &app.RoastPreview{InputG: cmd.RoastBatch.InputG, CapacityG: caps, Lines: []app.RoastLine{}, Options: []app.RoastOption{}}
-	if len(caps) == 0 {
+	b := &app.RoastPreview{InputG: cmd.RoastBatch.InputG, Custom: cmd.RoastBatch.Custom, CapacityG: caps, Lines: []app.RoastLine{}, Options: []app.RoastOption{}}
+	// Both modes use one gram quantity. Legacy orders are always presets, so
+	// retiring a preset cannot silently reclassify it as a custom batch.
+	switch {
+	case len(caps) == 0:
 		b.Error = "暂无可用的烘焙档位，请联系工厂"
-	}
-	if b.InputG != 0 {
-		if !slices.Contains(caps, b.InputG) {
-			return nil, app.ProcessingQuantityError("烘焙档位已变更，请重新选择")
-		}
+	case b.Custom && b.InputG <= caps[0]:
+		return nil, app.ProcessingQuantityError(fmt.Sprintf("自定义烘焙数量必须大于最低产能 %g kg", float64(caps[0])/1000))
+	case b.InputG > 1<<53-1:
+		return nil, app.ProcessingQuantityError("请核对烘焙数量")
+	case !b.Custom && b.InputG != 0 && !slices.Contains(caps, b.InputG):
+		return nil, app.ProcessingQuantityError("烘焙档位已变更，请重新选择")
+	case b.InputG > 0:
 		b.OutputG = int64(math.Floor(float64(b.InputG)/raw.Rate + 1e-8))
 	}
-	w := &roastWork{Batch: b, Raw: raw, Products: map[int64]roastProduct{}, Plan: prod.RoastBatchPlan{CustomerID: cmd.CustomerID, InputG: b.InputG, RoastedG: b.OutputG, RoastMaterialID: raw.ID, RoastOperationID: raw.OperationID}}
+	w := &roastWork{Batch: b, Raw: raw, Products: map[int64]roastProduct{}, Plan: prod.RoastBatchPlan{
+		CustomerID: cmd.CustomerID, InputG: b.InputG, Custom: b.Custom, RoastedG: b.OutputG,
+		RoastMaterialID: raw.ID, RoastOperationID: raw.OperationID,
+	}}
 	ids := []int64{}
 	for id, e := range edges {
 		if e.MaterialID == raw.ID && e.Kind != "ambiguous" {

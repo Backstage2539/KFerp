@@ -87,18 +87,18 @@
 
             <div class="allocation-section">
               <div class="subsection-title">
-                <div><strong>工位产能</strong><span>按产能方式编辑批次或承担数量</span></div>
+                <div><strong>工位产能</strong><span>{{ processingRoastLabel(task.item, task.operation) || '按产能方式编辑批次或承担数量' }}</span></div>
                 <div class="allocation-actions">
                   <button type="button" :disabled="saving || !isDraft" @click="$emit('auto', task.item, task.operation)">自动拆分</button>
-                  <button type="button" :disabled="saving || !isDraft || (!!processingRoastGrams(task.item, task.operation) && taskSplits(task).length > 0)" @click="$emit('add', task.item, task.operation)">添加工位</button>
+                  <button v-if="!processingRoastGrams(task.item, task.operation)" type="button" :disabled="saving || !isDraft" @click="$emit('add', task.item, task.operation)">添加工位</button>
                 </div>
               </div>
               <div v-for="split in taskSplits(task)" :key="split.local_key || split.id" class="allocation-row">
-                <div class="capacity-field"><span>工位 / 产能</span><button class="station-link" type="button" :disabled="saving || !isDraft || !canEditWorkstation || !split.workstation_id" @click="openWorkstation(split)">{{ split.workstation || '未选择工位' }}</button><select :aria-label="`${task.name}工位产能`" :value="split.workstation_capacity_id || 0" :disabled="saving || !isDraft" @change="changeCapacity(split, $event)"><option :value="0">请选择适用产能</option><option v-if="split.workstation_capacity_id && !taskCapacities(task).some(c => Number(c.id) === Number(split.workstation_capacity_id))" :value="split.workstation_capacity_id">{{ split.workstation_capacity_name || '原产能' }}（不可用）</option><option v-for="capacity in taskCapacities(task)" :key="capacity.id" :value="capacity.id">{{ capacityLabel(capacity) }}</option></select></div>
+                <div class="capacity-field"><span>{{ processingRoastGrams(task.item, task.operation) && split.custom_batch_size_qty != null ? '自定义投料 · 参考产能' : '工位 / 产能' }}</span><button class="station-link" type="button" :disabled="saving || !isDraft || !canEditWorkstation || !split.workstation_id" @click="openWorkstation(split)">{{ split.workstation || '未选择工位' }}</button><select :aria-label="`${task.name}工位产能`" :value="split.workstation_capacity_id || 0" :disabled="saving || !isDraft" @change="changeCapacity(split, $event)"><option v-if="!processingRoastGrams(task.item, task.operation)" :value="0">请选择适用产能</option><option v-if="split.workstation_capacity_id && !taskCapacities(task).some(c => Number(c.id) === Number(split.workstation_capacity_id))" :value="split.workstation_capacity_id">{{ split.workstation_capacity_name || '原产能' }}（不可用）</option><option v-for="capacity in taskCapacities(task)" :key="capacity.id" :value="capacity.id">{{ capacityLabel(capacity) }}</option></select></div>
                 <label v-if="split.scheduling_mode === 'quantity'" class="quantity-field"><span>承担数量（{{ split.batch_size_unit || task.quantity_unit }}）</span><input :value="split.planned_qty" type="number" min="0" step="0.001" :disabled="saving || !isDraft" @input="$emit('quantity-change', split, $event.target.value)" /></label><div v-else class="metric quantity-field"><span>承担产量（{{ split.batch_size_unit || task.quantity_unit }}）</span><strong>{{ metrics(split).planned_qty }}</strong><small v-if="isLegacyPartialCapacitySplit(split)">历史尾批 · 修改后按整批计算</small></div>
                 <div class="metric"><span>预计用时</span><strong>{{ metrics(split).planned_minutes == null ? '未配置参考速度' : `${metrics(split).planned_minutes} 分钟` }}</strong></div>
                 <div class="metric"><span>工序成本</span><strong>{{ metrics(split).planned_operation_cost == null ? '未配置参考速度' : `¥${metrics(split).planned_operation_cost}` }}</strong></div>
-                <div class="row-actions"><button v-if="!processingRoastGrams(task.item, task.operation)" class="take-all" type="button" :disabled="saving || !isDraft || !!availabilityError(split, task, false)" @click="$emit('take-all', split, task.item)">{{ split.scheduling_mode === 'quantity' ? '承担全部数量' : '承担所有批次' }}</button>
+                <div v-if="!processingRoastGrams(task.item, task.operation)" class="row-actions"><button class="take-all" type="button" :disabled="saving || !isDraft || !!availabilityError(split, task, false)" @click="$emit('take-all', split, task.item)">{{ split.scheduling_mode === 'quantity' ? '承担全部数量' : '承担所有批次' }}</button>
                 <button class="remove-button" type="button" :disabled="saving || !isDraft" @click="$emit('remove', split)">删除</button></div>
                 <CapacityBatchEditor v-if="split.scheduling_mode !== 'quantity' && split.workstation_capacity_id && !processingRoastGrams(task.item, task.operation)" :split="split" :rows="taskSplits(task)" :item="task.item" :capacities="capacities" :disabled="saving || !isDraft" :can-save-preset="canEditWorkstation" @update="$emit('split-change', split, $event)" @preset-saved="$emit('preset-saved', $event)" />
                 <p v-if="availabilityError(split, task)" class="split-error" role="alert">{{ availabilityError(split, task) }}</p>
@@ -106,7 +106,8 @@
                   <span v-for="batch in batchCards(split)" :key="`${split.local_key}-${batch.label}`" :class="{ underfilled: batch.underfilled }">{{ batch.label }} {{ quantityLabel(batch.planned_qty, batch.batch_size_unit) }}<em v-if="batch.underfilled">尾批</em></span>
                 </div>
               </div>
-              <div v-if="!taskSplits(task).length" class="empty-allocation">尚未安排工位。保存草稿允许暂缺，确认安排前必须补齐。</div>
+              <div v-if="roastIssue(task)" class="empty-allocation">{{ roastIssue(task) }}</div>
+              <div v-else-if="!taskSplits(task).length" class="empty-allocation">尚未安排工位。保存草稿允许暂缺，确认安排前必须补齐。</div>
             </div>
           </article>
         </section>
@@ -125,7 +126,8 @@
             <div v-for="task in group.tasks" :key="`review-${task.key}`" class="review-task"><div><strong>{{ task.name }}</strong><small>{{ task.spec_label || taskKind(task.item) }}</small></div><div><span>{{ task.arranged_label }} / {{ task.required_label }}</span><em :class="statusTone(task.status)">{{ statusLabel(task.status) }}</em></div></div>
           </article>
         </div>
-        <p class="review-note">不足和超排仅作数量提示，均可确认安排并继续提交计划。</p>
+        <p v-if="hasCustomerRoast" class="review-note">客户烘焙须按确认重量一次投料。自定义数量沿用所选工位的工时和费率。</p>
+        <p v-else class="review-note">不足和超排仅作数量提示，均可确认安排并继续提交计划。</p>
         <div v-show="reviewExpanded" class="source-check">
           <strong>用料与来源</strong>
           <p v-if="sourceIssueCount">仍有 {{ sourceIssueCount }} 项来源或供应问题；可先保存拆分，返回计划详情继续处理。</p>
@@ -163,6 +165,8 @@ import { actorHasFullViewAccess } from '../lib/menu-permissions'
 import {
   applicableOperationCapacities,
   processingRoastGrams,
+  processingRoastLabel,
+  roastAllocationError,
   isLegacyPartialCapacitySplit,
   capacitySplitAvailabilityError,
   capacitySplitMatchesOperation,
@@ -204,6 +208,10 @@ function closeWorkstation() {
   editingWorkstation.value = null
 }
 function availabilityError(split, task, checkInput = true) { return capacitySplitAvailabilityError(checkInput ? split : { ...split, batch_input: false, planned_qty: undefined }, task.item, task.operation, props.capacities) }
+function roastIssue(task) { return roastAllocationError(task.item, task.operation, taskSplits(task)) }
+const roastTasks = computed(() => groups.value.flatMap(group => group.tasks).filter(task => processingRoastGrams(task.item, task.operation)))
+const hasCustomerRoast = computed(() => roastTasks.value.length > 0)
+const needsRoastCorrection = computed(() => roastTasks.value.some(task => !!roastIssue(task)))
 const hasInvalidRows = computed(() => groups.value.some(group => group.tasks.some(task => taskSplits(task).some(split => !!availabilityError(split, task)))))
 watch(groups, (next) => { if (!next.some((group) => group.key === activeGroupKey.value)) activeGroupKey.value = next[0]?.key || '' }, { immediate: true })
 const activeGroup = computed(() => groups.value.find((group) => group.key === activeGroupKey.value) || groups.value[0] || null)
@@ -225,12 +233,12 @@ const pendingMaterials = computed(() => (props.detail?.component_sources || []).
 const unhandledMaterials = computed(() => pendingMaterials.value.filter(row => !row.handled_by_selection))
 const pendingTransferDocuments = computed(() => [...new Map((props.detail?.material_transfer_documents || [])
   .filter(row => row.status === 'draft').map(row => [Number(row.id), row])).values()])
-const canSubmit = computed(() => !props.saving && !props.previewLoading && !props.previewError && !hasInvalidRows.value && readiness.value.can_confirm && !props.dirty && !props.needsSupplyRecheck && !!props.submissionReady && pendingMaterials.value.length === 0 && pendingTransferDocuments.value.length === 0)
+const canSubmit = computed(() => !props.saving && !props.previewLoading && !props.previewError && !hasInvalidRows.value && !needsRoastCorrection.value && readiness.value.can_confirm && !props.dirty && !props.needsSupplyRecheck && !!props.submissionReady && pendingMaterials.value.length === 0 && pendingTransferDocuments.value.length === 0)
 const sourceIssueCount = computed(() => (props.detail?.readiness?.issues || []).filter((issue) => ['source', 'supply'].includes(String(issue.category || ''))).length)
-const readinessTitle = computed(() => readiness.value.can_confirm ? '产能已安排' : readiness.value.missing_count ? `${readiness.value.missing_count} 项未安排` : '正在核对')
-const readinessHint = computed(() => readiness.value.can_confirm ? '不足或超排均可继续' : '草稿仍可保存')
+const readinessTitle = computed(() => needsRoastCorrection.value ? '烘焙批次待核对' : readiness.value.can_confirm ? '产能已安排' : readiness.value.missing_count ? `${readiness.value.missing_count} 项未安排` : '正在核对')
+const readinessHint = computed(() => hasCustomerRoast.value ? '请按客户确认的重量一次投料' : readiness.value.can_confirm ? '不足或超排均可继续' : '草稿仍可保存')
 const footerTitle = computed(() => props.dirty ? '当前拆分尚未保存' : readiness.value.can_confirm ? '产能安排已保存' : '拆分已保存，仍有工序未安排')
-const footerHint = computed(() => readiness.value.missing_count ? `${readiness.value.missing_count} 项工序尚未安排工位；可先保存草稿。` : '不足或超排不阻止提交，物料齐套后可生成工单。')
+const footerHint = computed(() => needsRoastCorrection.value ? '请核对烘焙批次后再提交。' : readiness.value.missing_count ? `${readiness.value.missing_count} 项工序尚未安排工位；可先保存草稿。` : hasCustomerRoast.value ? '烘焙量确认且物料齐套后可生成工单。' : '不足或超排不阻止提交，物料齐套后可生成工单。')
 
 function statusLabel(status) { return operationSplitPreviewStatusLabel(status) }
 function statusTone(status) { return operationSplitPreviewStatusTone(status) }

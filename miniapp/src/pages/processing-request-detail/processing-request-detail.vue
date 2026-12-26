@@ -164,7 +164,7 @@ onShareTimeline(defaultMiniappTimelineShare)
         <view v-for="step in timeline" :key="step.key" class="timeline-step" :class="step.state"><view class="dot" /><view><text class="step-label">{{ step.label }}</text><text class="hint">{{ step.time }}</text></view></view>
       </view>
       <view v-if="batch" class="card roast-result">
-        <text class="product">烘焙 {{ roastWeight(batch.input_g) }}</text>
+        <text class="product">{{ batch.custom ? '自定义烘焙' : '烘焙' }} {{ roastWeight(batch.input_g) }}</text>
         <text>预计熟豆 {{ batch.output_g }} g · 预计余料 {{ batch.remaining_g }} g</text>
         <text v-if="batch.actual_output_g != null">实际熟豆 {{ batch.actual_output_g }} g <text v-if="batch.actual_remaining_g != null">· 实际余料 {{ batch.actual_remaining_g }} g</text></text>
         <view v-for="(line,index) in roastResults(batch)" :key="index" class="roast-line">

@@ -732,7 +732,7 @@ import {
   buildProductionDemandSummaryQuery,
   capacityDefaultPlannedQty,
   withCapacityBatchCount,
-  applyCapacityBatchSnapshot,
+  selectOperationCapacity,
   takeAllCapacityBatches,
   capacitySplitAvailabilityError,
   capacitySplitMatchesOperation,
@@ -1784,10 +1784,10 @@ function applyProductionPlanDrawerSplitCapacity(split) {
 
 function changeProductionPlanDrawerSplitCapacity(split, capacityID) {
   split.workstation_capacity_id = Number(capacityID || 0)
-  split.custom_batch_size_qty = null
   const capacity = workstationCapacities.value.find(row => Number(row.id) === split.workstation_capacity_id)
-  if (capacity) Object.assign(split, applyCapacityBatchSnapshot(split, capacity))
-  else Object.assign(split, { workstation_id: 0, workstation: '', planned_qty: 0, planned_qty_g: 0 })
+  const item = currentPlanItemForSplit(split, productionPlanSplitDrawer.value) || {}
+  if (capacity) Object.assign(split, selectOperationCapacity(split, capacity, item))
+  else Object.assign(split, { workstation_id: 0, workstation: '', custom_batch_size_qty: null, planned_qty: 0, planned_qty_g: 0 })
 }
 
 function changeProductionPlanDrawerSplitBatchCount(split, count) {
@@ -1809,7 +1809,8 @@ function refreshSplitWorkstations(data) {
   workstationCapacities.value = data.capacities || []
   productionPlanSplitRows.value = productionPlanSplitRows.value.map(split => {
     const capacity = workstationCapacities.value.find(row => Number(row.id) === Number(split.workstation_capacity_id))
-    return capacity ? applyCapacityBatchSnapshot(split, capacity, true) : split
+    const item = currentPlanItemForSplit(split, productionPlanSplitDrawer.value) || {}
+    return capacity ? selectOperationCapacity(split, capacity, item, true) : split
   })
 }
 
