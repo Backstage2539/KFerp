@@ -5,7 +5,7 @@
 
 ### PR-824-ORDER-FINANCE-RECONCILIATION
 
-- DEV-PR824-STARTUP 修复开发环境启动时历史代发重算与月结保护冲突。隔离 PostgreSQL 重现 SQLSTATE P0001 后验证三条回填路径，保留财务保护，跳过已锁定订单。
+- DEV-PR824-STARTUP 修复开发环境启动时历史代发重算与月结保护冲突。隔离 PostgreSQL 重现 SQLSTATE P0001 后验证三条回填路径，保留财务保护，跳过已锁定订单。核对过连续两次启动、单据日期为空和已有待处理更正的历史单。
 - 分支 `codex/order-finance-reconciliation-1227`，目标开发环境，待 Van 验收。DEV-PR824-ORDER 对账前整单编辑，DEV-PR824-REVIEW 财务核实与更正，DEV-PR824-UI 员工小程序和 ERP。
 - Go 全量测试通过，隔离 PostgreSQL 销售包 194 项通过，HTTP 覆盖包邮、拒绝与重新申请、复核、月结保护及独立调整。ERP 2217 项、小程序 779 项测试及两端构建通过。Chrome 和微信开发者工具以模拟单核对 106 元改 100 元。手册已同步，真实业务验收待 Van 确认。
 

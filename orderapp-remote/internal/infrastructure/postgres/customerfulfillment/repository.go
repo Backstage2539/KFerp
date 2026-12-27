@@ -1518,24 +1518,12 @@ func capabilityForImportType(importType app.ImportType) string {
 	}
 }
 
-// Startup may run before the first finance migration or after a later close.
-// Serialize with closing and only repair an open month. Existing orders also
-// require an unreviewed amount (a confirmed zero is a review).
-func directShipRepairPeriod(ctx context.Context, tx pgx.Tx, schema string) (string, error) {
+// Take the same period lock as finance before reading the repair candidates.
+func directShipRepairScope(ctx context.Context, tx pgx.Tx, schema string) (orderreview.StartupRepairs, error) {
 	if err := orderreview.Lock(ctx, tx, schema); err != nil {
-		return "", err
+		return orderreview.StartupRepairs{}, err
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", schema+".finance_monthly_reports").Scan(&exists); err != nil {
-		return "", err
-	}
-	if !exists {
-		return "", nil
-	}
-	return fmt.Sprintf(` AND NOT EXISTS (
-		SELECT FROM %s.finance_monthly_reports m
-		WHERE m.month=to_char(o.order_date, 'YYYY-MM') AND m.status IN ('closed','adjusted')
-	)`, schema), nil
+	return orderreview.StartupScope(ctx, tx, schema)
 }
 
 func backfillSubmittedDirectShipERPOrders(ctx context.Context, pool *pgxpool.Pool, schema string) error {
@@ -1546,7 +1534,7 @@ func backfillSubmittedDirectShipERPOrders(ctx context.Context, pool *pgxpool.Poo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	period, err := directShipRepairPeriod(ctx, tx, schema)
+	scope, err := directShipRepairScope(ctx, tx, schema)
 	if err != nil {
 		return err
 	}
@@ -1555,9 +1543,9 @@ func backfillSubmittedDirectShipERPOrders(ctx context.Context, pool *pgxpool.Poo
 		FROM %s.customer_direct_ship_import_orders o
 		WHERE batch_id=0
 		  AND status='submitted'
-		  AND COALESCE(order_id,0)=0 %s
-		ORDER BY id
-	`, schema, period))
+		  AND COALESCE(order_id,0)=0 AND %s
+		ORDER BY id FOR UPDATE
+	`, schema, scope.Period))
 	if err != nil {
 		return err
 	}
@@ -1598,7 +1586,7 @@ func repairSubmittedDirectShipERPOrderReceivers(ctx context.Context, pool *pgxpo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	period, err := directShipRepairPeriod(ctx, tx, schema)
+	scope, err := directShipRepairScope(ctx, tx, schema)
 	if err != nil {
 		return err
 	}
@@ -1608,9 +1596,9 @@ func repairSubmittedDirectShipERPOrderReceivers(ctx context.Context, pool *pgxpo
 		JOIN %[1]s.orders o ON o.id=i.order_id
 		WHERE i.batch_id=0 AND i.status='submitted' AND i.order_id>0
 		  AND o.portal_service_code='direct_ship'
-		  AND to_jsonb(o)->>'finance_actual_cents' IS NULL %[2]s
+		  AND %[2]s
 		ORDER BY i.id FOR UPDATE OF o
-	`, schema, period))
+	`, schema, scope.Order))
 	if err != nil {
 		return err
 	}
@@ -1704,15 +1692,15 @@ func repairSubmittedDirectShipERPOrderDiscounts(ctx context.Context, pool *pgxpo
 		if err != nil {
 			return err
 		}
-		period, err := directShipRepairPeriod(ctx, tx, schema)
+		scope, err := directShipRepairScope(ctx, tx, schema)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return err
 		}
 		err = tx.QueryRow(ctx, fmt.Sprintf(`
 			SELECT o.id FROM %s.orders o WHERE o.id=$1
-			  AND to_jsonb(o)->>'finance_actual_cents' IS NULL %s
-			FOR UPDATE`, schema, period), s.orderID).Scan(&s.orderID)
+			  AND %s
+			FOR UPDATE`, schema, scope.Order), s.orderID).Scan(&s.orderID)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			if errors.Is(err, pgx.ErrNoRows) {
