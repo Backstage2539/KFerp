@@ -3,8 +3,10 @@ package sales
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"math"
 	app "orderapp/internal/application/sales"
@@ -484,6 +486,16 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 		return out, e
 	}
 	if e = r.deductOrderAllocatedStockTx(ctx, tx, oid, actor); e != nil {
+		if errors.Is(e, errFactoryVariantShortage) {
+			return out, app.ShippingReturnConflict(e.Error())
+		}
+		if errors.Is(e, errReservedVariantMismatch) {
+			return out, app.ShippingReturnConflict("实际成品批次与预留的规格版本不符，请核对原分配批次")
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(e, &pgErr) && pgErr.Code == "23514" && strings.HasPrefix(pgErr.Message, "bom_variant_not_current:") {
+			return out, app.ShippingReturnConflict("无法核实历史规格版本的出库依据，请核对订单行、批次和仓库")
+		}
 		return out, e
 	}
 	audit := tracking + " · " + reason

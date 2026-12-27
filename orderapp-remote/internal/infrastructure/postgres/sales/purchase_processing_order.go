@@ -149,10 +149,17 @@ func (r Repository) editablePurchasedLinesTx(ctx context.Context, tx pgx.Tx, ord
 	return out, nil
 }
 
-// Record which commercial lines actually used each ordinary whole-bean batch so the
-// return workflow can verify the original shipment as well as its product and owner.
-func (r Repository) recordPurchaseWholeAllocationTx(ctx context.Context, tx pgx.Tx, order int64, warehouse, actor string, a orderStockDeductionAllocation) error {
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT i.id,GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)-COALESCE((SELECT sum(x.allocated_units) FROM %[1]s.order_stock_batch_allocations x WHERE x.order_id=i.order_id AND x.order_item_id=i.id),0))::bigint FROM %[1]s.order_items i WHERE i.order_id=$1 AND i.product_id=$2 AND i.bom_spec_id=$3 AND i.bom_variant_id=$4 AND i.processing_source_item_id IS NULL ORDER BY i.id FOR UPDATE OF i`, r.schema), order, a.ProductID, a.BomSpecID, a.BomVariantID)
+// Link each factory batch to the exact commercial line before deduction.
+// Historical variants need this evidence for both shipment and return.
+func (r Repository) recordFactoryShipmentAllocationTx(ctx context.Context, tx pgx.Tx, order int64, warehouse, actor string, a orderStockDeductionAllocation) error {
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT i.id,
+		GREATEST(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)
+			-COALESCE((SELECT sum(x.allocated_units) FROM %[1]s.order_stock_batch_allocations x
+				WHERE x.order_id=i.order_id AND x.order_item_id=i.id),0))::bigint
+		FROM %[1]s.order_items i
+		WHERE i.order_id=$1 AND i.product_id=$2 AND i.bom_spec_id=$3 AND i.bom_variant_id=$4
+		  AND to_jsonb(i)->>'processing_source_item_id' IS NULL
+		ORDER BY i.id FOR UPDATE OF i`, r.schema), order, a.ProductID, a.BomSpecID, a.BomVariantID)
 	if err != nil {
 		return err
 	}
