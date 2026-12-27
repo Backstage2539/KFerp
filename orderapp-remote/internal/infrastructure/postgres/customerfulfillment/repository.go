@@ -21,6 +21,7 @@ import (
 	catalogdomain "orderapp/internal/domain/catalog"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
+	"orderapp/internal/infrastructure/postgres/orderreview"
 	postgressales "orderapp/internal/infrastructure/postgres/sales"
 
 	"github.com/jackc/pgx/v5"
@@ -1517,6 +1518,26 @@ func capabilityForImportType(importType app.ImportType) string {
 	}
 }
 
+// Startup may run before the first finance migration or after a later close.
+// Serialize with closing and only repair an open month. Existing orders also
+// require an unreviewed amount (a confirmed zero is a review).
+func directShipRepairPeriod(ctx context.Context, tx pgx.Tx, schema string) (string, error) {
+	if err := orderreview.Lock(ctx, tx, schema); err != nil {
+		return "", err
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", schema+".finance_monthly_reports").Scan(&exists); err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", nil
+	}
+	return fmt.Sprintf(` AND NOT EXISTS (
+		SELECT FROM %s.finance_monthly_reports m
+		WHERE m.month=to_char(o.order_date, 'YYYY-MM') AND m.status IN ('closed','adjusted')
+	)`, schema), nil
+}
+
 func backfillSubmittedDirectShipERPOrders(ctx context.Context, pool *pgxpool.Pool, schema string) error {
 	repo := &Repository{pool: pool, schema: schema}
 	tx, err := pool.Begin(ctx)
@@ -1525,14 +1546,18 @@ func backfillSubmittedDirectShipERPOrders(ctx context.Context, pool *pgxpool.Poo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	period, err := directShipRepairPeriod(ctx, tx, schema)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id
-		FROM %s.customer_direct_ship_import_orders
+		FROM %s.customer_direct_ship_import_orders o
 		WHERE batch_id=0
 		  AND status='submitted'
-		  AND COALESCE(order_id,0)=0
+		  AND COALESCE(order_id,0)=0 %s
 		ORDER BY id
-	`, schema))
+	`, schema, period))
 	if err != nil {
 		return err
 	}
@@ -1573,14 +1598,19 @@ func repairSubmittedDirectShipERPOrderReceivers(ctx context.Context, pool *pgxpo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	period, err := directShipRepairPeriod(ctx, tx, schema)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT order_id, receiver_address, payload
-		FROM %s.customer_direct_ship_import_orders
-		WHERE batch_id=0
-		  AND status='submitted'
-		  AND COALESCE(order_id,0)>0
-		ORDER BY id
-	`, schema))
+		SELECT i.order_id, i.receiver_address, i.payload
+		FROM %[1]s.customer_direct_ship_import_orders i
+		JOIN %[1]s.orders o ON o.id=i.order_id
+		WHERE i.batch_id=0 AND i.status='submitted' AND i.order_id>0
+		  AND o.portal_service_code='direct_ship'
+		  AND to_jsonb(o)->>'finance_actual_cents' IS NULL %[2]s
+		ORDER BY i.id FOR UPDATE OF o
+	`, schema, period))
 	if err != nil {
 		return err
 	}
@@ -1672,6 +1702,22 @@ func repairSubmittedDirectShipERPOrderDiscounts(ctx context.Context, pool *pgxpo
 		}
 		tx, err := pool.Begin(ctx)
 		if err != nil {
+			return err
+		}
+		period, err := directShipRepairPeriod(ctx, tx, schema)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		err = tx.QueryRow(ctx, fmt.Sprintf(`
+			SELECT o.id FROM %s.orders o WHERE o.id=$1
+			  AND to_jsonb(o)->>'finance_actual_cents' IS NULL %s
+			FOR UPDATE`, schema, period), s.orderID).Scan(&s.orderID)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s.order_items WHERE order_id=$1`, schema), s.orderID); err != nil {
