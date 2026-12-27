@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	app "orderapp/internal/application/sales"
 	fd "orderapp/internal/domain/freight"
 	d "orderapp/internal/domain/shippingreturn"
 	fp "orderapp/internal/infrastructure/postgres/freight"
@@ -27,7 +28,7 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 	seed := func(no string, shipping, paid int64) int64 {
 		t.Helper()
 		var oid int64
-		e := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.orders(order_no,customer_id,total_amount,grand_total,shipping_amount,payment_shipping_amount,receiver_name,receiver_phone,process_status_id,logistics_company_id)VALUES($1,$2,100,100+$3,$3,$4,'张三','13812341234',(SELECT id FROM %[1]s.order_process_statuses WHERE name='无需生产' LIMIT 1),1)RETURNING id`, schema), no, cid, float64(shipping)/100, float64(paid)/100).Scan(&oid)
+		e := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.orders(order_no,order_date,customer_id,total_amount,grand_total,shipping_amount,payment_shipping_amount,receiver_name,receiver_phone,process_status_id,logistics_company_id)VALUES($1,'2026-11-08',$2,100,100+$3,$3,$4,'张三','13812341234',(SELECT id FROM %[1]s.order_process_statuses WHERE name='无需生产' LIMIT 1),1)RETURNING id`, schema), no, cid, float64(shipping)/100, float64(paid)/100).Scan(&oid)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -59,13 +60,30 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 	}
 	cfg = templates[0]
 	row := func(no string) d.Row {
-		return d.Row{RowNo: 2, TrackingNo: no, ActualCents: 1200, Receiver: "张*", Phone: "138****1234", Status: "pending"}
+		return d.Row{RowNo: 2, TrackingNo: no, ActualCents: 1200, Receiver: "张*", Phone: "138****1234", Time: "2026-11-08 17:30:00", Status: "pending"}
+	}
+	previewAndConfirm := func(hash string, item d.Row, expectedOrder int64) d.Batch {
+		t.Helper()
+		preview, err := r.ImportShippingReturn(ctx, "tester", "test.xlsx", hash, cfg, []d.Row{item})
+		if err != nil || preview.Updated != 0 || len(preview.OrderIDs) != 0 || preview.Pending != 1 || len(preview.Rows) != 1 || !preview.Rows[0].BulkEligible || len(preview.Rows[0].Candidates) != 1 {
+			t.Fatalf("expected a single ready match awaiting review: %+v %v", preview, err)
+		}
+		c := preview.Rows[0].Candidates[0]
+		if c.OrderID != expectedOrder {
+			t.Fatalf("selected wrong order: %d want %d", c.OrderID, expectedOrder)
+		}
+		result, err := r.ConfirmShippingReturn(ctx, "tester", preview.ID, app.ShippingReturnChoice{RowID: preview.Rows[0].ID, OrderID: c.OrderID, Version: c.Version, TrackingNo: item.TrackingNo, ActualCents: item.ActualCents})
+		if err != nil || result.Updated != 1 || len(result.OrderIDs) != 1 || result.OrderIDs[0] != expectedOrder {
+			t.Fatalf("confirmation %+v %v", result, err)
+		}
+		applied, err := r.ShippingReturnBatch(ctx, preview.ID)
+		if err != nil || applied.Updated != 1 || applied.Pending != 0 || applied.Rows[0].Status != "applied" || applied.Rows[0].OrderID != expectedOrder {
+			t.Fatalf("confirmed batch %+v %v", applied, err)
+		}
+		return applied
 	}
 	oid := seed("RETURN-1", 2000, 0)
-	b, e := r.ImportShippingReturn(ctx, "tester", "test.xlsx", "hash1", cfg, []d.Row{row("SF-RETURN-1")})
-	if e != nil || b.Updated != 1 {
-		t.Fatalf("import %+v %v", b, e)
-	}
+	b := previewAndConfirm("hash1", row("SF-RETURN-1"), oid)
 	for _, changed := range []d.Template{func() d.Template { v := cfg; v.Revision++; return v }(), func() d.Template { v := cfg; v.ID = "different-template"; return v }()} {
 		if _, err := r.ImportShippingReturn(ctx, "tester", "test.xlsx", "hash1", changed, []d.Row{row("SF-RETURN-1")}); err == nil || !strings.Contains(err.Error(), "模板") {
 			t.Fatalf("same bytes with another template must be rejected, err=%v", err)
@@ -126,10 +144,7 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 		t.Fatalf("entries %d %v", count, e)
 	}
 	paidID := seed("RETURN-PAID", 2000, 2000)
-	b, e = r.ImportShippingReturn(ctx, "tester", "test.xlsx", "hash2", cfg, []d.Row{row("SF-RETURN-2")})
-	if e != nil || b.Updated != 1 {
-		t.Fatalf("paid %+v %v", b, e)
-	}
+	previewAndConfirm("hash2", row("SF-RETURN-2"), paidID)
 	view, e = fr.OrderViews(ctx, pool, []int64{paidID})
 	if e != nil || *view[paidID].FinalReceivableCents != 2000 || view[paidID].ReceivedFreightCents != 2000 {
 		t.Fatalf("paid view %+v %v", view, e)
@@ -176,10 +191,7 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 		}
 		item := row("SF-" + c.name)
 		item.ActualCents = c.actual
-		b, err = r.ImportShippingReturn(ctx, "tester", "test.xlsx", c.name, cfg, []d.Row{item})
-		if err != nil || b.Updated != 1 {
-			t.Fatalf("%s %+v %v", c.name, b, err)
-		}
+		previewAndConfirm(c.name, item, id)
 		view, err = fr.OrderViews(ctx, pool, []int64{id})
 		if err != nil || view[id] == nil || *view[id].FinalReceivableCents != c.want || view[id].ReceivedFreightCents != c.paid || *view[id].ActualCostCents != c.actual {
 			t.Fatalf("%s %+v %v", c.name, view[id], err)
@@ -194,10 +206,7 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 	if _, err = pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.customer_fee_items(customer_id,source_type,source_id,fee_type,amount)VALUES($1,'order',$2,'shipping',10)`, schema), cid, legacy); err != nil {
 		t.Fatal(err)
 	}
-	b, err = r.ImportShippingReturn(ctx, "tester", "test.xlsx", "legacy-separate", cfg, []d.Row{row("SF-LEGACY-SEPARATE")})
-	if err != nil || b.Updated != 1 {
-		t.Fatalf("legacy %+v %v", b, err)
-	}
+	previewAndConfirm("legacy-separate", row("SF-LEGACY-SEPARATE"), legacy)
 	view, err = fr.OrderViews(ctx, pool, []int64{legacy})
 	if err != nil || *view[legacy].FinalReceivableCents != 1200 || view[legacy].ReceivedFreightCents != 500 {
 		t.Fatalf("legacy separate %+v %v", view[legacy], err)
@@ -205,7 +214,7 @@ func TestShippingReturnAtomicCandidatesAndReceipts(t *testing.T) {
 	a := seed("RETURN-A", 2000, 0)
 	z := seed("RETURN-B", 2000, 0)
 	b, e = r.ImportShippingReturn(ctx, "tester", "test.xlsx", "hash3", cfg, []d.Row{row("SF-RETURN-A"), row("SF-RETURN-B")})
-	if e != nil || b.Pending != 2 || b.Updated != 0 {
+	if e != nil || b.Pending != 2 || b.Updated != 0 || b.Rows[0].BulkEligible || b.Rows[1].BulkEligible {
 		t.Fatalf("ambiguous %+v %v", b, e)
 	}
 	choices, e := r.ShippingReturnCandidates(ctx, a)

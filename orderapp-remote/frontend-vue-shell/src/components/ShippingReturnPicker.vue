@@ -20,16 +20,18 @@
         <p v-if="error" role="alert">{{ error }}</p>
         <div v-if="batchRows.length" class="scroll">
           <table>
-            <thead><tr><th>选择</th><th>运单号 / 结算重量</th><th>快递下单 / 揽件时间</th><th>收件人 / 电话</th><th>寄件人 / 电话</th><th>实际物流成本</th></tr></thead>
+            <thead><tr><th>选择</th><th>运单号 / 结算重量</th><th>快递下单 / 揽件时间</th><th>订单收件人 / 电话</th><th>快递收件人 / 电话尾号</th><th>寄件人 / 电话</th><th>实际物流成本</th></tr></thead>
             <tbody>
               <tr v-for="r in batchRows" :key="r.id">
                 <td><input v-model="selectedIDs" type="checkbox" :value="r.id" :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || r.can_select === false" /></td>
                 <td>
                   <strong>{{ r.tracking_no }}</strong><small>{{ r.settlement_weight_kg ? r.settlement_weight_kg + ' kg' : '重量未记录' }}</small>
+                  <small v-if="r.bulk_reason && r.bulk_reason !== r.block_reason" class="blocked">{{ r.bulk_reason }}</small>
                   <small v-if="r.can_select === false" class="blocked">{{ r.block_reason || '尚未满足发货条件' }}</small>
                 </td>
                 <td>{{ r.time || '—' }}<small>{{ r.pickup_time || '揽件时间未记录' }}</small></td>
-                <td>{{ r.receiver || '—' }}<small>{{ r.phone || '—' }}</small></td>
+                <td>{{ r.order_receiver || '—' }}<small>{{ cleanReturnPhone(r.order_phone).slice(0,-4) }}<mark>{{ cleanReturnPhone(r.order_phone).slice(-4) || '—' }}</mark></small></td>
+                <td>{{ r.receiver || '—' }}<small><mark>{{ cleanReturnPhone(r.phone).slice(-4) || '—' }}</mark></small></td>
                 <td>{{ r.sender || '—' }}<small>{{ r.sender_phone || '—' }}</small></td>
                 <td>¥{{ (r.actual_cents / 100).toFixed(2) }}</td>
               </tr>
@@ -51,6 +53,7 @@
 </template>
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { cleanReturnPhone } from '../lib/shipping-return-review.js'
 import { apiSend } from '../api/client'
 
 const props = defineProps({
@@ -126,6 +129,7 @@ section { box-sizing: border-box; background: #fff; border-radius: 10px; width: 
 header, footer, .batch-select { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 h3 { margin: 0; font-size: 18px; }
 p, small { font-size: 13px; color: #526257; }
+mark { background: #def3e8; color: #136744; border-radius: 3px; }
 small { display: block; margin-top: 4px; }
 header p { margin: 4px 0 0; }
 .batch-select { justify-content: start; margin: 14px 0; font-size: 14px; }

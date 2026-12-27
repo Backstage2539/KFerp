@@ -86,24 +86,7 @@ func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, acto
 	if err != nil {
 		return err
 	}
-	orders, err := tx.Query(ctx, returnOrderSQL(r.schema))
-	if err != nil {
-		return err
-	}
-	targets := map[string][]returnOrder{}
-	for orders.Next() {
-		var o returnOrder
-		if err = orders.Scan(&o.id, &o.name, &o.phone, &o.version); err != nil {
-			orders.Close()
-			return err
-		}
-		key := d.PhoneMatchKey(o.phone)
-		if key != "" {
-			targets[key] = append(targets[key], o)
-		}
-	}
-	err = orders.Err()
-	orders.Close()
+	targets, err := r.returnTargets(ctx, tx, 0, "")
 	if err != nil {
 		return err
 	}
@@ -123,7 +106,7 @@ func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, acto
 			reason = item.Error
 		} else {
 			for _, o := range targets[d.PhoneMatchKey(item.Phone)] {
-				if !d.RecipientMatches(item.Receiver, item.Phone, o.name, o.phone) {
+				if ok, _ := o.matches(item); !ok {
 					continue
 				}
 				if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.shipping_return_candidates(row_id,order_id,version) VALUES($1,$2,$3)`, r.schema), item.ID, o.id, o.version); err != nil {

@@ -6,7 +6,30 @@ import (
 	d "orderapp/internal/domain/shippingreturn"
 )
 
+// ShippingReturnChoice pins a single reviewed row to its order and shipping cost.
+// The repository checks the snapshot against the locked records before posting.
+type ShippingReturnChoice struct {
+	RowID       int64  `json:"row_id"`
+	OrderID     int64  `json:"order_id"`
+	Version     string `json:"version"`
+	TrackingNo  string `json:"tracking_no"`
+	ActualCents int64  `json:"actual_cents"`
+}
+
+type ShippingReturnOutcome struct {
+	RowID   int64  `json:"row_id"`
+	OrderID int64  `json:"order_id"`
+	Success bool   `json:"success"`
+	Error   string `json:"error"`
+}
+
+// ShippingReturnConflict is a business reason safe to display to the operator.
+type ShippingReturnConflict string
+
+func (e ShippingReturnConflict) Error() string { return string(e) }
+
 type ShippingReturnRepository interface {
+	ConfirmShippingReturn(context.Context, string, int64, ShippingReturnChoice) (FillShipmentTrackingResult, error)
 	ShippingReturnBatch(context.Context, int64) (d.Batch, error)
 	RematchShippingReturn(context.Context, string, int64, []int64) (d.Batch, error)
 	ShippingReturnTemplates(context.Context) ([]d.Template, error)

@@ -204,3 +204,31 @@ test('行展开和抽屉均只请求轻量明细，切单后的旧响应不会�
     assert.ok(paths.every(url => url.searchParams.get('lightweight') === '1'))
   } finally { release?.(); globalThis.fetch = previous }
 })
+
+test('template upload opens a separate batch review and must not send a shipment request', async t => {
+  let vm
+  await renderToString(createSSRApp({ setup() {
+    vm = View.setup({viewParams:{},actor:{permissions:['orders.write']}},{expose(){}})
+    return ()=>h('div')
+  }}))
+  const batch = {batch_id:9,rows:[{id:88,batch_id:9,status:'pending'}]}
+  const writes = []
+  t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+    if (opts.method==='POST') writes.push([url,opts.body.get('template_id')])
+    return {ok:true,status:200,json:async()=>String(url).includes('shipping-')?batch:{rows:[],summary:{}}}
+  })
+  vm.trackingExcelFile.value=new Blob(['mock'])
+  await vm.uploadTrackingExcel()
+  assert.deepEqual(writes,[['/api/orders/shipping-tracking-excel','sf-recipient']])
+  assert.equal(vm.returnReview.value.id,9)
+  assert.equal(vm.returnReview.value.rows[0].id,88)
+  assert.deepEqual(vm.selectedOrderIDs.value,[])
+  assert.match(vm.shippingMessage.value,/本次未执行发货/)
+  vm.returnReview.value=null
+  await vm.refreshReturnReview()
+  assert.equal(vm.returnReview.value.id,9)
+  assert.equal(writes.length,1)
+  vm.openReturnPicker({order_id:71,order_no:'SO-71'},true)
+  assert.equal(vm.returnReview.value,null)
+  assert.equal(vm.returnPicker.value.id,71)
+})

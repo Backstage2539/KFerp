@@ -59,6 +59,7 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		}
 		return c.JSON(200, result)
 	})
+	e.POST("/api/orders/shipping-return-batches/:id/confirm", confirmShippingReturns(s, m))
 	e.GET("/api/orders/shipping-return-batches/:id", func(c echo.Context) error {
 		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
 			return err
@@ -143,7 +144,7 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		return c.JSON(200, v)
 	})
 }
-func importShippingReturn(c echo.Context, s *app.Service, m MessagePublisher, data []byte, name string) error {
+func importShippingReturn(c echo.Context, s *app.Service, data []byte, name string) error {
 	if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
 		return err
 	}
@@ -179,7 +180,6 @@ func importShippingReturn(c echo.Context, s *app.Service, m MessagePublisher, da
 		c.Logger().Error(err)
 		return c.JSON(400, map[string]string{"error": err.Error()})
 	}
-	publishOrdersShipped(c, m, app.FillShipmentTrackingResult{Updated: len(v.OrderIDs), OrderIDs: v.OrderIDs})
 	return c.JSON(200, v)
 }
 

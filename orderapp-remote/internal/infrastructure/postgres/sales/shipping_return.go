@@ -116,8 +116,10 @@ func (r Repository) SaveShippingReturnTemplates(ctx context.Context, actor strin
 }
 
 type returnOrder struct {
-	id                   int64
-	name, phone, version string
+	id                      int64
+	name, phone, version    string
+	date, number, customer  string
+	receiver, receiverPhone string
 }
 
 func returnOrderSQL(s string) string {
@@ -129,7 +131,9 @@ func returnOrderSQL(s string) string {
 		"COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN ('closed','cancelled','canceled')",
 		fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s.ship_statuses ss WHERE ss.id=o.ship_status_id AND (ss.name LIKE '%%已发货%%' OR ss.name IN ('部分发货','已签收','已出库','已收货','已完成')))", s),
 	}
-	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,md5(to_jsonb(o)::text) FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE %[2]s AND coalesce(o.ship_tracking_no,'')='' AND NOT EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.order_id=o.id) AND coalesce(o.ship_method,'') NOT IN ('pickup','self_pickup','local_delivery')`, s, strings.Join(where, " AND "))
+	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,md5(to_jsonb(o)::text),
+ coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(o.order_no,''),coalesce(c.name,''),coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
+ FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE %[2]s AND coalesce(o.ship_tracking_no,'')='' AND NOT EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.order_id=o.id) AND coalesce(o.ship_method,'') NOT IN ('pickup','self_pickup','local_delivery')`, s, strings.Join(where, " AND "))
 }
 func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash string, t d.Template, items []d.Row) (d.Batch, error) {
 	var b d.Batch
@@ -174,24 +178,7 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 	if e != nil {
 		return b, e
 	}
-	orders, e := tx.Query(ctx, returnOrderSQL(r.schema))
-	if e != nil {
-		return b, e
-	}
-	targets := map[string][]returnOrder{}
-	for orders.Next() {
-		var o returnOrder
-		if e = orders.Scan(&o.id, &o.name, &o.phone, &o.version); e != nil {
-			orders.Close()
-			return b, e
-		}
-		key := d.PhoneMatchKey(o.phone)
-		if key != "" {
-			targets[key] = append(targets[key], o)
-		}
-	}
-	e = orders.Err()
-	orders.Close()
+	targets, e := r.returnTargets(ctx, tx, 0, "")
 	if e != nil {
 		return b, e
 	}
@@ -227,7 +214,7 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 			continue
 		}
 		for _, o := range targets[d.PhoneMatchKey(v.Phone)] {
-			if d.RecipientMatches(v.Receiver, v.Phone, o.name, o.phone) {
+			if ok, _ := o.matches(v); ok {
 				_, e = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.shipping_return_candidates(row_id,order_id,version)VALUES($1,$2,$3)`, r.schema), rid, o.id, o.version)
 				if e != nil {
 					return b, e
@@ -241,39 +228,8 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 	if e = tx.Commit(ctx); e != nil {
 		return b, e
 	}
-	// Only mutually unique matches can be assigned automatically, across all persisted pending batches.
-	matches, e := r.pool.Query(ctx, fmt.Sprintf(`SELECT c.row_id,c.order_id,c.version FROM %[1]s.shipping_return_candidates c JOIN %[1]s.shipping_return_rows r ON r.id=c.row_id WHERE r.batch_id=$1 AND r.status='pending' AND (SELECT count(*) FROM %[1]s.shipping_return_candidates x WHERE x.row_id=c.row_id)=1 AND (SELECT count(*) FROM %[1]s.shipping_return_candidates x JOIN %[1]s.shipping_return_rows y ON y.id=x.row_id WHERE x.order_id=c.order_id AND y.status='pending')=1`, r.schema), b.ID)
-	if e != nil {
-		return b, e
-	}
-	type selection struct {
-		rid, oid int64
-		version  string
-	}
-	auto := []selection{}
-	for matches.Next() {
-		var a selection
-		if e = matches.Scan(&a.rid, &a.oid, &a.version); e != nil {
-			matches.Close()
-			return b, e
-		}
-		auto = append(auto, a)
-	}
-	e = matches.Err()
-	matches.Close()
-	if e != nil {
-		return b, e
-	}
-	for _, a := range auto {
-		_, err := r.selectShippingReturn(ctx, actor, a.oid, []int64{a.rid}, a.version, true)
-		if err != nil {
-			_, e = r.pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.shipping_return_rows SET result=$2 WHERE id=$1`, r.schema), a.rid, err.Error())
-			if e != nil {
-				return b, e
-			}
-		}
-	}
-	return r.returnBatch(ctx, b.ID)
+	// Upload only records the batch. All shipping requires explicit confirmation.
+	return r.ShippingReturnBatch(ctx, b.ID)
 }
 
 // A repeated upload uses the same hash, template ID and revision. Only fill
@@ -361,7 +317,7 @@ func (r Repository) SelectShippingReturn(ctx context.Context, actor string, oid,
 }
 
 func (r Repository) SelectShippingReturns(ctx context.Context, actor string, oid int64, ids []int64, version string) (app.FillShipmentTrackingResult, error) {
-	return r.selectShippingReturn(ctx, actor, oid, ids, version, false)
+	return r.selectShippingReturn(ctx, actor, oid, ids, version, 0, nil)
 }
 
 type shippingReturnSelection struct {
@@ -411,7 +367,7 @@ func (r Repository) lockReturnSelection(ctx context.Context, tx pgx.Tx, oid int6
 		case status != "pending":
 			return group, fmt.Errorf("快递单已被使用或已跳过")
 		}
-		item.ID = id
+		item.ID, item.BatchID = id, batch
 		group.items = append(group.items, item)
 		group.trackingNos = append(group.trackingNos, item.TrackingNo)
 	}
@@ -434,7 +390,7 @@ func (r Repository) lockReturnSelection(ctx context.Context, tx pgx.Tx, oid int6
 	return group, nil
 }
 
-func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid int64, ids []int64, version string, automatic bool) (app.FillShipmentTrackingResult, error) {
+func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid int64, ids []int64, version string, batchID int64, choice *app.ShippingReturnChoice) (app.FillShipmentTrackingResult, error) {
 	out := app.FillShipmentTrackingResult{}
 	if !d.ValidSelectionIDs(ids) || oid <= 0 || version == "" {
 		return out, fmt.Errorf("请选择有效且不重复的快递单")
@@ -448,53 +404,55 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 		return out, e
 	}
 	group, e := r.lockReturnSelection(ctx, tx, oid, ids)
-	if e != nil || group.replayed {
+	if e != nil {
 		return out, e
 	}
-	// Import and selection share this lock. Recheck uniqueness inside it because
-	// another uploaded batch may have introduced candidates after the initial scan.
-	if automatic {
-		matches, err := r.liveShippingReturnCandidates(ctx, tx, 0)
+	if choice != nil {
+		// Bulk confirmation calls the progress query once per independent shipment.
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+			return out, err
+		}
+		item := group.items[0]
+		if batchID <= 0 || item.BatchID != batchID || item.TrackingNo != choice.TrackingNo || item.ActualCents != choice.ActualCents {
+			return out, app.ShippingReturnConflict("批次、单号或实际运费不一致，请刷新核对")
+		}
+	}
+	if group.replayed {
+		return out, nil
+	}
+	var eligible returnOrder
+	e = eligible.scan(tx.QueryRow(ctx, returnOrderSQL(r.schema)+" AND o.id=$1 FOR UPDATE OF o", oid))
+	if e == pgx.ErrNoRows {
+		return out, app.ShippingReturnConflict("订单不再符合回填条件")
+	}
+	if e != nil {
+		return out, e
+	}
+	if eligible.version != version {
+		return out, app.ShippingReturnConflict("订单已变化，请刷新后重新选择快递单")
+	}
+	for _, item := range group.items {
+		if ok, reason := eligible.matches(item); !ok {
+			return out, app.ShippingReturnConflict(reason)
+		}
+	}
+	if choice != nil {
+		// The upload lock serializes competing batches. Recompute both directions
+		// with the locked order, including other batches and not-yet-ready orders.
+		matches, err := r.matchShippingReturns(ctx, tx, 0, batchID, nil, &group.items[0])
 		if err != nil {
 			return out, err
 		}
-		rowCount, orderCount := 0, 0
-		for _, c := range matches {
-			if c.ID == ids[0] {
-				rowCount++
-			}
-			if c.OrderID == oid {
-				orderCount++
-			}
+		if len(matches) != 1 || matches[0].ID != choice.RowID || matches[0].OrderID != oid || matches[0].BulkReason != "" {
+			return out, app.ShippingReturnConflict("订单和运单不再符合唯一匹配条件，请刷新核对")
 		}
-		if rowCount != 1 || orderCount != 1 {
-			return out, fmt.Errorf("出现多个匹配，请选择快递单")
-		}
-	}
-	var current string
-	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT md5(to_jsonb(o)::text) FROM %s.orders o WHERE id=$1 FOR UPDATE`, r.schema), oid).Scan(&current)
-	if e != nil {
-		return out, e
-	}
-	if current != version {
-		return out, fmt.Errorf("订单已变化，请刷新后重新选择快递单")
-	}
-	var eligible returnOrder
-	e = tx.QueryRow(ctx, returnOrderSQL(r.schema)+" AND o.id=$1", oid).Scan(&eligible.id, &eligible.name, &eligible.phone, &eligible.version)
-	if e != nil {
-		return out, fmt.Errorf("订单不再符合回填条件")
 	}
 	progress, err := progresspg.Load(ctx, tx, r.schema, []int64{oid})
 	if err != nil {
 		return out, err
 	}
 	if progress[oid] == nil || !progress[oid].CanShip {
-		return out, fmt.Errorf("本单实物库存尚未全部分配或履约状态不允许发货，请先处理订单库存后刷新")
-	}
-	for _, item := range group.items {
-		if !d.RecipientMatches(item.Receiver, item.Phone, eligible.name, eligible.phone) {
-			return out, fmt.Errorf("运单 %s 收件信息已变化", item.TrackingNo)
-		}
+		return out, app.ShippingReturnConflict("本单实物库存尚未全部分配或履约状态不允许发货，请先处理订单库存后刷新")
 	}
 	tracking := app.TrackingNumbersSummary(group.trackingNos)
 	var occupied bool
@@ -503,7 +461,7 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 		return out, e
 	}
 	if occupied {
-		return out, fmt.Errorf("该运单已绑定其他订单，请核对")
+		return out, app.ShippingReturnConflict("该运单已绑定其他订单，请核对")
 	}
 	if _, e = appendOrderTrackingNumbersTx(ctx, tx, r.schema, oid, tracking, "shipping_return", actor); e != nil {
 		return out, e
@@ -528,7 +486,11 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	if e = r.deductOrderAllocatedStockTx(ctx, tx, oid, actor); e != nil {
 		return out, e
 	}
-	if e = r.insertShippingAuditTx(ctx, tx, actor, oid, "shipping_return", tracking+" · "+reason); e != nil {
+	audit := tracking + " · " + reason
+	if choice != nil {
+		audit = fmt.Sprintf("批量回填 · 批次 %d · 第 %d 行 · %s", batchID, group.items[0].RowNo, audit)
+	}
+	if e = r.insertShippingAuditTx(ctx, tx, actor, oid, "shipping_return", audit); e != nil {
 		return out, e
 	}
 	if e = recordShipmentNotices(ctx, tx, r.schema, oid, shipmentID, tracking); e != nil {
@@ -545,4 +507,10 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	out.Total = 1
 	out.OrderIDs = []int64{oid}
 	return out, nil
+}
+
+// ConfirmShippingReturn is one independent transaction of a reviewed batch.
+// Manual multi-parcel selections keep their existing group semantics.
+func (r Repository) ConfirmShippingReturn(ctx context.Context, actor string, batchID int64, choice app.ShippingReturnChoice) (app.FillShipmentTrackingResult, error) {
+	return r.selectShippingReturn(ctx, actor, choice.OrderID, []int64{choice.RowID}, choice.Version, batchID, &choice)
 }

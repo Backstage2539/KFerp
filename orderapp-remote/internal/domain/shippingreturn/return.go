@@ -31,6 +31,10 @@ type Template struct {
 	Columns    map[string]Column `json:"columns"`
 }
 type Row struct {
+	OrderReceiver      string `json:"order_receiver,omitempty"`
+	OrderPhone         string `json:"order_phone,omitempty"`
+	BulkEligible       bool   `json:"bulk_eligible,omitempty"`
+	BulkReason         string `json:"bulk_reason,omitempty"`
 	BatchID            int64  `json:"batch_id,omitempty"`
 	CustomerName       string `json:"customer_name,omitempty"`
 	Candidates         []Row  `json:"candidates,omitempty"`
@@ -124,17 +128,24 @@ func (t Template) Validate() error {
 	return nil
 }
 
+var phoneCleaner = strings.NewReplacer(" ", "", "-", "", "+86", "", "（", "", "）", "")
+var mobilePattern = regexp.MustCompile(`^1[0-9]{2}([0-9]{4}|\*{4})[0-9]{4}$`)
+
+func normalizedPhone(s string) string {
+	return phoneCleaner.Replace(strings.TrimSpace(s))
+}
+
 // PhoneMatchKey validates a mainland mobile and returns the visible 3 + 4 digits.
 func PhoneMatchKey(s string) string {
-	s = strings.NewReplacer(" ", "", "-", "", "+86", "", "（", "", "）", "").Replace(strings.TrimSpace(s))
-	if !regexp.MustCompile(`^1[0-9]{2}([0-9]{4}|\*{4})[0-9]{4}$`).MatchString(s) {
+	s = normalizedPhone(s)
+	if !mobilePattern.MatchString(s) {
 		return ""
 	}
 	return s[:3] + s[7:]
 }
 func RecipientMatches(name, phone, orderName, orderPhone string) bool {
 	a, b := PhoneMatchKey(phone), PhoneMatchKey(orderPhone)
-	if a == "" || a != b {
+	if a == "" || a != b || (!strings.Contains(phone+orderPhone, "*") && normalizedPhone(phone) != normalizedPhone(orderPhone)) {
 		return false
 	}
 	name = strings.TrimSpace(name)
@@ -230,6 +241,19 @@ func Parse(reader io.Reader, t Template) ([]Row, error) {
 	i := 0
 	for iterator.Next() {
 		i++
+		if i == t.HeaderRow {
+			headers, err := iterator.Columns()
+			if err != nil {
+				return nil, err
+			}
+			for idx, header := range headers {
+				if strings.TrimSpace(header) == "订单状态" {
+					col, _ := excelize.ColumnNumberToName(idx + 1)
+					resolved["waybill_status"] = Column{Column: col, Header: "订单状态"}
+					break
+				}
+			}
+		}
 		if i <= t.HeaderRow {
 			continue
 		}
@@ -291,7 +315,7 @@ func Parse(reader io.Reader, t Template) ([]Row, error) {
 		} else if trackingType != excelize.CellTypeSharedString && trackingType != excelize.CellTypeInlineString && len(r.TrackingNo) > 15 {
 			r.Error = "长运单号必须使用文本，避免 Excel 数值精度丢失"
 		}
-		for _, k := range []string{"tracking", "amount", "receiver", "phone", "settlement_weight", "pickup_time"} {
+		for _, k := range []string{"tracking", "amount", "receiver", "phone", "time", "waybill_status", "settlement_weight", "pickup_time"} {
 			if _, exists := resolved[k]; !exists {
 				continue
 			}
@@ -305,6 +329,9 @@ func Parse(reader io.Reader, t Template) ([]Row, error) {
 		}
 		if PhoneMatchKey(r.Phone) == "" || strings.Trim(r.Receiver, "* ") == "" {
 			r.Error = "收件姓名或手机号无法识别"
+		}
+		if status := get("waybill_status"); status == "已取消" || status == "取消" || status == "已作废" {
+			r.Error = "寄件已取消或作废"
 		}
 		if r.Error != "" {
 			r.Status = "skipped"
@@ -336,12 +363,43 @@ func normalizeWeightKG(value, unit string) (string, error) {
 	return strconv.FormatFloat(n, 'f', 3, 64), nil
 }
 
-func normalizePickupTime(value string) (string, error) {
+var shippingLocation = time.FixedZone("Asia/Shanghai", 8*3600)
+
+func shipmentLocalTime(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006/01/02 15:04:05", "2006/01/02 15:04", "2006-01-02"} {
-		if parsed, err := time.ParseInLocation(layout, value, time.FixedZone("Asia/Shanghai", 8*3600)); err == nil {
-			return parsed.Format("2006-01-02 15:04:05"), nil
+	for _, layout := range []string{"2006-1-2 15:04:05", "2006-1-2 15:04", "2006-1-2", "2006/1/2 15:04:05", "2006/1/2 15:04", "2006/1/2", time.RFC3339, "2006-01-02T15:04:05"} {
+		if ts, err := time.ParseInLocation(layout, value, shippingLocation); err == nil {
+			return ts.In(shippingLocation), true
 		}
 	}
+	return time.Time{}, false
+}
+func normalizePickupTime(value string) (string, error) {
+	if ts, ok := shipmentLocalTime(value); ok {
+		return ts.Format("2006-01-02 15:04:05"), nil
+	}
 	return "", fmt.Errorf("揽件时间格式错误")
+}
+
+// OrderDatePolicy uses the carrier order date, even when pickup is in a later
+// month. An unknown date cannot prove uniqueness for bulk confirmation.
+func (r Row) OrderDatePolicy(orderDate string) (bool, string) {
+	placed, ok := shipmentLocalTime(r.Time)
+	if !ok || orderDate == "" {
+		return true, "下单日期不完整，请人工核对"
+	}
+	day := placed.Format("2006-01-02")
+	if orderDate > day {
+		return false, "订单日期晚于快递下单日"
+	}
+	if !strings.HasPrefix(orderDate, day[:7]) {
+		return true, "订单与寄件跨月，请人工核对"
+	}
+	if r.PickupTime != "" {
+		pickup, ok := shipmentLocalTime(r.PickupTime)
+		if !ok || pickup.Before(placed) {
+			return true, "揽件时间异常，请人工核对"
+		}
+	}
+	return true, ""
 }

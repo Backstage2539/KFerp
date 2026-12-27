@@ -12,7 +12,7 @@ import (
 // order consistent if someone confirms a shipment while the report is loading.
 func (r Repository) ShippingReturnBatch(ctx context.Context, id int64) (d.Batch, error) {
 	batch, err := r.returnBatch(ctx, id)
-	batch.OrderIDs = nil // order_ids on an upload response is reserved for shipment notifications.
+	batch.OrderIDs = nil // A report must never trigger shipment notifications.
 	return batch, err
 }
 
@@ -39,7 +39,7 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 	for _, v := range candidates {
 		byRow[v.ID] = append(byRow[v.ID], v)
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id,r.payload,r.status,COALESCE(o.id,0),COALESCE(o.order_no,''),COALESCE(to_char(o.order_date,'YYYY-MM-DD'),''),COALESCE(c.name,''),r.result
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id,r.payload,r.status,COALESCE(o.id,0),COALESCE(o.order_no,''),COALESCE(to_char(o.order_date,'YYYY-MM-DD'),''),COALESCE(c.name,''),r.result,coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
  FROM %[1]s.shipping_return_rows r LEFT JOIN %[1]s.orders o ON o.id=r.selected_order_id LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE r.batch_id=$1 ORDER BY r.id`, r.schema), id)
 	if err != nil {
 		return b, err
@@ -50,7 +50,7 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 		var v d.Row
 		var rid, oid int64
 		var status, no, date, customer, result string
-		if err = rows.Scan(&rid, &v, &status, &oid, &no, &date, &customer, &result); err != nil {
+		if err = rows.Scan(&rid, &v, &status, &oid, &no, &date, &customer, &result, &v.OrderReceiver, &v.OrderPhone); err != nil {
 			return b, err
 		}
 		v.ID, v.BatchID, v.Status = rid, id, status
@@ -67,6 +67,20 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 			v.Candidates = byRow[rid]
 			if len(v.Candidates) > 0 {
 				b.Pending++
+				candidate := v.Candidates[0]
+				switch {
+				case cfg.CarrierID <= 0:
+					v.BulkReason = "请先核对模板的快递公司"
+				case candidate.BulkReason != "":
+					v.BulkReason = candidate.BulkReason
+				case !candidate.CanSelect:
+					v.BulkReason = candidate.BlockReason
+					if v.BulkReason == "" {
+						v.BulkReason = "订单尚未满足发货条件"
+					}
+				default:
+					v.BulkEligible = true
+				}
 				// Selection failures (e.g. carrier configuration) are useful. Old
 				// no-match messages from a previous rematch are superseded by live data.
 				if result != "" && result != "未匹配收件信息一致的待发订单" && result != "该运单已被使用，请核对" {
@@ -97,121 +111,41 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 }
 
 func (r Repository) ShippingReturnCandidates(ctx context.Context, oid int64) ([]d.Row, error) {
-	return r.liveShippingReturnCandidates(ctx, r.pool, oid)
-}
-
-func (r Repository) liveShippingReturnCandidates(ctx context.Context, q progresspg.Querier, oid int64) ([]d.Row, error) {
-	return r.readShippingReturnCandidates(ctx, q, oid, 0, nil)
-}
-
-// A batch ID of zero deliberately spans all batches for the order picker and
-// the automatic selection uniqueness check. Stock readiness never excludes a match.
-func (r Repository) readShippingReturnCandidates(ctx context.Context, q progresspg.Querier, oid, batchID int64, reasons map[int64]string) ([]d.Row, error) {
-	query := returnOrderSQL(r.schema)
-	args := []any{}
-	if oid > 0 {
-		query += " AND o.id=$1"
-		args = append(args, oid)
-	}
-	orders, err := q.Query(ctx, query+" ORDER BY o.id", args...)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	targets := map[string][]returnOrder{}
-	for orders.Next() {
-		var o returnOrder
-		if err = orders.Scan(&o.id, &o.name, &o.phone, &o.version); err != nil {
-			orders.Close()
-			return nil, err
-		}
-		if key := d.PhoneMatchKey(o.phone); key != "" {
-			targets[key] = append(targets[key], o)
-		}
-	}
-	orders.Close()
-	if err = orders.Err(); err != nil {
-		return nil, err
-	}
-	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT r.id,r.batch_id,r.payload,EXISTS(SELECT 1 FROM %[1]s.orders o WHERE o.ship_tracking_no=r.payload->>'tracking_no' UNION ALL SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.tracking_no=r.payload->>'tracking_no')
- FROM %[1]s.shipping_return_rows r WHERE r.status='pending' AND ($1::bigint=0 OR r.batch_id=$1) ORDER BY r.id DESC`, r.schema), batchID)
+	defer tx.Rollback(ctx)
+	rows, err := r.readShippingReturnCandidates(ctx, tx, oid, 0, nil)
 	if err != nil {
 		return nil, err
 	}
-	out := []d.Row{}
-	matched := map[int64]bool{}
-	for rows.Next() {
-		var id, bid int64
-		var occupied bool
-		var item d.Row
-		if err = rows.Scan(&id, &bid, &item, &occupied); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if occupied || item.Error != "" {
-			if reasons != nil {
-				reasons[id] = item.Error
-				if occupied {
-					reasons[id] = "该运单已被使用，请核对"
-				}
-			}
-			continue
-		}
-		options := targets[d.PhoneMatchKey(item.Phone)]
-		count := len(out)
-		for _, o := range options {
-			if !d.RecipientMatches(item.Receiver, item.Phone, o.name, o.phone) {
-				continue
-			}
-			v := item
-			v.ID, v.BatchID, v.OrderID, v.Version = id, bid, o.id, o.version
-			out = append(out, v)
-			matched[o.id] = true
-		}
-		if reasons != nil && len(out) == count {
-			if len(options) == 0 {
-				reasons[id] = "待发订单中没有收件手机号前三位和后四位一致的记录"
-			} else {
-				reasons[id] = "待发订单手机号可见位一致，但收件姓名不符"
-			}
-		}
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+	return rows, tx.Commit(ctx)
+}
+
+func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, oid, batchID int64, reasons map[int64]string) ([]d.Row, error) {
+	// Keep fulfillment query compilation local to this read transaction.
+	if _, err := q.Exec(ctx, "SET LOCAL jit = off"); err != nil {
 		return nil, err
 	}
-	if len(out) == 0 {
-		return out, nil
+	out, err := r.matchShippingReturns(ctx, q, oid, batchID, reasons, nil)
+	if err != nil || len(out) == 0 {
+		return out, err
 	}
-	ids := make([]int64, 0, len(matched))
-	for id := range matched {
-		ids = append(ids, id)
+	seen := map[int64]bool{}
+	ids := []int64{}
+	for _, v := range out {
+		if !seen[v.OrderID] {
+			ids = append(ids, v.OrderID)
+			seen[v.OrderID] = true
+		}
 	}
 	progress, err := progresspg.Load(ctx, q, r.schema, ids)
 	if err != nil {
 		return nil, err
 	}
-	type metadata struct{ no, date, customer string }
-	details := map[int64]metadata{}
-	meta, err := q.Query(ctx, fmt.Sprintf(`SELECT o.id,o.order_no,coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(c.name,'') FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE o.id=ANY($1)`, r.schema), ids)
-	if err != nil {
-		return nil, err
-	}
-	defer meta.Close()
-	for meta.Next() {
-		var id int64
-		var m metadata
-		if err = meta.Scan(&id, &m.no, &m.date, &m.customer); err != nil {
-			return nil, err
-		}
-		details[id] = m
-	}
-	if err = meta.Err(); err != nil {
-		return nil, err
-	}
 	for i := range out {
 		v := &out[i]
-		m := details[v.OrderID]
-		v.OrderNo, v.OrderDate, v.CustomerName = m.no, m.date, m.customer
 		v.BlockReason = "订单尚未满足发货条件"
 		if p := progress[v.OrderID]; p != nil {
 			v.CanSelect, v.BlockReason = p.CanShip, p.BlockReason
