@@ -116,6 +116,46 @@ func TestBillingPaymentMixedOrdersFeeAndSafeReverse(t *testing.T) {
 	if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*),max(actual_cents),max(receivable_cents),bool_or(receipt_date = '2026-11-10') FROM %s.cash_receipts WHERE source_type='billing_payment' AND customer_id=$1`, schema), customer).Scan(&receiptCount, &actual, &receivable, &hasReceiptDate); err != nil || receiptCount != 1 || actual != 16300 || receivable != 16300 || !hasReceiptDate {
 		t.Fatalf("cash receipt count=%d actual=%d receivable=%d date=%v err=%v", receiptCount, actual, receivable, hasReceiptDate, err)
 	}
+	// Upgrading to finance review does not remove actual receipts already
+	// allocated to this bill. Order A had 40 paid before issue, then 60 here.
+	if _, err = pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.orders ADD COLUMN IF NOT EXISTS finance_actual_cents bigint", schema)); err != nil {
+		t.Fatal(err)
+	}
+	checkBill := func(received, due int64) {
+		t.Helper()
+		got, e := repo.GetIssuedBill(ctx, customer, bill.BatchID)
+		if e != nil || got.ReceivedCents != received || got.DueAmountCents != due {
+			t.Fatalf("issued bill received=%d due=%d want %d/%d err=%v", got.ReceivedCents, got.DueAmountCents, received, due, e)
+		}
+	}
+	checkBill(16300, 0)
+	if summary, e := repo.BillingSummary(ctx, customer); e != nil || summary.IssuedCents != 0 {
+		t.Fatalf("pending review counted paid bill as unpaid: %+v err=%v", summary, e)
+	}
+	api := echo.New()
+	fulfillmenthttp.RegisterRoutes(api, fulfillmenthttp.Dependencies{CustomerFulfillment: app.NewService(repo)})
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/customer-fulfillment/%d/billing/bills?status=paid", customer), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"current_received_cents":16300`) || !strings.Contains(rec.Body.String(), `"current_due_amount_cents":0`) {
+		t.Fatalf("paid bill list: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Explicit finance decisions (including zero) take precedence. A receipt
+	// that was reversed cannot establish cash from a paid label alone.
+	for _, tc := range []struct {
+		change        string
+		received, due int64
+	}{
+		{"UPDATE %s.orders SET finance_actual_cents=0 WHERE order_no='A'", 10300, 6000},
+		{"UPDATE %s.orders SET finance_actual_cents=7000 WHERE order_no='A'", 13300, 3000},
+		{"UPDATE %s.orders SET finance_actual_cents=NULL WHERE order_no='A'", 16300, 0},
+		{"UPDATE %s.cash_receipts SET reversed_at=now()", 300, 16000},
+		{"UPDATE %s.cash_receipts SET reversed_at=NULL", 16300, 0},
+	} {
+		if _, err = pool.Exec(ctx, fmt.Sprintf(tc.change, schema)); err != nil {
+			t.Fatal(err)
+		}
+		checkBill(tc.received, tc.due)
+	}
 	var name string
 	var pre, goods int64
 	read := func(id int64) {
@@ -397,6 +437,11 @@ func TestBillingPartialMixedOrderFeeAllocationAndReverse(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The bill was issued before the upgrade. Collect and reverse each part
+	// while its orders still await finance review.
+	if _, err = pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.orders ADD COLUMN IF NOT EXISTS finance_actual_cents bigint", schema)); err != nil {
+		t.Fatal(err)
+	}
 	var orderLine, feeLine int64
 	for _, line := range bill.Lines {
 		if line.SourceType == "order" && line.SourceID == o1 {

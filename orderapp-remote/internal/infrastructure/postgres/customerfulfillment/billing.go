@@ -372,6 +372,8 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 			return out, err
 		}
 	}
+	hasActivePayments := out.PaymentReversible
+	hasReceipts := relationExists(ctx, query, r.schema+".cash_receipts")
 	if out.PaymentReversible {
 		var used bool
 		if err := query.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.customer_fee_items f WHERE f.settlement_batch_id=$1 AND f.customer_id=$2 AND COALESCE((to_jsonb(f)->>'resolution_cash_tracked')::boolean,false) AND COALESCE((to_jsonb(f)->>'resolution_cash_received_cents')::bigint,0)>0 AND COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)>0)`, r.schema), batchID, customerID).Scan(&used); err != nil {
@@ -404,6 +406,7 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 	}
 	out.PaymentAdditionalAllowed = len(adjustments) > 0 || (out.PaymentReversible && out.Status == "confirmed")
 	out.DueAmountCents = total
+	var reviewAllocations map[int64]int64
 	lineAllocationsExist := relationExists(ctx, query, r.schema+".customer_settlement_payment_line_allocations") && relationExists(ctx, query, r.schema+".customer_settlement_payments")
 	for i := range out.Lines {
 		line := &out.Lines[i]
@@ -424,6 +427,18 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 				}
 			}
 			currentReceived = max(int64(0), receipts[line.SourceID]-line.ReceivedCents)
+			// Pending orders are omitted from new charges, but their bill may
+			// already have its own cash receipts. These allocations are entirely
+			// post-issue: do not subtract the original prepayment a second time.
+			if hasActivePayments && hasReceipts && lineAllocationsExist && !adjusted {
+				if reviewAllocations == nil {
+					reviewAllocations, err = r.pendingReviewBillAllocations(ctx, query, customerID, batchID)
+					if err != nil {
+						return out, err
+					}
+				}
+				currentReceived = max(currentReceived, reviewAllocations[line.ID])
+			}
 		} else if out.Status == "paid" {
 			currentReceived = line.AmountCents
 		} else if lineAllocationsExist {
@@ -461,7 +476,7 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 	if out.DueAmountCents < 0 {
 		out.DueAmountCents = 0
 	}
-	if relationExists(ctx, query, r.schema+".cash_receipts") && relationExists(ctx, query, r.schema+".customer_settlement_payments") {
+	if hasReceipts && relationExists(ctx, query, r.schema+".customer_settlement_payments") {
 		rows, e := query.Query(ctx, fmt.Sprintf(`SELECT r.receipt_no,COALESCE(r.receipt_date::text,''),r.actual_cents,r.reversed_at IS NOT NULL FROM %[1]s.cash_receipts r JOIN %[1]s.customer_settlement_payments p ON p.id=r.source_id AND r.source_type='billing_payment' WHERE r.customer_id=$1 AND p.customer_id=$1 AND p.settlement_batch_id=$2 ORDER BY r.id`, r.schema), customerID, batchID)
 		if e != nil {
 			return out, e
@@ -481,6 +496,38 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 		}
 	}
 	return out, nil
+}
+
+// A finance decision, including zero, supersedes the pending-review fallback.
+// A paid label, a voucher or a reversed payment alone cannot establish cash.
+func (r *Repository) pendingReviewBillAllocations(ctx context.Context, q billingReader, customerID, batchID int64) (map[int64]int64, error) {
+	amounts := make(map[int64]int64)
+	rows, err := q.Query(ctx, fmt.Sprintf(`
+		SELECT a.line_id, sum(a.amount_cents)::bigint
+		FROM %[1]s.customer_settlement_payments p
+		JOIN %[1]s.cash_receipts c ON c.customer_id=p.customer_id AND c.source_type='billing_payment'
+			AND c.source_id=p.id AND c.reversed_at IS NULL AND c.actual_cents=p.actual_cents
+		JOIN %[1]s.customer_settlement_payment_line_allocations a ON a.payment_id=p.id
+		JOIN %[1]s.customer_settlement_lines l ON l.id=a.line_id AND l.customer_id=p.customer_id
+			AND l.settlement_batch_id=p.settlement_batch_id AND l.reversed_at IS NULL
+		JOIN %[1]s.orders o ON o.id=l.source_id AND o.customer_id=l.customer_id
+		WHERE p.customer_id=$1 AND p.settlement_batch_id=$2 AND p.reversed_at IS NULL
+			AND l.source_type='order' AND l.charge_type='order_goods' AND NOT COALESCE(o.is_void,false)
+			AND to_jsonb(o) ? 'finance_actual_cents' AND to_jsonb(o)->>'finance_actual_cents' IS NULL
+			AND COALESCE((to_jsonb(o)->>'resolution_settled_out_cents')::bigint,0)=0
+		GROUP BY a.line_id`, r.schema), customerID, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lineID, amount int64
+		if err := rows.Scan(&lineID, &amount); err != nil {
+			return nil, err
+		}
+		amounts[lineID] = amount
+	}
+	return amounts, rows.Err()
 }
 
 func (r *Repository) currentOrderReceipts(ctx context.Context, query billingReader, customerID int64) (map[int64]int64, error) {
