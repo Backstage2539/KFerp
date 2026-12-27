@@ -111,7 +111,7 @@ if (declaredPages.includes('green/list')) {
     'green/QuickFilterSettings': ['quick-slot', 'quick-preview', 'quick-sheet'],
     'green/MilestoneTrack': ['milestone-track', 'milestone-node', 'milestone-line', 'milestone-current'],
     'green/DimensionSettings': ['dimension-group', 'drop-target', 'drag-preview', 'group-controls'],
-    'green/batch': ['green-page', 'section', 'dimension-card', 'batch-note-input', 'batch-note-text', 'renumber-open'],
+    'green/batch': ['green-page', 'section', 'dimension-card', 'batch-note-input', 'batch-note-text', 'renumber-open', 'batch-header', 'batch-action'],
     'green/RenumberBatch': ['renumber-sheet', 'rn-switch', 'rn-input', 'rn-save'],
     'green/BatchValue': ['thumbnail', 'batch-link', 'photo-gallery', 'photo-item'],
     'green/TagPicker': ['row', 'action', 'choices'],

@@ -202,27 +202,27 @@ onShow(() => { void refreshMiniappShareMenu() })
 </script>
 <template>
   <view class="green-page">
-    <view v-if="error" class="error">{{ error }}　<text @tap="refresh">重新读取</text></view>
-    <template v-if="cfg">
-      <view class="section">
+    <view v-if="cfg || error" class="batch-header">
+      <template v-if="cfg">
         <view class="batch-heading">
-          <text class="title">{{ no || draftTitle }}</text>
-          <button v-if="!edit && batch" class="renumber-open" @tap="changingNumber=true">修改批次号</button>
+          <view class="batch-identity">
+            <text v-if="no" class="title">{{ no }}</text>
+            <text v-else-if="!needsPreview" class="label">批次号将在保存后生成</text>
+            <text v-else class="label">{{ preview ? '预计批次号　'+preview : previewMessage ? '批次号预览失败' : '读取预计批次号…' }}</text>
+            <button v-if="!edit && batch" class="renumber-open" @tap="changingNumber=true">修改批次号</button>
+          </view>
+          <button v-if="edit" class="primary batch-action" :loading="busy" :disabled="busy || (needsPreview && !preview)" @tap="save">保存批次</button>
+          <button v-else-if="batch" class="primary batch-action" @tap="startDraft(batch)">编辑批次</button>
         </view>
-        <text v-if="copyFrom" class="muted">复制自 {{ copyFrom }}</text><template v-if="needsPreview">
-        <view v-if="previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
-        <text v-else class="label">{{ preview ? '预计批次号　'+preview : '读取预计批次号…' }}</text>
-        <text v-if="preview" class="muted">请按保存成功后的正式批次号写袋。</text>
-      </template><text v-else-if="!no" class="muted">批次号将在保存后生成</text></view>
+        <text v-if="copyFrom" class="muted">复制自 {{ copyFrom }}</text>
+        <view v-if="needsPreview && previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
+        <text v-else-if="needsPreview" class="muted">请按保存成功后的正式批次号写袋。</text>
+      </template>
+      <view v-if="error" class="error">{{ error }}　<text @tap="refresh">重新读取</text></view>
+    </view>
+    <template v-if="cfg">
       <RenumberBatch v-if="changingNumber && batch" :config="cfg" :batch="batch"
         @close="changingNumber=false" @changed="acceptNumber" @refresh="reload" />
-      <view v-if="edit && !no && textParts.length" class="section">
-        <text class="label">批次号自定义文本</text>
-        <view v-for="part in textParts" :key="part.field">
-          <text class="muted">{{ part.name }}</text>
-          <input :value="textValues[part.field] || ''" :placeholder="'填写'+part.name" maxlength="60" @input="textValues[part.field]=inputValue($event)" />
-        </view>
-      </view>
       <view v-for="group in groups" :key="group" class="section">
         <text class="label">{{ group }}</text>
         <view class="dimension-grid">
@@ -265,7 +265,13 @@ onShow(() => { void refreshMiniappShareMenu() })
             <FieldSelection v-if="display!==null" :fields="cfg.fields" :selected="display" @change="display=$event" />
           </template>
         </view>
-        <button class="primary" :loading="busy" :disabled="busy || (needsPreview && !preview)" @tap="save">保存批次</button>
+        <view v-if="!no && textParts.length" class="section">
+          <text class="label">批次号自定义文本</text>
+          <view v-for="part in textParts" :key="part.field">
+            <text class="muted">{{ part.name }}</text>
+            <input :value="textValues[part.field] || ''" :placeholder="'填写'+part.name" maxlength="60" @input="textValues[part.field]=inputValue($event)" />
+          </view>
+        </view>
       </template>
       <template v-else>
         <view v-if="batch?.corrections?.length" class="section">
@@ -275,17 +281,21 @@ onShow(() => { void refreshMiniappShareMenu() })
             <text class="muted">{{ employeeName(change.actor) }}　{{ localTime(change.at) }}</text>
           </view>
         </view>
-        <button class="primary" @tap="startDraft(batch)">编辑批次</button>
       </template>
     </template>
   </view>
 </template>
 <style>
 @import "./green.css";
-.batch-heading {display:flex;align-items:center;justify-content:space-between;gap:16rpx}
-.batch-heading .title {min-width:0;margin:0;word-break:break-all}
-.green-page .renumber-open {flex:none;margin:0;padding:0 16rpx;background:#e6f2eb;color:#206349;font-size:26rpx;line-height:76rpx;border-radius:14rpx}
-.renumber-open::after {border:0}
+.batch-header {position:sticky;top:0;z-index:10;margin:-24rpx -24rpx 20rpx;padding:20rpx 28rpx;background:white;border-bottom:1rpx solid #dce5df}
+.batch-heading {display:flex;align-items:flex-start;justify-content:space-between;gap:16rpx}
+.batch-identity {min-width:0;padding-top:14rpx}
+.batch-identity .title,.batch-identity .label {margin:0;line-height:48rpx;max-height:144rpx;overflow-y:auto;word-break:break-all}
+.batch-header .muted {margin:6rpx 0 0;max-height:72rpx;line-height:36rpx;overflow-y:auto;word-break:break-all}
+.green-page .batch-action {flex:none;margin:0;padding:0 28rpx;line-height:80rpx;border-radius:14rpx;white-space:nowrap;font-weight:600}
+.green-page .batch-action[disabled] {opacity:.55}
+.green-page .renumber-open {margin:0;padding:0;background:transparent;color:#206349;font-size:26rpx;line-height:64rpx;text-align:left;width:fit-content}
+.batch-action::after,.renumber-open::after {border:0}
 .dimension-card .clear-date {margin:0;padding:8rpx 0;background:transparent;color:inherit;text-align:left;line-height:1.5;font-size:24rpx}
 .clear-date::after {border:none}
 .batch-note-input {width:100%;min-height:80rpx;box-sizing:border-box}
