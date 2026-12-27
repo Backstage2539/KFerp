@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"orderapp/internal/infrastructure/postgres/orderreview"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -204,6 +205,10 @@ END $$;`, schema, table)
 }
 
 func ensureCoreColumns(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	scope, err := orderreview.StartupScope(ctx, pool, schema)
+	if err != nil {
+		return err
+	}
 	stmts := []string{
 		`ALTER TABLE %[1]s.customers ADD COLUMN IF NOT EXISTS raw_name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE %[1]s.customers ADD COLUMN IF NOT EXISTS customer_type TEXT NOT NULL DEFAULT 'retail'`,
@@ -235,7 +240,7 @@ func ensureCoreColumns(ctx context.Context, pool *pgxpool.Pool, schema string) e
 		`ALTER TABLE %[1]s.product_price_tiers ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true`,
 		`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS order_no TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS document_date DATE`,
-		`UPDATE %[1]s.orders SET document_date=order_date WHERE document_date IS NULL`,
+		`UPDATE %[1]s.orders o SET document_date=order_date WHERE document_date IS NULL AND order_date IS NOT NULL AND ` + scope.Order,
 		`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS source_id BIGINT`,
 		`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS ship_method TEXT NOT NULL DEFAULT ''`,
