@@ -788,3 +788,52 @@ test('履约收款按当前订单应收展示，代发费用另结，冲减前�
     document.body.innerHTML = '<div id="app"></div>'
   }
 })
+
+test('订单、代发和详情共用账单结清状态，撤销收款后刷新恢复未结清', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const stock = { id: 31, order_no: 'SO-SHIP', grand_total: '.00', pay_status: '', fulfillment_mode: 'stock', portal_service_code: 'direct_ship', ship_status: '已发货', fulfillment_bill_status: 'settled' }
+  const goods = { id: 32, order_no: 'SO-GOODS', grand_total: '1128.00', pay_status: '已付款', delivery_mode: 'customer_stock', fulfillment_bill_status: 'settled' }
+  globalThis.fetch = async url => {
+    const path = String(url)
+    if (path.includes('/overview')) return response({ customer_id: 8, capabilities: [], operations: {}, assets: [] })
+    if (path.includes('/customers')) return response({ customers: [{ id: 8, name: '测试客户' }] })
+    if (path.includes('/detail')) return response({ edit_data: { grand_total: '0.00', items: [] } })
+    const rows = path.includes('fulfillment_queue=dispatch') ? [{ ...stock }] : [{ ...stock }, goods]
+    return response({ rows, summary: { orders: rows.length } })
+  }
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  const orderRows = () => document.querySelectorAll('.fulfillment-orders-table tbody tr')
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('订单').click()
+    await flush()
+    const [dispatch, purchase] = orderRows()
+    assert.equal(purchase.querySelector('.amount-column').textContent.trim(), '¥ 1128.00')
+    assert.equal(purchase.querySelector('.order-status-label').textContent, '已结账')
+    assert.ok(dispatch.matches('.order-row-complete'))
+    assert.doesNotMatch(dispatch.textContent, /本单无应收|另结|待核对/)
+    button('代发').click()
+    await flush()
+    assert.equal(orderRows().length, 1)
+    const row = orderRows()[0]
+    assert.equal(row.querySelector('.order-status-label').textContent, '已结账')
+    assert.equal(row.querySelector('.amount-column').textContent.trim(), '¥ 0.00')
+    row.querySelector('.order-link').click()
+    await flush()
+    const drawer = document.querySelector('.order-detail-drawer')
+    assert.match(drawer.textContent, /收款：已结账/)
+    assert.doesNotMatch(drawer.textContent, /本单无应收|另结|待核对/)
+    drawer.querySelector('.drawer-head button').click()
+    stock.fulfillment_bill_status = 'outstanding'
+    document.querySelector('.fulfillment-orders-panel .panel-head button').click()
+    await flush()
+    assert.equal(orderRows()[0].querySelector('.status-unpaid').textContent, '已出账 · 未结清')
+  } finally {
+    app.unmount()
+    globalThis.fetch = original
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
