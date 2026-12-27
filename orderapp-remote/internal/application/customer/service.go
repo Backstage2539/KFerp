@@ -106,6 +106,7 @@ type DeleteAssetResult struct {
 }
 
 type ListQuery struct {
+	PortalEnabledOnly     bool
 	Query                 string
 	Limit                 int
 	Offset                int

@@ -1,3 +1,10 @@
+### PR-830-CUSTOMER-DELEGATION
+
+- 分支 codex/customer-delegation-1227，目标 develop / 开发环境，Van 验收。
+- DEV-PR830-PRICE 无库存代发阶梯报价与提示。DEV-PR830-ACT 客户负责人代客操作、权限与日志。DEV-PR830-GOODS 小程序可用商品弹窗。
+- 验证 scripts/verify_kferp.sh changed、backend、frontend，隔离 PostgreSQL 专项 9 项通过。Vue 2,243 项、小程序 833 项通过，类型检查与开发构建通过。浏览器使用隔离数据核对 390 × 844 弹窗。另有 3 项旧测试数据在基线也未通过。
+- 证据见 orderapp-remote/docs/acceptance/2026-12-27-customer-delegation.md。待合入 develop 并部署开发环境，未改生产数据，微信上传和业务验收待确认。
+
 ### PR-829-SF-REVIEW
 
 - 分支 `codex/sf-review-1227`，基于 develop 82b0848a2，目标开发环境，Van 验收。

@@ -175,6 +175,24 @@ func (h *Handler) content(c echo.Context, d app.Document) error {
 	}
 	return c.JSON(200, out)
 }
+
+// The short-lived delegation already fixes the customer on the server.
+// It does not add an approved binding to the employee's personal account.
+func hasCurrentCustomerAccess(cur portal.CurrentContext) bool {
+	if cur.CurrentCustomerID <= 0 {
+		return false
+	}
+	if cur.AccountType == "preview" {
+		return cur.CanActForCustomer && cur.ActingEmployeeID > 0
+	}
+	for _, b := range cur.Bindings {
+		if b.CustomerID == cur.CurrentCustomerID && b.Status == "approved" {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) published(c echo.Context) (app.Document, error) {
 	c.Response().Header().Set("Cache-Control", "no-store, private")
 	c.Response().Header().Set("Vary", "Cookie, Authorization")
@@ -233,13 +251,7 @@ func (h *Handler) published(c echo.Context) (app.Document, error) {
 		if x.CurrentCustomerID == 0 {
 			return d, echo.NewHTTPError(403, map[string]string{"error": "请先选择已认证客户", "code": "mini_customer_selection_required"})
 		}
-		approved := false
-		for _, b := range x.Bindings {
-			if b.CustomerID == x.CurrentCustomerID && b.Status == "approved" {
-				approved = true
-			}
-		}
-		if !approved {
+		if !hasCurrentCustomerAccess(x) {
 			return d, echo.NewHTTPError(403, map[string]string{"error": "当前账号无权查看", "code": "mini_price_access_denied"})
 		}
 		cur = &x

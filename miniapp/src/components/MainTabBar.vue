@@ -4,7 +4,7 @@ import { useSessionStore } from '../stores/session'
 import { exitPreview } from '../api/customerPreview'
 
 import { customerMainTabs, type CustomerTabKey as MainTabKey } from '../utils/beanCenter'
-defineProps<{current:MainTabKey}>()
+defineProps<{ current?: MainTabKey; bannerOnly?: boolean }>()
 const session = useSessionStore()
 const tabs = computed(()=>customerMainTabs(session.currentCustomerID>0, session.capabilities, session.accountType))
 const leaving = ref(false)
@@ -13,9 +13,13 @@ async function returnToEmployee() {
   if (!session.isCustomerPreview || leaving.value) return
   const token = session.token
   leaving.value = true
-  try { await exitPreview(token) } catch { /* Expired previews can still return safely. */ }
-  if (session.token === token && session.isCustomerPreview) session.endCustomerPreview()
+  try { await exitPreview(token) }
+  catch {
+    if (session.actingEmployeeID && session.token === token) uni.showToast({ title: '未能确认服务端退出，已在本机退出', icon: 'none' })
+  }
   leaving.value = false
+  if (session.token !== token || !session.isCustomerPreview) return
+  session.endCustomerPreview()
   uni.reLaunch({ url: '/pages/home/home' })
 }
 
@@ -25,8 +29,12 @@ function openTab(tab: { key: MainTabKey; url: string }) {
 </script>
 
 <template>
-  <view v-if="session.isCustomerPreview" class="preview-banner"><text>客户只读预览 · {{ session.currentCustomerName }}</text><button :disabled="leaving" @tap="returnToEmployee">返回员工工作台</button></view>
-  <view v-if="tabs.length" class="main-tabbar">
+  <view v-if="session.isCustomerPreview && !bannerOnly" class="preview-spacing" />
+  <view v-if="session.isCustomerPreview" class="preview-banner" :class="{ inline: bannerOnly }">
+    <text>{{ session.isReadOnlyPreview ? '客户只读预览' : '代客操作' }} · {{ session.currentCustomerName }}</text>
+    <button :disabled="leaving" @tap="returnToEmployee">返回员工工作台</button>
+  </view>
+  <view v-if="!bannerOnly && tabs.length" class="main-tabbar">
     <view
       v-for="tab in tabs"
       :key="tab.key"
@@ -39,7 +47,9 @@ function openTab(tab: { key: MainTabKey; url: string }) {
 </template>
 
 <style scoped>
+.preview-spacing { height: 96rpx; }
 .preview-banner { position: fixed; z-index: 1000; bottom: 124rpx; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 12rpx; padding: 12rpx 20rpx; background: #e8f3ec; color: #194f37; font-size: 23rpx; }
+.preview-banner.inline { position: static; margin-bottom: 20rpx; border-radius: 14rpx; }
 .preview-banner text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview-banner button { flex-shrink: 0; margin: 0; font-size: 22rpx; color: #fff; background: #225941; }
 .main-tabbar {

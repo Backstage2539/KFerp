@@ -222,6 +222,7 @@ export function filterEmployeeOrderProductFamilies(
   customerID = 0,
   query = '',
   category: EmployeeOrderProductCategory = 'all',
+  limit = PRODUCT_RESULT_LIMIT,
 ): EmployeeOrderProductFamily[] {
   const normalizedQuery = normalizedSearchValue(query)
   const uniqueFamilies = new Map<string, EmployeeOrderProductFamily>()
@@ -234,7 +235,7 @@ export function filterEmployeeOrderProductFamilies(
   return Array.from(uniqueFamilies.values())
     .filter((family) => category === 'all' || family.price_table_categories?.some(row => row.key === category) || employeeOrderProductCategory(family) === category || category === `type:${family.product_type_name || 'other'}`)
     .filter((family) => includesEmployeeOrderSearch(normalizedQuery, employeeOrderProductSearchValues(family)))
-    .slice(0, PRODUCT_RESULT_LIMIT)
+    .slice(0, limit)
 }
 
 export function defaultProductSpec(

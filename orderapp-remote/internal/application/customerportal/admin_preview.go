@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +15,7 @@ const previewPrefix = "admin-preview."
 const previewTTL = 30 * time.Minute
 const maxPreviewSessions = 5000
 
-var ErrAdminPreviewDenied = errors.New("管理员只读预览不可用")
+var ErrAdminPreviewDenied = errors.New("客户预览或代客操作不可用")
 
 type AdminPreviewSession struct {
 	Token     string    `json:"token"`
@@ -23,6 +24,7 @@ type AdminPreviewSession struct {
 type previewSession struct {
 	employeeToken          string
 	employeeID, customerID int64
+	delegated              bool
 	expiresAt              time.Time
 	securityVersion        string
 }
@@ -55,21 +57,40 @@ func isPreviewAdmin(c CurrentContext) bool {
 // StartAdminPreview never exposes the employee token; server memory is the
 // authority. Restart or expiry invalidates all temporary preview credentials.
 func (s *Service) StartAdminPreview(ctx context.Context, employeeToken string, customerID int64) (AdminPreviewSession, error) {
-	if IsAdminPreviewToken(employeeToken) || customerID <= 0 || s.repo == nil || s.employeeSessionRevoked(employeeToken) {
+	return s.startCustomerSession(ctx, employeeToken, customerID, false)
+}
+
+// StartCustomerDelegation is explicit. A legacy preview can never become a
+// writable session, even when the administrator is also the customer owner.
+func (s *Service) StartCustomerDelegation(ctx context.Context, employeeToken string, customerID int64) (AdminPreviewSession, error) {
+	return s.startCustomerSession(ctx, employeeToken, customerID, true)
+}
+
+func authorizedPreviewEmployee(employee CurrentContext, delegated bool) bool {
+	if delegated {
+		return employee.AccountType == "employee" && employee.EmployeeID > 0 && employee.MiniUserID > 0
+	}
+	return isPreviewAdmin(employee)
+}
+
+func (s *Service) startCustomerSession(ctx context.Context, employeeToken string, customerID int64, delegated bool) (AdminPreviewSession, error) {
+	employeeToken = strings.TrimSpace(employeeToken)
+	if employeeToken == "" || IsAdminPreviewToken(employeeToken) || customerID <= 0 || s.repo == nil || s.employeeSessionRevoked(employeeToken) {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
-	admin, err := s.repo.CurrentContextByToken(ctx, employeeToken)
-	if err != nil || !isPreviewAdmin(admin) {
+	employee, err := s.repo.CurrentContextByToken(ctx, employeeToken)
+	if err != nil || !authorizedPreviewEmployee(employee, delegated) {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
 	repo, ok := s.repo.(previewRepository)
 	if !ok {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
-	if _, err = repo.AdminPreviewCustomer(ctx, customerID); err != nil {
-		return AdminPreviewSession{}, err
+	customer, err := repo.AdminPreviewCustomer(ctx, customerID)
+	if err != nil || customer.CurrentCustomerID != customerID || (delegated && customer.ResponsibleEmployeeID != employee.EmployeeID) {
+		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
-	securityVersion, err := repo.AdminPreviewSecurityVersion(ctx, admin.EmployeeID, customerID)
+	securityVersion, err := repo.AdminPreviewSecurityVersion(ctx, employee.EmployeeID, customerID)
 	if err != nil || securityVersion == "" {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
@@ -96,10 +117,14 @@ func (s *Service) StartAdminPreview(ctx context.Context, employeeToken string, c
 	if len(s.previews.entries) >= maxPreviewSessions {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
-	if err = repo.AdminPreviewAudit(ctx, admin.EmployeeID, customerID, "enter"); err != nil {
+	action := "enter"
+	if delegated {
+		action = "delegate_enter"
+	}
+	if err = repo.AdminPreviewAudit(ctx, employee.EmployeeID, customerID, action); err != nil {
 		return AdminPreviewSession{}, err
 	}
-	s.previews.entries[token] = previewSession{employeeToken: employeeToken, employeeID: admin.EmployeeID, customerID: customerID, expiresAt: expires, securityVersion: securityVersion}
+	s.previews.entries[token] = previewSession{delegated: delegated, employeeToken: employeeToken, employeeID: employee.EmployeeID, customerID: customerID, expiresAt: expires, securityVersion: securityVersion}
 	return AdminPreviewSession{Token: token, ExpiresAt: expires}, nil
 }
 
@@ -184,8 +209,8 @@ func (s *Service) previewContext(ctx context.Context, token string) (CurrentCont
 		s.removePreview(token)
 		return CurrentContext{}, ErrAdminPreviewDenied
 	}
-	admin, err := s.repo.CurrentContextByToken(ctx, p.employeeToken)
-	if err != nil || !isPreviewAdmin(admin) || admin.EmployeeID != p.employeeID {
+	employee, err := s.repo.CurrentContextByToken(ctx, p.employeeToken)
+	if err != nil || !authorizedPreviewEmployee(employee, p.delegated) || employee.EmployeeID != p.employeeID {
 		s.removePreview(token)
 		return CurrentContext{}, ErrAdminPreviewDenied
 	}
@@ -202,7 +227,7 @@ func (s *Service) previewContext(ctx context.Context, token string) (CurrentCont
 		s.removePreview(token)
 		return CurrentContext{}, err
 	}
-	if current.CurrentCustomerID != p.customerID {
+	if current.CurrentCustomerID != p.customerID || (p.delegated && current.ResponsibleEmployeeID != p.employeeID) {
 		s.removePreview(token)
 		return CurrentContext{}, ErrAdminPreviewDenied
 	}
@@ -218,6 +243,12 @@ func (s *Service) previewContext(ctx context.Context, token string) (CurrentCont
 	current.Permissions = nil
 	current.Bindings = nil
 	current.MiniUserID = 0
+	current.ActingEmployeeID = 0
+	current.CanActForCustomer = p.delegated
+	if p.delegated {
+		current.ActingEmployeeID = employee.EmployeeID
+		current.MiniUserID = employee.MiniUserID
+	}
 	current.RegistrationComplete = true
 	if modes, ok := s.repo.(interface {
 		FulfillmentModes(context.Context, int64) ([]string, error)
@@ -236,8 +267,8 @@ func (s *Service) EndAdminPreview(ctx context.Context, token string) error {
 	if !ok {
 		return ErrMiniSessionNotFound
 	}
-	admin, err := s.repo.CurrentContextByToken(ctx, p.employeeToken)
-	if err != nil || !isPreviewAdmin(admin) || admin.EmployeeID != p.employeeID {
+	employee, err := s.repo.CurrentContextByToken(ctx, p.employeeToken)
+	if err != nil || !authorizedPreviewEmployee(employee, p.delegated) || employee.EmployeeID != p.employeeID {
 		s.removePreview(token)
 		return ErrAdminPreviewDenied
 	}
@@ -245,10 +276,34 @@ func (s *Service) EndAdminPreview(ctx context.Context, token string) error {
 	if !ok {
 		return ErrAdminPreviewDenied
 	}
-	if err = repo.AdminPreviewAudit(ctx, p.employeeID, p.customerID, "exit"); err != nil {
+	action := "exit"
+	if p.delegated {
+		action = "delegate_exit"
+	}
+	if err = repo.AdminPreviewAudit(ctx, p.employeeID, p.customerID, action); err != nil {
 		s.removePreview(token)
 		return err
 	}
 	s.removePreview(token)
 	return nil
+}
+
+// CustomerActor preserves each normal customer workflow's audit attribution.
+// Delegated actions always use the verified employee, never a submitted actor.
+func (c CurrentContext) CustomerActor(fallback string) string {
+	if c.CanActForCustomer && c.ActingEmployeeID > 0 {
+		return "employee:" + strconv.FormatInt(c.ActingEmployeeID, 10)
+	}
+	return fallback
+}
+
+func (s *Service) requireCustomerWrite(ctx context.Context, token string, capabilities ...string) (CurrentContext, error) {
+	current, err := s.requireCustomerCapabilities(ctx, token, capabilities...)
+	if err != nil {
+		return CurrentContext{}, err
+	}
+	if current.AccountType == "preview" && (!current.CanActForCustomer || current.ActingEmployeeID <= 0) {
+		return CurrentContext{}, ErrAdminPreviewDenied
+	}
+	return current, nil
 }

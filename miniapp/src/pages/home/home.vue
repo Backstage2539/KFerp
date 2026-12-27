@@ -73,12 +73,12 @@ const employeeEntries = [
   { key: 'employeeOrderEntry', label: '录单', url: employeeOrderEntryPath },
   { key: 'employeeOrders', label: '查看订单', url: '/pages/employee-orders/employee-orders' },
   { key: 'employeeCustomers', label: '客户维护', url: '/pages/employee-customers/employee-customers' },
-  { key: 'customerPreview', label: '客户只读预览', url: '/pages/admin-customer-preview/admin-customer-preview' },
+  { key: 'customerPreview', label: '代客操作', url: '/pages/admin-customer-preview/admin-customer-preview' },
   { key: 'greenBatches', label: '生豆管理', url: '/green/list' },
   { key: 'employeeProfile', label: '个人中心', url: '/pages/profile/profile' },
 ]
 const visibleEntries = computed(() => {
-  if (session.accountType !== 'employee') return session.isCustomerPreview ? previewSafeEntries(entries.value) : entries.value
+  if (session.accountType !== 'employee') return session.isReadOnlyPreview ? previewSafeEntries(entries.value) : entries.value
   const canMaintainCustomers = session.permissions.includes('customers.read')
     && session.permissions.includes('customers.write')
   const sales = canUseEmployeePriceCenter(session)
@@ -89,7 +89,7 @@ const visibleEntries = computed(() => {
       case 'employeeCustomers': return sales && canMaintainCustomers
       case 'employeeOrderEntry': return sales && session.permissions.includes('orders.write')
       case 'employeeOrders': return sales && session.permissions.includes('orders.read')
-      case 'customerPreview': return session.roles.includes('admin')
+      case 'customerPreview': return true
       default: return sales
     }
   })

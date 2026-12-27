@@ -19,8 +19,8 @@ type previewOperations interface {
 	EndAdminPreview(context.Context, string) error
 }
 
-// Fail closed globally for every bearer preview token, including unknown routes
-// and non-mini APIs. Only reviewed, customer-scoped reads are permitted.
+// Both modes use short-lived server sessions. An old read-only token can
+// never become a delegated session, even if its employee now owns the customer.
 func adminPreviewReadOnlyMiddleware(svc previewMe) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -35,13 +35,18 @@ func adminPreviewReadOnlyMiddleware(svc previewMe) echo.MiddlewareFunc {
 				return next(c)
 			}
 			if svc == nil {
-				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "只读预览已失效"})
+				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "客户会话已失效，请重新选择客户"})
 			}
 			current, err := svc.Me(c.Request().Context(), token)
 			if err != nil || current.AccountType != "preview" || current.CurrentCustomerID <= 0 {
-				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "只读预览已失效"})
+				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "客户会话已失效，请重新选择客户"})
 			}
-			if !previewRouteAllowed(c) {
+			c.Response().Header().Set("Cache-Control", "no-store")
+			if current.CanActForCustomer {
+				if current.ActingEmployeeID <= 0 || current.EmployeeID != 0 || !delegationRouteAllowed(c) {
+					return c.JSON(http.StatusForbidden, map[string]string{"error": "代客操作仅支持当前客户的业务"})
+				}
+			} else if !previewRouteAllowed(c) {
 				return c.JSON(http.StatusForbidden, map[string]string{"error": "只读预览不支持此操作"})
 			}
 			return next(c)
@@ -95,13 +100,55 @@ func previewRouteAllowed(c echo.Context) bool {
 	return false
 }
 
+// Keep account registration, notification binding, staff APIs and new
+// unreviewed endpoints out of delegated sessions. Each business handler
+// additionally checks the selected customer's capabilities and record scope.
+func delegationRouteAllowed(c echo.Context) bool {
+	if previewRouteAllowed(c) {
+		return true
+	}
+	path := c.Path()
+	switch c.Request().Method {
+	case http.MethodGet:
+		switch path {
+		case "/api/mini/processing-history/:section":
+			return c.Param("section") == "charges"
+		case "/api/pages/:key", "/api/pages/:key/images/:asset", "/api/mini/price-table-entries/:key", "/api/mini/share-settings",
+			"/api/mini/services/:key", "/api/mini/shipping-regions",
+			"/api/mini/orders/:order_id/packages", "/api/mini/orders/:id/sales-order-latest.pdf", "/api/mini/orders/:id/delivery-note-latest.pdf",
+			"/api/mini/direct-ship/physical-availability", "/api/mini/direct-ship/requests", "/api/mini/direct-ship/requests/:id",
+			"/api/mini/customer-account", "/api/mini/customer-account/statements.pdf", "/api/mini/customer-account/statements.xlsx",
+			"/api/mini/customer-bills", "/api/mini/customer-bills/:id", "/api/mini/notification-details/receipts/:id", "/api/mini/notification-details/bills/:id",
+			"/api/mini/mall", "/api/mini/bean-lists/:id", "/api/mini/bean-lists/:id.png", "/api/mini/bean-center",
+			"/api/mini/resale-bean-lists", "/api/mini/resale-bean-lists/:id/editor", "/api/mini/resale-bean-lists/:file",
+			"/api/mini/customer-products", "/api/mini/processing/catalog", "/api/mini/processing/work-order-types":
+			return true
+		}
+	case http.MethodPost:
+		switch path {
+		case "/api/customer-recipient/parse", "/api/mini/recipient-addresses",
+			"/api/mini/product-orders", "/api/mini/product-orders/preview",
+			"/api/mini/direct-ship/preview", "/api/mini/direct-ship/requests", "/api/mini/direct-ship/requests/:id/cancel", "/api/mini/direct-ship/batches",
+			"/api/mini/processing-requests", "/api/mini/processing-requests/preview", "/api/mini/processing-requests/:id/increase",
+			"/api/mini/fulfillment-orders", "/api/mini/mall/orders",
+			"/api/mini/customer-account/settlements/:id/confirm", "/api/mini/customer-account/settlements/:id/disputes",
+			"/api/mini/bean-lists/:id/ack", "/api/mini/resale-bean-lists/drafts", "/api/mini/resale-bean-lists/publications",
+			"/api/mini/customer-products/categories", "/api/mini/customer-products/categories/:id/move", "/api/mini/customer-products/:id/category":
+			return true
+		}
+	case http.MethodPut, http.MethodDelete:
+		return path == "/api/mini/customer-products/categories/:id" || path == "/api/mini/recipient-addresses/:id"
+	}
+	return false
+}
+
 func registerAdminPreviewAPI(e *echo.Echo, svc Service, customers CustomerMaintenance) {
 	e.Use(adminPreviewReadOnlyMiddleware(svc))
 	e.GET("/api/mini/employee/customer-preview/customers", func(c echo.Context) error {
 		token := miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization))
 		current, err := svc.Me(c.Request().Context(), token)
-		if err != nil || current.AccountType != "employee" || !containsMiniRole(current.Roles, "admin") {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "仅管理员可查看"})
+		if err != nil || current.AccountType != "employee" || current.EmployeeID <= 0 {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "请先登录员工账号"})
 		}
 		if customers == nil {
 			return miniInternalError(c)
@@ -118,17 +165,23 @@ func registerAdminPreviewAPI(e *echo.Echo, svc Service, customers CustomerMainte
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "页码超出范围"})
 		}
 		active := true
-		rows, err := customers.ListManaged(c.Request().Context(), miniCustomerPrincipal(current), customer.ListQuery{Query: strings.TrimSpace(c.QueryParam("q")), Limit: limit, Offset: (page - 1) * limit, Active: &active})
+		principal := miniCustomerPrincipal(current)
+		rows, err := customers.ListManaged(c.Request().Context(), principal, customer.ListQuery{PortalEnabledOnly: true, Query: strings.TrimSpace(c.QueryParam("q")), Limit: limit, Offset: (page - 1) * limit, Active: &active})
 		if err != nil {
 			return miniCustomerError(c, err)
 		}
 		type item struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			CanAct bool   `json:"can_act_for_customer"`
 		}
 		result := make([]item, 0, len(rows.Rows))
 		for _, row := range rows.Rows {
-			result = append(result, item{ID: row.ID, Name: row.Name})
+			owns := row.ResponsibleEmployeeID != nil && int64(*row.ResponsibleEmployeeID) == current.EmployeeID
+			if !row.Active || !row.PortalEnabled || (!owns && !principal.IsAdmin) {
+				continue
+			}
+			result = append(result, item{ID: row.ID, Name: row.Name, CanAct: owns})
 		}
 		return c.JSON(http.StatusOK, map[string]any{"rows": result, "has_next": rows.HasNext})
 	})
@@ -138,14 +191,25 @@ func registerAdminPreviewAPI(e *echo.Echo, svc Service, customers CustomerMainte
 			return miniInternalError(c)
 		}
 		var req struct {
-			CustomerID int64 `json:"customer_id"`
+			CustomerID     int64 `json:"customer_id"`
+			ActForCustomer bool  `json:"act_for_customer"`
 		}
 		if err := c.Bind(&req); err != nil || req.CustomerID <= 0 {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "请选择客户"})
 		}
-		issued, err := ops.StartAdminPreview(c.Request().Context(), miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization)), req.CustomerID)
+		start := ops.StartAdminPreview
+		if req.ActForCustomer {
+			delegation, ok := svc.(interface {
+				StartCustomerDelegation(context.Context, string, int64) (portal.AdminPreviewSession, error)
+			})
+			if !ok {
+				return miniInternalError(c)
+			}
+			start = delegation.StartCustomerDelegation
+		}
+		issued, err := start(c.Request().Context(), miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization)), req.CustomerID)
 		if err != nil {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "无法进入客户只读预览"})
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "无法进入，请确认客户已开通小程序且你仍有访问权限"})
 		}
 		return c.JSON(http.StatusOK, issued)
 	})
@@ -156,10 +220,10 @@ func registerAdminPreviewAPI(e *echo.Echo, svc Service, customers CustomerMainte
 		}
 		token := miniTokenFromHeader(c.Request().Header.Get(echo.HeaderAuthorization))
 		if !portal.IsAdminPreviewToken(token) {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "预览凭证无效"})
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "客户会话无效"})
 		}
 		if err := ops.EndAdminPreview(c.Request().Context(), token); err != nil {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "退出预览失败"})
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "退出客户会话失败"})
 		}
 		return c.NoContent(http.StatusNoContent)
 	})

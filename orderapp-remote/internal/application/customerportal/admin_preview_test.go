@@ -9,13 +9,14 @@ import (
 
 type previewRepo struct {
 	fakeRepository
-	admin           bool
-	auditErr        error
-	events          []string
-	logoutErr       error
-	loggedOut       bool
-	securityVersion string
-	contextErr      error
+	admin                 bool
+	responsibleEmployeeID int64
+	auditErr              error
+	events                []string
+	logoutErr             error
+	loggedOut             bool
+	securityVersion       string
+	contextErr            error
 }
 
 func (r *previewRepo) AdminPreviewSecurityVersion(context.Context, int64, int64) (string, error) {
@@ -45,7 +46,7 @@ func (r *previewRepo) CurrentContextByToken(_ context.Context, token string) (Cu
 	if r.admin {
 		roles = []string{"admin"}
 	}
-	return CurrentContext{AccountType: "employee", EmployeeID: 15, Roles: roles}, nil
+	return CurrentContext{AccountType: "employee", EmployeeID: 15, MiniUserID: 511, Roles: roles}, nil
 }
 func (r *previewRepo) LogoutPreviewEmployee(_ context.Context, token string, employeeID int64) error {
 	if token != "employee-token" || employeeID != 15 {
@@ -61,7 +62,7 @@ func (r *previewRepo) AdminPreviewCustomer(_ context.Context, id int64) (Current
 	if id != 74 {
 		return CurrentContext{}, errors.New("customer not found")
 	}
-	return CurrentContext{CurrentCustomerID: id, CurrentCustomerName: "customer", RegistrationComplete: true, Capabilities: []Capability{{Code: CapabilityProductOrder, Enabled: true}}}, nil
+	return CurrentContext{CurrentCustomerID: id, ResponsibleEmployeeID: r.responsibleEmployeeID, CurrentCustomerName: "customer", RegistrationComplete: true, Capabilities: []Capability{{Code: CapabilityProductOrder, Enabled: true}}}, nil
 }
 func (r *previewRepo) AdminPreviewAudit(_ context.Context, employeeID, customerID int64, action string) error {
 	if r.auditErr != nil {

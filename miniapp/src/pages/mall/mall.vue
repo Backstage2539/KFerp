@@ -92,6 +92,8 @@ async function loadMall() {
       bindings: session.bindings,
       capabilities: session.capabilities,
       account_type: session.accountType,
+      can_act_for_customer: !!session.actingEmployeeID,
+      acting_employee_id: session.actingEmployeeID,
       employee_id: session.employeeID,
       employee_name: session.employeeName,
       roles: session.roles,

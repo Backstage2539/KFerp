@@ -316,6 +316,23 @@ func TestManagedCustomerUpsertEnforcesOwnershipAndProtectedFieldsInTransaction(t
 	}
 
 	salesA := customerapp.MaintenancePrincipal{EmployeeID: ownerA, EmployeeName: "销售甲"}
+	t.Run("portal list filters before pagination", func(t *testing.T) {
+		// A missing portal must not displace an enabled customer on a short page.
+		filter := customerapp.ListQuery{Limit: 1, Query: "负责客户", PortalEnabledOnly: true}
+		for _, principal := range []customerapp.MaintenancePrincipal{salesA, {EmployeeID: ownerB, IsAdmin: true}, {EmployeeID: ownerB}} {
+			page, err := repo.ListManaged(ctx, principal, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if !principal.IsAdmin && principal.EmployeeID == ownerB {
+				want = 0
+			}
+			if page.Total != want || page.HasNext || len(page.Rows) != want || want == 1 && page.Rows[0].ID != ownedID {
+				t.Fatalf("portal result for %+v: %d %+v", principal, page.Total, page.Rows)
+			}
+		}
+	})
 	var sourceID, orderTypeID int64
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.sources ORDER BY id LIMIT 1`, schema)).Scan(&sourceID); err != nil {
 		t.Fatalf("read source option: %v", err)

@@ -66,7 +66,7 @@ function hasCapability(code: string): boolean {
   return session.capabilities.some((item) => item.code === code && item.enabled)
 }
 const canOpenFactoryProducts = computed(() => (
-  !isEmployee.value && !session.isCustomerPreview
+  !isEmployee.value && !session.isReadOnlyPreview
   && hasCapability('product_order')
   && hasCapability('bean_list')
 ))
@@ -326,7 +326,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         </text>
       </view>
 
-      <view v-if="!isEmployee && !session.isCustomerPreview && (hasCapability('direct_ship') || hasCapability('product_order'))" class="profile-card">
+      <view v-if="!isEmployee && !session.isReadOnlyPreview && (hasCapability('direct_ship') || hasCapability('product_order'))" class="profile-card">
         <text class="card-title">收件地址</text>
         <text class="card-copy">维护当前客户共用的收件地址；一件代发和商品下单可直接选择。</text>
         <button class="secondary" @tap="openRecipientAddresses">管理收件地址</button>

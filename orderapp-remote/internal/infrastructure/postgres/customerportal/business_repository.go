@@ -2359,8 +2359,13 @@ func (r Repository) CreateDirectShipBatch(ctx context.Context, cmd customerporta
 		return customerportalapp.DirectShipBatch{}, fmt.Errorf("total_rows invalid")
 	}
 	note := strings.TrimSpace(cmd.Note)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return customerportalapp.DirectShipBatch{}, err
+	}
+	defer tx.Rollback(ctx)
 	var id int64
-	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		INSERT INTO %s.direct_ship_import_batches(customer_id, source_name, status, total_rows, valid_rows, invalid_rows, note, created_by_mini_user_id)
 		VALUES($1,$2,'submitted',$3,$3,0,$4,$5)
 		RETURNING id
@@ -2368,12 +2373,19 @@ func (r Repository) CreateDirectShipBatch(ctx context.Context, cmd customerporta
 		return customerportalapp.DirectShipBatch{}, err
 	}
 	var row customerportalapp.DirectShipBatch
-	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		UPDATE %s.direct_ship_import_batches
 		SET batch_no='DS-' || to_char(created_at,'YYYYMMDD') || '-' || lpad(id::text,4,'0')
 		WHERE id=$1
 		RETURNING id, batch_no, source_name, status, total_rows, valid_rows, invalid_rows, note, to_char(created_at,'YYYY-MM-DD HH24:MI')
 	`, r.schema), id).Scan(&row.ID, &row.BatchNo, &row.SourceName, &row.Status, &row.TotalRows, &row.ValidRows, &row.InvalidRows, &row.Note, &row.CreatedAt); err != nil {
+		return customerportalapp.DirectShipBatch{}, err
+	}
+	actor := firstNonEmpty(cmd.Actor, portalMiniActor(cmd.CreatedByMiniUserID))
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "direct_ship_import_batch", &id, "submit", nil, nil, postgresinfra.StrPtr(row.BatchNo), postgresinfra.AuditMeta{"customer_id": cmd.CustomerID, "total_rows": cmd.TotalRows}); err != nil {
+		return customerportalapp.DirectShipBatch{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return customerportalapp.DirectShipBatch{}, err
 	}
 	return row, nil
@@ -2934,8 +2946,10 @@ func (r Repository) CreateFulfillmentOrder(ctx context.Context, cmd customerport
 	`, r.schema), orderID, cmd.ProductID, outputIdentity.BomSpecID, outputIdentity.BomVariantID, productName, cmd.Qty, orderLineUnit, specText, unitPrice, totalAmount, productKind, salesUnit, unitBagCount, unitBeanG, matchedPriceQty, priceSourceSnapshot, usage.PublicationID, usage.VersionNo); err != nil {
 		return customerportalapp.FulfillmentOrder{}, err
 	}
+	actor := firstNonEmpty(cmd.Actor, portalMiniActor(cmd.CreatedByMiniUserID))
 	if outputIdentity.Canonical {
-		if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, portalMiniActor(cmd.CreatedByMiniUserID), "customer_portal_order", &orderID, "miniapp fulfillment BOM spec submit", nil, nil, nil, postgresinfra.AuditMeta{
+		if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "customer_portal_order", &orderID, "miniapp fulfillment BOM spec submit", nil, nil, nil, postgresinfra.AuditMeta{
+			"customer_id":    cmd.CustomerID,
 			"product_id":     outputIdentity.ProductID,
 			"bom_spec_id":    outputIdentity.BomSpecID,
 			"bom_variant_id": outputIdentity.BomVariantID,
@@ -2947,7 +2961,8 @@ func (r Repository) CreateFulfillmentOrder(ctx context.Context, cmd customerport
 			return customerportalapp.FulfillmentOrder{}, err
 		}
 	} else if productKind == catalogdomain.ProductKindDripBag {
-		if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, portalMiniActor(cmd.CreatedByMiniUserID), "customer_portal_order", &orderID, "miniapp fulfillment drip submit", nil, nil, nil, postgresinfra.AuditMeta{
+		if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "customer_portal_order", &orderID, "miniapp fulfillment drip submit", nil, nil, nil, postgresinfra.AuditMeta{
+			"customer_id":    cmd.CustomerID,
 			"product_id":     cmd.ProductID,
 			"sales_unit":     salesUnit,
 			"qty":            cmd.Qty,
@@ -2958,6 +2973,10 @@ func (r Repository) CreateFulfillmentOrder(ctx context.Context, cmd customerport
 		}); err != nil {
 			return customerportalapp.FulfillmentOrder{}, err
 		}
+	} else if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "customer_portal_order", &orderID, "miniapp fulfillment submit", nil, nil, postgresinfra.StrPtr(orderNo), postgresinfra.AuditMeta{
+		"customer_id": cmd.CustomerID, "product_id": cmd.ProductID, "qty": cmd.Qty, "total": totalAmount,
+	}); err != nil {
+		return customerportalapp.FulfillmentOrder{}, err
 	}
 	if err := orderweight.FreezeOrder(ctx, tx, r.schema, orderID); err != nil {
 		return customerportalapp.FulfillmentOrder{}, err

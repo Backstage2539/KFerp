@@ -171,3 +171,88 @@ func TestWechatAdminPreviewSecurity(t *testing.T) {
 		t.Fatal("revoked admin retained preview access")
 	}
 }
+
+func TestCustomerDelegationPostgresEmployeeAuditAndReassignment(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newCustomerPortalTestDB(t)
+	ensureCustomerPortalERPBindingTestSchema(t, ctx, pool, schema)
+	repo := NewRepository(pool, schema)
+	var employeeID, customerID, otherID int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf("INSERT INTO %[1]s.company_employees(name,phone,account_type,department_id,active) VALUES('销售','13960009997','internal_employee',(SELECT id FROM %[1]s.company_departments WHERE active LIMIT 1),true) RETURNING id", schema)).Scan(&employeeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO "+schema+".employee_roles(employee_id,role_code) VALUES($1,'sales')", employeeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO "+schema+".customers(name,responsible_employee_id) VALUES('归属客户',$1) RETURNING id", employeeID).Scan(&customerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO "+schema+".customers(name) VALUES('其他客户') RETURNING id").Scan(&otherID); err != nil {
+		t.Fatal(err)
+	}
+	seedEnabledCustomerPortalProfiles(t, ctx, pool, schema, customerID, otherID)
+	if _, err := pool.Exec(ctx, "INSERT INTO "+schema+".customer_service_capabilities(customer_id,capability_code,enabled,config_json) VALUES($1,$2,true,'{}')", customerID, app.CapabilityDirectShip); err != nil {
+		t.Fatal(err)
+	}
+	login, err := repo.CreatePhoneVerifiedLoginSession(ctx, app.CreatePhoneVerifiedLoginSessionCommand{Identify: true, Registration: true, CredentialHash: strings.Repeat("f", 64), OpenID: "responsible-employee", Phone: "13960009997"})
+	if err != nil || login.AccountType != "employee" {
+		t.Fatalf("employee session: %v", err)
+	}
+	svc := app.NewService(repo, nil)
+	if _, err = svc.StartCustomerDelegation(ctx, login.Token, otherID); err == nil {
+		t.Fatal("unassigned customer allowed")
+	}
+	if _, err = svc.StartAdminPreview(ctx, login.Token, customerID); err == nil {
+		t.Fatal("legacy admin-only endpoint allowed")
+	}
+	issued, err := svc.StartCustomerDelegation(ctx, login.Token, customerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := svc.Me(ctx, issued.Token)
+	if err != nil || !current.CanActForCustomer || current.ActingEmployeeID != employeeID || current.MiniUserID != login.MiniUserID || current.CurrentCustomerID != customerID {
+		t.Fatalf("delegation context: %+v %v", current, err)
+	}
+	row, err := svc.SaveRecipientAddress(ctx, issued.Token, app.SaveCustomerRecipientAddressCommand{CustomerID: otherID, RecipientName: "门店", Phone: "13800138000", DetailAddress: "测试路", Actor: "forged"})
+	if err != nil || row.CustomerID != customerID {
+		t.Fatalf("save: %+v %v", row, err)
+	}
+	batch, err := svc.CreateDirectShipBatch(ctx, issued.Token, app.CreateDirectShipBatchCommand{CustomerID: otherID, SourceName: "代发单", TotalRows: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audited bool
+	if err = pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+schema+".audit_logs WHERE actor=$1 AND entity_type='direct_ship_import_batch' AND entity_id=$2 AND meta->>'customer_id'=$3)", fmt.Sprintf("employee:%d", employeeID), batch.ID, fmt.Sprint(customerID)).Scan(&audited); err != nil || !audited {
+		t.Fatalf("missing import audit: %v", err)
+	}
+	if err = svc.EndAdminPreview(ctx, issued.Token); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE actor=$1 AND meta->>'customer_id'=$2 AND ((entity_type='customer_delegation' AND action IN ('enter','exit') AND meta->>'employee_id'=$3 AND meta->>'employee_name'='销售' AND meta->>'customer_name'='归属客户') OR (entity_type='customer_recipient_address' AND action='create_recipient_address' AND entity_id=$4))", fmt.Sprintf("employee:%d", employeeID), fmt.Sprint(customerID), fmt.Sprint(employeeID), row.ID).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("audit count=%d err=%v", count, err)
+	}
+	issued, err = svc.StartCustomerDelegation(ctx, login.Token, customerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, "UPDATE "+schema+".customers SET responsible_employee_id=0 WHERE id=$1", customerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, "UPDATE "+schema+".customers SET responsible_employee_id=$2 WHERE id=$1", customerID, employeeID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.DeleteRecipientAddress(ctx, issued.Token, row.ID, row.Revision); err == nil {
+		t.Fatal("session still active after reassignment and restoration")
+	}
+	issued, err = svc.StartCustomerDelegation(ctx, login.Token, customerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.LogoutPreviewEmployee(ctx, login.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Me(ctx, issued.Token); err == nil {
+		t.Fatal("delegation survived employee logout")
+	}
+}

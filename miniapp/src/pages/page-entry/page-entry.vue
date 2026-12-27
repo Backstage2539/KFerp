@@ -102,7 +102,7 @@ async function load() {
       }))
     }
     if (request === sequence) {
-      publication.value = data.publication || null; document.value=data.document; images.value=local; sampleEnabled.value=!!data.sample_enabled
+      publication.value = data.publication || null; document.value=data.document; images.value=local; sampleEnabled.value=!!data.sample_enabled && !session.isCustomerPreview
       if(data.publication && sampleVersion.value!==data.publication.id){selectedKeys.value=[];sampleVersion.value=data.publication.id}
       if(data.document.kind==='function' && data.target_path) uni.redirectTo({url:'/'+data.target_path})
     }

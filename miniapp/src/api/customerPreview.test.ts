@@ -30,3 +30,14 @@ it('sends the employee credential to the server logout endpoint', async () => {
     method: 'POST', header: expect.objectContaining({ Authorization: 'Bearer employee-session' }),
   }))
 })
+
+it('requests delegated access only on explicit owner selection', async () => {
+  const request = vi.fn(options => options.success({ statusCode: 200, data: {} }))
+  vi.stubGlobal('uni', { request })
+  const { beginPreview } = await import('./customerPreview')
+  await beginPreview('employee', 74, true)
+  await beginPreview('employee', 75)
+  expect(request.mock.calls.map(([options]) => options.data)).toEqual([
+    { customer_id: 74, act_for_customer: true }, { customer_id: 75 },
+  ])
+})

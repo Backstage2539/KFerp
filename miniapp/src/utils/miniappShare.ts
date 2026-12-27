@@ -1,5 +1,5 @@
 import { fetchMiniappSharePolicy } from '../api/customerPortal'
-import { storedLoginSession } from '../stores/session'
+import { useSessionStore } from '../stores/session'
 
 export type MiniappSharePayload = {
   title: string
@@ -31,12 +31,14 @@ export function applyMiniappShareMenu(canShare: boolean, platform = runtimeShare
 }
 
 export async function refreshMiniappShareMenu(platform = runtimeSharePlatform()): Promise<void> {
+  // Temporary customer sessions deliberately leave the persisted employee login intact.
+  const session = useSessionStore()
+  const token = session.token
   try {
-    const token = storedLoginSession().token
     const policy = await fetchMiniappSharePolicy(token)
-    applyMiniappShareMenu(policy.can_share === true, platform)
+    if (session.token === token) applyMiniappShareMenu(policy.can_share === true, platform)
   } catch {
-    applyMiniappShareMenu(false, platform)
+    if (session.token === token) applyMiniappShareMenu(false, platform)
   }
 }
 

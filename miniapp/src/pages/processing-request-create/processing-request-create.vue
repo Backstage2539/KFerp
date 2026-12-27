@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { fetchWorkOrderTypes } from '../../api/customerPortal'
 import CustomerRoastOrder from '../../components/CustomerRoastOrder.vue'
 import CustomerWorkOrderForm from '../../components/CustomerWorkOrderForm.vue'
+import MainTabBar from '../../components/MainTabBar.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -24,7 +25,7 @@ const loading = ref(true)
 const loadError = ref('')
 const redirected = ref(false)
 const showFees = computed(() => session.capabilities.some(cap => cap.enabled && cap.code === 'settlement'))
-const mayProduce = computed(() => !!session.token && !!session.currentCustomerID && !session.isCustomerPreview &&
+const mayProduce = computed(() => !!session.token && !!session.currentCustomerID && !session.isReadOnlyPreview &&
   session.capabilities.some(cap => cap.enabled && cap.code === 'processing'))
 const {
   pullUpBrandRevealed,
@@ -91,6 +92,7 @@ onBeforeUnmount(() => { active = false })
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
+    <MainTabBar v-if="session.isCustomerPreview" banner-only />
     <text v-if="loading" class="state">正在核对商品…</text>
     <view v-else-if="loadError" class="state">
       <text>{{ loadError }}</text>

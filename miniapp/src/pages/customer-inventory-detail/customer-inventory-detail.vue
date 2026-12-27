@@ -17,6 +17,7 @@ import {
   type CustomerInventorySummary,
   type ProcessingRequest,
 } from '../../api/customerPortal'
+import MainTabBar from '../../components/MainTabBar.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -159,7 +160,7 @@ function productionDate(item: CustomerInventoryBatch): string {
 function shipFromStock() {
   if (navigating.value) return
   const item = asset.value
-  if (!item?.stock_actions?.includes('dispatch') || !item.dispatch_available_qty || !session.currentCustomerID) return
+  if (session.isReadOnlyPreview || !item?.stock_actions?.includes('dispatch') || !item.dispatch_available_qty || !session.currentCustomerID) return
   inventoryShipPrefill.stage(session.currentCustomerID, {
     product_id: Number(item.product_id || 0),
     bom_spec_id: item.bom_spec_id,
@@ -216,6 +217,7 @@ onShow(() => { void refreshMiniappShareMenu() })
     @touchcancel="handlePullUpBrandTouchCancel"
   >
     <EnvironmentBadge />
+    <MainTabBar v-if="session.isCustomerPreview" banner-only />
     <view v-if="loading" class="state-card"><text>库存详情加载中...</text></view>
     <view v-else-if="errorMessage" class="state-card error-card">
       <text>{{ errorMessage }}</text>
@@ -237,7 +239,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           <view><text class="label">实物可用</text><text>{{ asset?.physical_available_qty ?? asset?.available_qty ?? 0 }}</text></view>
           <view class="wide"><text class="label">所在仓库</text><text>{{ warehouses.join('、') || '暂无记录' }}</text></view>
         </view>
-        <view v-if="asset?.stock_actions?.includes('dispatch')" class="action-row">
+        <view v-if="!session.isReadOnlyPreview && asset?.stock_actions?.includes('dispatch')" class="action-row">
           <button class="primary" :disabled="navigating" @tap="shipFromStock">寄给收件人</button>
         </view>
       </view>

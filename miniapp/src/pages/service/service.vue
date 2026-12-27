@@ -99,7 +99,7 @@ type PickerOption<T = unknown> = {
 }
 
 const session = useSessionStore()
-const orderRecipientAccess = computed(() => session.isCustomerPreview || hasRecipientConsent(session))
+const orderRecipientAccess = computed(() => session.isReadOnlyPreview || hasRecipientConsent(session))
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -317,6 +317,8 @@ async function loadPage(pageNumber=1) {
       session.applyContext({
         mini_user_id: session.miniUserID,
         account_type: session.accountType,
+        can_act_for_customer: !!session.actingEmployeeID,
+        acting_employee_id: session.actingEmployeeID,
         employee_id: session.employeeID,
         employee_name: session.employeeName,
         roles: session.roles,
@@ -955,6 +957,7 @@ onShow(() => { void refreshMiniappShareMenu() })
     @touchcancel="handlePullUpBrandTouchCancel"
   >
     <EnvironmentBadge />
+    <MainTabBar v-if="inventoryDispatch && session.isCustomerPreview" banner-only />
     <view v-if="serviceKey !== 'inventory' && !inventoryDispatch" class="header">
       <text class="eyebrow">{{ themeMeta.eyebrow }}</text>
       <text class="title">{{ title }}</text>
@@ -982,7 +985,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         :customer-id="session.currentCustomerID"
         :entry-mode="directShipEntryMode"
         :inventory-selection="inventoryShipSelection || undefined"
-        :read-only="session.isCustomerPreview"
+        :read-only="session.isReadOnlyPreview"
         :recipient-access="orderRecipientAccess"
       />
       <CustomerDirectShipPanel
@@ -992,7 +995,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         :customer-id="session.currentCustomerID"
         order-mode="product_order"
         :stock-purchase="stockPurchase"
-        :read-only="session.isCustomerPreview"
+        :read-only="session.isReadOnlyPreview"
         :recipient-access="orderRecipientAccess"
       />
       <CustomerProcessingPanel
@@ -1007,7 +1010,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         :customer-id="session.currentCustomerID"
         :customer-name="session.currentCustomerName"
         :refresh-revision="inventoryRefreshRevision"
-        :read-only="session.isCustomerPreview"
+        :read-only="session.isReadOnlyPreview"
       />
       <template v-else-if="serviceKey === 'settlement'">
         <template v-if="session.token && canViewSettlement">

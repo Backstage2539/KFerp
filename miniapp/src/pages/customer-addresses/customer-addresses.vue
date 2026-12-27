@@ -10,6 +10,7 @@ import {
   type CustomerRecipientAddress,
   type CustomerRecipientAddressPayload,
 } from '../../api/customerPortal'
+import MainTabBar from '../../components/MainTabBar.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import RecipientConsent from '../../components/RecipientConsent.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
@@ -17,6 +18,7 @@ import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
 import { useCustomerOrderDraftStore, type CustomerOrderMode, type CustomerOrderRecipient } from '../../stores/customerOrderDraft'
 import { useSessionStore } from '../../stores/session'
 import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMenu } from '../../utils/miniappShare'
+import { customerRecipientRows } from '../../utils/customerOrderEntry'
 import { consentScope, hasRecipientConsent } from '../../utils/recipientConsent'
 import { restoreRegistrationSession } from '../../utils/registrationSession'
 
@@ -125,7 +127,7 @@ async function load() {
   try {
     const data = await fetchRecipientAddresses(session.token)
     if (!canAccess(revision)) return
-    rows.value = data.rows || []
+    rows.value = customerRecipientRows(data.rows, session.currentCustomerID)
     initializeOrderEditor()
   } catch (error) {
     if (canAccess(revision)) errorMessage.value = error instanceof Error ? error.message : '收件地址加载失败'
@@ -213,6 +215,7 @@ async function save(saveAndUse = false) {
       ? await updateRecipientAddress(session.token, form.id, payload)
       : await createRecipientAddress(session.token, payload)
     if (!canAccess(revision)) return
+    if (Number(saved.customer_id) !== session.currentCustomerID) throw new Error('客户数据不匹配，请返回后重试')
     uni.showToast({ title: '收件客户已保存', icon: 'success' })
     if (saveAndUse && isOrderFlow.value) {
       stageForOrder(saved)
@@ -268,6 +271,7 @@ onShareTimeline(defaultMiniappTimelineShare)
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
+    <MainTabBar v-if="session.isCustomerPreview" banner-only />
     <RecipientConsent v-if="!consentGranted" @accepted="refreshAccess" @declined="declineAccess" />
     <template v-else>
       <view class="header">

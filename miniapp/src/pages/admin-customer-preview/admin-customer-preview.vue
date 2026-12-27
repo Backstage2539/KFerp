@@ -20,10 +20,10 @@ const loading = ref(false)
 const opening = ref(false)
 const error = ref('')
 let requestVersion = 0
-const isAdmin = computed(() => session.accountType === 'employee' && session.roles.includes('admin'))
+const isEmployee = computed(() => session.accountType === 'employee')
 
 async function load(append = false) {
-  if (!isAdmin.value || !session.token) return
+  if (!isEmployee.value || !session.token) return
   const version = ++requestVersion
   const token = session.token
   const nextPage = append ? page.value + 1 : 1
@@ -51,21 +51,22 @@ async function load(append = false) {
 }
 
 async function openCustomer(customer: PreviewCustomer) {
-  if (!isAdmin.value || opening.value || !customer.id) return
+  if (!isEmployee.value || opening.value || !customer.id) return
   const employeeToken = session.token
   opening.value = true
   error.value = ''
   let previewToken = ''
   try {
-    const result = await beginPreview(employeeToken, customer.id)
+    const actForCustomer = customer.can_act_for_customer === true
+    const result = await beginPreview(employeeToken, customer.id, actForCustomer)
     previewToken = result.token
     const context = await fetchMe(previewToken)
-    if (session.token !== employeeToken || !isAdmin.value) {
+    if (session.token !== employeeToken || !isEmployee.value) {
       void exitPreview(previewToken).catch(() => {})
       return
     }
     if (context.current_customer_id !== customer.id) throw new Error('客户预览身份不匹配，请重试')
-    session.beginCustomerPreview(previewToken, context)
+    session.beginCustomerPreview(previewToken, context, actForCustomer)
     requestVersion++
     uni.reLaunch({ url: '/pages/home/home' })
   } catch (cause) {
@@ -103,19 +104,19 @@ onShareTimeline(defaultMiniappTimelineShare)
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
-    <text class="title">客户只读预览</text>
-    <text class="subtitle">选择客户后，可查看该客户的小程序。预览期间不能修改业务数据。</text>
-    <view v-if="error && !isAdmin" class="state error">{{ error }} <button @tap="restoreAndLoad">重试</button></view>
-    <view v-else-if="loading && !isAdmin" class="state">正在加载账号...</view>
-    <view v-else-if="!isAdmin" class="state">仅管理员可以使用此功能</view>
+    <text class="title">代客操作</text>
+    <text class="subtitle">可为你负责的客户办理已开通的业务。提交后立即生效，操作记录会显示你的员工身份。</text>
+    <view v-if="error && !isEmployee" class="state error">{{ error }} <button @tap="restoreAndLoad">重试</button></view>
+    <view v-else-if="loading && !isEmployee" class="state">正在加载账号...</view>
+    <view v-else-if="!isEmployee" class="state">请先登录员工账号</view>
     <template v-else>
       <view class="search-row"><input v-model="query" placeholder="搜索客户名称" confirm-type="search" @confirm="load(false)" /><button @tap="load(false)">搜索</button></view>
       <view v-if="error" class="state error">{{ error }}</view>
       <view v-if="loading && !rows.length" class="state">正在加载客户...</view>
-      <view v-else-if="!rows.length" class="state">暂无客户</view>
+      <view v-else-if="!rows.length" class="state">暂无符合条件的客户</view>
       <view v-for="customer in rows" :key="customer.id" class="customer-row">
         <text>{{ customer.name }}</text>
-        <button :disabled="opening" @tap="openCustomer(customer)">查看</button>
+        <button :class="{ 'view-only': !customer.can_act_for_customer }" :disabled="opening" @tap="openCustomer(customer)">{{ customer.can_act_for_customer ? '代客操作' : '仅查看' }}</button>
       </view>
       <button v-if="hasNext" :loading="loading" :disabled="loading || opening" @tap="load(true)">加载更多</button>
     </template>
@@ -130,6 +131,8 @@ onShareTimeline(defaultMiniappTimelineShare)
 .search-row, .customer-row { display: flex; align-items: center; gap: 20rpx; padding: 20rpx; margin-bottom: 16rpx; background: white; border-radius: 16rpx; }
 .search-row input, .customer-row text { flex: 1; min-width: 0; }
 .search-row button, .customer-row button { margin: 0; font-size: 26rpx; color: #fff; background: #225941; }
+.customer-row button { flex-shrink: 0; }
+.customer-row .view-only { color: #315b44; background: #edf4ef; }
 .state { padding: 24rpx 0; color: #66756c; }
 .error { color: #a23526; }
 </style>
