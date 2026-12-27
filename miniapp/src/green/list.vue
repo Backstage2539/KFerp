@@ -470,7 +470,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text class="title">{{ batch.no }} ›</text>
           <text class="muted batch-updated">最后更新　{{ batch.updated_at ? localTime(batch.updated_at) : '时间未记录' }}</text>
           <MilestoneTrack :track="tracks[index]" />
-          <view class="dimension-grid"><view v-for="field in cardFields(config,batch)" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.kind==='table' ? field.id : undefined"><template v-if="field.kind==='table'"><text class="card-name" :data-table="field.kind==='table' ? field.id : undefined">{{ field.name }}</text><text class="batch-link" :data-table="field.kind==='table' ? field.id : undefined">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
+          <view class="dimension-grid"><view v-for="field in cardFields(config,batch,tracks[index])" :key="field.id" class="dimension-card" :style="cardStyle(field)" :data-table="field.kind==='table' ? field.id : undefined"><template v-if="field.kind==='table'"><text class="card-name" :data-table="field.kind==='table' ? field.id : undefined">{{ field.name }}</text><text class="batch-link" :data-table="field.kind==='table' ? field.id : undefined">打开表格 ›</text></template><template v-else><text class="card-name">{{ field.name }}</text><BatchValue :field="field" :value="batch.values[field.id]" /></template></view></view>
           <view v-if="openNo===batch.no" class="swipe-cover" />
         </view>
       </view>

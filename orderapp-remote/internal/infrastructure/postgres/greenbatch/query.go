@@ -2,6 +2,7 @@ package greenbatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -57,10 +58,26 @@ const filledTableFields = `ARRAY(
  WHERE t.batch_no=b.no AND t.scope='instance'
  ORDER BY t.field_id)`
 
+// Use the same progress inputs on the list and when a batch starts its own
+// display selection. The linked-batch picker does not need to read table rows.
+var detailColumns = strings.ReplaceAll(columns, "green_batches.no", "b.no") + ", " + filledTableFields + ", NULLIF(b.updated_at,'epoch'::timestamptz)"
+
+func scanBatchDetail(row pgx.Row, cursor ...any) (app.Batch, error) {
+	var b app.Batch
+	fields := append(batchScanFields(&b), &b.FilledTableFields, &b.UpdatedAt)
+	err := row.Scan(append(fields, cursor...)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = app.ErrMissing
+	}
+	return b, err
+}
+
 // Both listing and aggregation operate on the same set of active batches.
 // Scalar membership keeps a selection of rack 1 distinct from 10 or 0001.
 const batchMatches = `FROM @.green_batches b WHERE deleted_at IS NULL AND
- (@search='' OR strpos(lower(no),lower(@search))>0 OR strpos(lower(note),lower(@search))>0 OR EXISTS (SELECT 1 FROM jsonb_each(vals) v JOIN jsonb_array_elements((SELECT config->'fields' FROM @.green_batch_config WHERE singleton)) f
+ (@search='' OR strpos(lower(no),lower(@search))>0 OR strpos(lower(note),lower(@search))>0
+ OR EXISTS (SELECT FROM @.green_batch_number_history h WHERE h.batch_id=b.id AND strpos(lower(h.no),lower(@search))>0)
+ OR EXISTS (SELECT 1 FROM jsonb_each(vals) v JOIN jsonb_array_elements((SELECT config->'fields' FROM @.green_batch_config WHERE singleton)) f
   ON f->>'id'=v.key AND coalesce(f->>'legacy_kind',f->>'kind') IN ('text','date','range','number','link') CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(v.value)='array' THEN v.value ELSE jsonb_build_array(v.value) END) x WHERE strpos(lower(x),lower(@search))>0)
  OR EXISTS(SELECT FROM jsonb_array_elements(issued) i WHERE i->>'kind'='text' AND strpos(lower(i->>'value'),lower(@search))>0)
  OR EXISTS(SELECT FROM @.green_record_tables t JOIN @.green_record_rows r ON r.table_id=t.id CROSS JOIN LATERAL jsonb_each_text(r.vals) v JOIN jsonb_array_elements(t.cols) col ON col->>'id'=v.key AND col->>'kind'<>'image' AND NOT coalesce((col->>'deleted')::boolean,false)
@@ -167,8 +184,7 @@ func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, erro
 	if err != nil {
 		return out, err
 	}
-	sql := `SELECT ` + strings.ReplaceAll(columns, "green_batches.no", "b.no") + `, ` + filledTableFields + `,
- NULLIF(b.updated_at,'epoch'::timestamptz), ` + col + `,id ` + matches
+	sql := "SELECT " + detailColumns + ", " + col + `,id ` + matches
 	limit := 10
 	if q.Cursor != "" {
 		t, id, ok := strings.Cut(q.Cursor, "|")
@@ -196,10 +212,10 @@ func (s Store) Query(ctx context.Context, q app.BatchQuery) (app.BatchPage, erro
 			out.Next = cursor
 			break
 		}
-		var b app.Batch
 		var at time.Time
 		var id int64
-		if err = rows.Scan(&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields, &b.FilledTableFields, &b.UpdatedAt, &at, &id); err != nil {
+		b, err := scanBatchDetail(rows, &at, &id)
+		if err != nil {
 			return out, err
 		}
 		cursor = fmt.Sprintf("%s|%d", at.UTC().Format(time.RFC3339Nano), id)

@@ -101,6 +101,10 @@ func (c *Config) configureGroup(ch Change) error {
 		return ErrMissing
 	}
 	c.Groups[i] = name
+	if display, ok := c.GroupDisplays[ch.ID]; ok {
+		c.GroupDisplays[name] = display
+		delete(c.GroupDisplays, ch.ID)
+	}
 	for j := range c.Fields {
 		if c.Fields[j].Group == ch.ID {
 			c.Fields[j].Group = name

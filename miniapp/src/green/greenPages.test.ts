@@ -172,6 +172,25 @@ it('refreshes the same batch milestone on return from settings without changing 
   expect(text(root)).toContain(localTime(row.updated_at))
  } finally {app.unmount()}
 })
+it('uses the visible milestone for each inherited card while leaving batch overrides intact on refresh',async()=>{
+ const record={id:'data',kind:'table',name:'记录',active:true,group:'发酵'}
+ const fields=[...config.fields,record]
+ const base={...config,fields,groups:['鲜果信息','发酵'],defaults:['farmer'],group_displays:{发酵:['variety']}}
+ const fresh={no:'V1',version:1,display:null,values:{farmer:'王禾',variety:'黄波旁',quantity:0},table_fields:['data']}
+ const ferment={...fresh,no:'V2',filled_table_fields:['data']}
+ const rows=[fresh,ferment,{...ferment,no:'V3',display:['quantity']},{...ferment,no:'V4',display:[]}]
+ api.getConfig.mockResolvedValue(base)
+ api.queryBatches.mockResolvedValue({rows,next:''})
+ const {root,app}=await mount(List)
+ const cards=()=>find(root,n=>hasClass(n,'swipe-card')).map(card=>find(card,n=>hasClass(n,'card-name')).map(text))
+ try {
+  expect(cards()).toEqual([['农户'],['品种'],['鲜果数量'],[]])
+  api.getConfig.mockResolvedValue({...base,version:2,groups:['发酵','鲜果信息']})
+  for (const show of hooks.show) await show()
+  await settle()
+  expect(cards()).toEqual([['农户'],['农户'],['鲜果数量'],[]])
+ } finally {app.unmount()}
+})
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
  const rows=['PW-01','PW-02'].map(no=>({no,version:4,display:[],values:{}}))
  api.getConfig.mockResolvedValue(config)

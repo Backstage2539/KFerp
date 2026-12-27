@@ -42,6 +42,8 @@ type Config struct {
 	QuickFiltersVersion int      `json:"quick_filters_version"`
 
 	Groups []string `json:"groups"`
+	// Missing keys inherit Defaults. An explicit empty list hides the dimension cards.
+	GroupDisplays map[string][]string `json:"group_displays,omitempty"`
 
 	TagFields []string   `json:"tag_fields"`
 	Rule      []RulePart `json:"rule,omitempty"`
@@ -164,6 +166,24 @@ func (c *Config) Apply(change Change, newID string) error {
 			return err
 		}
 		c.Defaults = append([]string{}, change.Fields...)
+	case "group_display", "reset_group_display":
+		if !slices.Contains(c.Groups, change.ID) {
+			return ErrMissing
+		}
+		if change.Action == "reset_group_display" {
+			delete(c.GroupDisplays, change.ID)
+			break
+		}
+		if change.Fields == nil {
+			return invalid("请指定分类展示字段")
+		}
+		if err := c.Selection(change.Fields); err != nil {
+			return err
+		}
+		if c.GroupDisplays == nil {
+			c.GroupDisplays = make(map[string][]string)
+		}
+		c.GroupDisplays[change.ID] = slices.Clone(change.Fields)
 	case "add", "field":
 		if err := c.configureField(change, newID); err != nil {
 			return err
@@ -196,7 +216,11 @@ func (c *Config) Apply(change Change, newID string) error {
 				break
 			}
 		}
-		c.Defaults = slices.DeleteFunc(c.Defaults, func(id string) bool { return id == change.ID })
+		removed := func(id string) bool { return id == change.ID }
+		c.Defaults = slices.DeleteFunc(c.Defaults, removed)
+		for name, fields := range c.GroupDisplays {
+			c.GroupDisplays[name] = slices.DeleteFunc(fields, removed)
+		}
 	default:
 		return invalid("未知设置操作")
 	}
