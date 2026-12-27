@@ -131,6 +131,9 @@ describe('employee order detail presentation', () => {
   it('retains the list query while navigating to a detail page and back', () => {
     rememberEmployeeOrderListQuery('金色山脉')
     expect(employeeOrderListQuery()).toBe('金色山脉')
+    rememberEmployeeOrderListQuery('收件地址', 7)
+    expect(employeeOrderListQuery(7)).toBe('收件地址')
+    expect(employeeOrderListQuery(8)).toBe('')
     rememberEmployeeOrderListQuery('')
     expect(employeeOrderListQuery()).toBe('')
   })

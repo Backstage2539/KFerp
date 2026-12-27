@@ -2856,6 +2856,9 @@ func TestOrderAPIListFulfillmentScopeAllowsCustomerWorkbenchPermission(t *testin
 	if repo.query.EmployeeID != 7 {
 		t.Fatalf("orders API employee id = %d, want 7", repo.query.EmployeeID)
 	}
+	if !repo.query.CustomerView {
+		t.Fatal("customer order searches must never match internal payments")
+	}
 	if repo.query.FulfillmentEmployeeID != 7 {
 		t.Fatalf("orders API fulfillment employee id = %d, want 7", repo.query.FulfillmentEmployeeID)
 	}

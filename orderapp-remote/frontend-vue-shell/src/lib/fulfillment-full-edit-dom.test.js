@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
+    if (['OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -608,4 +608,54 @@ test('原单重开时展示两个加工行的真实豆款与合计，取消加�
     checks[0].click();await flush()
     assert.match(document.querySelector('.order-summary').textContent,/预计合计 ¥996.00/)
   } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('列表支持按收件信息和付款金额搜索，按需查看付款凭证，不展开或编辑订单', async t => {
+  const {component} = await loadComponent('../views/OrdersView.vue')
+  const oldFetch = globalThis.fetch
+  window.history.replaceState({}, '', '/app/vue-shell?view=orders')
+  window.localStorage.setItem('auth_token', 'test-token')
+  window.HTMLDialogElement.prototype.showModal = function(){this.open=true}
+  window.HTMLDialogElement.prototype.close = function(){this.open=false;this.dispatchEvent(new Event('close'))}
+  const row = {id:55, order_no:'SO-55', has_payment_voucher:true}
+  const paths = [], requests = []
+  const key = 'sales_order_assets/payment_voucher/付款 #?100%.png'
+  globalThis.fetch=async(url,options)=>{
+    const path = new URL(url)
+    paths.push(path)
+    if(path.pathname==='/app/api/orders') return response({rows:[row,{id:56,order_no:'SO-56'}],summary:{orders:2}})
+    if(path.pathname==='/app/api/orders/55/detail') return response({edit_data:{payment_voucher:{id:99,object_key:key}}})
+    if(path.pathname.startsWith('/app/assets/')) {
+      requests.push({path,options})
+      return new Response('png',{headers:{'Content-Type':'image/png'}})
+    }
+    return response({})
+  }
+  const app = createApp(component,{actor:{permissions:['orders.read']}})
+  t.after(()=>{app.unmount();globalThis.fetch=oldFetch;window.localStorage.clear();window.history.replaceState({},'','/vue-shell?view=orders')})
+  app.mount('#app');await flush()
+  const input = document.querySelector('.filters input')
+  for(const term of ['收件人','收件地址','付款金额']) assert.ok(input.placeholder.includes(term),term)
+  input.value=' 云南路 '
+  input.dispatchEvent(new Event('input',{bubbles:true}))
+  input.dispatchEvent(new window.KeyboardEvent('keyup', {key:'Enter'}))
+  await flush()
+  assert.equal(paths.filter(path=>path.pathname==='/app/api/orders').at(-1).searchParams.get('q'),'云南路')
+  assert.equal(paths.some(path=>path.pathname.endsWith('/detail')),false)
+  assert.equal(requests.length,0)
+  assert.equal([...document.querySelectorAll('.expandable-order button')].filter(el=>el.textContent==='查看付款凭证').length,1)
+  button('查看付款凭证').click();await flush()
+  assert.equal(document.querySelector('.order-detail-drawer,.inline-detail'),null)
+  assert.equal(requests.length,1)
+  assert.equal(requests[0].path.pathname,'/app/assets/'+key.split('/').map(encodeURIComponent).join('/'))
+  assert.equal(requests[0].options.headers.Authorization,'Bearer test-token')
+  assert.equal(requests[0].options.redirect,'error')
+  const blobURL=document.querySelector('dialog[open] img').getAttribute('src')
+  assert.match(blobURL,/^blob:/)
+  document.querySelector('dialog[open]').close();await flush()
+  await assert.rejects(oldFetch(blobURL))
+  document.querySelector('.inline-toggle').click();await flush()
+  assert.ok(button('查看付款凭证',document.querySelector('.inline-detail')))
+  document.querySelector('.order-link').click();await flush()
+  assert.ok(button('查看付款凭证',document.querySelector('.order-summary')))
 })

@@ -4,13 +4,14 @@ import { defaultMiniappShare, defaultMiniappTimelineShare, refreshMiniappShareMe
 import { computed, ref, watch, reactive, onUnmounted } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { MiniRequestError } from '../api/client'
-import { type Batch, type Config, type Field, type Value, hasValue, isDateField, orderedGroups, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
+import { type Batch, type Config, type Field, type Value, hasValue, inheritedDisplay, isDateField, orderedGroups, cardStyle, regularChoice, employeeName, localTime } from '../utils/greenBatch'
 import { findTags, getConfig, getBatch, saveBatch, previewNumber, errorText } from './api'
 import { registerTableDraft, type LocalTable, draftPayload } from './records'
 import { useSessionStore } from '../stores/session'
 import CardEditor from './CardEditor.vue'
 import BatchValue from './BatchValue.vue'
 import FieldSelection from './FieldSelection.vue'
+import RenumberBatch from './RenumberBatch.vue'
 const no = ref('')
 const copyFrom = ref('')
 const draftTitle = computed(() => copyFrom.value ? '复制批次' : '新建批次')
@@ -22,6 +23,8 @@ const textValues = ref<Record<string,string>>({})
 const display = ref<string[] | null>(null)
 const edit = ref(false)
 const busy = ref(false)
+const changingNumber = ref(false)
+let readRevision = 0
 const error = ref('')
 const editingCard=ref('')
 const legacyHints=ref<Record<string,string>>({})
@@ -124,15 +127,29 @@ async function startDraft(source?: Batch) {
   edit.value = true; showSelection.value = false; error.value = ''
   uni.setNavigationBarTitle({title:no.value ? '编辑批次' : draftTitle.value})
 }
+function acceptNumber(record: Batch) {
+  ++readRevision
+  no.value = record.no
+  batch.value = record
+  changingNumber.value = false
+  error.value = ''
+  uni.showToast({title:'批次号已更新'})
+}
 async function reload() {
+  const read = ++readRevision
+  changingNumber.value = false
   error.value = ''
   try {
     const lookup = no.value || copyFrom.value
     const [config,record] = await Promise.all([getConfig(),lookup ? getBatch(lookup) : Promise.resolve(undefined)])
+    if (read !== readRevision) return
     cfg.value = config; batch.value = no.value ? record : undefined
     if (!no.value) await startDraft(record)
     else { edit.value = false; uni.setNavigationBarTitle({title:'批次详情'}) }
-  } catch (e) { cfg.value = undefined; batch.value = undefined; error.value = errorText(e) }
+  } catch (e) {
+    if (read !== readRevision) return
+    cfg.value = undefined; batch.value = undefined; error.value = errorText(e)
+  }
 }
 function routeBatchNo(value: unknown) {
   const raw = String(value || '')
@@ -143,11 +160,17 @@ onLoad((options) => {
   copyFrom.value = no.value ? '' : routeBatchNo(options?.copy_from)
 })
 onShow(async () => {
+  if (changingNumber.value) return
   if (!edit.value || !cfg.value) { await reload(); return }
   // Returning from the camera or photo preview must preserve the current draft.
   try { await getConfig() } catch (e) { error.value = errorText(e); if (e instanceof MiniRequestError && [401,403].includes(e.statusCode)) cfg.value = undefined }
 })
-function setMode(custom: boolean) { display.value = custom ? display.value ?? [...(cfg.value?.defaults || [])] : null }
+function setMode(custom: boolean) {
+  if (!custom) display.value = null
+  else if (!display.value && cfg.value) {
+    display.value = [...inheritedDisplay(cfg.value, {values: values.value, filled_table_fields: batch.value?.filled_table_fields})]
+  }
+}
 function inputValue(event: unknown) {
   return (event as {detail: {value: string}}).detail.value
 }
@@ -179,20 +202,27 @@ onShow(() => { void refreshMiniappShareMenu() })
 </script>
 <template>
   <view class="green-page">
-    <view v-if="error" class="error">{{ error }}　<text @tap="refresh">重新读取</text></view>
-    <template v-if="cfg">
-      <view class="section"><text class="title">{{ no || draftTitle }}</text><text v-if="copyFrom" class="muted">复制自 {{ copyFrom }}</text><template v-if="needsPreview">
-        <view v-if="previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
-        <text v-else class="label">{{ preview ? '预计批次号　'+preview : '读取预计批次号…' }}</text>
-        <text v-if="preview" class="muted">请按保存成功后的正式批次号写袋。</text>
-      </template><text v-else-if="!no" class="muted">批次号将在保存后生成</text></view>
-      <view v-if="edit && !no && textParts.length" class="section">
-        <text class="label">批次号自定义文本</text>
-        <view v-for="part in textParts" :key="part.field">
-          <text class="muted">{{ part.name }}</text>
-          <input :value="textValues[part.field] || ''" :placeholder="'填写'+part.name" maxlength="60" @input="textValues[part.field]=inputValue($event)" />
+    <view v-if="cfg || error" class="batch-header">
+      <template v-if="cfg">
+        <view class="batch-heading">
+          <view class="batch-identity">
+            <text v-if="no" class="title">{{ no }}</text>
+            <text v-else-if="!needsPreview" class="label">批次号将在保存后生成</text>
+            <text v-else class="label">{{ preview ? '预计批次号　'+preview : previewMessage ? '批次号预览失败' : '读取预计批次号…' }}</text>
+            <button v-if="!edit && batch" class="renumber-open" @tap="changingNumber=true">修改批次号</button>
+          </view>
+          <button v-if="edit" class="primary batch-action" :loading="busy" :disabled="busy || (needsPreview && !preview)" @tap="save">保存批次</button>
+          <button v-else-if="batch" class="primary batch-action" @tap="startDraft(batch)">编辑批次</button>
         </view>
-      </view>
+        <text v-if="copyFrom" class="muted">复制自 {{ copyFrom }}</text>
+        <view v-if="needsPreview && previewMessage" class="error">{{ previewMessage }} <text @tap="revision++">重试</text>　<text @tap="refresh">重新读取</text></view>
+        <text v-else-if="needsPreview" class="muted">请按保存成功后的正式批次号写袋。</text>
+      </template>
+      <view v-if="error" class="error">{{ error }}　<text @tap="refresh">重新读取</text></view>
+    </view>
+    <template v-if="cfg">
+      <RenumberBatch v-if="changingNumber && batch" :config="cfg" :batch="batch"
+        @close="changingNumber=false" @changed="acceptNumber" @refresh="reload" />
       <view v-for="group in groups" :key="group" class="section">
         <text class="label">{{ group }}</text>
         <view class="dimension-grid">
@@ -220,7 +250,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <text v-else class="batch-note-text">{{ batch?.note }}</text>
       </view>
       <view v-if="issuedParts.length" class="section">
-        <text class="label">发号时的编号明细</text>
+        <text class="label">上次自动发号时的编号明细</text>
         <view v-for="part in issuedParts" :key="part.field" class="row">
           <text>{{ part.name }} · {{ part.value }}</text>
           <text v-if="part.segment !== part.value">{{ part.segment }}</text>
@@ -228,12 +258,20 @@ onShow(() => { void refreshMiniappShareMenu() })
       </view>
       <template v-if="edit">
         <view class="section">
-          <text class="label" @tap="showSelection=!showSelection">本批次展示字段 · {{ display===null ? '跟随默认' : '自定义' }} ›</text>
-          <template v-if="showSelection"><view class="toolbar"><button :class="{primary:display===null}" @tap="setMode(false)">跟随默认</button><button :class="{primary:display!==null}" @tap="setMode(true)">自定义</button></view>
+          <text class="label" @tap="showSelection=!showSelection">本批次展示字段 · {{ display===null ? '跟随策略' : '自定义' }} ›</text>
+          <template v-if="showSelection">
+            <text class="muted">本批次自定义优先。跟随策略时，优先跟随当前分类，未设置时用默认展示。</text>
+            <view class="toolbar"><button :class="{primary:display===null}" @tap="setMode(false)">跟随策略</button><button :class="{primary:display!==null}" @tap="setMode(true)">自定义</button></view>
             <FieldSelection v-if="display!==null" :fields="cfg.fields" :selected="display" @change="display=$event" />
           </template>
         </view>
-        <button class="primary" :loading="busy" :disabled="busy || (needsPreview && !preview)" @tap="save">保存批次</button>
+        <view v-if="!no && textParts.length" class="section">
+          <text class="label">批次号自定义文本</text>
+          <view v-for="part in textParts" :key="part.field">
+            <text class="muted">{{ part.name }}</text>
+            <input :value="textValues[part.field] || ''" :placeholder="'填写'+part.name" maxlength="60" @input="textValues[part.field]=inputValue($event)" />
+          </view>
+        </view>
       </template>
       <template v-else>
         <view v-if="batch?.corrections?.length" class="section">
@@ -243,13 +281,21 @@ onShow(() => { void refreshMiniappShareMenu() })
             <text class="muted">{{ employeeName(change.actor) }}　{{ localTime(change.at) }}</text>
           </view>
         </view>
-        <button class="primary" @tap="startDraft(batch)">编辑批次</button>
       </template>
     </template>
   </view>
 </template>
 <style>
 @import "./green.css";
+.batch-header {position:sticky;top:0;z-index:10;margin:-24rpx -24rpx 20rpx;padding:20rpx 28rpx;background:white;border-bottom:1rpx solid #dce5df}
+.batch-heading {display:flex;align-items:flex-start;justify-content:space-between;gap:16rpx}
+.batch-identity {min-width:0;padding-top:14rpx}
+.batch-identity .title,.batch-identity .label {margin:0;line-height:48rpx;max-height:144rpx;overflow-y:auto;word-break:break-all}
+.batch-header .muted {margin:6rpx 0 0;max-height:72rpx;line-height:36rpx;overflow-y:auto;word-break:break-all}
+.green-page .batch-action {flex:none;margin:0;padding:0 28rpx;line-height:80rpx;border-radius:14rpx;white-space:nowrap;font-weight:600}
+.green-page .batch-action[disabled] {opacity:.55}
+.green-page .renumber-open {margin:0;padding:0;background:transparent;color:#206349;font-size:26rpx;line-height:64rpx;text-align:left;width:fit-content}
+.batch-action::after,.renumber-open::after {border:0}
 .dimension-card .clear-date {margin:0;padding:8rpx 0;background:transparent;color:inherit;text-align:left;line-height:1.5;font-size:24rpx}
 .clear-date::after {border:none}
 .batch-note-input {width:100%;min-height:80rpx;box-sizing:border-box}

@@ -132,7 +132,10 @@ func (r Repository) RegisterOrderReceipt(ctx context.Context, cmd app.OrderRecei
 
 // OrderReceipts exposes only receipt facts allocated solely to this order.
 func (r Repository) OrderReceipts(ctx context.Context, orderID int64) ([]app.OrderReceiptHistory, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id,receipt_no,COALESCE(receipt_date::text,''),actual_cents,receivable_cents,payment_method,voucher_asset_id,actor FROM %s.cash_receipts WHERE (source_type='single_payment' AND allocations @> jsonb_build_array(jsonb_build_object('order_id',$1::bigint))) OR (source_type='initial_order' AND source_id=$1) ORDER BY id DESC`, r.schema), orderID)
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT r.id,receipt_no,COALESCE(receipt_date::text,''),actual_cents,receivable_cents,payment_method,voucher_asset_id,actor,
+        COALESCE(a.object_key,'') FROM %[1]s.cash_receipts r
+        LEFT JOIN %[1]s.sales_order_assets a ON a.id=r.voucher_asset_id AND a.kind='payment_voucher'
+        WHERE (source_type='single_payment' AND allocations @> jsonb_build_array(jsonb_build_object('order_id',$1::bigint))) OR (source_type='initial_order' AND source_id=$1) ORDER BY r.id DESC`, r.schema), orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +143,11 @@ func (r Repository) OrderReceipts(ctx context.Context, orderID int64) ([]app.Ord
 	result := []app.OrderReceiptHistory{}
 	for rows.Next() {
 		var v app.OrderReceiptHistory
-		if err = rows.Scan(&v.ReceiptID, &v.ReceiptNo, &v.ReceiptDate, &v.ActualCents, &v.ReceivableCents, &v.PaymentMethod, &v.VoucherAssetID, &v.Actor); err != nil {
+		var key string
+		if err = rows.Scan(&v.ReceiptID, &v.ReceiptNo, &v.ReceiptDate, &v.ActualCents, &v.ReceivableCents, &v.PaymentMethod, &v.VoucherAssetID, &v.Actor, &key); err != nil {
 			return nil, err
 		}
+		v.PaymentVoucherURL = salesOrderAssetURL(key)
 		result = append(result, v)
 	}
 	return result, rows.Err()

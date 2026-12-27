@@ -15,6 +15,17 @@ func AuthorizationMiddleware(authz AuthzService) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			path := strings.TrimPrefix(c.Request().URL.Path, "/app")
+			if isPaymentVoucherPath(path) {
+				actor, ok, err := CurrentActor(c, authz)
+				if err != nil || !ok {
+					return permissionJSONError(c, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
+				}
+				if actor.AccountType == AccountTypeChannelCustomer || (!actor.Can("orders.read") && !actor.Can("orders.write") && !actor.Can("finance.read")) {
+					return permissionJSONError(c, http.StatusForbidden, map[string]string{"error": "需要内部订单或财务查看权限"})
+				}
+				c.Set("payment_voucher_authorized", true)
+				return next(c)
+			}
 			if isOrderResolutionRequest(c.Request().Method, path) {
 				actor, ok, err := CurrentActor(c, authz)
 				if err != nil || !ok {

@@ -28,3 +28,18 @@ it('allows deselecting at the limit', () => {
  expect(toggleField(selected, '10')).toEqual(selected)
  expect(toggleField(selected, '0')).toEqual(selected.slice(1))
 })
+
+it('picks one policy from batch, latest populated category or defaults, without merging empty selections', () => {
+ const cfg = { ...config, groups: ['鲜果信息', '发酵', '干燥'], group_displays:{鲜果信息:['a'], 发酵:['b']},
+  fields: [field('a'), field('b'), field('c',false), {...field('record'), group:'发酵', kind:'table' as const}, {...field('rack'), group:'干燥'}] }
+ const fresh = { ...batch, values:{ a:0,b:2,record:'历史',c:3 }, table_fields:['record'] }
+ const ferment = { ...fresh, filled_table_fields:['record'] }
+ expect(cardFields(cfg,fresh).map(f=>f.id)).toEqual(['a'])
+ expect(cardFields(cfg,ferment).map(f=>f.id)).toEqual(['b'])
+ expect(cardFields(cfg,{...ferment,display:['a']}).map(f=>f.id)).toEqual(['a'])
+ expect(cardFields(cfg,{...ferment,display:[]})).toEqual([])
+ expect(cardFields({...cfg,group_displays:{发酵:[]}},ferment)).toEqual([])
+ expect(cardFields(cfg,{...ferment,values:{...ferment.values,rack:2}}).map(f=>f.id)).toEqual(['a','b'])
+ expect(cardFields({...cfg,groups:['发酵','鲜果信息','干燥']}, ferment).map(f=>f.id)).toEqual(['a'])
+ expect(cardFields({...cfg,fields:cfg.fields.map(f=>f.id==='record'?{...f,active:false}:f)}, ferment).map(f=>f.id)).toEqual(['a'])
+})

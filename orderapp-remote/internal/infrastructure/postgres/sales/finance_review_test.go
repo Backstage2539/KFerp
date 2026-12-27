@@ -22,7 +22,8 @@ func seedReview(t *testing.T) (Repository, *pgxpool.Pool, string) {
  CREATE TABLE %[1]s.order_items(id bigint primary key,order_id bigint,item_name text,spec text,unit text,qty numeric,unit_price numeric);
  INSERT INTO %[1]s.order_items VALUES(1,1,'商品','500g','包',2,50);
  CREATE TABLE %[1]s.pay_statuses (id bigint primary key,name text);INSERT INTO %[1]s.pay_statuses VALUES (1,'已付款');
- CREATE TABLE %[1]s.customers (id bigint primary key,name text);INSERT INTO %[1]s.customers VALUES (1,'示例客户');
+ ALTER TABLE %[1]s.orders ADD COLUMN receiver_name text, ADD COLUMN receiver_address text, ADD COLUMN portal_service_code text;
+ CREATE TABLE %[1]s.customers (id bigint primary key,name text,contact text,address text);INSERT INTO %[1]s.customers(id,name) VALUES (1,'示例客户');
  CREATE TABLE %[1]s.sales_order_assets(id bigint,object_key text,kind text);INSERT INTO %[1]s.sales_order_assets VALUES(2,'a','payment_voucher');
   CREATE TABLE IF NOT EXISTS %[1]s.customer_settlement_lines(id bigint,source_type text,source_id bigint,reversed_at timestamptz,settlement_batch_id bigint);
  CREATE TABLE IF NOT EXISTS %[1]s.customer_settlement_payment_line_allocations(payment_id bigint,line_id bigint,amount_cents bigint);

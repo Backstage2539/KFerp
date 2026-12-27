@@ -59,13 +59,20 @@ export function reviewRequest(action, rows, drafts) {
   return { action, items }
 }
 
-// Never attach credentials to an external or unexpected voucher URL.
-export function voucherPath(value) {
-  if (!/^\/(?:app\/)?assets\//.test(value || '')) return ''
+// Historical URLs contain the original filename (possibly #, ?, %), while
+// some links are already escaped. Object keys always contain the literal name.
+export function voucherPath(value, rawKey = false) {
+  if (typeof value !== 'string' || !/^\/(?:app\/)?assets\/.+/.test(value)) return ''
   try {
-    const decoded = decodeURIComponent(value)
-    if (decoded.includes('..') || decoded.includes('\\')) return ''
-    return value
+    return value.split('/').map(part => {
+      let name = part
+      if (!rawKey) {
+        try { name = decodeURIComponent(part.replace(/%(?![0-9a-f]{2})/gi, '%25')) }
+        catch { /* A literal percent followed by non-UTF8 hex in the filename. */ }
+      }
+      if (name === '.' || name === '..' || /[/\\\x00-\x1f]/.test(name)) throw new Error('凭证路径无效')
+      return encodeURIComponent(name)
+    }).join('/')
   } catch { return '' }
 }
 

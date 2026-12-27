@@ -7,11 +7,18 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 const dom = new JSDOM('<div id="app"></div>', { url: 'http://localhost/' })
 for (const name of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event']) globalThis[name] = dom.window[name]
 const { createApp, nextTick } = await import('vue')
-const file = new URL('../components/OrderCombinedPaymentRecords.vue', import.meta.url)
-const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file.pathname })
-let source = compileScript(descriptor, { id: 'combined-payment-records', inlineTemplate: true }).content
-source = source.replace(/from (['"])([^'"]+)\1/g, (_, quote, path) => `from ${JSON.stringify(path.startsWith('.') ? new URL(/\.[a-z]+$/.test(path) ? path : `${path}.js`, file).href : import.meta.resolve(path))}`)
-const { default: Records } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+function componentURL(file) {
+  const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file.pathname })
+  const source = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
+    .replace(/from (['"])([^'"]+)\1/g, (_, quote, path) => {
+      if (!path.startsWith('.')) return 'from ' + JSON.stringify(import.meta.resolve(path))
+      const url = new URL(/\.[a-z]+$/.test(path) ? path : path + '.js', file)
+      return 'from ' + JSON.stringify(path.endsWith('.vue') ? componentURL(url) : url.href)
+    })
+  return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
+}
+const { default: Records } = await import(componentURL(new URL('../components/OrderCombinedPaymentRecords.vue', import.meta.url)))
+const { default: Receipts } = await import(componentURL(new URL('../components/OrderReceipts.vue', import.meta.url)))
 const response = (value, status = 200) => ({ ok: status < 400, status, json: async () => value })
 async function flush() { for (let i = 0; i < 4; i++) { await nextTick(); await new Promise(resolve => setTimeout(resolve, 2)) } }
 function openRecords() { document.querySelector('details').open = true }
@@ -40,4 +47,36 @@ test('无权限的记录请求显示原因并可重试', async () => {
     document.querySelector('button').click(); await flush()
     assert.match(document.body.textContent, /暂无合并收款记录/)
   } finally { app.unmount(); globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' }
+})
+
+test('逐笔收款和合并收款分别打开本条记录的凭证，未关联时不显示查看入口', async t => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  window.HTMLDialogElement.prototype.showModal = function(){this.open=true}
+  for (const [component, key] of [[Records, 'payments'], [Receipts, 'receipts']]) {
+    const path = '/assets/sales_order_assets/payment_voucher/' + key + '.jpg'
+    const calls = []
+    globalThis.fetch = async url => {
+      calls.push(new URL(url).pathname)
+      if (calls.length === 1) return response({[key]: [
+        {batch_id:1,receipt_id:1,payment_voucher_url:path},
+        {batch_id:2,receipt_id:2},
+      ]})
+      return new Response('jpg',{headers:{'Content-Type':'image/jpeg'}})
+    }
+    const app = createApp(component, { orderId: 7 })
+    try {
+      app.mount('#app')
+      openRecords()
+      await flush()
+      const buttons = document.querySelectorAll('article button')
+      assert.equal(buttons.length,1)
+      assert.equal(buttons[0].textContent,'查看收款凭证')
+      assert.equal(calls.length,1)
+      buttons[0].click()
+      await flush()
+      assert.equal(calls[1],path)
+      assert.match(document.querySelector('dialog[open] img').src,/^blob:/)
+    } finally { app.unmount() }
+  }
 })

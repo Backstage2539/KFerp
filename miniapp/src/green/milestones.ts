@@ -1,4 +1,6 @@
-import { hasValue, orderedGroups, type Batch, type Config, type Field } from '../utils/greenBatch'
+import { milestoneGroups, milestoneState, type Batch, type Config } from '../utils/greenBatch'
+
+export { milestoneGroups }
 
 export interface MilestoneTrackData {
   nodes: { name: string; filled: boolean }[]
@@ -6,26 +8,9 @@ export interface MilestoneTrackData {
   compact: boolean
 }
 
-// Reuse the grouping across the whole page. A batch's list card selection only
-// controls the value chips, never which stages or values contribute to progress.
 export function milestoneTracks(config: Config, rows: Batch[]): MilestoneTrackData[] {
-  const groups = new Map(orderedGroups(config).map(name => [name, [] as Field[]]))
-  for (const field of config.fields) {
-    if (field.active) groups.get(field.group)?.push(field)
-  }
-  const stages = [...groups].filter(([, fields]) => fields.length > 0)
+  const stages = milestoneGroups(config)
   // Reserve enough space for each caption on a single line of the 650rpx card.
   const compact = stages.length > 5 || stages.some(([name]) => name.length * stages.length > 24)
-  return rows.map(batch => {
-    const tables = new Set(batch.filled_table_fields)
-    let current = -1
-    const nodes = stages.map(([name, fields], index) => {
-      const filled = fields.some(field => field.kind === 'table'
-        ? tables.has(field.id)
-        : hasValue(batch.values[field.id]))
-      if (filled) current = index
-      return { name, filled }
-    })
-    return { nodes, current, compact }
-  })
+  return rows.map(batch => ({ ...milestoneState(stages, batch), compact }))
 }

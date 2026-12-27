@@ -3,25 +3,28 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as Vue from 'vue'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import Editor from './EmployeeOrderListStatus.vue'
+import Preview from './EmployeeVoucherPreview.vue'
 import type { EmployeeOrder } from '../api/customerPortal'
 
-const api = vi.hoisted(() => ({ detail: vi.fn(), update: vi.fn(), choose: vi.fn() }))
+const api = vi.hoisted(() => ({ detail: vi.fn(), update: vi.fn(), choose: vi.fn(), preview: vi.fn() }))
 vi.mock('../api/customerPortal', () => ({ fetchEmployeeOrderDetail: api.detail, updateEmployeeOrderStatus: api.update }))
 vi.mock('../utils/employeePaymentVoucher', async original => ({
-  ...await original<typeof import('../utils/employeePaymentVoucher')>(), chooseEmployeePaymentVoucher: api.choose,
+  ...await original<typeof import('../utils/employeePaymentVoucher')>(), chooseEmployeePaymentVoucher: api.choose, previewEmployeePaymentVoucher: api.preview,
 }))
 vi.mock('../stores/session', () => ({ useSessionStore: () => ({ token: 'employee' }) }))
 
 // Render UniApp's real template with Vue so these checks exercise its tap and picker handlers.
-const { descriptor } = parse(readFileSync(new URL('./EmployeeOrderListStatus.vue', import.meta.url), 'utf8'))
-const id = 'employee-order-list-status-test'
-const script = compileScript(descriptor, { id })
-const compiled = compileTemplate({ filename: 'EmployeeOrderListStatus.vue', id, source: descriptor.template!.content,
-  compilerOptions: { bindingMetadata: script.bindings, isCustomElement: tag => ['view', 'picker', 'text'].includes(tag) },
-})
-const renderCode = compiled.code.replace(/import \{([^}]+)\} from "vue"/g, (_line, bindings: string) => 'const {' + bindings.replace(/ as /g, ':') + '} = Vue')
-  .replace('export function render', 'function render')
-Object.assign(Editor, { render: new Function('Vue', renderCode + ';return render')(Vue) })
+for (const [filename, component] of [['./EmployeeOrderListStatus.vue', Editor], ['./EmployeeVoucherPreview.vue', Preview]] as const) {
+  const { descriptor } = parse(readFileSync(new URL(filename, import.meta.url), 'utf8'))
+  const id = 'employee-order-list-status-test'
+  const script = compileScript(descriptor, { id })
+  const compiled = compileTemplate({ filename, id, source: descriptor.template!.content,
+    compilerOptions: { bindingMetadata: script.bindings, isCustomElement: tag => ['view', 'picker', 'text'].includes(tag) },
+  })
+  const renderCode = compiled.code.replace(/import \{([^}]+)\} from "vue"/g, (_line, bindings: string) => 'const {' + bindings.replace(/ as /g, ':') + '} = Vue')
+    .replace('export function render', 'function render')
+  Object.assign(component, { render: new Function('Vue', renderCode + ';return render')(Vue) })
+}
 
 type Element = {
   type: string; children: Element[]; parent?: Element; text: string; props: Record<string, any>;
@@ -55,7 +58,7 @@ beforeEach(() => {
   vi.stubGlobal('Document', class {})
   vi.stubGlobal('ShadowRoot', class {})
   api.update.mockResolvedValue({})
-  api.choose.mockResolvedValue({ id: 87, filename: '付款截图.png' })
+  api.choose.mockResolvedValue({ id: 87, filename: '付款截图.png', tempPath: 'wxfile://tmp/new.png' })
 })
 afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.unstubAllGlobals() })
 function mount(overrides: Record<string, unknown> = {}) {
@@ -165,3 +168,14 @@ it.each([{ status: 'confirmed' }, { status: 'closed' }, { status: 'pending', cor
     expect(api.update).not.toHaveBeenCalled()
   },
 )
+
+it('previews the saved and then the newly selected voucher without updating the order', async () => {
+  const ui = mount({ pay_status_id: 3, pay_status: '已付款', payment_voucher_asset_id: 8 })
+  await ui.tap(ui.status('付款'))
+  await ui.tap(ui.button('查看付款凭证'))
+  expect(api.preview).toHaveBeenCalledWith(expect.objectContaining({ token: 'employee' }), 42, '')
+  await ui.tap(ui.button('更换凭证'))
+  await ui.tap(ui.button('查看付款凭证'))
+  expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ token: 'employee' }), 42, 'wxfile://tmp/new.png')
+  expect(api.update).not.toHaveBeenCalled()
+})

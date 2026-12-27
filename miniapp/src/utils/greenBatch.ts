@@ -15,7 +15,7 @@ export interface IssuedPart extends RulePart {
   segment?: string
 }
 export interface Correction { field: string; name: string; before: string; after: string; actor: string; at: string }
-export interface Config { quick_filters?: string[]; quick_filters_version?: number; groups?: string[]; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
+export interface Config { quick_filters?: string[]; quick_filters_version?: number; groups?: string[]; group_displays?: Record<string, string[]>; version: number; fields: Field[]; defaults: string[]; tag_fields?: string[]; rule?: RulePart[] }
 export type Value = string | number | string[]
 export function photoIDs(value?: Value): string[] {
   if (Array.isArray(value)) return value
@@ -41,8 +41,44 @@ export function hasValue(value: Value | undefined) {
   return typeof value === 'number' ? Number.isFinite(value) : !!value?.trim()
 }
 
-export function cardFields(config: Config, batch: Batch) {
-  const selected = batch.display ?? config.defaults
+// Reuse the grouping across the whole page. A batch's list card selection only
+// controls the value chips, never which stages or values contribute to progress.
+export function milestoneGroups(config: Config) {
+  const groups = new Map(orderedGroups(config).map(name => [name, [] as Field[]]))
+  for (const field of config.fields) {
+    if (field.active) groups.get(field.group)?.push(field)
+  }
+  return [...groups].filter(([, fields]) => fields.length > 0)
+}
+
+type MilestoneValues = Pick<Batch, 'values' | 'filled_table_fields'>
+
+export function milestoneState(stages: ReturnType<typeof milestoneGroups>, batch: MilestoneValues) {
+  const tables = new Set(batch.filled_table_fields)
+  let current = -1
+  const nodes = stages.map(([name, fields], index) => {
+    const filled = fields.some(field => field.kind === 'table'
+      ? tables.has(field.id)
+      : hasValue(batch.values[field.id]))
+    if (filled) current = index
+    return { name, filled }
+  })
+  return { nodes, current }
+}
+
+export function groupDisplay(config: Config, name: string): string[] | undefined {
+  const ids = config.group_displays?.[name]
+  return Array.isArray(ids) ? ids : undefined
+}
+
+export function inheritedDisplay(config: Config, batch: MilestoneValues, track?: ReturnType<typeof milestoneState>) {
+  if (!config.group_displays) return config.defaults
+  const { nodes, current } = track ?? milestoneState(milestoneGroups(config), batch)
+  return current < 0 ? config.defaults : groupDisplay(config, nodes[current].name) ?? config.defaults
+}
+
+export function cardFields(config: Config, batch: Batch, track?: ReturnType<typeof milestoneState>) {
+  const selected = batch.display ?? inheritedDisplay(config, batch, track)
   return config.fields.filter(field => field.active && selected.includes(field.id) && (field.kind==='table' || hasValue(batch.values[field.id])))
 }
 

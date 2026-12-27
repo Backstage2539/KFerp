@@ -4,6 +4,7 @@ import EmployeePurchaseProcessing from './EmployeePurchaseProcessing.vue'
 import EmployeeFreightEstimate from './EmployeeFreightEstimate.vue'
 import {emptyFreightState,freightStateFromOrder} from '../utils/orderFreight'
 import type {FreightSnapshot} from '../api/customerPortal'
+import EmployeeVoucherPreview from './EmployeeVoucherPreview.vue'
 import { chooseEmployeePaymentVoucher, employeePaymentNeedsVoucher } from '../utils/employeePaymentVoucher'
 import { isFreeSampleOrder } from '../utils/sampleSettlement'
 function isFrozenConversion(item: EmployeeOrderDraftItem) { return ['converted_tier','bom_tier'].includes(item.price_selection_mode || '') && item.spec_conversion?.reprice === false && isEditMode.value }
@@ -105,6 +106,7 @@ const warehouseError = ref('')
 const pendingEditCatalog = ref<EmployeeOrderDetail>()
 const saving = ref(false)
 const voucherUploading = ref(false)
+const voucherTempPath = ref('')
 const originalPaymentStatusID = ref(0)
 const savingDraft = ref(false)
 const clearingDraft = ref(false)
@@ -173,7 +175,10 @@ async function choosePaymentVoucher() {
   const customerID = form.value.customer_id
   try {
     const asset = await chooseEmployeePaymentVoucher(session.token, editOrderID.value)
-    if (revision === recipientRevision && asset && customerID === form.value.customer_id) form.value.payment_voucher_asset_id = asset.id
+    if (revision === recipientRevision && asset && customerID === form.value.customer_id) {
+      voucherTempPath.value = asset.tempPath
+      form.value.payment_voucher_asset_id = asset.id
+    }
   } catch (cause) {
     if (revision !== recipientRevision) return
     uni.showToast({ title: cause instanceof Error ? cause.message : '凭证上传失败，请重试', icon: 'none' })
@@ -629,6 +634,7 @@ async function chooseCustomer(customer: EmployeeOrderCustomer, selection?: HomeS
     closeProductSelector()
     formData.value.product_families = []
     formData.value.price_table_options = []
+    voucherTempPath.value = ''
     form.value.payment_voucher_asset_id = undefined
     form.value.payment_goods_amount = undefined
     form.value.payment_shipping_amount = undefined
@@ -997,6 +1003,7 @@ async function loadForm() {
   if (!recipientAllowed.value || formLoadingRevision === recipientRevision) return
   const revision = recipientRevision
   formLoadingRevision = revision
+  voucherTempPath.value = ''
   editingSampleOrder.value = false
   prepaymentRate.value = 0
   loading.value = true
@@ -1443,6 +1450,7 @@ watch(() => recipientAllowed.value ? consentScope(session) + session.token : '',
   savingDraft.value = false
   clearingDraft.value = false
   voucherUploading.value = false
+  voucherTempPath.value = ''
   productCatalogLoading.value = false
   warehouseLoading.value = false
   warehouseError.value = ''
@@ -1713,9 +1721,10 @@ watch(() => props.resumeVersion, () => {
         <text class="label">实收运费（元）</text>
         <input v-model="form.payment_shipping_amount" class="field" type="digit" placeholder="无运费请填 0" />
       </view>
-      <view v-if="needsPaymentVoucher">
-        <text class="label">付款凭证</text>
-        <button :loading="voucherUploading" :disabled="saving || voucherUploading" @tap="choosePaymentVoucher">{{ form.payment_voucher_asset_id ? '已上传 · 更换凭证' : '上传付款截图' }}</button>
+      <view v-if="needsPaymentVoucher || form.payment_voucher_asset_id" class="voucher-row">
+        <EmployeeVoucherPreview v-if="form.payment_voucher_asset_id && (isEditMode || voucherTempPath)" :order-id="editOrderID" :temp-path="voucherTempPath" />
+        <text v-else class="label">付款凭证</text>
+        <button v-if="needsPaymentVoucher" :loading="voucherUploading" :disabled="saving || voucherUploading" @tap="choosePaymentVoucher">{{ form.payment_voucher_asset_id ? '更换凭证' : '上传付款截图' }}</button>
       </view>
       <text v-if="!freeSampleSettlement" class="hint">付款状态和凭证仅作登记，实收由财务核对。</text>
       </view>
@@ -1824,6 +1833,9 @@ watch(() => props.resumeVersion, () => {
 </template>
 
 <style scoped>
+.voucher-row { display: flex; align-items: center; justify-content: space-between; gap: 14rpx; margin-top: 18rpx; }
+.voucher-row button { margin: 0; padding: 0 20rpx; font-size: 26rpx; }
+.voucher-row .label { margin: 0; }
 .finance-notice { display: flex; flex-direction: column; gap: 6rpx; padding: 18rpx 20rpx; margin: 12rpx 0 24rpx; background: #edf6f1; border-radius: 14rpx; color: #365d48; font-size: 25rpx; line-height: 1.5; }
 .finance-notice.reviewed { color: #804f10; background: #fff5e6; }
 .finance-status { display: flex; justify-content: space-between; gap: 8rpx; flex-wrap: wrap; font-weight: 700; font-size: 27rpx; }

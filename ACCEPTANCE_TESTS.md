@@ -1,3 +1,21 @@
+## PR-827 订单付款凭证、收件与金额搜索、员工订单状态筛选
+
+- 有权限的内部人员无需编辑即可查看图片或 PDF。小程序按当前订单和员工核权，ERP 可以核对原单、单笔、合并收款及更正凭证。客户、未登录及无权限用户不得访问。凭证缺失、文件名带特殊字符与不支持的格式分别验证。查看不改变收款、对账和订单状态。
+- ERP、小程序和订单对账按收件人、部分收件地址、应收或付款金额查找。验证普通单默认收件资料及代发单不借用客户地址。金额按分匹配，核对预付、登记货款加运费、财务核实金额、单笔分摊和分摊合计，排除已撤销流水及无关订单。搜索不能扩大账号权限。
+- 员工小程序叠加关键词、付款、发货与生产状态再分页。核对无需发货、无需收款、待计划、空结果、翻页和重置。状态或订单资料改变后重新匹配。测试见 TestOrderVoucherListAndReceiptLinks、TestMiniEmployeeVoucherPreview、TestERPPaymentVoucherFileRequiresLogin、TestOrderSearchAcrossERPEmployeeAndFinancePostgres、TestEmployeeOrderStatusFiltersBeforeCursorPostgres、employeeOrderFilters.test.ts 和 employeeVoucherPreview.test.ts。
+
+## PR-826 生豆分类展示与批次改号
+
+- 批次自选优先于当前分类，当前分类优先于全局默认，显式空数组不回退。验证分类改名、移动、里程碑前进及回退、表格实填、恢复默认和 10 项上限。列表策略不改变详情。
+- 已保存批次在详情手动改号或按当前规则重发。取消或并发冲突不占号。验证含中文和加号的编号、自定义文本继承及清空、数字和日期、空规则、旧号及软删除占用、并发重号。
+- 验证改号前后的来源链接、表格实例和读数、版本、备注、照片、展示选择和历史追溯。旧号可搜索，旧地址不得写入，变更有审计，未授权用户和其他台账不能越权。
+
+## PR-825 生豆批次状态、时间区间与筛选求和
+
+- 选择「当前状态 → 发酵」，仅显示最后一个有值的分类为发酵的批次。数字 0、表格有效读数、清空、调序、停用及外部台账分别验证。
+- 时间维度支持单日和日期区间，端点当天计入。缺一端或结束早于开始时提示完善。组合筛选、搜索、扫码、换序和翻页沿用已提交条件。
+- 从「清空筛选」右侧点「统计 → 求和」，仅列启用的数字维度。总计覆盖未加载的页，空值跳过，0 计入有值数。删除记录与其他台账隔离，验证无匹配、重试与切换账号场景。
+
 ## PR-824 员工订单编辑与财务对账
 
 - 重启服务时，代发补单、收件信息回填、明细和折扣重算跳过已结账或已调整月份。已对账的订单（含实收为零）保留原收件人、明细和金额，未锁定的旧单仍可按原逻辑修复。待更正订单同样保留原记录。连续两次启动，核对未补写已结账单据日期且未改写旧明细。见 TestDirectShipStartupRepairsRespectFinanceLocks、TestDirectShipReviewStartupPreservesProtectedSales 和 TestClosedDirectShipOrderSurvivesRepeatedAppBootstrap。

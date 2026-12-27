@@ -273,10 +273,7 @@
           <div class="voucher-field" :class="{ 'field-invalid': hasFieldError('payment_voucher_asset_id') }" data-error-field="payment_voucher_asset_id">
             <span>收款凭证</span>
             <div v-if="paymentVoucher && paymentVoucherCollapsed" class="voucher-collapsed">
-              <button class="voucher-summary" type="button" @click="openPaymentVoucherPreview">
-                <strong>{{ paymentVoucher.filename || '已上传凭证' }}</strong>
-                <small>点击查看大图</small>
-              </button>
+              <OrderVoucherButton :asset="paymentVoucher" :summary="paymentVoucher.filename || '已上传凭证'" />
               <button class="text-button" type="button" :disabled="saving" @click="paymentVoucherCollapsed = false">更换凭证</button>
               <button v-if="!paymentReceiptRequired" class="text-button" type="button" :disabled="saving || uploadingVoucher" @click="detachPaymentVoucher">移除凭证</button>
             </div>
@@ -732,22 +729,12 @@
       </aside>
     </div>
 
-    <div v-if="paymentVoucherPreviewOpen" class="voucher-preview-overlay" @click.self="paymentVoucherPreviewOpen = false">
-      <div class="voucher-preview-dialog">
-        <div class="drawer-head">
-          <h3>{{ paymentVoucher?.filename || '收款凭证' }}</h3>
-          <button class="secondary" type="button" @click="paymentVoucherPreviewOpen = false">关闭</button>
-        </div>
-        <img v-if="paymentVoucherImageURL && paymentVoucherIsImage" :src="paymentVoucherImageURL" alt="收款凭证" />
-        <iframe v-else-if="paymentVoucherImageURL" :src="paymentVoucherImageURL" title="收款凭证"></iframe>
-        <p v-else class="empty">暂无凭证预览</p>
-      </div>
-    </div>
     </template>
   </div>
 </template>
 
 <script setup>
+import OrderVoucherButton from '../components/OrderVoucherButton.vue'
 import PurchaseProcessingTotals from '../components/PurchaseProcessingTotals.vue'
 import { draftProcessingLine, orderProcessingTotals } from '../lib/purchase-processing-display'
 import OrderPurchaseProcessing from '../components/OrderPurchaseProcessing.vue'
@@ -1100,7 +1087,6 @@ const paymentVoucher = ref(null)
 const paymentVoucherFile = ref(null)
 const uploadingVoucher = ref(false)
 const paymentVoucherCollapsed = ref(false)
-const paymentVoucherPreviewOpen = ref(false)
 const customerQuery = ref('')
 const customerOpen = ref(false)
 const customerDrawerOpen = ref(false)
@@ -1362,7 +1348,7 @@ const selectedShipStatusName = computed(() => optionName(shipStatuses.value, for
 const paymentReceiptVisible = computed(() => {
   if (props.customerPortal || freeSampleSettlement.value || newRetainedPurchase.value) return false
   const name = selectedPayStatusName.value
-  return !!financeReview.value || name.includes('已收款') || name.includes('已付款') || name.includes('已支付') || (!form.edit_id && initialReceiptExpected.value)
+  return !!paymentVoucher.value || !!financeReview.value || name.includes('已收款') || name.includes('已付款') || name.includes('已支付') || (!form.edit_id && initialReceiptExpected.value)
 })
 const initialReceiptExpected = computed(() => initialReceiptDateRequired(form, {customerPortal:props.customerPortal,freeSample:freeSampleSettlement.value,retainedNew:newRetainedPurchase.value,backfill:backfillMode.value,pendingConfirmation:props.fulfillmentMode}))
 // Only free or deferred billing establishes zero freight payable on this order.
@@ -1648,7 +1634,6 @@ function detachPaymentVoucher() {
   paymentVoucher.value = null
   paymentVoucherFile.value = null
   paymentVoucherCollapsed.value = false
-  paymentVoucherPreviewOpen.value = false
   form.payment_voucher_asset_id = 0
 }
 
@@ -1668,20 +1653,6 @@ async function uploadPaymentVoucher() {
   } finally {
     uploadingVoucher.value = false
   }
-}
-
-const paymentVoucherImageURL = computed(() => {
-  const voucher = paymentVoucher.value || {}
-  if (voucher.url) return voucher.url
-  if (voucher.object_key) return `/assets/${voucher.object_key}`
-  return ''
-})
-
-const paymentVoucherIsImage = computed(() => String(paymentVoucher.value?.content_type || '').startsWith('image/'))
-
-function openPaymentVoucherPreview() {
-  if (!paymentVoucher.value) return
-  paymentVoucherPreviewOpen.value = true
 }
 
 function setOrderCustomer(customerID) {
@@ -3380,7 +3351,6 @@ function resetForBackfillContinuation() {
   paymentVoucher.value = null
   paymentVoucherFile.value = null
   paymentVoucherCollapsed.value = false
-  paymentVoucherPreviewOpen.value = false
   customerOpen.value = false
   beanListDrawerOpen.value = false
   clearAllFieldErrors()
@@ -3827,9 +3797,7 @@ watch(
 .voucher-field { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .voucher-field > span { color: #667085; font-size: 12px; }
 .voucher-field small { color: #667085; font-size: 12px; }
-.voucher-collapsed { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-.voucher-summary { min-width: 0; display: grid; gap: 2px; text-align: left; border: 1px solid #d7dbe3; background: #fff; color: #111827; }
-.voucher-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voucher-collapsed { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
 .file-upload-control { position: relative; width: 100%; min-height: 38px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; border: 1px solid #d7dbe3; border-radius: 6px; padding: 6px 8px; background: #fff; cursor: pointer; }
 .file-upload-control input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .file-button { min-height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; padding: 2px 12px; background: #eef0f3; color: #111827; font-size: 13px; white-space: nowrap; }
@@ -3926,10 +3894,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .drawer-help { margin: 0 0 14px; color: #667085; font-size: 13px; }
 .bean-list-picker-list { display: grid; gap: 14px; }
 .bean-list-picker-list small { color: #667085; font-size: 12px; }
-.voucher-preview-overlay { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, 0.42); }
-.voucher-preview-dialog { width: min(920px, 100%); max-height: min(86vh, 860px); display: grid; gap: 12px; overflow: auto; border-radius: 10px; border: 1px solid #d7dbe3; background: #fff; padding: 16px; box-shadow: 0 24px 80px rgba(15, 23, 42, 0.28); }
-.voucher-preview-dialog img, .voucher-preview-dialog iframe { width: 100%; max-height: 72vh; border: 0; object-fit: contain; background: #f8fafc; }
-.voucher-preview-dialog iframe { min-height: 70vh; }
 
 @media (max-width: 1100px) {
   .line-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3950,7 +3914,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .hero-actions { width: 100%; }
   .file-upload-control { grid-template-columns: auto minmax(0, 1fr); }
   .voucher-collapsed { grid-template-columns: 1fr; }
-  .voucher-preview-overlay { align-items: start; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
   .tier-price-chip { max-width: 100%; grid-template-columns: minmax(0, 1fr) auto; }
   .tier-price-chip span { overflow-wrap: anywhere; }
 }

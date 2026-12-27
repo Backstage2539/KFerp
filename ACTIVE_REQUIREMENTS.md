@@ -1,3 +1,19 @@
+### PR-827-ORDER-PROOF-SEARCH-FILTERS
+
+- 分支 `codex/order-proof-search-filters`，目标开发环境，Van 验收。DEV-PR827-PROOF 订单凭证预览及访问范围，DEV-PR827-SEARCH 收件信息和金额搜索，DEV-PR827-FILTER 员工小程序组合筛选。
+- 本地 `scripts/verify_kferp.sh backend`、隔离 PostgreSQL 销售包 199 项、凭证和列表接口、ERP 2225 项、小程序合并后 816 项、两端构建及小程序类型检查通过。Chrome 与微信开发者工具通过模拟订单验证列表、详情、筛选和预览，微信下载和预览回调使用模拟数据。真实账号、真机和业务验收待确认。
+- 扩展检查中两个内部履约订单旧绑定测试在原版也失败，涉及历史客户工作台和停用登录绑定。保留现有履约范围。手册见订单销售、员工小程序及财务管理。按开发环境流程交付，未申请正式发布。
+
+### PR-826-GREEN-DISPLAY-RENUMBER
+
+- 分支 `codex/green-display-renumber`，目标开发环境，Van 验收。DEV-PR826-DISPLAY 分类展示策略与继承。DEV-PR826-NUMBER 手动修改和按规则重新生成批次号、引用与历史。
+- Go 全量、隔离 PostgreSQL 相关三包 279 项、小程序 802 项、类型检查、构建、36 页产物和 ERP 构建通过。微信开发者工具模拟数据验证分类继承、自定义覆盖、手动改号、按规则重发、发号明细和两次更正记录。待 Van 业务验收。
+
+### PR-825-GREEN-STAGE-SUM
+
+- 分支 `codex/green-stage-sum`，开发环境，Van 验收。DEV-PR825-QUERY 统一批次列表与全量汇总条件，DEV-PR825-UI 当前状态、时间区间及数字求和。
+- Go 全量测试通过，隔离 PostgreSQL 相关三包 272 项通过，覆盖状态回退、跨页精确求和、区间边界、权限与外部台账隔离。小程序 791 项、类型检查、构建和 36 页产物校验通过。微信开发者工具用模拟数据验证发酵和日期区间组合筛选，首屏 10 条，12 条匹配中有 11 条填写鲜果数量，合计 1324 kg。真实业务验收待 Van 确认。
+
 ### PR-824-ORDER-FINANCE-RECONCILIATION
 
 - DEV-PR824-STARTUP 修复开发环境启动时历史代发重算与月结保护冲突。隔离 PostgreSQL 重现 SQLSTATE P0001 后验证三条回填路径，保留财务保护，跳过已锁定订单。核对过连续两次启动、单据日期为空和已有待处理更正的历史单。

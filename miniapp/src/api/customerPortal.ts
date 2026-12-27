@@ -1618,6 +1618,7 @@ export type EmployeeOrderFinanceReview = {
 }
 
 export type EmployeeOrder = {
+  has_payment_voucher?: boolean
   finance_review?: EmployeeOrderFinanceReview
   confirmation_required?: boolean
  delivery_mode?: string
@@ -1891,9 +1892,21 @@ export function fetchEmployeeOrders(token: string, q = ''): Promise<{ rows: Empl
   return miniRequest(`${buildEmployeeOrdersPath()}${suffix}`, { token })
 }
 
-export function fetchEmployeeOrderPage(token: string, q: string, cursor = ''): Promise<{ rows: EmployeeOrder[]; has_next: boolean; next_cursor: string }> {
+export type EmployeeOrderFilterKey = 'pay_status' | 'ship_status' | 'process_status'
+export type EmployeeOrderFilterOptions = {
+  pay_statuses: string[]
+  ship_statuses: string[]
+  process_statuses: string[]
+}
+export function fetchEmployeeOrderPage(
+  token: string, q: string, cursor = '', filters: Partial<Record<EmployeeOrderFilterKey, string>> = {},
+): Promise<{ rows: EmployeeOrder[]; has_next: boolean; next_cursor: string; filter_options?: EmployeeOrderFilterOptions }> {
   const params = ['lightweight=1', 'limit=4']
   if (q.trim()) params.push(`q=${encodeURIComponent(q.trim())}`)
+  for (const key of ['pay_status', 'ship_status', 'process_status'] as const) {
+    const value = filters[key]?.trim()
+    if (value) params.push(`${key}=${encodeURIComponent(value)}`)
+  }
   if (cursor) params.push(`cursor=${encodeURIComponent(cursor)}`)
   return miniRequest(`${buildEmployeeOrdersPath()}?${params.join('&')}`, { token })
 }
@@ -1976,8 +1989,12 @@ export function updateEmployeeOrderStatus(
   return miniRequest(`${buildEmployeeOrderDetailPath(orderID)}/status`, { method: 'PUT', token, data })
 }
 
+export function buildEmployeeVoucherPath(orderID: number): string {
+  return `${buildEmployeeOrderDetailPath(orderID)}/payment-voucher`
+}
+
 export function uploadEmployeeOrderPaymentVoucher(token: string, orderID: number, filePath: string): Promise<{ asset: EmployeeOrderAsset }> {
-  const path = orderID === 0 ? '/api/mini/employee/order/payment-voucher' : `${buildEmployeeOrderDetailPath(orderID)}/payment-voucher`
+  const path = orderID === 0 ? '/api/mini/employee/order/payment-voucher' : buildEmployeeVoucherPath(orderID)
   return miniUpload(path, filePath, token)
 }
 

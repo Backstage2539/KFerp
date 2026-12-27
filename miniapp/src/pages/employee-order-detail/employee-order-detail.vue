@@ -5,6 +5,7 @@ import OrderDetailsCopyButton from '../../components/OrderDetailsCopyButton.vue'
 import PurchaseProcessingSummary from '../../components/PurchaseProcessingSummary.vue'
 import OrderItemWeights from '../../components/OrderItemWeights.vue'
 import { employeeOrderFinance, employeePaymentOptions } from '../../utils/employeeOrderFinance'
+import EmployeeVoucherPreview from '../../components/EmployeeVoucherPreview.vue'
 import EmployeePaymentSummary from '../../components/EmployeePaymentSummary.vue'
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
@@ -56,6 +57,7 @@ import { employeeReceiptMethods, useEmployeeOrderStatus } from '../../composable
 import { passOrderToEditor } from '../../utils/employeeOrderHandoff'
 
 const session = useSessionStore()
+const development = import.meta.env.VITE_KFERP_ENVIRONMENT === 'development'
 const {
   pullUpBrandRevealed,
   handlePullUpBrandTouchStart,
@@ -110,6 +112,7 @@ const shipStatusBlockReason = ref('')
 const statusOptions = ref<EmployeeOrderStatusOptions>({ pay_statuses: [], ship_statuses: [] })
 const voucherUploading = ref(false)
 const voucherFilename = ref('')
+const voucherTempPath = ref('')
 const {
   editing: statusEditing, saving: statusSaving, error: statusError, draft: statusDraft,
   start: beginStatusEdit, cancel: cancelStatusEdit, save: submitStatus,
@@ -137,6 +140,7 @@ const statusNeedsMethod = computed(() => !noPaymentRequired.value && /预付款|
 const statusNeedsReceipt = computed(() => !order.value?.finance_review && !noPaymentRequired.value && selectedPaymentStatus.value.includes('已收款'))
 
 function startStatusEdit() {
+  voucherTempPath.value = ''
   voucherFilename.value = order.value?.payment_voucher?.filename || (order.value?.payment_voucher_asset_id ? '已保存收款凭证' : '')
   beginStatusEdit()
 }
@@ -152,6 +156,7 @@ async function choosePaymentVoucher() {
   try {
     const asset = await chooseEmployeePaymentVoucher(session.token, orderID.value)
     if (!asset) return
+    voucherTempPath.value = asset.tempPath
     statusDraft.value.payment_voucher_asset_id = asset.id
     voucherFilename.value = asset.filename || '付款凭证已上传'
   } catch (cause) {
@@ -388,6 +393,7 @@ onShow(() => { void refreshMiniappShareMenu() })
 <template>
   <view
     class="page pull-up-brand-page"
+    :class="{ development }"
     @touchstart="handlePullUpBrandTouchStart"
     @touchmove="handlePullUpBrandTouchMove"
     @touchend="handlePullUpBrandTouchEnd"
@@ -408,7 +414,13 @@ onShow(() => { void refreshMiniappShareMenu() })
           <button v-if="canUpdateStatus && !statusEditing" :disabled="choosingCancelReason || cancelling" class="status-edit-button" @tap="startStatusEdit">{{ order.delivery_mode === 'customer_stock' ? '编辑付款状态' : '编辑付款与发货状态' }}</button>
         </view>
         <text v-if="order.is_void" class="void-status">已作废</text>
-        <EmployeePaymentSummary :order="order" />
+        <view class="payment-row">
+          <EmployeePaymentSummary :order="order" />
+          <EmployeeVoucherPreview class="voucher-link"
+            v-if="(statusEditing && voucherTempPath) || order.payment_voucher_asset_id || order.payment_voucher"
+            :order-id="order.id" :temp-path="statusEditing ? voucherTempPath : ''"
+          />
+        </view>
         <view v-if="!statusEditing" class="status-grid">
           <view><text>付款登记</text><text class="status-value">{{ order.pay_status || '-' }}{{ order.payment_method ? ` / ${order.payment_method}` : '' }}</text></view>
           <view v-if="order.delivery_mode !== 'customer_stock'"><text>发货</text><text class="status-value">{{ order.ship_status || '-' }}</text></view>
@@ -617,6 +629,8 @@ onShow(() => { void refreshMiniappShareMenu() })
 .info-grid text:not(.label) { display: block; line-height: 1.55; overflow-wrap: anywhere; }
 .info-grid .wide { grid-column: 1 / -1; }
 .label { display: block; margin-bottom: 5rpx; color: #748078; font-size: 22rpx; }
+.page.development { padding-top: 66rpx; }
+.payment-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14rpx; margin-top: 12rpx; }
 .status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14rpx; }
 .status-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12rpx; margin-bottom: 8rpx; }
 .status-heading .section-title { margin: 0; }

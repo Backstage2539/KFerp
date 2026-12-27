@@ -24,6 +24,7 @@ type GreenBatchStore interface {
 	List(context.Context, string, int) ([]app.Batch, error)
 	Get(context.Context, string) (app.Batch, error)
 	Delete(context.Context, string, string, int) error
+	Renumber(context.Context, string, string, app.RenumberCommand) (app.Batch, error)
 	Save(context.Context, string, int64, string, app.Save) (app.Batch, error)
 	AddPhoto(context.Context, string, string, []byte) (string, error)
 	Photo(context.Context, string) (string, []byte, error)
@@ -44,6 +45,23 @@ func greenResult(c echo.Context, status int, v any, err error) error {
 		return miniInternalError(c)
 	}
 	return c.JSON(status, map[string]string{"error": err.Error()})
+}
+
+func greenBatchQuery(c echo.Context) (app.BatchQuery, error) {
+	q := app.BatchQuery{
+		Search: c.QueryParam("q"), Stage: c.QueryParam("stage"),
+		Sort: c.QueryParam("sort"), Order: c.QueryParam("order"), Cursor: c.QueryParam("cursor"),
+	}
+	if raw := c.QueryParam("filters"); raw != "" && json.Unmarshal([]byte(raw), &q.Filters) != nil {
+		return q, app.ErrInvalid
+	}
+	if raw := c.QueryParam("date_ranges"); raw != "" && (json.Unmarshal([]byte(raw), &q.DateRanges) != nil || q.DateRanges == nil) {
+		return q, app.ErrInvalid
+	}
+	if len(q.Filters)+len(q.DateRanges) > 100 {
+		return q, app.ErrInvalid
+	}
+	return q, nil
 }
 
 type greenHandler func(echo.Context, portalapp.CurrentContext, GreenBatchStore) error
@@ -149,9 +167,9 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		return c.Blob(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
 	}))
 	g.GET("/list", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
-		q := app.BatchQuery{Search: c.QueryParam("q"), Sort: c.QueryParam("sort"), Order: c.QueryParam("order"), Cursor: c.QueryParam("cursor"), Filters: map[string]string{}}
-		if f := c.QueryParam("filters"); f != "" && (json.Unmarshal([]byte(f), &q.Filters) != nil || len(q.Filters) > 100) {
-			return greenResult(c, 400, nil, app.ErrInvalid)
+		q, err := greenBatchQuery(c)
+		if err != nil {
+			return greenResult(c, 400, nil, err)
 		}
 		repo, ok := store.(interface {
 			Query(context.Context, app.BatchQuery) (app.BatchPage, error)
@@ -160,6 +178,20 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 			return miniInternalError(c)
 		}
 		v, err := repo.Query(c.Request().Context(), q)
+		return greenResult(c, 200, v, err)
+	}))
+	g.GET("/sum", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
+		q, err := greenBatchQuery(c)
+		if err != nil {
+			return greenResult(c, 400, nil, err)
+		}
+		repo, ok := store.(interface {
+			Sum(context.Context, app.BatchQuery, string) (app.BatchSum, error)
+		})
+		if !ok {
+			return miniInternalError(c)
+		}
+		v, err := repo.Sum(c.Request().Context(), q, c.QueryParam("field"))
 		return greenResult(c, 200, v, err)
 	}))
 	g.GET("/batches", route(app.Write, func(c echo.Context, _ portalapp.CurrentContext, store GreenBatchStore) error {
@@ -186,6 +218,15 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Save(c.Request().Context(), miniEmployeeActor(employee), employee.EmployeeID, c.Param("no"), cmd)
 		return greenResult(c, 200, v, err)
 	})
+	g.POST("/batches/:no/renumber", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
+		var cmd app.RenumberCommand
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
+		if err := c.Bind(&cmd); err != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.Renumber(c.Request().Context(), miniEmployeeActor(employee), c.Param("no"), cmd)
+		return greenResult(c, 200, v, err)
+	}))
 	g.DELETE("/batches/:no", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		version, err := strconv.Atoi(c.QueryParam("version"))
 		if err != nil || version < 1 {

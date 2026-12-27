@@ -291,7 +291,10 @@ func combinedStatusError(err error) error {
 // OrderCombinedPayments returns historical receipt records linked to the given
 // order. HTTP callers must first verify the actor can view that order.
 func (r Repository) OrderCombinedPayments(ctx context.Context, orderID int64) ([]salesapp.CombinedOrderPaymentResult, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT p.result_json FROM %s.order_combined_payments p JOIN %s.order_combined_payment_allocations a ON a.batch_id=p.id WHERE a.order_id=$1 ORDER BY p.id DESC`, r.schema, r.schema), orderID)
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT p.result_json, COALESCE(v.object_key,'')
+        FROM %[1]s.order_combined_payments p JOIN %[1]s.order_combined_payment_allocations a ON a.batch_id=p.id
+        LEFT JOIN %[1]s.sales_order_assets v ON v.id=p.payment_voucher_asset_id AND v.kind='payment_voucher'
+        WHERE a.order_id=$1 ORDER BY p.id DESC`, r.schema), orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -299,13 +302,15 @@ func (r Repository) OrderCombinedPayments(ctx context.Context, orderID int64) ([
 	out := []salesapp.CombinedOrderPaymentResult{}
 	for rows.Next() {
 		var raw []byte
-		if err = rows.Scan(&raw); err != nil {
+		var key string
+		if err = rows.Scan(&raw, &key); err != nil {
 			return nil, err
 		}
 		var result salesapp.CombinedOrderPaymentResult
 		if err = json.Unmarshal(raw, &result); err != nil {
 			return nil, err
 		}
+		result.PaymentVoucherURL = salesOrderAssetURL(key)
 		out = append(out, result)
 	}
 	return out, rows.Err()

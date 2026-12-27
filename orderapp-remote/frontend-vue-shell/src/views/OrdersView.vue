@@ -6,7 +6,7 @@
         <h2>订单列表</h2>
         <button class="secondary" type="button" @click="load()" :disabled="loading">刷新</button>
       </div>
-      <p class="list-help">点击订单行展开商品和费用；点击订单号打开完整详情。类型包含订单属性及全部商品分类。点击“复制订单详情”可复制订单号、客户名称、付款登记、金额、商品和收件信息，并粘贴到生产群。</p>
+      <p class="list-help">点击订单行展开商品和费用，点击订单号打开完整详情。可在订单状态栏查看已上传的付款凭证。类型包含订单属性及全部商品分类。点击“复制订单详情”可复制订单号、客户名称、付款登记、金额、商品和收件信息，并粘贴到生产群。</p>
       <div v-if="error" class="error">{{ error }}</div>
       <div class="scope-tabs" role="tablist" aria-label="订单范围">
         <button type="button" :class="{ active: filters.scope === 'all' }" @click="setScope('all')">全部订单</button>
@@ -14,9 +14,9 @@
         <button type="button" :class="{ active: filters.scope === 'fulfillment' }" @click="setScope('fulfillment')">履约客户订单</button>
       </div>
       <div class="filters">
-        <label>
-          <span>搜索</span>
-          <input v-model.trim="filters.q" placeholder="订单号/客户/负责人" @keyup.enter="loadPage(1)" />
+        <label class="order-search">
+          <span>搜索订单</span>
+          <input type="search" v-model.trim="filters.q" placeholder="订单号、客户、负责人、收件人、收件地址、付款金额" @keyup.enter="loadPage(1)" />
         </label>
         <label>
           <span>开始日期</span>
@@ -240,6 +240,7 @@
                   <strong v-if="row.resolution_status !== 'open' || row.fulfillment_paused">{{ resolutionStatus(row.resolution_status, row.fulfillment_paused) }}</strong>
                   <OrderPaymentSummary :order="row" />
                   <span>员工登记：{{ row.pay_status || '-' }}{{ row.payment_method ? ' / ' + row.payment_method : '' }}</span>
+                  <OrderVoucherButton v-if="canViewCombinedPayments && row.has_payment_voucher" :order-id="Number(row.id)" :context="row.order_no" />
                   <span v-if="isCustomerStockOrder(row)">履约：{{ customerStockProgressLabel(row) }}</span>
                   <span v-else>发货：<strong :class="{ 'shipped-status': isShipped(row) }">{{ row.ship_status || '-' }}</strong></span>
                   <span v-if="row.fulfillment_mode">{{ row.fulfillment_mode === 'stock' ? '库存代发' : '无库存代发' }}</span>
@@ -277,7 +278,9 @@
                         <tr v-if="!inlineDetail.detail.items?.length"><td colspan="5" class="muted">暂无商品明细</td></tr>
                       </tbody>
                     </table>
-                    <div class="inline-totals"><span v-for="line in inlineOrderTotals(inlineDetail.detail)" :key="line.label" :class="{ emphasized: line.emphasized }">{{ line.label }}：{{ line.value }}</span></div>
+                    <div class="inline-totals">
+                      <OrderVoucherButton v-if="canViewCombinedPayments && inlineDetail.detail.payment_voucher" :asset="inlineDetail.detail.payment_voucher" :context="row.order_no" />
+                      <span v-for="line in inlineOrderTotals(inlineDetail.detail)" :key="line.label" :class="{ emphasized: line.emphasized }">{{ line.label }}：{{ line.value }}</span></div>
                     <p class="inline-note order-note"><span>订单备注：</span>{{ inlineDetail.detail.notes || '—' }}</p>
                   </template>
                 </section>
@@ -356,6 +359,7 @@
           <section class="drawer-section order-summary" aria-label="订单状态与费用明细">
             <div class="order-summary-row">
               <span>员工登记：{{ activeOrderDetail.pay_status || '-' }}{{ activeOrderDetail.payment_method ? ' / ' + activeOrderDetail.payment_method : '' }}</span>
+              <OrderVoucherButton v-if="canViewCombinedPayments && activeOrderDetail.payment_voucher" :asset="activeOrderDetail.payment_voucher" :context="activeOrderDetail.order_no" />
               <span v-if="activeOrderDetail.delivery_mode === 'customer_stock'">交付：购货留厂 · {{ activeOrderDetail.delivery_warehouse_code || '客户仓' }} · {{ customerStockProgressLabel(activeOrderDetail) }} · 无需发货</span>
               <span v-else>交付：{{ orderDeliveryLabel(activeOrderDetail.ship_method) }} / {{ activeOrderDetail.ship_status || '-' }}</span>
               <span v-if="!isCustomerStockOrder(activeOrderDetail)">履约：{{ orderProgressLabel(activeOrderDetail) }}</span>
@@ -506,6 +510,7 @@ import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confir
 import { onBeforeUnmount as onConfirmationUnmount, onMounted as onConfirmationMount } from 'vue'
 
 import OrderEditFollowups from '../components/OrderEditFollowups.vue'
+import OrderVoucherButton from '../components/OrderVoucherButton.vue'
 import OrderPaymentSummary from '../components/OrderPaymentSummary.vue'
 import OrderCombinedPaymentRecords from '../components/OrderCombinedPaymentRecords.vue'
 import OrderReceipts from '../components/OrderReceipts.vue'
@@ -1394,7 +1399,9 @@ h2 { margin: 0; font-size: 20px; }
 .scope-tabs button { height: 36px; border: 0; border-right: 1px solid #d8d1c8; border-radius: 0; background: #fff; color: #333; }
 .scope-tabs button:last-child { border-right: 0; }
 .scope-tabs button.active { background: #1f1f1f; color: #fff; }
-.filters { display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)) 90px; gap: 10px; align-items: end; }
+.filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.order-search { grid-column: span 3; }
+.order-search input::placeholder { font-size: 13px; }
 label span { display: block; color: #666; font-size: 12px; margin-bottom: 5px; }
 input, select, textarea { width: 100%; border: 1px solid #cfc8bf; border-radius: 6px; padding: 7px 9px; font: inherit; background: #fff; }
 input, select { height: 38px; }
@@ -1525,7 +1532,8 @@ a, .text-link { color: #1f4f82; text-decoration: none; }
 .invoice-drawer { width: min(760px, calc(100vw - 28px)); height: 100%; overflow: auto; background: #f8f7f4; border-left: 1px solid #e6e0d8; box-shadow: -10px 0 24px rgba(0, 0, 0, .14); }
 @media (max-width: 900px) {
   .page { padding: 12px; }
-  .filters { grid-template-columns: 1fr; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .order-search, .filters > button { grid-column: 1 / -1; }
   .shipping-bar { align-items: stretch; flex-direction: column; }
   .shipping-actions { align-self: stretch; justify-content: flex-start; }
   table { min-width: 980px; }

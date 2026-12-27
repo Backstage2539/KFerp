@@ -37,6 +37,21 @@ func registerMiniEmployeePaymentVoucherAPI(e *echo.Echo, portal Service, sales E
 		}
 		return upload(c, miniEmployeeActor(employee))
 	})
+	e.GET("/api/mini/employee/orders/:id/payment-voucher", func(c echo.Context) error {
+		access, ok, err := h.ensureMiniEmployeeOrderAccess(c, "orders.read")
+		if !ok {
+			return err
+		}
+		form, err := h.sales.OrderDetailForm(c.Request().Context(), access.orderID)
+		if err != nil {
+			return miniInternalError(c)
+		}
+		ed := form.EditData
+		if ed == nil || ed.ID != access.orderID || ed.PaymentVoucher == nil || ed.PaymentVoucherAssetID <= 0 || ed.PaymentVoucher.ID != ed.PaymentVoucherAssetID || ed.PaymentVoucher.Kind != "payment_voucher" {
+			return c.NoContent(http.StatusNotFound)
+		}
+		return supporthttp.ServePaymentVoucher(c, assetDir, ed.PaymentVoucher.ObjectKey)
+	})
 	e.POST("/api/mini/employee/orders/:id/payment-voucher", func(c echo.Context) error {
 		access, ok, err := h.ensureMiniEmployeeOrderAccess(c, "orders.write")
 		if !ok {

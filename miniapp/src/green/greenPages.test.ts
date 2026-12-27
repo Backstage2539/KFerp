@@ -47,6 +47,15 @@ async function mount(component:any, options:Record<string,string>={}) {
  }
  return {root,app,tap}
 }
+function headerAction(root:Node, label:string) {
+ const actions=find(root,n=>n.type==='button' && ['编辑批次','保存批次'].includes(text(n)))
+ expect(actions.map(text)).toEqual([label])
+ expect(hasClass(actions[0].parent!,'batch-heading')).toBe(true)
+ return actions[0]
+}
+function lastSection(root:Node) {
+ return text(find(root,n=>hasClass(n,'section')).at(-1)!)
+}
 it('edits the batch note and appends and removes individual gallery photos',async()=>{
  const photo={id:'photo',kind:'image',name:'入库照片',group:'入库记录',active:true,multiple:true}
  const prior={no:'GB-01',version:1,display:null,note:'摊薄翻晒',values:{photo:'first'}}
@@ -57,6 +66,7 @@ it('edits the batch note and appends and removes individual gallery photos',asyn
  api.choosePhotos.mockImplementation(async(count:number,uploaded:Function)=>{expect(count).toBe(9);uploaded({id:'second'});uploaded({id:'third'})})
  const {root,app,tap}=await mount(Batch,{no:'GB-01'})
  try{
+  headerAction(root,'编辑批次')
   expect(text(root)).toContain('摊薄翻晒')
   await tap('编辑批次')
   const note=find(root,n=>n.type==='textarea')[0]
@@ -79,7 +89,9 @@ it('copies into an editable new batch and issues only on save',async()=>{
  try {
   expect(api.getBatch).toHaveBeenCalledWith('PW-08')
   expect(api.saveBatch).not.toHaveBeenCalled()
-  expect(text(root)).toContain('复制批次')
+  expect(uni.setNavigationBarTitle).toHaveBeenCalledWith({title:'复制批次'})
+  expect(text(root)).toContain('复制自 PW-08')
+  expect(text(root)).not.toContain('批次号自定义文本')
   await tap('鲜果数量')
   const input=find(root,n=>n.props.placeholder==='填写鲜果数量')[0]
   expect(input.props.value).toBe('0')
@@ -100,16 +112,25 @@ it('accepts optional named text and fruit date for numbering and previews their 
  ]}))
  const {root,app,tap}=await mount(Batch)
  try {
+  await tap('本批次展示字段')
+  expect(lastSection(root)).toContain('批次号自定义文本')
+  expect(text(root)).not.toContain('新建批次')
+  expect(headerAction(root,'保存批次').props.disabled).toBe(true)
   await vi.waitFor(()=>expect(api.previewNumber).toHaveBeenCalledWith(1,{},{ }))
   find(root,n=>n.type==='picker' && n.props.mode==='date')[0].props.onChange({detail:{value:'2026-12-18'}})
   await settle()
   const input=find(root,n=>n.props.placeholder==='填写编号')[0]
   input.props.onInput({detail:{value:'田007'}})
   await vi.waitFor(()=>expect(text(root)).toContain('预计批次号　1218-田007-01'))
+  expect(headerAction(root,'保存批次').props.disabled).toBe(false)
   expect(api.previewNumber).toHaveBeenCalledWith(1,{fruit_date:'2026-12-18'},{text_1:'田007'})
   await tap('保存批次')
   expect(api.saveBatch).toHaveBeenCalledWith('',expect.objectContaining({values:{fruit_date:'2026-12-18'},text_values:{text_1:'田007'}}))
   expect(text(root)).toContain('编号 · 田007')
+  headerAction(root,'编辑批次')
+  await tap('编辑批次')
+  headerAction(root,'保存批次')
+  expect(text(root)).not.toContain('批次号自定义文本')
  } finally {app.unmount()}
 })
 it('opens every filled detail field and historical text regardless of the list override',async()=>{
@@ -144,6 +165,7 @@ it('copies only matching named text IDs from the source issuance',async()=>{
  const {root,app}=await mount(Batch,{copy_from:encodeURIComponent(no)})
  try {
   expect(api.getBatch).toHaveBeenLastCalledWith(no)
+  expect(lastSection(root)).toContain('批次号自定义文本')
   expect(find(root,n=>n.props.placeholder==='填写现名')[0].props.value).toBe('00a')
   expect(find(root,n=>n.props.placeholder==='填写同名旧项')[0].props.value || '').toBe('')
   expect(text(root)).not.toContain('必填')
@@ -170,6 +192,25 @@ it('refreshes the same batch milestone on return from settings without changing 
   expect(hasClass(nodes()[2],'milestone-current')).toBe(true)
   expect(text(root)).toContain('B1-01')
   expect(text(root)).toContain(localTime(row.updated_at))
+ } finally {app.unmount()}
+})
+it('uses the visible milestone for each inherited card while leaving batch overrides intact on refresh',async()=>{
+ const record={id:'data',kind:'table',name:'记录',active:true,group:'发酵'}
+ const fields=[...config.fields,record]
+ const base={...config,fields,groups:['鲜果信息','发酵'],defaults:['farmer'],group_displays:{发酵:['variety']}}
+ const fresh={no:'V1',version:1,display:null,values:{farmer:'王禾',variety:'黄波旁',quantity:0},table_fields:['data']}
+ const ferment={...fresh,no:'V2',filled_table_fields:['data']}
+ const rows=[fresh,ferment,{...ferment,no:'V3',display:['quantity']},{...ferment,no:'V4',display:[]}]
+ api.getConfig.mockResolvedValue(base)
+ api.queryBatches.mockResolvedValue({rows,next:''})
+ const {root,app}=await mount(List)
+ const cards=()=>find(root,n=>hasClass(n,'swipe-card')).map(card=>find(card,n=>hasClass(n,'card-name')).map(text))
+ try {
+  expect(cards()).toEqual([['农户'],['品种'],['鲜果数量'],[]])
+  api.getConfig.mockResolvedValue({...base,version:2,groups:['发酵','鲜果信息']})
+  for (const show of hooks.show) await show()
+  await settle()
+  expect(cards()).toEqual([['农户'],['农户'],['鲜果数量'],[]])
  } finally {app.unmount()}
 })
 it('swipes a single card and confirms the exact batch before deleting',async()=>{
@@ -646,7 +687,7 @@ it('scans the exact rack filter from the list with card scanning disabled',async
   const camera=vi.fn().mockResolvedValueOnce({result:'00001'}).mockRejectedValueOnce({errMsg:'scanCode:fail cancel'})
   Object.assign(uni,{scanCode:camera})
   await tap('扫一扫')
-  expect(api.queryBatches).toHaveBeenLastCalledWith('','created','desc','',{rack:'00001'})
+  expect(api.queryBatches).toHaveBeenLastCalledWith('','created','desc','',{rack:'00001'}, {})
   expect(text(root)).toContain('00001')
   const calls=api.queryBatches.mock.calls.length
   await tap('扫一扫')

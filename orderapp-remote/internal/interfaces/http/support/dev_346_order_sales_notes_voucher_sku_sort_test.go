@@ -41,7 +41,15 @@ func TestDev346OrderSalesNotesVoucherSkuSortWiring(t *testing.T) {
 				"orderTotalPreviewValue",
 				"orderTotalHintText",
 				"paymentVoucherCollapsed",
-				"voucher-preview-overlay",
+				"OrderVoucherButton",
+			},
+		},
+		{
+			rel: filepath.Join("frontend-vue-shell", "src", "components", "OrderVoucherButton.vue"),
+			markers: []string{
+				"voucher-dialog",
+				"URL.createObjectURL",
+				"URL.revokeObjectURL",
 			},
 		},
 		{

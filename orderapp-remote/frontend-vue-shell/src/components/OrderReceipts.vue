@@ -24,11 +24,13 @@
       <strong>{{ row.receipt_no }}</strong>
       <p>实际到账日期：{{ row.receipt_date || '未记录' }} · {{ row.payment_method }} · {{ row.actor }}</p>
       <p>本次到账 ¥{{ money(row.actual_cents) }} · 应收总额 ¥{{ money(row.receivable_cents) }}</p>
-      <p v-if="row.payment_voucher_asset_id">本次收款凭证已关联</p>
+      <OrderVoucherButton v-if="row.payment_voucher_url" :path="row.payment_voucher_url" :context="row.receipt_no" label="查看收款凭证" />
+      <p v-else-if="row.payment_voucher_asset_id">凭证文件不可用，请核对原记录</p>
     </article>
   </details>
 </template>
 <script setup>
+import OrderVoucherButton from './OrderVoucherButton.vue'
 import { ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { orderReceiptMethodOptions as methods } from '../lib/order-entry'

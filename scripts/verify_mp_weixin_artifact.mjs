@@ -105,13 +105,14 @@ if (pagesWithoutShareHooks.length > 0) {
 // The mp-weixin compiler can emit a nonempty WXSS with only the last style block.
 if (declaredPages.includes('green/list')) {
   const expectedClasses = {
-    'green/list': ['green-page', 'toolbar', 'section', 'row', 'primary', 'swipe-card', 'swipe-actions', 'batch-search', 'quick-item', 'query-sheet', 'query-chip'],
-    'green/LedgerFilter': ['ledger-sheet', 'ledger-choices', 'ledger-selected'],
-    'green/settings': ['green-page', 'toolbar', 'quick-entry'],
+    'green/list': ['green-page', 'toolbar', 'section', 'row', 'primary', 'swipe-card', 'swipe-actions', 'batch-search', 'quick-item', 'query-sheet', 'query-chip', 'stats-button', 'sum-result', 'sum-total'],
+    'green/LedgerFilter': ['ledger-sheet', 'ledger-choices', 'ledger-selected', 'ledger-stages', 'ledger-date-mode'],
+    'green/settings': ['green-page', 'toolbar', 'quick-entry', 'display-scope', 'display-save', 'display-reset'],
     'green/QuickFilterSettings': ['quick-slot', 'quick-preview', 'quick-sheet'],
     'green/MilestoneTrack': ['milestone-track', 'milestone-node', 'milestone-line', 'milestone-current'],
     'green/DimensionSettings': ['dimension-group', 'drop-target', 'drag-preview', 'group-controls'],
-    'green/batch': ['green-page', 'section', 'dimension-card', 'batch-note-input', 'batch-note-text'],
+    'green/batch': ['green-page', 'section', 'dimension-card', 'batch-note-input', 'batch-note-text', 'renumber-open', 'batch-header', 'batch-action'],
+    'green/RenumberBatch': ['renumber-sheet', 'rn-switch', 'rn-input', 'rn-save'],
     'green/BatchValue': ['thumbnail', 'batch-link', 'photo-gallery', 'photo-item'],
     'green/TagPicker': ['row', 'action', 'choices'],
     'green/NumberRule': ['section', 'label', 'rule-part'],

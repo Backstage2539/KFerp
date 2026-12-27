@@ -445,10 +445,17 @@ func (h salesOrderSettingsHandler) removeSealBackground(c echo.Context) error {
 }
 
 func (h salesOrderSettingsHandler) serveSalesOrderAsset(c echo.Context) error {
-	rel := strings.TrimPrefix(c.Param("*"), "/")
+	// Use the already decoded URL path. Echo's wildcard may still be escaped.
+	rel := strings.TrimPrefix(strings.TrimPrefix(c.Request().URL.Path, "/app"), "/assets/sales_order_assets/")
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 		return c.NoContent(http.StatusNotFound)
+	}
+	if strings.HasPrefix(filepath.ToSlash(clean), "payment_voucher/") {
+		if c.Get("payment_voucher_authorized") != true {
+			return c.NoContent(http.StatusForbidden)
+		}
+		return support.ServePaymentVoucher(c, h.assetDir, "sales_order_assets/"+filepath.ToSlash(clean))
 	}
 	path := filepath.Join(h.assetDir, "sales_order_assets", clean)
 	f, err := os.Open(path)

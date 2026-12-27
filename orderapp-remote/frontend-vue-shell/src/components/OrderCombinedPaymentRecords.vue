@@ -9,13 +9,15 @@
       <p>{{ payment.created_at }} · {{ payment.payment_method }} · {{ payment.actor }}</p>
       <p>本次实际收款 ¥{{ money(payment.actual_cents) }} · 订单待收合计 ¥{{ money(payment.due_cents) }}</p>
       <p>本订单分配 ¥{{ money(ownAllocation(payment)) }} · 超额待分配 ¥{{ money(payment.unallocated_cents) }}</p>
-      <p v-if="payment.payment_voucher_asset_id">本次收款凭证已关联</p>
+      <OrderVoucherButton v-if="payment.payment_voucher_url" :path="payment.payment_voucher_url" :context="`合并收款 #${payment.batch_id}`" label="查看收款凭证" />
+      <p v-else-if="payment.payment_voucher_asset_id">凭证文件不可用，请核对原记录</p>
       <small>待分配金额属于整笔合并收款，不自动抵扣其他订单。</small>
     </article>
   </details>
 </template>
 
 <script setup>
+import OrderVoucherButton from './OrderVoucherButton.vue'
 import { ref, watch } from 'vue'
 import { apiGet } from '../api/client'
 

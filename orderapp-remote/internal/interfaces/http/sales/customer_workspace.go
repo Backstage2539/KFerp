@@ -259,6 +259,8 @@ func customerEditDataForAPI(ed *OrderEditData, customer bool) map[string]any {
 	if !customer {
 		return data
 	}
+	delete(data, "payment_voucher")
+	delete(data, "payment_voucher_asset_id")
 	delete(data, "finance_review")
 	delete(data, "edit_followups")
 	delete(data, "quote_source_trace")

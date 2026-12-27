@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { h, ref, ssrContextKey } from 'vue'
 import { clientRender, find, labels, renderer, settle, text, type Node } from '../utils/pageRuntimeTestSupport'
 import type { Config, Tag } from '../utils/greenBatch'
+import type { GreenCriteria } from './queryCriteria'
 import LedgerFilter from './LedgerFilter.vue'
 
 const findTags = vi.hoisted(() => vi.fn())
@@ -34,11 +35,11 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function mount(quick = '', filters: Record<string, string> = {}, cfg = config) {
+async function mount(quick = '', filters: Record<string, string> = {}, cfg = config, criteria?: GreenCriteria) {
   const applied = vi.fn(), closed = vi.fn(), quickId = ref(quick)
   const root: Node = { type: 'root', children: [], props: {} }
   const app = renderer.createApp({setup: () => () => h(LedgerFilter, {
-    quickId: quickId.value, config: cfg, filters, onApply: applied, onClose: closed,
+    quickId: quickId.value, config: cfg, filters, criteria, onApply: applied, onClose: closed,
   })})
   app.provide(ssrContextKey, { modules: new Set() })
   app.mount(root)
@@ -235,4 +236,117 @@ it('preserves the previous calendar day when the draft is cancelled or the picke
   expect(applied).not.toHaveBeenCalled()
   expect(closed).toHaveBeenCalledTimes(1)
   expect(filters.fruit_date).toBe('2028-02-29')
+})
+
+async function pickDay(root: Node, label: string, value: string) {
+  const picker = find(root, n => n.type === 'picker' && n.props.mode === 'date' && n.props['aria-label'] === label)[0]
+  expect(picker, label).toBeDefined()
+  picker.props.onChange({ detail: { value } })
+  await tick()
+}
+
+it('selects the current stage separately from dimension values, using the milestone order', async () => {
+  const cfg = { ...datesConfig, groups: ['干燥', '空分类', '鲜果信息', '加工', '缺数据'] }
+  const { root, tap, applied } = await mount('', { rack: '0001' }, cfg, {})
+  expect(labels(root, 'ledger-field')[0]).toBe('当前状态')
+  expect(findTags).toHaveBeenCalledWith('rack', '', 1)
+  findTags.mockClear()
+  await tap('当前状态')
+  expect(labels(root, 'ledger-choice')).toEqual(['不限', '干燥', '空分类', '鲜果信息', '加工'])
+  await tap('加工')
+  expect(text(root)).toContain('当前状态 加工')
+  await tap('鲜果日期')
+  await tap('日期区间')
+  await pickDay(root, '开始日期', '2028-02-29')
+  await pickDay(root, '结束日期', '2028-03-01')
+  expect(findTags).not.toHaveBeenCalled()
+  expect(applied).not.toHaveBeenCalled()
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({ rack: '0001' }, {
+    stage: '加工', ranges: { fruit_date: { from: '2028-02-29', to: '2028-03-01' } },
+  })
+})
+
+it('offers status even if only non-filterable dimensions are enabled', async () => {
+  const { root, tap, applied } = await mount('', {}, { ...config, fields: config.fields.filter(f => f.kind === 'image') }, {})
+  expect(labels(root, 'ledger-choice')).toEqual(['不限', '空分类'])
+  await tap('空分类')
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({}, { stage: '空分类' })
+})
+
+it('rejects incomplete and reversed intervals, and keeps the other query criteria when a shortcut is applied', async () => {
+  const filters = { rack: '0001', ferment: '2028-01-01' }
+  const { root, tap, applied } = await mount('ferment', filters, datesConfig, { stage: '加工' })
+  await tap('日期区间')
+  await pickDay(root, '开始日期', '2028-02-29')
+  await tap('查看结果')
+  expect(applied).not.toHaveBeenCalled()
+  expect(text(root)).toContain('请选择结束日期')
+  await pickDay(root, '结束日期', '2028-02-28')
+  await tap('查看结果')
+  expect(applied).not.toHaveBeenCalled()
+  expect(text(root)).toContain('结束日期不能早于开始日期')
+  await pickDay(root, '结束日期', '2028-02-29')
+  expect(applied).not.toHaveBeenCalled()
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({ rack: '0001' }, {
+    stage: '加工', ranges: { ferment: { from: '2028-02-29', to: '2028-02-29' } },
+  })
+  expect(filters.ferment).toBe('2028-01-01')
+})
+
+it('switches a date shortcut from range to single day and preserves other ranges', async () => {
+  const jan = { from: '2028-01-01', to: '2028-01-31' }
+  const criteria = { ranges: { fruit_date: jan, ferment: jan } }
+  const { root, tap, applied } = await mount('ferment', {}, datesConfig, criteria)
+  expect(find(root, n => n.type === 'picker').map(n => n.props.value)).toEqual([jan.from, jan.to])
+  await tap('单日')
+  await pickDay(root, '选择开始发酵时间', '2028-03-01')
+  expect(applied).toHaveBeenCalledWith({ ferment: '2028-03-01' }, { ranges: { fruit_date: jan } })
+  expect(criteria.ranges.ferment).toEqual(jan)
+})
+
+it('does not mutate saved dates on cancel and removes draft criteria on reset', async () => {
+  const criteria = { stage: '干燥', ranges: { ferment: { from: '2028-01-01', to: '2028-01-31' } } }
+  const { root, tap, applied, closed } = await mount('', {}, datesConfig, criteria)
+  await tap('移除当前状态干燥')
+  await tap('开始发酵时间')
+  await pickDay(root, '开始日期', '2028-01-02')
+  await tap('关闭筛选')
+  expect(applied).not.toHaveBeenCalled()
+  expect(closed).toHaveBeenCalledOnce()
+  expect(criteria.ranges.ferment.from).toBe('2028-01-01')
+  expect(criteria.stage).toBe('干燥')
+  unmount()
+  const again = await mount('', { rack: '1' }, datesConfig, criteria)
+  await again.tap('重置')
+  expect(labels(again.root, 'ledger-chip')).toHaveLength(0)
+  await again.tap('查看结果')
+  expect(again.applied).toHaveBeenCalledWith({}, {})
+})
+
+it('returns to the unfinished range across fields, and lets 不限 remove just that range', async () => {
+  const { root, tap, applied } = await mount('', { rack: '1' }, datesConfig, { stage: '加工' })
+  await tap('日期区间')
+  await pickDay(root, '结束日期', '2028-03-01')
+  await tap('开始发酵时间')
+  await pickDay(root, '选择开始发酵时间', '2028-03-02')
+  await tap('查看结果')
+  expect(applied).not.toHaveBeenCalled()
+  expect(text(root)).toContain('请选择开始日期')
+  await tap('不限')
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({ rack: '1', ferment: '2028-03-02' }, { stage: '加工' })
+})
+
+it('removes an interval directly from its draft chip, even when a tag field is open', async () => {
+  const { root, tap, applied } = await mount('', { rack: '1' }, datesConfig, {
+    ranges: { ferment: { from: '2028-01-03', to: '2028-02-06' } },
+  })
+  await tap('品种')
+  expect(labels(root, 'ledger-chip')).toContain('开始发酵时间 2028-01-03 至 2028-02-06×')
+  await tap('移除开始发酵时间2028-01-03 至 2028-02-06')
+  await tap('查看结果')
+  expect(applied).toHaveBeenCalledWith({ rack: '1' }, {})
 })

@@ -123,7 +123,8 @@ const financeJoins = `
  ) lines ON true
  LEFT JOIN LATERAL (
    SELECT count(*) as n, sum(link.amount) AS amount,
-    jsonb_agg(jsonb_build_object('id',rr.id,'receipt_no',rr.receipt_no,'receipt_date',rr.receipt_date,'payment_method',rr.payment_method,'amount_cents',link.amount) ORDER BY rr.id) AS details
+    jsonb_agg(jsonb_build_object('id',rr.id,'receipt_no',rr.receipt_no,'receipt_date',rr.receipt_date,'payment_method',rr.payment_method,'amount_cents',link.amount,
+        'payment_voucher_url',CASE WHEN COALESCE(rv.object_key,'')<>'' THEN '/assets/'||rv.object_key ELSE '' END) ORDER BY rr.id) AS details
    FROM (
      SELECT cr.id, sum((a->>'amount_cents')::bigint) AS amount
      FROM %[1]s.cash_receipts cr CROSS JOIN LATERAL jsonb_array_elements(cr.allocations) a
@@ -134,6 +135,7 @@ const financeJoins = `
      JOIN %[1]s.cash_receipts cr ON cr.source_type='billing_payment' AND cr.source_id=pa.payment_id AND cr.reversed_at IS NULL
      WHERE l.source_type='order' AND l.source_id=o.id GROUP BY cr.id
    ) link JOIN %[1]s.cash_receipts rr ON rr.id=link.id
+   LEFT JOIN %[1]s.sales_order_assets rv ON rv.id=(to_jsonb(rr)->>'voucher_asset_id')::bigint AND rv.kind='payment_voucher'
  ) rc ON true`
 const financeToken = `md5(to_jsonb(o)::text||'|'||coalesce(lines.raw::text,'[]')||'|'||coalesce(rc.details::text,'[]')||'|'||coalesce(chk.confirmed_at::text,'')||'|'||coalesce(corr.id,0)::text||'|'||` + financeStatusSQL + `)`
 const financeAmount = `(round(100*CASE WHEN coalesce(o.grand_total,0)<>0 OR coalesce(o.discount_amount,0)<>0 OR coalesce(o.shipping_amount,0)<>0 OR coalesce(o.rounding_amount,0)<>0 THEN coalesce(o.grand_total,0) ELSE coalesce(o.total_amount,0) END)::bigint-coalesce(o.resolution_credit_cents,0))`
@@ -147,6 +149,8 @@ const reviewItem = `jsonb_build_object('order_id',o.id,'order_no',o.order_no,'or
 
 func (r Repository) ListOrderFinanceReviews(ctx context.Context, f app.OrderFinanceFilter) (app.OrderFinancePage, error) {
 	out := app.OrderFinancePage{Page: f.Page, PageSize: f.PageSize, Items: []json.RawMessage{}}
+	args := []any{f.Month, f.Status, f.PageSize, (f.Page - 1) * f.PageSize}
+	keyword, args := orderKeywordSQL(r.schema, strings.TrimSpace(f.Q), financeOrders, args)
 	// Materialize only the page before expanding line detail or looking up credentials.
 	sql := fmt.Sprintf(`WITH scope AS MATERIALIZED (
   SELECT o.id,o.order_date,`+financeStatusSQL+` AS stage, corr.id IS NOT NULL AS applying
@@ -154,13 +158,13 @@ func (r Repository) ListOrderFinanceReviews(ctx context.Context, f app.OrderFina
   LEFT JOIN %[1]s.finance_monthly_reports m ON m.month=to_char(o.order_date,'YYYY-MM')
   LEFT JOIN %[1]s.order_finance_corrections corr ON corr.order_id=o.id AND corr.status='pending'
   WHERE `+review.Eligible+` AND ($1='' OR to_char(o.order_date,'YYYY-MM')=$1)
-  AND ($2='' OR strpos(lower(coalesce(o.order_no,'')||' '||coalesce(c.name,'')),lower($2))>0)
- ), filtered AS MATERIALIZED(SELECT * FROM scope WHERE $3 IN ('','all') OR stage=$3 OR ($3 IN ('correction','pending') AND applying)),
- page AS (SELECT id FROM filtered ORDER BY applying DESC,order_date DESC,id DESC LIMIT $4 OFFSET $5)
+  AND %[2]s
+ ), filtered AS MATERIALIZED(SELECT * FROM scope WHERE $2 IN ('','all') OR stage=$2 OR ($2 IN ('correction','pending') AND applying)),
+ page AS (SELECT id FROM filtered ORDER BY applying DESC,order_date DESC,id DESC LIMIT $3 OFFSET $4)
  SELECT (SELECT count(*) FROM filtered),(SELECT count(*) FROM scope WHERE stage='pending' OR applying),
  coalesce(jsonb_agg(`+reviewItem+` ORDER BY corr.id IS NOT NULL DESC,o.order_date DESC,o.id DESC),'[]'::jsonb)
- FROM page JOIN %[1]s.orders o ON o.id=page.id `+reviewJoins+financeJoins, r.schema)
-	err := r.pool.QueryRow(ctx, sql, f.Month, strings.TrimSpace(f.Q), f.Status, f.PageSize, (f.Page-1)*f.PageSize).Scan(&out.Total, &out.PendingCount, &out.Items)
+ FROM page JOIN %[1]s.orders o ON o.id=page.id `+reviewJoins+financeJoins, r.schema, keyword)
+	err := r.pool.QueryRow(ctx, sql, args...).Scan(&out.Total, &out.PendingCount, &out.Items)
 	return out, err
 }
 func (r Repository) lockedFinanceRow(ctx context.Context, tx pgx.Tx, id int64) (string, int64, app.OrderFinanceState, error) {
