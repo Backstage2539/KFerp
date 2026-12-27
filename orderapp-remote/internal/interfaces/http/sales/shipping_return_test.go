@@ -19,6 +19,7 @@ type returnAPIRepo struct {
 	imported  int
 	selected  int
 	selection []int64
+	confirmed []confirmReturnCall
 }
 
 func (r *returnAPIRepo) RematchShippingReturn(context.Context, string, int64, []int64) (d.Batch, error) {
@@ -34,7 +35,8 @@ func (r *returnAPIRepo) SaveShippingReturnTemplates(context.Context, string, []d
 }
 func (r *returnAPIRepo) ImportShippingReturn(_ context.Context, _, _, _ string, _ d.Template, rows []d.Row) (d.Batch, error) {
 	r.imported++
-	return d.Batch{ID: 1, Rows: rows, Pending: len(rows)}, nil
+	// A preview may list orders already posted by an earlier confirmation.
+	return d.Batch{ID: 1, Rows: rows, Pending: len(rows), OrderIDs: []int64{3}}, nil
 }
 func (r *returnAPIRepo) ShippingReturnCandidates(context.Context, int64) ([]d.Row, error) {
 	return []d.Row{{ID: 1, OrderID: 3, Version: "v1"}}, nil
@@ -59,7 +61,8 @@ func TestShippingReturnAPI(t *testing.T) {
 			return next(c)
 		}
 	})
-	registerOrderShippingExcelRoutes(e, app.NewService(r), nil)
+	publisher := &returnConfirmPublisher{}
+	registerOrderShippingExcelRoutes(e, app.NewService(r), publisher)
 	call := func(method, path, contentType string, data *bytes.Buffer, employee bool) *httptest.ResponseRecorder {
 		q := httptest.NewRequest(method, path, data)
 		q.Header.Set("Content-Type", contentType)
@@ -125,6 +128,9 @@ func TestShippingReturnAPI(t *testing.T) {
 	res := call(http.MethodPost, "/api/orders/shipping-tracking-excel", m.FormDataContentType(), body, true)
 	if res.Code != 200 || r.imported != 1 || !strings.Contains(res.Body.String(), `"actual_cents":0`) || !strings.Contains(res.Body.String(), `"settlement_weight_kg":"7.000"`) {
 		t.Fatal(res.Code, res.Body, r.imported)
+	}
+	if len(publisher.orders) != 0 {
+		t.Fatalf("upload preview sent shipment notices for %v", publisher.orders)
 	}
 	res = call(http.MethodPost, "/api/orders/3/shipping-return-selection", "application/json", bytes.NewBufferString(`{"candidate_id":1,"version":"v1"}`), true)
 	if res.Code != 200 || r.selected != 1 {

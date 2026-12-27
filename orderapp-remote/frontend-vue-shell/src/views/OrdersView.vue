@@ -68,7 +68,7 @@
       <div class="shipping-bar">
         <div>
           <h3>顺丰发货</h3>
-          <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel；也可上传寄件列表回填单号及运费。</p>
+          <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel。寄件列表按模板上传后先核对收件信息，再确认回填与发货。</p>
           <button class="secondary" type="button" @click="openShippingReturnManual">回传使用说明</button>
         </div>
         <div class="shipping-actions">
@@ -88,14 +88,14 @@
           </button>
           <label class="tracking-upload">
             <span>回传 Excel</span>
-            <select v-model="returnTemplateID" aria-label="回传模板">
-              <option value="">旧格式：备注订单号</option>
+            <select v-model="returnTemplateID" :disabled="trackingExcelLoading" aria-label="回传模板">
+              <option value="">旧格式：按备注订单号直接发货</option>
               <option v-for="t in returnTemplates.filter(t => t.active)" :key="t.id" :value="t.id">{{ t.name }}</option>
             </select>
-            <input type="file" accept=".xlsx,.xls" @change="handleTrackingExcelFile" />
+            <input type="file" accept=".xlsx,.xls" :disabled="trackingExcelLoading" @change="handleTrackingExcelFile" />
           </label>
-          <button class="secondary" type="button" @click="uploadTrackingExcel" :disabled="trackingExcelLoading || !trackingExcelFile">
-            {{ trackingExcelLoading ? '上传中' : '上传回填' }}
+          <button class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
+            {{ trackingExcelLoading ? '处理中' : returnTemplateID ? '上传核对' : '上传并发货' }}
           </button>
         </div>
       </div>
@@ -108,7 +108,8 @@
           <input type="checkbox" v-model="onlyReturnMatches" @change="loadPage(1)" />
           只看本次匹配订单（{{ batchMatches.orderCount }}）
         </label>
-        <button class="secondary" type="button" :disabled="trackingExcelLoading" @click="rematchShippingReturn">重新匹配</button>
+        <button class="secondary" type="button" :disabled="trackingExcelLoading || !canManageShippingReturns" @click="rematchShippingReturn">重新匹配</button>
+        <button class="primary" type="button" :disabled="trackingExcelLoading || !canManageShippingReturns" @click="refreshReturnReview">批量核对与回填</button>
       </div>
       <details v-if="returnReport.length" class="return-report">
         <summary>本次回传明细（{{ returnReport.length }}）<span v-if="returnBatchID"> · {{ batchMatches.pendingCount }} 条待选择 · {{ batchMatches.orderCount }} 个匹配订单</span></summary>
@@ -120,6 +121,7 @@
               <span>揽件时间：{{r.pickup_time||'未记录'}}</span>
               <span>结算重量：{{r.settlement_weight_kg ? r.settlement_weight_kg + ' kg' : '未记录'}}</span>
             </div>
+            <p v-if="r.bulk_reason" class="return-reason">{{ r.bulk_reason }}</p>
             <p v-if="r.error" class="return-reason">{{ r.error }}</p>
             <p v-if="r.status === 'applied' && r.order_id">已回填订单 <button class="order-link" type="button" @click="openOrderDetailDrawer({ id: r.order_id, order_no: r.order_no })">{{ r.order_no || '#' + r.order_id }}</button></p>
             <div v-for="c in r.candidates" :key="c.order_id" class="return-candidate">
@@ -131,6 +133,9 @@
           </li>
         </ul>
       </details>
+      <ShippingReturnReview v-if="returnReview" :key="returnReview.id" :rows="returnReview.rows" :batch-id="returnReview.id"
+        :can-write="canManageShippingReturns" @close="returnReview = null" @finished="returnReviewFinished"
+        @refresh="refreshReturnReview" @pick="openReturnPicker($event, true)" />
       <ShippingReturnPicker v-if="returnPicker" :rows="pickerRows" :order-id="returnPicker.id" :order-no="returnPicker.no"
         :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" />
       <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
@@ -481,6 +486,7 @@
 
 <script setup>
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
+import ShippingReturnReview from '../components/ShippingReturnReview.vue'
 import ShippingReturnPicker from '../components/ShippingReturnPicker.vue'
 import OrderBatchStatusDialog from '../components/OrderBatchStatusDialog.vue'
 import OrderDetailsCopyButton from '../components/OrderDetailsCopyButton.vue'
@@ -1144,6 +1150,7 @@ const returnReport = ref([])
 const returnBatchID = ref(0)
 const onlyReturnMatches = ref(false)
 const returnPicker = ref(null)
+const returnReview = ref(null)
 const returnStatusLabels = { pending: '待选择', unmatched: '未匹配', applied: '已回填', skipped: '已跳过' }
 const batchMatches = computed(() => shippingReturnBatchMatches(returnReport.value, returnBatchID.value))
 const allReturnCandidates = computed(() => {
@@ -1166,7 +1173,40 @@ const canManageShippingReturns = computed(() => {
     && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
 })
 
+function previewReturnBatch(data) {
+  const id = Number(data.batch_id)
+  if (!canManageShippingReturns.value || !id || id !== returnBatchID.value) return
+  returnReview.value = { id, rows:data.rows || [] }
+}
+
+async function refreshReturnReview() {
+  const id = returnBatchID.value
+  if (!canManageShippingReturns.value || !id || trackingExcelLoading.value) return
+  returnReview.value = null
+  trackingExcelLoading.value = true
+  shippingError.value = ''
+  try {
+    const data = await apiGet(`/api/orders/shipping-return-batches/${id}`)
+    if (id !== returnBatchID.value) return
+    if (Number(data.batch_id) !== id) throw new Error('回传批次已变化，请重新加载')
+    returnReport.value = data.rows || []
+    previewReturnBatch(data)
+  } catch (err) {
+    shippingError.value = err.message || '回传核对表加载失败'
+  } finally {
+    trackingExcelLoading.value = false
+  }
+}
+
+function returnReviewFinished(confirmed, remaining) {
+  shippingMessage.value = `已确认 ${confirmed} 单，需核实 ${remaining} 单。请核对本次回填结果。`
+  returnReport.value = []
+  returnCandidates.value = []
+  load()
+}
+
 function openReturnPicker(order, batchOnly) {
+  returnReview.value = null
   returnPicker.value = { id: Number(order.order_id || order.id), no: order.order_no, batchOnly }
 }
 
@@ -1185,6 +1225,7 @@ async function rematchShippingReturn() {
  try {
   const data=await apiSend('/api/orders/shipping-return-rematch',{body:{batch_id:returnBatchID.value}})
   returnReport.value=data.rows||[]
+  previewReturnBatch(data)
   shippingMessage.value=`已重新匹配；待选择 ${Number(data.pending||0)} 条。本次未执行发货。`
   await load()
  } catch(err) { shippingError.value=err.message||'重新匹配失败' }
@@ -1208,10 +1249,11 @@ async function uploadTrackingExcel() {
     if (!returnBatchID.value) onlyReturnMatches.value = false
     if (onlyReturnMatches.value) page.value = 1
     shippingMessage.value = shippingReturnUploadMessage(data)
+    previewReturnBatch(data)
     trackingExcelFile.value = null
     await load()
   } catch (err) {
-    shippingError.value = err.message || 'Excel 回填失败'
+    shippingError.value = err.message || 'Excel 上传失败'
   } finally {
     trackingExcelLoading.value = false
   }
@@ -1337,7 +1379,7 @@ watch(() => props.viewParams, async () => {
 
 async function refreshConfirmationOrder() { const id=activeOrderDetail.value?.id; await load(); if(id) await loadOrderDetail(id) }
 let stopConfirmationRefresh
-onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || returnPicker.value || trackingExcelLoading.value ? undefined : load(true)) })
+onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || returnPicker.value || returnReview.value || trackingExcelLoading.value ? undefined : load(true)) })
 onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() })
 </script>
 

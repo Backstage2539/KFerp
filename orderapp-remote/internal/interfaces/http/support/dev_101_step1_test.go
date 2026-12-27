@@ -88,7 +88,8 @@ func TestOrdersVueGeneratesShippingExcelForProductionCompletedSelection(t *testi
 		"orderSenderIDs",
 		"order_senders",
 		"/api/orders/shipping-tracking-excel",
-		"上传回填",
+		"上传核对",
+		"上传并发货",
 		"align-items: flex-end",
 		"align-self: end",
 	} {

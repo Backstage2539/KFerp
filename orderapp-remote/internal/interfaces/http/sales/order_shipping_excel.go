@@ -180,7 +180,7 @@ func registerOrderShippingExcelRoutes(e *echo.Echo, salesSvc *salesapp.Service, 
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
 		if c.FormValue("template_id") != "" {
-			return importShippingReturn(c, salesSvc, messages, data, file.Filename)
+			return importShippingReturn(c, salesSvc, data, file.Filename)
 		}
 		items, err := parseShipmentTrackingExcel(bytes.NewReader(data))
 		if err != nil {

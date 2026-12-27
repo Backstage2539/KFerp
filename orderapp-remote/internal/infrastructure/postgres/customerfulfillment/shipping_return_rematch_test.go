@@ -29,6 +29,13 @@ func TestShippingReturnRepeatAfterReceiptRematchesWithoutShipping(t *testing.T) 
 	if err != nil || before.Rows[0].Status != "pending" || before.Updated != 0 {
 		t.Fatalf("initial %+v %v", before, err)
 	}
+	if before.Rows[0].Error != "" || before.Rows[0].BulkEligible {
+		t.Fatalf("preview unexpectedly attempted to ship: %+v", before.Rows[0])
+	}
+	// Older imports may carry the reason from a previous failed automatic attempt.
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.shipping_return_rows SET result='库存未就绪' WHERE id=$1`, schema), before.Rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.orders SET process_status_id=(SELECT id FROM %[1]s.order_process_statuses WHERE name='无需生产' LIMIT 1) WHERE id=%d`, schema, oid)); err != nil {
 		t.Fatal(err)
 	}
