@@ -14,6 +14,7 @@ import (
 	salesapp "orderapp/internal/application/sales"
 	salesdomain "orderapp/internal/domain/sales"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -299,16 +300,30 @@ func fetchOrderPage(ctx context.Context, pool *pgxpool.Pool, schema string, quer
 		hasNext = true
 		out = out[:query.Limit]
 	}
+	if len(out) == 0 {
+		return out, hasNext, nil
+	}
 	ids := make([]int64, 0, len(out))
 	for _, row := range out {
 		ids = append(ids, row.ID)
 	}
-	progress, err := progresspg.Load(ctx, pool, schema, ids)
+	// Compiling the stock allocation checks costs more than executing them
+	// for a page of orders. Scope the setting to this read, even on error.
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+			return err
+		}
+		progress, err := progresspg.Load(ctx, tx, schema, ids)
+		if err != nil {
+			return err
+		}
+		for i := range out {
+			out[i].FulfillmentProgress = progress[out[i].ID]
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, false, err
-	}
-	for i := range out {
-		out[i].FulfillmentProgress = progress[out[i].ID]
 	}
 	if err := populateOrderTypeSummaries(ctx, pool, schema, out); err != nil {
 		return nil, false, err
