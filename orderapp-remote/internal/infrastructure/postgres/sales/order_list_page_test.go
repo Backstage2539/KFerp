@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	app "orderapp/internal/application/sales"
 )
 
@@ -54,5 +56,58 @@ func TestOrderListProjectsOnlyCurrentPagePostgres(t *testing.T) {
 	}
 	if len(list.Rows) != 1 || list.Rows[0].ID != 1001 || list.Summary.Orders != 1 || list.Summary.TotalAmount != "0.00" {
 		t.Fatalf("search and count use proposed data, totals use accepted data: %+v", list)
+	}
+}
+
+// Read the setting from inside the real progress query without relying on a
+// machine-specific timing threshold. A single connection also detects leaks.
+func TestOrderProgressJITScopePostgres(t *testing.T) {
+	r := seedOrderSearch(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cfg := r.pool.Config()
+	cfg.MaxConns = 1
+	cfg.ConnConfig.RuntimeParams["jit"] = "on"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	r.pool = pool
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+  INSERT INTO %[1]s.order_process_statuses(id,name,sort,active) VALUES(97123,'进度测试',10,true);
+  UPDATE %[1]s.orders SET process_status_id=97123 WHERE id=41;
+  ALTER TABLE %[1]s.order_process_statuses RENAME TO original_statuses;
+  CREATE VIEW %[1]s.order_process_statuses AS SELECT id,current_setting('jit') AS name,sort,active FROM %[1]s.original_statuses`, r.schema)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		list, err := r.ListOrders(ctx, app.OrderListQuery{OrderID: 41, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Rows) != 1 || list.Rows[0].FulfillmentProgress == nil {
+			t.Fatalf("missing progress: %+v", list.Rows)
+		}
+		row := list.Rows[0]
+		if row.ProcessStatus != "on" || row.FulfillmentProgress.Production != "off" {
+			t.Fatalf("jit for normal rows=%q and fulfillment progress=%q; want on and off", row.ProcessStatus, row.FulfillmentProgress.Production)
+		}
+	}
+	if empty, err := r.ListOrders(ctx, app.OrderListQuery{OrderID: 99991, Limit: 10}); err != nil || len(empty.Rows) != 0 {
+		t.Fatalf("empty list: %v %+v", err, empty.Rows)
+	}
+	// Force a failure only within the progress read and check rollback too.
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE OR REPLACE VIEW %[1]s.order_process_statuses AS
+		SELECT id,CASE WHEN current_setting('jit')='off' THEN (id/(id-id))::text ELSE 'ok' END AS name,sort,active
+		FROM %[1]s.original_statuses`, r.schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ListOrders(ctx, app.OrderListQuery{OrderID: 41, Limit: 10}); err == nil {
+		t.Fatal("expected progress query to fail")
+	}
+	var jit string
+	if err := pool.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || jit != "on" {
+		t.Fatalf("jit leaked to the session: %q %v", jit, err)
 	}
 }
