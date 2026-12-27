@@ -10,7 +10,7 @@
 - 分支 `codex/sf-review-1227`，基于 develop 82b0848a2，目标开发环境，Van 验收。
 - DEV-PR829-MATCH 按寄件下单日期匹配。DEV-PR829-CONFIRM 批量逐单复查。DEV-PR829-REVIEW 订单与快递收件资料对照。
 - 已验证。运行 `scripts/verify_kferp.sh changed`、`backend`、`frontend`。隔离 PostgreSQL 14 项通过，Vue 界面用 120 条模拟运单验证跨页选择和逐单结果。手册见 OP_MANUAL_SHIPPING_RETURN.md，证据见 docs/acceptance/2026-12-27-sf-review.md。
-- 待合入 develop 并部署开发环境。生产数据无写入。
+- #385 已合入 develop 并上线 main 19d54d91d。DEV-PR829-FIFO 修复分支 `codex/sf-return-fifo-1227`。隔离 PostgreSQL 测试和历史快照重放覆盖原订单版本选批、缺货提示、逐单提交和幂等。仅核验生产数据，未代为发货。详见 docs/acceptance/2026-12-27-sf-review.md。
 
 ### PR-828-ORDER-DETAIL-PERF
 

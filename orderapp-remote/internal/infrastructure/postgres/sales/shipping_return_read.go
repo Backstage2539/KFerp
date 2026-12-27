@@ -151,5 +151,74 @@ func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, 
 			v.CanSelect, v.BlockReason = p.CanShip, p.BlockReason
 		}
 	}
+	if err := r.checkReturnFactoryStock(ctx, q, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// Production completion alone does not guarantee an unreserved sale can ship.
+// Share the read-only FIFO lookup across candidates for the same version. Each
+// confirmation still rechecks under lock, since previews do not reserve stock.
+func (r Repository) checkReturnFactoryStock(ctx context.Context, tx pgx.Tx, candidates []d.Row) error {
+	ids := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		if c.CanSelect {
+			ids = append(ids, c.OrderID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sql := fmt.Sprintf(`SELECT o.id,i.product_id,i.bom_spec_id,i.bom_variant_id,
+		sum(greatest(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)))::bigint
+		FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
+		WHERE o.id=ANY($1) AND `+ordinaryFactorySale+`
+		  AND i.product_id>0 AND i.bom_spec_id>0 AND i.bom_variant_id>0
+		  AND NOT EXISTS(SELECT 1 FROM %[1]s.order_stock_batch_allocations a WHERE a.order_id=o.id)
+		  AND NOT EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions s WHERE s.order_id=o.id)`, r.schema)
+	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing") {
+		sql += fmt.Sprintf(" AND NOT EXISTS(SELECT 1 FROM %s.order_purchase_processing p WHERE p.order_id=o.id)", r.schema)
+	}
+	rows, err := tx.Query(ctx, sql+" GROUP BY o.id,i.product_id,i.bom_spec_id,i.bom_variant_id", ids)
+	if err != nil {
+		return err
+	}
+	type demand struct {
+		id   int64
+		item orderStockItem
+	}
+	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (demand, error) {
+		var line demand
+		i := &line.item
+		i.RequireFactoryVariant = true
+		err := row.Scan(&line.id, &i.ProductID, &i.BomSpecID, &i.BomVariantID, &i.Units)
+		return line, err
+	})
+	if err != nil {
+		return err
+	}
+	available := map[string]int64{}
+	short := map[int64]bool{}
+	for _, line := range lines {
+		if line.item.Units <= 0 || short[line.id] {
+			continue
+		}
+		key := orderStockItemKey(line.item)
+		if _, ok := available[key]; !ok {
+			preview, err := r.previewOrderStockBatches(ctx, tx, []orderStockItem{line.item}, 0, false, "finished_goods")
+			if err != nil {
+				return err
+			}
+			available[key] = preview.TotalAvailableUnits
+		}
+		short[line.id] = available[key] < line.item.Units
+	}
+	for i := range candidates {
+		if short[candidates[i].OrderID] {
+			candidates[i].CanSelect = false
+			candidates[i].BlockReason = errFactoryVariantShortage.Error()
+		}
+	}
+	return nil
 }

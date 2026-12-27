@@ -333,6 +333,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR829-MATCH", title: "PR-829 按寄件日期与收件信息匹配，首传只预览", status: "review", assignee: "Codex", evidence: "shippingreturn/review_test.go"},
 		{table: "req_dev", code: "DEV-PR829-CONFIRM", title: "PR-829 逐单复核、幂等发货与费用确认", status: "review", assignee: "Codex", evidence: "docs/acceptance/2026-12-27-sf-review.md"},
 		{table: "req_dev", code: "DEV-PR829-REVIEW", title: "PR-829 跨页勾选、收件人电话对照与结果", status: "review", assignee: "Codex", evidence: "ShippingReturnReview.vue"},
+		{table: "req_dev", code: "DEV-PR829-FIFO", title: "PR-829 普通订单按原规格版本选批、扣库和提示库存不足", status: "review", assignee: "Codex", evidence: "docs/acceptance/2026-12-27-sf-review.md"},
 		{table: "req_product", code: "PR-828-ORDER-DETAIL-PERF", title: "两处展开订单及收件信息、订单读取提速与代发结账显示", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_ORDER_SALES.md, docs/OP_MANUAL_CUSTOMER_FULFILLMENT.md"},
 		{table: "req_dev", code: "DEV-PR828-DETAIL", title: "PR-828 两处共用行内明细和收件资料", status: "review", assignee: "Codex", evidence: "fulfillment-full-edit-dom.test.js, fulfillment-operations-dom.test.js"},
 		{table: "req_dev", code: "DEV-PR828-PERF", title: "PR-828 分页读取、订单详情按需读取、首屏独立于快递回传", status: "review", assignee: "Codex", evidence: "order_list_page_test.go, order_detail_lightweight_test.go, order-list-inline-runtime.test.js"},

@@ -2,6 +2,7 @@ package sales
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -77,7 +78,7 @@ func confirmShippingReturns(s *app.Service, m MessagePublisher) echo.HandlerFunc
 					result.Error = conflict.Error()
 				} else {
 					c.Logger().Errorf("shipping return confirm batch=%d row=%d order=%d: %v", batchID, choice.RowID, choice.OrderID, err)
-					result.Error = "回填未完成，请刷新批次核对后重试"
+					result.Error = fmt.Sprintf("回填未完成，请先核实发货记录，再联系管理员查阅批次 %d 的处理日志", batchID)
 				}
 			}
 			results = append(results, result)

@@ -25,7 +25,7 @@ func (r Repository) deductBulkFinishedAllocationTx(ctx context.Context, tx pgx.T
 			return fmt.Errorf("散装成品批次位置、质量或剩余克数不满足出库要求")
 		}
 		if a.BomVariantID > 0 && batchVariant > 0 && a.BomVariantID != batchVariant {
-			return fmt.Errorf("实际成品批次与预留的规格版本不符：%s", a.BatchCode)
+			return fmt.Errorf("%w：%s", errReservedVariantMismatch, a.BatchCode)
 		}
 		if a.BomVariantID == 0 {
 			a.BomVariantID = batchVariant

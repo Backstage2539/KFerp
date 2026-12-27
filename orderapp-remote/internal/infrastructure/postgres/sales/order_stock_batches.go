@@ -161,6 +161,9 @@ func orderStockItemKey(item orderStockItem) string {
 		return fmt.Sprintf("%d-product", item.ProductID)
 	}
 	if item.BomSpecID > 0 {
+		if item.RequireFactoryVariant {
+			return fmt.Sprintf("%d-bom-%d-variant-%d", item.ProductID, item.BomSpecID, item.BomVariantID)
+		}
 		return fmt.Sprintf("%d-bom-%d", item.ProductID, item.BomSpecID)
 	}
 	return fmt.Sprintf("%d-legacy-%d", item.ProductID, item.SpecG)
@@ -370,7 +373,8 @@ func (r Repository) loadOrderStockBatchAvailability(ctx context.Context, q stock
 			  AND COALESCE(b.remaining_units,0) > 0
 			  AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
 			  AND COALESCE(last_ledger.warehouse,'finished_goods') = $4
-              AND (NOT $5 OR (COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=0 AND b.bom_variant_id=$6))
+			  AND (NOT $5 OR (COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=0 AND b.bom_variant_id=$6
+			       AND lower(btrim(COALESCE(b.quality_status,''))) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')))
 			ORDER BY b.created_at, b.id%s
 		`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause)
 		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse, item.RequireFactoryVariant, item.BomVariantID)
@@ -511,9 +515,10 @@ func (r Repository) loadFinishedInventoryAggregateAvailability(ctx context.Conte
 			WHERE fi.product_id=$1
 			  AND fi.bom_spec_id=$2
 			  AND fi.spec_g=0
-			  AND fi.warehouse=$4%s
+			  AND fi.warehouse=$4
+			  AND (NOT $5 OR (COALESCE((to_jsonb(fi)->>'owner_customer_id')::bigint,0)=0 AND fi.bom_variant_id=$6))%s
 		`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause)
-		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse)
+		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse, item.RequireFactoryVariant, item.BomVariantID)
 		if err != nil {
 			return nil, err
 		}

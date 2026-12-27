@@ -2,6 +2,7 @@ package sales
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -406,7 +407,7 @@ func (r Repository) deductBOMSpecFinishedBatchAllocationTx(ctx context.Context, 
 		return fmt.Errorf("finished BOM spec stock batch insufficient: %s", alloc.BatchCode)
 	}
 	if alloc.BomVariantID > 0 && batchVariantID > 0 && alloc.BomVariantID != batchVariantID {
-		return fmt.Errorf("实际成品批次与预留的规格版本不符：%s", alloc.BatchCode)
+		return fmt.Errorf("%w：%s", errReservedVariantMismatch, alloc.BatchCode)
 	}
 	if alloc.BomVariantID <= 0 {
 		alloc.BomVariantID = batchVariantID
@@ -595,7 +596,25 @@ func (r Repository) deductOrderSourceWarehouseItemsTx(ctx context.Context, tx pg
 	return r.deductRemainingDeliveryTx(ctx, tx, orderID, warehouse, actor, false)
 }
 
+const ordinaryFactorySale = `COALESCE(NULLIF(o.source_warehouse,''),'finished_goods')='finished_goods'
+	AND COALESCE(to_jsonb(o)->>'fulfillment_mode','')=''
+	AND COALESCE(to_jsonb(o)->>'delivery_mode','ship')='ship'`
+
+var errFactoryVariantShortage = errors.New("订单同版本的可用成品批次不足，请核对成品仓库存和其他订单预留")
+var errReservedVariantMismatch = errors.New("实际成品批次与预留的规格版本不符")
+
 func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse, actor string, purchase bool, already ...orderStockDeductionAllocation) error {
+	// Existing reservations are handled separately and retain their batch identity.
+	// For an unreserved factory sale constrain FIFO before choosing any batches.
+	var ordinary bool
+	if !purchase && warehouse == "finished_goods" {
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT "+ordinaryFactorySale+" FROM %s.orders o WHERE o.id=$1", r.schema), orderID).Scan(&ordinary); err != nil {
+			return err
+		}
+	}
+	requireVariant := func(spec, variant int64) bool {
+		return purchase || (ordinary && spec > 0 && variant > 0)
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT oi.product_id,
 		       COALESCE(oi.bom_spec_id,0)::bigint AS bom_spec_id,
@@ -629,7 +648,7 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 			continue
 		}
 		items = append(items, orderStockItem{
-			RequireFactoryVariant: purchase,
+			RequireFactoryVariant: requireVariant(alloc.BomSpecID, alloc.BomVariantID),
 			ProductID:             alloc.ProductID,
 			BomSpecID:             alloc.BomSpecID,
 			BomVariantID:          alloc.BomVariantID,
@@ -702,6 +721,11 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 			return err
 		}
 		if !preview.Sufficient {
+			for _, line := range preview.Lines {
+				if ordinary && !line.Sufficient && requireVariant(line.BomSpecID, line.BomVariantID) {
+					return errFactoryVariantShortage
+				}
+			}
 			return fmt.Errorf("finished stock batch insufficient")
 		}
 		batchAllocations := make([]orderStockDeductionAllocation, 0)
@@ -711,7 +735,7 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 					continue
 				}
 				batchAllocations = append(batchAllocations, orderStockDeductionAllocation{
-					RequireFactoryVariant: purchase,
+					RequireFactoryVariant: requireVariant(line.BomSpecID, line.BomVariantID),
 					ProductID:             line.ProductID,
 					BomSpecID:             line.BomSpecID,
 					BomVariantID:          line.BomVariantID,
@@ -726,8 +750,8 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 		}
 		if len(batchAllocations) > 0 {
 			for _, alloc := range batchAllocations {
-				if purchase && alloc.BatchID > 0 && alloc.BomSpecID > 0 {
-					if err := r.recordPurchaseWholeAllocationTx(ctx, tx, orderID, warehouse, actor, alloc); err != nil {
+				if alloc.RequireFactoryVariant && alloc.BatchID > 0 && alloc.BomSpecID > 0 {
+					if err := r.recordFactoryShipmentAllocationTx(ctx, tx, orderID, warehouse, actor, alloc); err != nil {
 						return err
 					}
 				}

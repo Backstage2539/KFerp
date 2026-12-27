@@ -129,6 +129,9 @@ func TestShippingReturnConfirmOutcomes(t *testing.T) {
 	if data.Results[1].Error != "订单已变化，请重新核对" || !reflect.DeepEqual(pub.orders, []int64{11, 15}) {
 		t.Fatalf("outcomes %#v notifications %v", data.Results, pub.orders)
 	}
+	if msg := data.Results[2].Error; !strings.Contains(msg, "批次 7") || !strings.Contains(msg, "管理员") || strings.Contains(msg, "重试") {
+		t.Fatalf("unexpected failure should point to the batch for investigation: %q", msg)
+	}
 	repo = &returnAPIRepo{}
 	if res = confirmReturnRequest(repo, nil, "7", confirmReturnBody(50), true); res.Code != http.StatusOK || len(repo.confirmed) != 50 {
 		t.Fatalf("50 orders got %d, processed %d", res.Code, len(repo.confirmed))
