@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { onShareAppMessage, onShareTimeline, onShow } from '@dcloudio/uni-app'
 import { fetchCustomerAssetInventory, fetchWorkOrderTypes, type CustomerAssetInventory } from '../../api/customerPortal'
+import MainTabBar from '../../components/MainTabBar.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -29,7 +30,7 @@ const {
 const loading = ref(false)
 const error = ref('')
 const navigating = ref(false)
-const canAccess = computed(() => !session.isCustomerPreview && session.capabilities.some(capability => capability.enabled && capability.code === 'processing'))
+const canAccess = computed(() => !session.isReadOnlyPreview && session.capabilities.some(capability => capability.enabled && capability.code === 'processing'))
 const canShip = computed(() => canAccess.value && session.fulfillmentModes.includes('stock') &&
   session.capabilities.some(capability => capability.enabled && capability.code === 'direct_ship'))
 let loadRevision = 0
@@ -118,6 +119,7 @@ onBeforeUnmount(() => { loadRevision++ })
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
+    <MainTabBar v-if="session.isCustomerPreview" banner-only />
     <view class="heading">
       <text>代加工工单</text>
     </view>

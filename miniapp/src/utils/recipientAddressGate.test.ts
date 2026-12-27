@@ -29,7 +29,7 @@ it('gates address requests and drops an old customer response after an account s
   session.$patch({ token: 'first-user', miniUserID: 301, currentCustomerID: 401, accountType: 'customer' })
   let resolveFirst!: (result: { rows: { id: number }[] }) => void
   api.fetchRecipientAddresses.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve }))
-    .mockResolvedValueOnce({ rows: [{ id: 2 }] })
+    .mockResolvedValueOnce({ rows: [{ id: 2, customer_id: 402 }] })
   api.parseEmployeeCustomerRecipient.mockResolvedValue({})
   const scope = effectScope()
   const component = AddressBook as unknown as {
@@ -60,10 +60,10 @@ it('gates address requests and drops an old customer response after an account s
     acceptRecipientConsent(session)
     await nextTick()
     await Promise.resolve()
-    expect(page.rows.value).toEqual([{ id: 2 }])
+    expect(page.rows.value).toEqual([{ id: 2, customer_id: 402 }])
     resolveFirst({ rows: [{ id: 1 }] })
     await Promise.resolve()
-    expect(page.rows.value).toEqual([{ id: 2 }])
+    expect(page.rows.value).toEqual([{ id: 2, customer_id: 402 }])
   } finally {
     scope.stop()
     vi.unstubAllGlobals()

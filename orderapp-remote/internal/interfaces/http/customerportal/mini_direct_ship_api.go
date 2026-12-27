@@ -696,7 +696,7 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		}
 		row, err := fulfillment.ConfirmCustomerStatement(c.Request().Context(), customerfulfillmentapp.ConfirmCustomerStatementCommand{
 			CustomerID: current.CurrentCustomerID, SettlementID: settlementID, StatementRevision: req.StatementRevision,
-			MiniUserID: current.MiniUserID, Actor: actor,
+			MiniUserID: current.MiniUserID, Actor: current.CustomerActor(actor),
 		})
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
@@ -727,7 +727,7 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 		}
 		row, err := fulfillment.CreateCustomerStatementDispute(c.Request().Context(), customerfulfillmentapp.CreateCustomerStatementDisputeCommand{
 			CustomerID: current.CurrentCustomerID, SettlementID: settlementID, FeeItemID: req.FeeItemID,
-			StatementRevision: req.StatementRevision, Reason: req.Reason, MiniUserID: current.MiniUserID, Actor: actor,
+			StatementRevision: req.StatementRevision, Reason: req.Reason, MiniUserID: current.MiniUserID, Actor: current.CustomerActor(actor),
 		})
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
@@ -812,6 +812,9 @@ func requireMiniCustomerFulfillmentContext(c echo.Context, portal Service, capab
 func bindMiniDirectShipPrincipal(c echo.Context, current customerportalapp.CurrentContext, cmd *customerfulfillmentapp.MiniDirectShipCommand) {
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.EmployeeID = current.EmployeeID
+	if current.CanActForCustomer {
+		cmd.EmployeeID = current.ActingEmployeeID
+	}
 	cmd.MiniUserID = current.MiniUserID
 	cmd.Actor = miniCustomerFulfillmentActor(current)
 	if cmd.IdempotencyKey == "" {
@@ -823,7 +826,7 @@ func miniCustomerFulfillmentActor(current customerportalapp.CurrentContext) stri
 	if current.EmployeeID > 0 {
 		return fmt.Sprintf("mini_employee:%d", current.EmployeeID)
 	}
-	return fmt.Sprintf("mini_user:%d", current.MiniUserID)
+	return current.CustomerActor(fmt.Sprintf("mini_user:%d", current.MiniUserID))
 }
 
 func miniCustomerFulfillmentError(c echo.Context, err error) error {

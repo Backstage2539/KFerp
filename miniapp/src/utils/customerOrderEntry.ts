@@ -16,6 +16,11 @@ export function customerPriceTableEmptyMessage(state: { loaded: boolean; loading
   return state.stock ? '库存代发使用已购库存，不重复收取商品货款' : 'ERP 尚未绑定可用价格表'
 }
 
+export function customerRecipientRows(rows: CustomerRecipientAddress[] | undefined, customerId: number): CustomerRecipientAddress[] {
+  if (!customerId || rows?.some(row => Number(row.customer_id) !== customerId)) throw new Error('客户数据不匹配，请返回后重试')
+  return rows || []
+}
+
 export function filterRecipientAddresses(rows: CustomerRecipientAddress[] = [], query = ''): CustomerRecipientAddress[] {
   const keyword = normalized(query)
   if (!keyword) return rows

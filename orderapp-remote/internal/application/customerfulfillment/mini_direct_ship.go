@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	salesapp "orderapp/internal/application/sales"
 	freightdomain "orderapp/internal/domain/freight"
 	inventorydomain "orderapp/internal/domain/inventory"
@@ -617,7 +618,7 @@ func (s *Service) MiniDirectShipCatalog(ctx context.Context, query MiniDirectShi
 		if formErr != nil {
 			return MiniDirectShipCatalog{}, formErr
 		}
-		products, filterErr := salesapp.FilterOrderProductsForExactCustomerPublications(form.Products, query.CustomerID, form.BeanListVersionOptions, form.CustomerPublicUsages, ids, false)
+		products, filterErr := miniOrderPublishedProducts(form, query.CustomerID, ids)
 		if filterErr != nil {
 			return MiniDirectShipCatalog{}, filterErr
 		}
@@ -670,7 +671,7 @@ func (s *Service) MiniOrderPriceTablePreview(ctx context.Context, query MiniOrde
 	if err != nil {
 		return MiniOrderPriceTablePreview{}, err
 	}
-	products, err := salesapp.FilterOrderProductsForExactCustomerPublications(form.Products, query.CustomerID, form.BeanListVersionOptions, form.CustomerPublicUsages, ids, false)
+	products, err := miniOrderPublishedProducts(form, query.CustomerID, ids)
 	if err != nil {
 		return MiniOrderPriceTablePreview{}, err
 	}
@@ -847,14 +848,7 @@ func (s *Service) pricePreparedMiniDirectShipOrder(ctx context.Context, prepared
 	if err != nil {
 		return nil, 0, err
 	}
-	products, err := salesapp.FilterOrderProductsForExactCustomerPublications(
-		form.Products,
-		prepared.Command.CustomerID,
-		form.BeanListVersionOptions,
-		form.CustomerPublicUsages,
-		prepared.SelectedPriceTableIDs,
-		false,
-	)
+	products, err := miniOrderPublishedProducts(form, prepared.Command.CustomerID, prepared.SelectedPriceTableIDs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -928,6 +922,38 @@ func requireMiniDirectShipPriceQuote(expected string, prepared PreparedMiniDirec
 
 type miniOrderBOMSpecKey struct {
 	parentID, specID, variantID int64
+}
+
+// Catalog, price preview and submission all use the same customer-bound tiers.
+// A manufacturing revision changes the variant, not the stable sale spec. Project
+// only onto a published option of the same product, spec and compatible unit.
+// PrepareMiniDirectShipOrder independently verifies the submitted active variant.
+func miniOrderPublishedProducts(form salesapp.OrderFormData, customerID int64, ids []int64) ([]salesapp.ProductOption, error) {
+	products, err := salesapp.FilterOrderProductsForExactCustomerPublications(form.Products, customerID, form.BeanListVersionOptions, form.CustomerPublicUsages, ids, false)
+	if err != nil {
+		return nil, err
+	}
+	options := miniOrderBOMSpecOptions(customerID, form.ProductBOMSpecOptions)
+	for i, product := range products {
+		parentID := product.ParentProductID
+		if parentID <= 0 {
+			parentID = product.ID
+		}
+		tiers := product.Tiers[:0]
+		for _, tier := range product.Tiers {
+			specID, variantID := miniOrderTierBOMSpecIdentity(tier)
+			option, ok := miniOrderBOMSpecOption(options, parentID, specID, variantID)
+			if ok && option.BomVariantID > 0 && option.BomVariantID != variantID {
+				if !salesapp.OrderTierMatchesBOMSpec(tier, option) {
+					continue
+				}
+				tier.BomVariantID = option.BomVariantID
+			}
+			tiers = append(tiers, tier)
+		}
+		products[i].Tiers = tiers
+	}
+	return products, nil
 }
 
 func miniOrderBOMSpecOptions(customerID int64, options []salesapp.ProductBOMSpecOption) map[miniOrderBOMSpecKey]salesapp.ProductBOMSpecOption {
@@ -1184,12 +1210,28 @@ func miniOrderPriceTablePreviewFromSales(query MiniOrderPriceTablePreviewQuery, 
 	return MiniOrderPriceTablePreview{CurrentCustomerID: query.CustomerID, UsageCode: query.UsageCode, PriceTables: tables, Rows: rows}
 }
 
+func miniOrderQuantityRange(tier salesapp.ProductTierOption, unit string) string {
+	low := max(1, math.Ceil(tier.MinQty))
+	if tier.MaxQty == nil {
+		return fmt.Sprintf("%.0f%s及以上", low, unit)
+	}
+	high := math.Floor(*tier.MaxQty)
+	if high < low {
+		return ""
+	}
+	if high == low {
+		return fmt.Sprintf("%.0f%s", low, unit)
+	}
+	return fmt.Sprintf("%.0f–%.0f%s", low, high, unit)
+}
+
 func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []salesapp.ProductOption, requireUniqueTier bool) ([]MiniDirectShipItemCommand, float64, error) {
 	out := append([]MiniDirectShipItemCommand(nil), items...)
 	total := float64(0)
 	for idx := range out {
 		item := &out[idx]
-		found := false
+		found, hasSpec, hasUnit := false, false, false
+		var ranges []string
 		bestMin := float64(-1)
 		for _, product := range products {
 			if product.ID != item.ProductID && product.ParentProductID != item.ProductID {
@@ -1207,11 +1249,18 @@ func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []sale
 				} else if tier.SpecG != item.SpecG {
 					continue
 				}
+				hasSpec = true
 				if item.SalesUnit != "" && tier.SalesUnit != "" && !strings.EqualFold(item.SalesUnit, tier.SalesUnit) {
 					continue
 				}
+				hasUnit = true
 				qty := float64(item.Qty)
 				if qty < tier.MinQty || tier.MaxQty != nil && qty > *tier.MaxQty {
+					if tier.UnitPrice > 0 {
+						if span := miniOrderQuantityRange(tier, item.SalesUnit); span != "" {
+							ranges = append(ranges, span)
+						}
+					}
 					continue
 				}
 				if requireUniqueTier && found {
@@ -1232,7 +1281,16 @@ func priceMiniDirectShipItems(items []MiniDirectShipItemCommand, products []sale
 			}
 		}
 		if !found {
-			return nil, 0, fmt.Errorf("商品「%s」不在指定价格表当前有效数量档位中", item.ProductName)
+			switch {
+			case !hasSpec:
+				return nil, 0, fmt.Errorf("当前价格表没有「%s」这一规格的报价，请重新选择规格或联系负责人更新价格表", item.ProductName)
+			case !hasUnit:
+				return nil, 0, fmt.Errorf("「%s」的下单单位「%s」与价格表不一致，请重新选择商品规格", item.ProductName, item.SalesUnit)
+			case len(ranges) > 0:
+				return nil, 0, fmt.Errorf("「%s」本次选择了%d%s，当前价格表支持%s，请调整数量", item.ProductName, item.Qty, item.SalesUnit, strings.Join(ranges, "、"))
+			default:
+				return nil, 0, fmt.Errorf("「%s」在当前价格表中没有有效单价，请联系负责人核对价格表", item.ProductName)
+			}
 		}
 		total += item.LineAmount
 	}

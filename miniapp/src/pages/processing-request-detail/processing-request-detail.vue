@@ -6,6 +6,7 @@ import { roastWeight, roastResults, replacementProducts } from '../../utils/roas
 import CustomerProcessingCharges from '../../components/CustomerProcessingCharges.vue'
 import CustomerProcessingQuote from '../../components/CustomerProcessingQuote.vue'
 import { fetchWorkOrderTypes, increaseProcessingRequest, fetchDirectShipCatalog, fetchProcessingRequestDetail, type ProcessingRequest, type ProcessingExecutionStep } from '../../api/customerPortal'
+import MainTabBar from '../../components/MainTabBar.vue'
 import EnvironmentBadge from '../../components/EnvironmentBadge.vue'
 import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
@@ -37,7 +38,7 @@ const justSubmitted = ref(false)
 const batch = computed(() => request.value?.roast_batch)
 const correction = ref<WorkOrderProduct[]|null>(null)
 const saving = ref(false)
-const canCorrect = computed(() => request.value?.can_replace_roast && !session.isCustomerPreview &&
+const canCorrect = computed(() => request.value?.can_replace_roast && !session.isReadOnlyPreview &&
   session.capabilities.some(c=>c.enabled && c.code==='processing'))
 async function toggleCorrection() {
   if (correction.value) { correction.value=null; return }
@@ -83,7 +84,7 @@ async function load() {
   dispatchableSpecs.value = new Set()
   const token = session.token, id = requestID.value, customer = session.currentCustomerID
   try {
-    const showDispatch = session.capabilities.some(c => c.enabled && c.code === 'direct_ship') && session.fulfillmentModes.includes('stock')
+    const showDispatch = !session.isReadOnlyPreview && session.capabilities.some(c => c.enabled && c.code === 'direct_ship') && session.fulfillmentModes.includes('stock')
     const [detail, catalog] = await Promise.all([
       fetchProcessingRequestDetail(token,id),
       showDispatch ? fetchDirectShipCatalog(token,'stock').catch(() => null) : Promise.resolve(null),
@@ -152,6 +153,7 @@ onShareTimeline(defaultMiniappTimelineShare)
 <template>
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
+    <MainTabBar v-if="session.isCustomerPreview" banner-only />
     <view v-if="loading" class="state-card">生产工单加载中...</view>
     <view v-else-if="errorMessage" class="state-card error"><text>{{ errorMessage }}</text><button @tap="load">重试</button></view>
     <template v-else-if="request">
@@ -214,7 +216,7 @@ onShareTimeline(defaultMiniappTimelineShare)
             <button size="mini" @tap="expandedWorkOrder=0">返回申请 {{ request.request_no }}</button>
           </view>
         </view>
-        <view v-if="!batch && item.can_increase && item.id && !session.isCustomerPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <view v-if="!batch && item.can_increase && item.id && !session.isReadOnlyPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(item.inventory_unit || '件')+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
         <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
         <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
           <text class="product">{{ link.component_name }} · {{ link.source_request_no || link.source_warehouse }} → {{ link.consumer_request_no }}</text>

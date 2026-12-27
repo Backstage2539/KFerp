@@ -64,3 +64,53 @@ describe('administrator customer preview', () => {
     expect(session.token).toBe('employee-token')
   })
 })
+
+it('uses the acting employee and customer for consent, allows business writes, and clears temporary drafts on exit', async () => {
+  const { useCustomerOrderDraftStore } = await import('./customerOrderDraft')
+  const { consentScope } = await import('../utils/recipientConsent')
+  const { miniRequest } = await import('../api/client')
+  const drafts = useCustomerOrderDraftStore()
+  const session = useSessionStore()
+  session.acceptLogin({ ...employee, token: 'employee-token', roles: ['sales'] })
+  const delegated = { ...customer, employee_id: 0, roles: [], can_act_for_customer: true, acting_employee_id: 5 }
+  drafts.stageRecipient(74, 'direct_ship', { recipient_name: '前一位用户', phone: '1', detail_address: '测试' })
+  session.beginCustomerPreview('delegated-token', delegated, true)
+  expect(drafts.recipientHandoff).toBeNull()
+  expect(session.isReadOnlyPreview).toBe(false)
+  expect(consentScope(session)).toContain('preview.employee-5.74')
+  expect(storage.get(miniappTokenStorageKey())).toMatchObject({ token: 'employee-token' })
+  const request = vi.fn(options => options.success({ statusCode: 200, data: {} }))
+  uni.request = request
+  await miniRequest('/api/mini/recipient-addresses', { token: session.token, method: 'POST' })
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ header: expect.objectContaining({ Authorization: 'Bearer delegated-token' }) }))
+  drafts.stageRecipient(74, 'direct_ship', { recipient_name: '本次代客', phone: '2', detail_address: '测试' })
+  session.endCustomerPreview()
+  expect(session.token).toBe('employee-token')
+  expect(session.actingEmployeeID).toBe(0)
+  expect(drafts.recipientHandoff).toBeNull()
+})
+
+it('fails closed on unrequested delegation, actor mismatch, or customer change', () => {
+  const session = useSessionStore()
+  session.acceptLogin({ ...employee, token: 'employee-token' })
+  const delegated = { ...customer, can_act_for_customer: true, acting_employee_id: 5 }
+  expect(() => session.beginCustomerPreview('bad-token', delegated)).toThrow()
+  expect(() => session.beginCustomerPreview('bad-token', { ...delegated, acting_employee_id: 7 }, true)).toThrow()
+  expect(() => session.beginCustomerPreview('bad-token', customer, true)).toThrow()
+  expect(session.token).toBe('employee-token')
+  session.beginCustomerPreview('delegated-token', delegated, true)
+  expect(() => session.applyContext({ ...delegated, current_customer_id: 75 })).toThrow()
+  expect(session.currentCustomerID).not.toBe(75)
+})
+
+it('does not restore the old delegated context on a late response after exit', () => {
+  const session = useSessionStore()
+  session.acceptLogin({ ...employee, token: 'employee-token' })
+  const delegated = { ...customer, can_act_for_customer: true, acting_employee_id: 5 }
+  session.beginCustomerPreview('delegated-token', delegated, true)
+  session.endCustomerPreview()
+  session.applyContext(employee)
+  expect(() => session.applyContext(delegated)).toThrow()
+  expect(session.accountType).toBe('employee')
+  expect(session.currentCustomerID).toBe(0)
+})

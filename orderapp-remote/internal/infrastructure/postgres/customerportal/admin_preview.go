@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	portal "orderapp/internal/application/customerportal"
 )
@@ -17,7 +18,7 @@ func (r Repository) AdminPreviewCustomer(ctx context.Context, customerID int64) 
 	}
 	defer tx.Rollback(ctx)
 	var current portal.CurrentContext
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT c.id,COALESCE(NULLIF(p.display_name,''),c.name,''),COALESCE(c.contact,''),COALESCE(c.phone,''),COALESCE(c.address,''),COALESCE(e.name,''),COALESCE(e.phone,'') FROM %s.customers c JOIN %s.customer_portal_profiles p ON p.customer_id=c.id AND p.enabled=true LEFT JOIN %s.company_employees e ON e.id=NULLIF(c.responsible_employee_id,0) WHERE c.id=$1 AND c.active=true`, r.schema, r.schema, r.schema), customerID).Scan(&current.CurrentCustomerID, &current.CurrentCustomerName, &current.CurrentCustomerContact, &current.CurrentCustomerPhone, &current.CurrentCustomerAddress, &current.BusinessContactName, &current.BusinessContactPhone)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT c.id,COALESCE(c.responsible_employee_id,0),COALESCE(NULLIF(p.display_name,''),c.name,''),COALESCE(c.contact,''),COALESCE(c.phone,''),COALESCE(c.address,''),COALESCE(e.name,''),COALESCE(e.phone,'') FROM %s.customers c JOIN %s.customer_portal_profiles p ON p.customer_id=c.id AND p.enabled=true LEFT JOIN %s.company_employees e ON e.id=NULLIF(c.responsible_employee_id,0) WHERE c.id=$1 AND c.active=true`, r.schema, r.schema, r.schema), customerID).Scan(&current.CurrentCustomerID, &current.ResponsibleEmployeeID, &current.CurrentCustomerName, &current.CurrentCustomerContact, &current.CurrentCustomerPhone, &current.CurrentCustomerAddress, &current.BusinessContactName, &current.BusinessContactPhone)
 	if err != nil {
 		return portal.CurrentContext{}, err
 	}
@@ -41,10 +42,21 @@ func (r Repository) AdminPreviewCustomer(ctx context.Context, customerID int64) 
 
 // The user-visible audit log records employee and customer IDs but no tokens.
 func (r Repository) AdminPreviewAudit(ctx context.Context, employeeID, customerID int64, action string) error {
+	entity := "customer_preview"
+	if action == "delegate_enter" || action == "delegate_exit" {
+		entity = "customer_delegation"
+		action = strings.TrimPrefix(action, "delegate_")
+	}
 	if employeeID <= 0 || customerID <= 0 || (action != "enter" && action != "exit") {
 		return portal.ErrAdminPreviewDenied
 	}
-	_, err := r.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.audit_logs(actor,entity_type,entity_id,action,field,new_value,meta) VALUES($1,'customer_preview',$2,$3,'customer_id',$4,jsonb_build_object('employee_id',$5::bigint,'customer_id',$2::bigint))`, r.schema), "employee:"+strconv.FormatInt(employeeID, 10), customerID, action, strconv.FormatInt(customerID, 10), employeeID)
+	_, err := r.pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.audit_logs(actor,entity_type,entity_id,action,field,new_value,meta)
+		VALUES($1,$6,$2,$3,'customer_id',$4,jsonb_build_object(
+			'employee_id',$5::bigint,'customer_id',$2::bigint,
+			'employee_name',(SELECT name FROM %[1]s.company_employees WHERE id=$5),
+			'customer_name',(SELECT name FROM %[1]s.customers WHERE id=$2)))`, r.schema),
+		"employee:"+strconv.FormatInt(employeeID, 10), customerID, action, strconv.FormatInt(customerID, 10), employeeID, entity)
 	return err
 }
 

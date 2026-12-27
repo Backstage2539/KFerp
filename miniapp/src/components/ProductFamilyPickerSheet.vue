@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   keepMounted?: boolean
   customerFacingNames?: boolean
+  browseOnly?: boolean
 }>(), { loading: false, customerFacingNames: false })
 
 const openedOnce = ref(props.visible)
@@ -30,15 +31,21 @@ const emit = defineEmits<{
 const query = ref('')
 const category = ref<EmployeeOrderProductCategory>('all')
 const categories = computed(() => employeeOrderProductCategoriesForFamilies(props.families, props.customerId))
-const filteredFamilies = computed(() => filterEmployeeOrderProductFamilies(
+const pageSize = 30
+const shown = ref(pageSize)
+const matches = computed(() => filterEmployeeOrderProductFamilies(
   props.families,
   props.customerId,
   query.value,
   category.value,
+  props.browseOnly ? props.families.length : undefined,
 ))
+const filteredFamilies = computed(() => props.browseOnly ? matches.value.slice(0, shown.value) : matches.value)
+watch([query, category], () => { shown.value = pageSize })
 
 watch(() => props.visible, (visible) => {
   if (visible) openedOnce.value = true
+  shown.value = pageSize
   query.value = ''
   category.value = 'all'
 })
@@ -63,14 +70,17 @@ function displayName(family: EmployeeOrderProductFamily): string {
   <view v-if="visible || (keepMounted && openedOnce)" :class="{ 'overlay-hidden': !visible }" class="overlay" @tap.self="emit('close')">
     <view class="select-sheet product-sheet" @tap.stop>
       <view class="sheet-head">
-        <text class="sheet-title">选择商品</text>
+        <view class="sheet-heading">
+          <text class="sheet-title">{{ browseOnly ? '可用商品及规格' : '选择商品' }}</text>
+          <text v-if="browseOnly" class="count">{{ matches.length }} 款</text>
+        </view>
         <text class="sheet-close" @tap="emit('close')">关闭</text>
       </view>
       <input
         v-if="visible"
         v-model="query"
         class="search-input"
-        focus
+        :focus="!browseOnly"
         confirm-type="search"
         placeholder="商品 / 别名 / 拼音 / 编码 / 规格"
       />
@@ -92,16 +102,26 @@ function displayName(family: EmployeeOrderProductFamily): string {
           v-for="family in filteredFamilies"
           :key="employeeOrderProductFamilyKey(family)"
           class="option-row product-row"
-          @tap="emit('select', family)"
+          @tap="!browseOnly && emit('select', family)"
         >
-          <text class="option-name">{{ displayName(family) }}</text>
-          <text class="option-meta">{{ categoryLabel(family) }} · {{ family.specs.length }} 个规格</text>
-          <text class="option-specs">{{ family.specs.map(productSpecLabel).join('、') || '暂无规格' }}</text>
+          <view v-if="browseOnly" class="catalog-row">
+            <text class="option-name">{{ displayName(family) }}</text>
+            <view class="catalog-specs">
+              <text v-for="spec in family.specs" :key="`${spec.product_id}:${spec.bom_spec_id || 0}:${spec.bom_variant_id || 0}`" class="spec-tag">{{ productSpecLabel(spec) }}</text>
+              <text v-if="!family.specs.length" class="option-specs">暂无规格</text>
+            </view>
+          </view>
+          <template v-else>
+            <text class="option-name">{{ displayName(family) }}</text>
+            <text class="option-meta">{{ categoryLabel(family) }} · {{ family.specs.length }} 个规格</text>
+            <text class="option-specs">{{ family.specs.map(productSpecLabel).join('、') || '暂无规格' }}</text>
+          </template>
         </view>
+        <button v-if="browseOnly && matches.length > shown" class="more" @tap="shown += pageSize">加载更多（剩余 {{ matches.length - shown }} 款）</button>
         <text v-if="loading" class="empty-state">商品目录加载中...</text>
         <text v-else-if="!filteredFamilies.length" class="empty-state">没有找到符合条件的商品</text>
       </scroll-view>
-      <text class="result-hint">每个商品只显示一条，最多显示 30 条</text>
+      <text v-if="!browseOnly" class="result-hint">每个商品只显示一条，最多显示 30 条</text>
     </view>
   </view>
 </template>
@@ -109,6 +129,13 @@ function displayName(family: EmployeeOrderProductFamily): string {
 <style scoped>
 .overlay{position:fixed;inset:0;z-index:1100;display:flex;align-items:flex-end;background:rgba(16,28,22,.48)}
 .overlay-hidden{display:none}
+.sheet-heading { display: flex; align-items: center; gap: 16rpx; }
+.count { font-size: 24rpx; color: #64766b; }
+.catalog-row { display: flex; justify-content: space-between; align-items: center; gap: 20rpx; }
+.catalog-row .option-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.catalog-specs { display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: 58%; gap: 10rpx; }
+.spec-tag { padding: 7rpx 16rpx; border-radius: 10rpx; background: #edf5f0; color: #276046; font-size: 24rpx; overflow-wrap: anywhere; }
+.more { margin: 16rpx 0; font-size: 25rpx; color: #276046; background: #f4f8f5; }
 .select-sheet{width:100%;max-height:86vh;padding:28rpx 28rpx calc(24rpx + env(safe-area-inset-bottom));border-radius:24rpx 24rpx 0 0;box-sizing:border-box;background:#fff}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:20rpx}
 .sheet-title{color:#1e362a;font-size:32rpx;font-weight:800}

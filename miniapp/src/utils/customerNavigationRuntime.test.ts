@@ -592,3 +592,47 @@ it('switches between a roast preset and a custom weight strictly above the small
     expect(api.create.mock.calls[0][1].roast_batch).toMatchObject({input_g:3500,custom:true,revision:'current'})
   }finally{view.app.unmount()}
 })
+
+it.each([true, false])('passes server-confirmed write access and separate consent to delegated direct ship (acting=%s)', async acting => {
+  const { acceptRecipientConsent } = await import('./recipientConsent')
+  const { session, app, root } = mount(Service, {}, ['direct_ship'])
+  const preview = { mini_user_id: 0, current_customer_id: 74, account_type: 'preview', bindings: [], capabilities: [{code:'direct_ship',enabled:true}], can_act_for_customer: acting, acting_employee_id: acting ? 92 : 0 }
+  session.applyContext({ mini_user_id: 9, current_customer_id: 0, bindings: [], capabilities: [], account_type: 'employee', employee_id: 92, roles: ['admin'] })
+  try {
+    session.beginCustomerPreview('acting-token', preview, acting)
+    await openPage({ key: 'directShip', fulfillment_mode: 'on_demand' })
+    const panel = () => find(root, node => node.props['data-shipment-panel'])[0].props
+    expect(panel()['read-only']).toBe(!acting)
+    expect(panel()['recipient-access']).toBe(!acting)
+    if (acting) {
+      acceptRecipientConsent(session)
+      await settle()
+      expect(panel()['recipient-access']).toBe(true)
+      expect(panel().token).toBe('acting-token')
+    }
+  } finally { app.unmount() }
+})
+
+it('keeps the customer name and exit available during delegated compact inventory dispatch', async () => {
+  const { session, app, root, pinia } = mount(Service, {}, ['direct_ship'])
+  session.applyContext({ mini_user_id: 9, current_customer_id: 0, bindings: [], capabilities: [], account_type: 'employee', employee_id: 92, roles: ['sales'] })
+  try {
+    session.beginCustomerPreview('acting-token', { mini_user_id: 0, current_customer_id: 74, current_customer_name: '客户甲', account_type: 'preview', bindings: [], capabilities: [{code:'direct_ship',enabled:true}], can_act_for_customer: true, acting_employee_id: 92 }, true)
+    useInventoryShipPrefillStore(pinia).stage(74, { product_id: 7, product_name: '测试品', spec_label: '454g', inventory_unit: '袋', available_qty: 1 })
+    await openPage({ key: 'directShip', fulfillment_mode: 'stock', inventory_dispatch: '1' })
+    expect(text(root)).toContain('代客操作 · 客户甲')
+    expect(text(root)).toContain('返回员工工作台')
+    expect(find(root, node => node.props.class === 'main-tabbar')).toHaveLength(0)
+  } finally { app.unmount() }
+})
+
+it('does not create a draft from a production deep link in read-only preview', async () => {
+  api.processingDetail.mockResolvedValue({ request: { id: 6, request_no: 'PR-6', items: [{ id: 2, product_id: 12, bom_spec_id: 22, qty: 6, product_name: '测试商品', inventory_unit: '袋' }] } })
+  api.shipCatalog.mockResolvedValue({ product_families: [{ specs: [{ product_id: 12, bom_spec_id: 22, available_qty: 5 }] }] })
+  const { app, root, session } = mount(ProcessingDetail, {}, ['processing', 'direct_ship'])
+  session.$patch({ accountType: 'preview', previewEmployeeToken: 'employee-token', fulfillmentModes: ['stock'] })
+  try {
+    await openPage({ id: '6' })
+    expect(text(root)).not.toContain('使用现货或在制产出继续下单')
+  } finally { app.unmount() }
+})

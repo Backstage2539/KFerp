@@ -415,6 +415,14 @@ func fetchCustomers(ctx context.Context, pool *pgxpool.Pool, schema string, quer
 		}
 		args = append(args, query.ResponsibleEmployeeID)
 	}
+	if query.PortalEnabledOnly {
+		if where == "" {
+			where = "WHERE "
+		} else {
+			where += " AND "
+		}
+		where += fmt.Sprintf("EXISTS (SELECT 1 FROM %s.customer_portal_profiles pp WHERE pp.customer_id=c.id AND pp.enabled)", schema)
+	}
 	countArgs := append([]any(nil), args...)
 	countSQL := fmt.Sprintf(`SELECT count(*)::int FROM %s.customers c %s`, schema, where)
 	if err := pool.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {

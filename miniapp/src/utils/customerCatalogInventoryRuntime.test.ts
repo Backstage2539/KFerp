@@ -189,7 +189,7 @@ it('opens shipping drafts and fetches the address book only after consent, and d
     expect(api.recipients).toHaveBeenCalledTimes(1)
     allowed.value = false
     await settle()
-    resolveAddresses({ rows: [{ recipient_name: '旧收件人', phone: '123', detail_address: '旧地址', is_default: true }] })
+    resolveAddresses({ rows: [{ customer_id: 901, recipient_name: '旧收件人', phone: '123', detail_address: '旧地址', is_default: true }] })
     await settle()
     expect(text(root)).not.toContain('旧收件人')
     expect(find(root, node => node.type === 'button' && node.props.class === 'primary submit')).toHaveLength(0)
@@ -201,8 +201,8 @@ it('opens shipping drafts and fetches the address book only after consent, and d
 it('clears recipient and invalidates in-flight quotes on inventory dispatch consent withdrawal while keeping quantity', async () => {
   const allowed = Vue.ref(true)
   const selection = { product_id: 7, bom_spec_id: 20, bom_variant_id: 559, product_name: '测试成品', spec_label: '454g袋', inventory_unit: '袋', available_qty: 24 }
-  api.recipients.mockResolvedValueOnce({ rows: [{ recipient_name: '旧收件人', phone: '123', detail_address: '旧地址', is_default: true }] })
-    .mockResolvedValueOnce({ rows: [{ recipient_name: '新收件人', phone: '456', detail_address: '新地址', is_default: true }] })
+  api.recipients.mockResolvedValueOnce({ rows: [{ customer_id: 901, recipient_name: '旧收件人', phone: '123', detail_address: '旧地址', is_default: true }] })
+    .mockResolvedValueOnce({ rows: [{ customer_id: 901, recipient_name: '新收件人', phone: '456', detail_address: '新地址', is_default: true }] })
   let resolveOldQuote!: (value: unknown) => void
   api.previewDirectShip.mockImplementationOnce(() => new Promise(resolve => { resolveOldQuote = resolve }))
     .mockResolvedValue({ can_submit: true, price_quote_token: 'fresh-quote', fees: { service_fee_cents: 100 } })
@@ -655,7 +655,7 @@ it('纯待入库的代发预订沿用库存代发预览和提交，并指定原�
     await reserve.props.onTap()
     expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:expect.stringContaining('reserve_inbound=1')}))
   } finally {inventory.app.unmount()}
-  api.recipients.mockResolvedValue({rows:[{id:11,recipient_name:'客户',phone:'13900000000',province:'云南省',city:'昆明市',district:'五华区',detail_address:'测试地址',is_default:true}]})
+  api.recipients.mockResolvedValue({rows:[{id:11,customer_id:901,recipient_name:'客户',phone:'13900000000',province:'云南省',city:'昆明市',district:'五华区',detail_address:'测试地址',is_default:true}]})
   api.previewDirectShip.mockResolvedValue({can_submit:true,stock_ready:false,price_quote_token:'p',fee_quote_token:'f',fees:{service_fee_cents:0}})
   api.createDirectShip.mockResolvedValue({id:55})
   const selection = {product_id:105,bom_spec_id:303,bom_variant_id:1855,spec_g:0,product_name:'生豆',spec_label:'1kg',inventory_unit:'kg',available_qty:48,source_entitlement_id:37,order_no:'SO-5'}
@@ -675,4 +675,77 @@ it('纯待入库的代发预订沿用库存代发预览和提交，并指定原�
     await submit.props.onTap(); await settle()
     expect(api.createDirectShip.mock.calls.at(-1)?.[1]).toMatchObject({...command,price_quote_token:'p'})
   } finally {app.unmount(); vi.useRealTimers()}
+})
+
+it.each([true, false])('opens a searchable, scrollable product catalog without changing the form (readOnly=%s)', async readOnly => {
+  const families = Array.from({ length: 32 }, (_, index) => ({
+    ...purchaseFamily, parent_product_id: index + 7, name: '测试商品' + index, customer_product_display_name: '可选商品' + index,
+    specs: [{ ...purchaseFamily.specs[0], product_id: index + 7, sku_id: index + 7 }],
+  }))
+  api.directCatalog.mockResolvedValue({ current_customer_id: 901, fulfillment_mode: 'on_demand', product_families: families, price_tables: [{ id: 71, table_name: '客户已绑定表' }] })
+  const { app, root } = mount(DirectShip, { entryMode: 'on_demand', readOnly })
+  try {
+    await settle()
+    const button = find(root, node => node.type === 'button' && text(node).includes('可用商品'))[0]
+    expect(button).toBeDefined()
+    expect(text(root)).not.toContain('可选商品0')
+    const before = text(root)
+    await button.props.onTap(); await settle()
+    const list = find(root, node => node.type === 'scroll-view' && String(node.props.class).includes('product-list'))[0]
+    expect(list).toBeDefined()
+    expect(text(list)).toContain('可选商品0')
+    expect(text(list)).toContain('454g袋')
+    expect(text(list)).not.toContain('可选商品31')
+    await find(list, node => node.type === 'button' && text(node).includes('加载更多'))[0].props.onTap(); await settle()
+    expect(text(list)).toContain('可选商品31')
+    const search = find(root, node => node.type === 'input' && String(node.props.class).includes('search-input'))[0]
+    search.props['onUpdate:modelValue']('可选商品31'); await settle()
+    expect(text(list)).toContain('可选商品31')
+    expect(text(list)).not.toContain('可选商品0')
+    await find(list, node => String(node.props.class).includes('product-row'))[0].props.onTap(); await settle()
+    await find(root, node => text(node) === '关闭' && node.props.onTap)[0].props.onTap(); await settle()
+    expect(text(root)).toBe(before)
+    expect(api.previewDirectShip).not.toHaveBeenCalled()
+    expect(api.createDirectShip).not.toHaveBeenCalled()
+  } finally { app.unmount() }
+})
+
+it.each(['catalog', 'address'])('rejects the wrong %s customer before a writable delegated order', async source => {
+  api.directCatalog.mockResolvedValue({ current_customer_id: source === 'catalog' ? 902 : 901, fulfillment_mode: 'on_demand', product_families: [purchaseFamily], price_tables: [] })
+  api.recipients.mockResolvedValue({ rows: [{ customer_id: 902, recipient_name: '错误收件人', phone: '1', detail_address: '测试', is_default: true }] })
+  const { app, root } = mount(DirectShip, { token: 'acting-token', entryMode: 'on_demand' })
+  try {
+    await settle()
+    expect(text(root)).toContain('客户数据不匹配')
+    expect(text(root)).not.toContain('错误收件人')
+    expect(api.createDirectShip).not.toHaveBeenCalled()
+  } finally { app.unmount() }
+})
+
+it('keeps the delegated token, recipient, quantity and precise specification from catalog through quote and submit', async () => {
+  api.directCatalog.mockResolvedValue({ current_customer_id: 901, fulfillment_mode: 'on_demand', product_families: [purchaseFamily], price_tables: [{ id: 71, table_name: '客户价格表' }] })
+  api.recipients.mockResolvedValue({ rows: [{ customer_id: 901, recipient_name: '隔离测试', phone: '123', detail_address: '测试地址', is_default: true }] })
+  api.previewDirectShip.mockResolvedValue({ can_submit: true, price_quote_token: 'tier-quote', fee_quote_token: 'fees', total_amount: 100 })
+  api.createDirectShip.mockResolvedValue({ id: 999 })
+  const { app, root } = mount(DirectShip, { token: 'acting-token', entryMode: 'on_demand' })
+  try {
+    await settle()
+    await find(root, node => node.type === 'view' && String(node.props.class).includes('selector-field') && text(node).includes('搜索并选择商品'))[0].props.onTap()
+    await settle()
+    await find(root, node => String(node.props.class).includes('product-row'))[0].props.onTap()
+    await settle()
+    const qty = find(root, node => node.type === 'input' && node.props.type === 'number')[0]
+    qty.props['onUpdate:modelValue'](24); qty.props.onInput()
+    await settle()
+    await find(root, node => node.type === 'button' && text(node).includes('可用商品'))[0].props.onTap()
+    await settle()
+    await find(root, node => text(node) === '关闭' && node.props.onTap)[0].props.onTap()
+    await settle()
+    await find(root, node => node.type === 'button' && text(node) === '提交代发订单')[0].props.onTap()
+    await settle()
+    const command = { fulfillment_mode: 'on_demand', recipient_name: '隔离测试', items: [expect.objectContaining({ product_id: 7, bom_spec_id: 20, bom_variant_id: 559, qty: 24 })] }
+    expect(api.previewDirectShip).toHaveBeenCalledWith('acting-token', expect.objectContaining(command))
+    expect(api.createDirectShip).toHaveBeenCalledWith('acting-token', expect.objectContaining({ ...command, price_quote_token: 'tier-quote', fee_quote_token: 'fees' }))
+    expect(api.createDirectShip).toHaveBeenCalledTimes(1)
+  } finally { app.unmount() }
 })

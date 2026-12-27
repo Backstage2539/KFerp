@@ -11,13 +11,15 @@ type ConsentSession = {
   miniUserID: number
   currentCustomerID: number
   employeeID: number
+  actingEmployeeID?: number
 }
 
 const permissions = reactive(new Map<string, boolean>())
 
 export function consentScope(session: ConsentSession): string {
   if (!session.token) return ''
-  const user = session.miniUserID > 0 ? `user-${session.miniUserID}`
+  const user = session.actingEmployeeID ? `employee-${session.actingEmployeeID}`
+    : session.miniUserID > 0 ? `user-${session.miniUserID}`
     : session.employeeID > 0 ? `employee-${session.employeeID}` : ''
   if (!user) return ''
   return miniappStorageKey(`recipient-consent.${session.accountType}.${user}.${session.currentCustomerID || 0}`)

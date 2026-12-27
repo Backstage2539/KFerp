@@ -549,3 +549,16 @@ func TestSemiFinishedWIPTransferAuditReadable(t *testing.T) {
 		t.Fatalf("unexpected audit row: %+v", row)
 	}
 }
+
+func TestCustomerDelegationAuditSearchAndSummary(t *testing.T) {
+	for action, label := range map[string]string{"enter": "进入", "exit": "退出"} {
+		r := AuditLogRow{Actor: "employee:15", EntityType: "customer_delegation", EntityID: int64Ptr(74), Action: action, Field: strPtr("customer_id"), Meta: strPtr(`{"employee_id":15,"customer_id":74,"employee_name":"销售甲","customer_name":"客户乙"}`)}
+		decorateAuditLogRow(&r, nil, nil)
+		if r.EntityType != "代客操作" || r.Action != label || *r.Field != "客户编号" || !strings.Contains(r.Summary, "销售甲") || !strings.Contains(r.Summary, "客户乙") || !strings.Contains(r.Summary, label) || !strings.Contains(r.Actor, "15") {
+			t.Fatalf("delegation: %+v", r)
+		}
+	}
+	if !strings.Contains(strings.Join(auditSearchTerms("代客操作"), " "), "customer_delegation") {
+		t.Fatal("cannot find delegation by its Chinese label")
+	}
+}

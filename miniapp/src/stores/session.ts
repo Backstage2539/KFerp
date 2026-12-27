@@ -5,6 +5,9 @@ import { currentLoginConsent, loginAccount, loginPolicyVersion, type LoginConsen
 import type { RegistrationProfile } from '../api/registration'
 import { markPreviewToken, unmarkPreviewToken } from '../api/client'
 import { defineStore } from 'pinia'
+import { useCustomerOrderDraftStore } from './customerOrderDraft'
+import { useInventoryShipPrefillStore } from './inventoryShipPrefill'
+import { useProcessingProductStartStore } from './processingProductStart'
 import type { CustomerBinding, MiniappEntryMode, MeResponse, LoginResponse } from '../api/customerPortal'
 import {
   configuredMiniappEnvironment,
@@ -13,6 +16,12 @@ import {
 } from '../config/environment'
 import type { Capability } from '../utils/capabilities'
 import { defaultMiniappThemeKey, normalizeMiniappThemeKey, type MiniappThemeKey } from '../utils/themes'
+
+function clearDelegatedWork() {
+  useCustomerOrderDraftStore().$reset()
+  useInventoryShipPrefillStore().clear()
+  useProcessingProductStartStore().clear()
+}
 
 const legacyTokenKey = 'kferp.mini.token'
 
@@ -35,6 +44,7 @@ export const useSessionStore = defineStore('session', {
   state: () => ({
     ...storedLoginSession(),
     previewEmployeeToken: '',
+    actingEmployeeID: 0,
     autoRestoreBlocked: !!uni.getStorageSync(miniappStorageKey('signed-out', configuredMiniappEnvironment())),
  registration: null as RegistrationProfile|null,
  registrationComplete:false,
@@ -56,6 +66,7 @@ export const useSessionStore = defineStore('session', {
   }),
   getters: {
     isCustomerPreview: (state) => !!state.previewEmployeeToken,
+    isReadOnlyPreview: (state) => !!state.previewEmployeeToken && !state.actingEmployeeID,
   },
   actions: {
     acceptLogin(response: LoginResponse) {
@@ -73,34 +84,47 @@ export const useSessionStore = defineStore('session', {
       const consent = accepted ?? this.consent
       uni.setStorageSync(miniappTokenStorageKey(), { token, consent })
       this.consent = consent
-      if (this.previewEmployeeToken) unmarkPreviewToken(this.token)
-      this.previewEmployeeToken = ''
+      this.resetCustomerPreview()
       this.token = token
       this.autoRestoreBlocked = false
       uni.removeStorageSync(miniappStorageKey('signed-out', configuredMiniappEnvironment()))
     },
-    beginCustomerPreview(token: string, context: Omit<MeResponse, 'current_customer_name'> & {current_customer_name?: string}) {
-      if (this.accountType !== 'employee' || !this.roles.includes('admin') || !this.token || !token || context.account_type !== 'preview' || !context.current_customer_id) {
-        throw new Error('无法进入客户只读预览')
+    resetCustomerPreview() {
+      if (this.actingEmployeeID) clearDelegatedWork()
+      if (this.previewEmployeeToken) unmarkPreviewToken(this.token)
+      this.actingEmployeeID = 0
+      this.previewEmployeeToken = ''
+    },
+    beginCustomerPreview(token: string, context: Omit<MeResponse, 'current_customer_name'> & {current_customer_name?: string}, actForCustomer = false) {
+      const allowed = actForCustomer
+        ? context.can_act_for_customer === true && this.employeeID > 0 && context.acting_employee_id === this.employeeID
+        : !context.can_act_for_customer && this.roles.includes('admin')
+      if (!allowed || this.accountType !== 'employee' || !this.token || !token || token === this.token || context.account_type !== 'preview' || !(context.current_customer_id > 0)) {
+        throw new Error('无法确认代客权限，请重新选择客户')
       }
       employeeEntryCache.clear()
       clearHomeOrderEntry()
+      this.registration = null
+      this.registrationComplete = false
       this.previewEmployeeToken = this.token
       this.token = token
-      markPreviewToken(token)
+      if (actForCustomer) {
+        clearDelegatedWork()
+        this.actingEmployeeID = this.employeeID
+      } else {
+        markPreviewToken(token)
+      }
       this.applyContext(context)
     },
     endCustomerPreview() {
       if (!this.previewEmployeeToken) return
       const employeeToken = this.previewEmployeeToken
-      unmarkPreviewToken(this.token)
-      this.previewEmployeeToken = ''
+      this.resetCustomerPreview()
       this.clearSession(true)
       this.setToken(employeeToken)
     },
     logout() {
-      if (this.previewEmployeeToken) unmarkPreviewToken(this.token)
-      this.previewEmployeeToken = ''
+      this.resetCustomerPreview()
       this.consent = null
       this.autoRestoreBlocked = true
       uni.setStorageSync(miniappStorageKey('signed-out', configuredMiniappEnvironment()), true)
@@ -152,15 +176,28 @@ export const useSessionStore = defineStore('session', {
       has_processing_history?: boolean
       fulfillment_modes?: ('stock' | 'on_demand')[]
       account_type?: string
+      can_act_for_customer?: boolean
+      acting_employee_id?: number
       employee_id?: number
       employee_name?: string
       roles?: string[]
       permissions?: string[]
     }) {
+      if (!this.isCustomerPreview && context.account_type === 'preview') {
+        throw new Error('已退出当前客户，请重新选择客户')
+      }
+      if (this.isCustomerPreview && this.accountType === 'preview' && (
+        context.account_type !== 'preview' || context.current_customer_id !== this.currentCustomerID ||
+        (context.can_act_for_customer === true) !== !!this.actingEmployeeID ||
+        (this.actingEmployeeID && context.acting_employee_id !== this.actingEmployeeID)
+      )) {
+        this.endCustomerPreview()
+        throw new Error('客户或代客权限已变化，请重新选择客户')
+      }
       if (this.employeeID && (this.employeeID !== context.employee_id || !context.permissions?.includes('green_batches.write'))) {
         clearGreenPhotoFiles()
       }
-      if(context.registration_complete!==undefined){this.registrationComplete=context.registration_complete;this.registration=context.registration||null;this.registrationKnown=context.registration_complete;uni.setStorageSync(miniappStorageKey('registered',configuredMiniappEnvironment()),context.registration_complete)}
+      if(!this.isCustomerPreview && context.registration_complete!==undefined){this.registrationComplete=context.registration_complete;this.registration=context.registration||null;this.registrationKnown=context.registration_complete;uni.setStorageSync(miniappStorageKey('registered',configuredMiniappEnvironment()),context.registration_complete)}
       if (context.fulfillment_modes !== undefined) this.fulfillmentModes = context.fulfillment_modes
       else if (this.currentCustomerID !== context.current_customer_id) this.fulfillmentModes = []
  this.miniUserID = context.mini_user_id

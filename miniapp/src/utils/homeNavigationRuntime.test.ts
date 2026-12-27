@@ -138,9 +138,9 @@ it('ordinary customer home keeps authorized order entry while hiding ungranted i
 })
 
 it.each([
-  { role: 'sales', permissions: ['orders.read', 'orders.write', 'customers.read', 'customers.write'], entries: ['价格表中心', '样品工单', '员工通知 (2)', '录单', '查看订单', '客户维护', '个人中心'] },
-  { role: 'warehouse', permissions: [], entries: ['个人中心'] },
-  { role: 'green_batch_operator', permissions: ['green_batches.write'], entries: ['生豆管理', '个人中心'] },
+  { role: 'sales', permissions: ['orders.read', 'orders.write', 'customers.read', 'customers.write'], entries: ['价格表中心', '样品工单', '员工通知 (2)', '录单', '查看订单', '客户维护', '代客操作', '个人中心'] },
+  { role: 'warehouse', permissions: [], entries: ['代客操作', '个人中心'] },
+  { role: 'green_batch_operator', permissions: ['green_batches.write'], entries: ['代客操作', '生豆管理', '个人中心'] },
 ])('composed $role employee home preserves staff entries without customer overview or tabs', async ({ role, permissions, entries }) => {
   const view = mount(Home, context({ account_type: 'employee', current_customer_id: 0, employee_id: 92, employee_name: '测试员工', roles: [role], permissions, capabilities: [] }))
   try {
@@ -382,12 +382,12 @@ it('discards a late preview response after the employee leaves preview', async (
   } finally { view.app.unmount() }
 })
 
-it('offers only administrators a customer preview entry', async () => {
+it('offers administrators a delegated customer entry', async () => {
   const admin = context({ account_type: 'employee', current_customer_id: 0, employee_id: 92, roles: ['admin'], permissions: [] })
   const view = mount(Home, admin)
   try {
     await view.show()
-    const item = find(view.root, node => hasClass(node, 'entry') && text(node).includes('客户只读预览'))[0]
+    const item = find(view.root, node => hasClass(node, 'entry') && text(node).includes('代客操作'))[0]
     expect(item).toBeTruthy()
     await item.props.onTap()
     expect(uni.navigateTo).toHaveBeenCalledWith({url: '/pages/admin-customer-preview/admin-customer-preview'})
@@ -461,5 +461,23 @@ it('does not clear a newer login when an older employee logout finishes late', a
     complete(); await pending; await settle()
     expect(view.session.token).toBe('new-login')
     expect(uni.reLaunch).not.toHaveBeenCalled()
+  } finally { view.app.unmount() }
+})
+
+it('shows customer capabilities, delegation banner and exit without employee controls', async () => {
+  const employee = context({ account_type: 'employee', current_customer_id: 0, employee_id: 92, roles: ['sales'], permissions: [] })
+  const delegated = context({ mini_user_id: 0, bindings: [], account_type: 'preview', current_customer_id: 74, current_customer_name: '客户甲', can_act_for_customer: true, acting_employee_id: 92 })
+  const view = mount(Home, employee)
+  try {
+    view.session.beginCustomerPreview('delegated-token', delegated, true)
+    api.me.mockResolvedValue(delegated)
+    await view.show()
+    expect(labels(view.root, 'entry')).toEqual(['一件代发', '无库存代发', '代加工工单', '工单记录', '我的库存'])
+    expect(text(view.root)).toContain('代客操作 · 客户甲')
+    expect(text(view.root)).not.toContain('只读')
+    const back = find(view.root, node => node.type === 'button' && text(node) === '返回员工工作台')[0]
+    await back.props.onTap()
+    expect(api.previewExit).toHaveBeenCalledWith('delegated-token')
+    expect(view.session.token).toBe('isolated-session')
   } finally { view.app.unmount() }
 })

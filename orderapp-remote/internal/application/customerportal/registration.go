@@ -38,6 +38,9 @@ type registrationRepository interface {
 }
 
 func (s *Service) UpdateRegistration(ctx context.Context, token, nickname string) (CurrentContext, error) {
+	if IsAdminPreviewToken(token) {
+		return CurrentContext{}, ErrAdminPreviewDenied
+	}
 	cur, err := s.Me(ctx, token)
 	if err != nil {
 		return CurrentContext{}, err

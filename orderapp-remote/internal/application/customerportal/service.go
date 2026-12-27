@@ -166,6 +166,9 @@ type Capability struct {
 }
 
 type CurrentContext struct {
+	CanActForCustomer      bool                 `json:"can_act_for_customer,omitempty"`
+	ActingEmployeeID       int64                `json:"acting_employee_id,omitempty"`
+	ResponsibleEmployeeID  int64                `json:"-"`
 	HasProcessingHistory   bool                 `json:"has_processing_history,omitempty"`
 	FulfillmentModes       []string             `json:"fulfillment_modes"`
 	RegistrationComplete   bool                 `json:"registration_complete"`
@@ -1092,6 +1095,7 @@ type ServicePageFilter struct {
 }
 
 type CreateDirectShipBatchCommand struct {
+	Actor               string `json:"-"`
 	CustomerID          int64
 	CreatedByMiniUserID int64
 	SourceName          string
@@ -1157,6 +1161,7 @@ type ProcessingCatalogTarget struct {
 }
 
 type CreateFulfillmentOrderCommand struct {
+	Actor                 string `json:"-"`
 	BeanListPublicationID int64
 	CustomerID            int64
 	CreatedByMiniUserID   int64
@@ -1594,21 +1599,21 @@ func (s *Service) ListRecipientAddresses(ctx context.Context, token string) ([]C
 }
 
 func (s *Service) SaveRecipientAddress(ctx context.Context, token string, cmd SaveCustomerRecipientAddressCommand) (CustomerRecipientAddress, error) {
-	current, err := s.Me(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token)
 	if err != nil {
 		return CustomerRecipientAddress{}, err
 	}
 	cmd.CustomerID = current.CurrentCustomerID
-	cmd.Actor = fmt.Sprintf("mini-user:%d", current.MiniUserID)
+	cmd.Actor = current.CustomerActor(fmt.Sprintf("mini-user:%d", current.MiniUserID))
 	return s.SaveRecipientAddressForCustomer(ctx, cmd)
 }
 
 func (s *Service) DeleteRecipientAddress(ctx context.Context, token string, addressID, expectedRevision int64) error {
-	current, err := s.Me(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token)
 	if err != nil {
 		return err
 	}
-	return s.DeleteRecipientAddressForCustomer(ctx, DeleteCustomerRecipientAddressCommand{ID: addressID, CustomerID: current.CurrentCustomerID, ExpectedRevision: expectedRevision, Actor: fmt.Sprintf("mini-user:%d", current.MiniUserID)})
+	return s.DeleteRecipientAddressForCustomer(ctx, DeleteCustomerRecipientAddressCommand{ID: addressID, CustomerID: current.CurrentCustomerID, ExpectedRevision: expectedRevision, Actor: current.CustomerActor(fmt.Sprintf("mini-user:%d", current.MiniUserID))})
 }
 
 func (s *Service) ListRecipientAddressesForCustomer(ctx context.Context, customerID int64, search string) ([]CustomerRecipientAddress, error) {
@@ -1684,6 +1689,9 @@ func (s *Service) SwitchCurrentCustomer(ctx context.Context, token string, custo
 	}
 	if s.repo == nil {
 		return CurrentContext{}, fmt.Errorf("repository required")
+	}
+	if IsAdminPreviewToken(token) {
+		return CurrentContext{}, ErrAdminPreviewDenied
 	}
 	current, err := s.repo.SwitchCurrentCustomer(ctx, token, customerID)
 	if err != nil {
@@ -1815,14 +1823,20 @@ func emptyServicePage(def serviceDef, current CurrentContext) ServicePage {
 }
 
 func (s *Service) GetBeanListPublication(ctx context.Context, token string, publicationID int64) (BeanListSummary, error) {
+	row, _, err := s.beanListPublicationContext(ctx, token, publicationID)
+	return row, err
+}
+
+func (s *Service) beanListPublicationContext(ctx context.Context, token string, publicationID int64) (BeanListSummary, CurrentContext, error) {
 	if publicationID <= 0 {
-		return BeanListSummary{}, fmt.Errorf("bean_list required")
+		return BeanListSummary{}, CurrentContext{}, fmt.Errorf("bean_list required")
 	}
 	current, err := s.requireCustomerProductWorkspace(ctx, token)
 	if err != nil {
-		return BeanListSummary{}, err
+		return BeanListSummary{}, CurrentContext{}, err
 	}
-	return s.repo.LoadBeanListPublication(ctx, current.CurrentCustomerID, publicationID)
+	row, err := s.repo.LoadBeanListPublication(ctx, current.CurrentCustomerID, publicationID)
+	return row, current, err
 }
 
 func (s *Service) GetBeanListPublicationPDF(ctx context.Context, token string, publicationID int64, render func(BeanListSummary) ([]byte, error)) (BeanListSummary, []byte, error) {
@@ -1837,7 +1851,7 @@ func (s *Service) getBeanListPublicationAsset(ctx context.Context, token string,
 	if render == nil {
 		return BeanListSummary{}, nil, fmt.Errorf("bean list renderer required")
 	}
-	row, err := s.GetBeanListPublication(ctx, token, publicationID)
+	row, current, err := s.beanListPublicationContext(ctx, token, publicationID)
 	if err != nil {
 		return BeanListSummary{}, nil, err
 	}
@@ -1863,7 +1877,7 @@ func (s *Service) getBeanListPublicationAsset(ctx context.Context, token string,
 		ContentType:   contentType,
 		CacheKey:      row.CacheKey,
 		Payload:       body,
-	}, "miniapp")
+	}, current.CustomerActor("miniapp"))
 	if err != nil {
 		return BeanListSummary{}, nil, err
 	}
@@ -1874,7 +1888,7 @@ func (s *Service) AcknowledgeBeanListPublication(ctx context.Context, token stri
 	if publicationID <= 0 {
 		return fmt.Errorf("bean_list required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return err
 	}
@@ -1884,7 +1898,7 @@ func (s *Service) AcknowledgeBeanListPublication(ctx context.Context, token stri
 	if s.repo == nil {
 		return fmt.Errorf("repository required")
 	}
-	return s.repo.AcknowledgeBeanListPublication(ctx, current.CurrentCustomerID, publicationID, "miniapp")
+	return s.repo.AcknowledgeBeanListPublication(ctx, current.CurrentCustomerID, publicationID, current.CustomerActor("miniapp"))
 }
 
 func (s *Service) GetResaleBeanLists(ctx context.Context, token string) (ResaleBeanListPage, error) {
@@ -1922,7 +1936,7 @@ func (s *Service) GetCustomerProducts(ctx context.Context, token string) (Custom
 }
 
 func (s *Service) CreateCustomerProductCategory(ctx context.Context, token string, cmd CustomerProductCategoryCommand) (CustomerProductCategory, error) {
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return CustomerProductCategory{}, err
 	}
@@ -1933,7 +1947,7 @@ func (s *Service) CreateCustomerProductCategory(ctx context.Context, token strin
 		return CustomerProductCategory{}, fmt.Errorf("repository required")
 	}
 	cmd.CustomerID = current.CurrentCustomerID
-	cmd.Actor = "miniapp"
+	cmd.Actor = current.CustomerActor("miniapp")
 	return s.repo.CreateCustomerProductCategory(ctx, cmd)
 }
 
@@ -1941,7 +1955,7 @@ func (s *Service) UpdateCustomerProductCategory(ctx context.Context, token strin
 	if categoryID <= 0 {
 		return CustomerProductCategory{}, fmt.Errorf("category required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return CustomerProductCategory{}, err
 	}
@@ -1953,7 +1967,7 @@ func (s *Service) UpdateCustomerProductCategory(ctx context.Context, token strin
 	}
 	cmd.ID = categoryID
 	cmd.CustomerID = current.CurrentCustomerID
-	cmd.Actor = "miniapp"
+	cmd.Actor = current.CustomerActor("miniapp")
 	return s.repo.UpdateCustomerProductCategory(ctx, cmd)
 }
 
@@ -1961,21 +1975,21 @@ func (s *Service) DeleteCustomerProductCategory(ctx context.Context, token strin
 	if categoryID <= 0 {
 		return fmt.Errorf("category required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return err
 	}
 	if s.repo == nil {
 		return fmt.Errorf("repository required")
 	}
-	return s.repo.DeleteCustomerProductCategory(ctx, current.CurrentCustomerID, categoryID, "miniapp")
+	return s.repo.DeleteCustomerProductCategory(ctx, current.CurrentCustomerID, categoryID, current.CustomerActor("miniapp"))
 }
 
 func (s *Service) MoveCustomerProductCategory(ctx context.Context, token string, categoryID int64, cmd CustomerProductCategoryMoveCommand) (CustomerProductCategory, error) {
 	if categoryID <= 0 {
 		return CustomerProductCategory{}, fmt.Errorf("category required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return CustomerProductCategory{}, err
 	}
@@ -1984,7 +1998,7 @@ func (s *Service) MoveCustomerProductCategory(ctx context.Context, token string,
 	}
 	cmd.ID = categoryID
 	cmd.CustomerID = current.CurrentCustomerID
-	cmd.Actor = "miniapp"
+	cmd.Actor = current.CustomerActor("miniapp")
 	return s.repo.MoveCustomerProductCategory(ctx, cmd)
 }
 
@@ -1992,7 +2006,7 @@ func (s *Service) AssignCustomerProductCategory(ctx context.Context, token strin
 	if productID <= 0 {
 		return CustomerProductSummary{}, fmt.Errorf("product required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return CustomerProductSummary{}, err
 	}
@@ -2001,7 +2015,7 @@ func (s *Service) AssignCustomerProductCategory(ctx context.Context, token strin
 	}
 	cmd.ProductID = productID
 	cmd.CustomerID = current.CurrentCustomerID
-	cmd.Actor = "miniapp"
+	cmd.Actor = current.CustomerActor("miniapp")
 	return s.repo.AssignCustomerProductCategory(ctx, cmd)
 }
 
@@ -2051,7 +2065,7 @@ func (s *Service) saveResaleBeanList(ctx context.Context, token string, cmd Resa
 	if cmd.SourcePublicationID <= 0 {
 		return BeanListSummary{}, fmt.Errorf("source_publication_id required")
 	}
-	current, err := s.requireCustomerProductWorkspace(ctx, token)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProductOrder, CapabilityBeanList)
 	if err != nil {
 		return BeanListSummary{}, err
 	}
@@ -2108,7 +2122,7 @@ func (s *Service) saveResaleBeanList(ctx context.Context, token string, cmd Resa
 		Config:                   config,
 		Content:                  content,
 		Changelog:                strings.TrimSpace(cmd.Changelog),
-		Actor:                    "miniapp",
+		Actor:                    current.CustomerActor("miniapp"),
 	})
 }
 
@@ -2154,7 +2168,7 @@ func (s *Service) getResaleBeanListPublicationAsset(ctx context.Context, token s
 		ContentType:   contentType,
 		CacheKey:      row.CacheKey,
 		Payload:       body,
-	}, "miniapp")
+	}, current.CustomerActor("miniapp"))
 	if err != nil {
 		return BeanListSummary{}, nil, err
 	}
@@ -3108,12 +3122,13 @@ func (s *Service) GetMallPage(ctx context.Context, token string) (MallPage, erro
 }
 
 func (s *Service) CreateMallOrder(ctx context.Context, token string, cmd CreateMallOrderCommand) (FulfillmentOrder, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityMall)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityMall)
 	if err != nil {
 		return FulfillmentOrder{}, err
 	}
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.CreatedByMiniUserID = current.MiniUserID
+	cmd.Actor = current.CustomerActor("")
 	return s.createMallOrder(ctx, cmd)
 }
 
@@ -3168,12 +3183,13 @@ func (s *Service) createMallOrder(ctx context.Context, cmd CreateMallOrderComman
 }
 
 func (s *Service) CreateDirectShipBatch(ctx context.Context, token string, cmd CreateDirectShipBatchCommand) (DirectShipBatch, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityDirectShip)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityDirectShip)
 	if err != nil {
 		return DirectShipBatch{}, err
 	}
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.CreatedByMiniUserID = current.MiniUserID
+	cmd.Actor = current.CustomerActor("")
 	cmd.SourceName = strings.TrimSpace(cmd.SourceName)
 	cmd.Note = strings.TrimSpace(cmd.Note)
 	if cmd.SourceName == "" {
@@ -3186,12 +3202,13 @@ func (s *Service) CreateDirectShipBatch(ctx context.Context, token string, cmd C
 }
 
 func (s *Service) CreateProcessingRequest(ctx context.Context, token string, cmd CreateProcessingRequestCommand) (ProcessingRequest, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityProcessing)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProcessing)
 	if err != nil {
 		return ProcessingRequest{}, err
 	}
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.CreatedByMiniUserID = current.MiniUserID
+	cmd.CreatedBy = current.CustomerActor("")
 	result, err := s.CreateProcessingRequestForCustomer(ctx, cmd)
 	visible := current.HasCapability(CapabilitySettlement)
 	return result.WithFeeVisibility(visible), ProcessingResultError(err, visible)
@@ -3233,6 +3250,7 @@ func (s *Service) PreviewProcessingRequest(ctx context.Context, token string, cm
 	}
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.CreatedByMiniUserID = current.MiniUserID
+	cmd.CreatedBy = current.CustomerActor("")
 	result, err := s.PreviewProcessingRequestForCustomer(ctx, cmd)
 	visible := current.HasCapability(CapabilitySettlement)
 	return result.WithFeeVisibility(visible), ProcessingResultError(err, visible)
@@ -3460,12 +3478,13 @@ func (s *Service) CreateFulfillmentOrder(ctx context.Context, token string, cmd 
 	if err != nil {
 		return FulfillmentOrder{}, err
 	}
-	current, err := s.requireCustomerCapability(ctx, token, capability)
+	current, err := s.requireCustomerWrite(ctx, token, capability)
 	if err != nil {
 		return FulfillmentOrder{}, err
 	}
 	cmd.CustomerID = current.CurrentCustomerID
 	cmd.CreatedByMiniUserID = current.MiniUserID
+	cmd.Actor = current.CustomerActor("")
 	cmd.PortalServiceCode = serviceCode
 	cmd.RecipientName = strings.TrimSpace(cmd.RecipientName)
 	cmd.RecipientPhone = strings.TrimSpace(cmd.RecipientPhone)

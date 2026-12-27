@@ -43,7 +43,7 @@ import {
   normalizeDirectShipDateRange,
   type DirectShipDatePreset,
 } from '../utils/directShipFilters'
-import { customerOrderCatalogError, customerPriceTableEmptyMessage, filterRecipientAddresses, recipientAddressSummary, tierQuantityLabel } from '../utils/customerOrderEntry'
+import { customerOrderCatalogError, customerPriceTableEmptyMessage, customerRecipientRows, filterRecipientAddresses, recipientAddressSummary, tierQuantityLabel } from '../utils/customerOrderEntry'
 import ProductFamilyPickerSheet from './ProductFamilyPickerSheet.vue'
 import { enabledDirectShipModes, initialDirectShipMode, purchaseDeliveryMode, stockItemKey, stockOverviewRows, stockTopupFromCatalog } from '../utils/directShipScenario'
 import { useCustomerOrderQuote } from '../composables/useCustomerOrderQuote'
@@ -223,7 +223,7 @@ async function loadCatalog(current: () => boolean) {
           restoreDraft()
         }
       }
-      if (props.readOnly && Number(value.current_customer_id) !== props.customerId) throw new Error('客户数据不匹配，请返回后重试')
+      if (Number(value.current_customer_id) !== props.customerId) throw new Error('客户数据不匹配，请返回后重试')
       catalog.value = value
       catalogLoaded.value = true
       if (isProductOrder.value) {
@@ -235,8 +235,7 @@ async function loadCatalog(current: () => boolean) {
       if (retainedPurchase.value || !props.recipientAccess) return
       const addressData = await fetchRecipientAddresses(props.token)
       if (!current() || !props.recipientAccess) return
-      if (props.readOnly && (addressData.rows || []).some(row => Number(row.customer_id) !== props.customerId)) throw new Error('客户数据不匹配，请返回后重试')
-      recipientAddresses.value = addressData.rows || []
+      recipientAddresses.value = customerRecipientRows(addressData.rows, props.customerId)
       const defaultAddress = recipientAddresses.value.find(row => row.is_default)
       if (!retainedPurchase.value && defaultAddress && !selectedRecipient.value) selectedRecipient.value = { ...defaultAddress }
     } catch (error) {
@@ -267,7 +266,7 @@ async function load() {
         if (!current()) return
         inventoryAvailable.value = stock.available_qty
         if (addresses && props.recipientAccess) {
-          recipientAddresses.value = addresses.rows || []
+          recipientAddresses.value = customerRecipientRows(addresses.rows, props.customerId)
           const defaultAddress = recipientAddresses.value.find(row => row.is_default)
           if (defaultAddress && !selectedRecipient.value) selectedRecipient.value = { ...defaultAddress }
         }
@@ -412,6 +411,12 @@ function money(value?: number): string { return Number(value || 0).toFixed(2) }
 
 function priceTableLabel(item: { table_name?: string; version_no?: string; list_type?: string }): string {
   return [item.table_name || item.list_type || '指定价格表', item.version_no ? `版本 ${item.version_no}` : ''].filter(Boolean).join(' · ')
+}
+
+function openCatalog() {
+  if (!catalogLoaded.value || loading.value || submitting.value) return
+  editingLineKey.value = ''
+  productSelectorOpen.value = true
 }
 
 function openProductSelector(lineKey: string) {
@@ -677,15 +682,11 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <button class="text-button" :disabled="loading || !catalogLoaded || !catalog.price_tables?.length" @tap="openPriceTablePreview">查看价格表</button>
       </view>
 
-      <view v-if="readOnly && catalogLoaded" class="preview-catalog">
-        <text class="subtitle">可用商品及规格</text>
-        <text v-if="!catalog.product_families.length" class="muted">暂无可用商品</text>
-        <view v-for="family in catalog.product_families" :key="family.parent_product_id" class="stock-overview-copy">
-          <text>{{ family.customer_product_display_name || family.name }}</text>
-          <text v-for="spec in family.specs" :key="`${spec.product_id}:${spec.bom_spec_id || 0}:${spec.bom_variant_id || 0}`" class="muted">{{ productSpecLabel(spec) }}</text>
-        </view>
+      <view class="section-head">
+        <view class="catalog-title"><text class="subtitle">商品明细</text><text class="muted">价格由 ERP 自动计算</text></view>
+        <button v-if="catalogLoaded && catalog.product_families.length" class="text-button catalog-button" :disabled="loading || submitting" @tap="openCatalog">可用商品及规格 <text>›</text></button>
+        <text v-else-if="catalogLoaded" class="muted">暂无可用商品</text>
       </view>
-      <view class="section-head"><text class="subtitle">商品明细</text><text class="muted">价格由 ERP 自动计算</text></view>
       <view v-for="(line, index) in lines" :key="line.key" class="line-card">
         <view class="line-head"><text class="line-name">商品 {{ index + 1 }}</text><button class="remove" :disabled="readOnly" @tap="removeLine(index)">删除本行</button></view>
         <text class="field-label">商品</text>
@@ -771,7 +772,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
     </view>
 
     <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
-    <ProductFamilyPickerSheet :visible="productSelectorOpen" :families="catalog.product_families" :customer-id="customerId" :loading="loading" customer-facing-names @close="closeProductSelector" @select="chooseProduct" />
+    <ProductFamilyPickerSheet :visible="productSelectorOpen" :browse-only="!editingLineKey" :families="catalog.product_families" :customer-id="customerId" :loading="loading" customer-facing-names @close="closeProductSelector" @select="chooseProduct" />
     <view v-if="recipientAccess && recipientSelectorOpen" class="overlay recipient-overlay" @tap.self="closeRecipientSelector">
       <view class="recipient-sheet" @tap.stop>
         <view class="sheet-head"><view><text class="sheet-title">选择收件客户</text><text class="sheet-subtitle">选择后返回录单，已录商品会保留</text></view><text class="sheet-close" @tap="closeRecipientSelector">关闭</text></view>
@@ -787,6 +788,9 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
 </template>
 
 <style scoped>
+.catalog-title { display: flex; flex-direction: column; gap: 4rpx; }
+.text-button.catalog-button { display: flex; align-items: center; gap: 12rpx; line-height: 1.4; padding: 12rpx 18rpx; font-size: 25rpx; }
+.catalog-button text { font-size: 32rpx; line-height: 1; }
 .inventory-ship-form { display:flex; flex-direction:column; gap:24rpx; min-height:calc(100vh - 230rpx); padding-bottom:18rpx; }
 .inventory-ship-card { display:flex; flex-direction:column; gap:16rpx; padding:26rpx; border-radius:22rpx; background:#fff; }
 .inventory-ship-product { display:flex; flex-direction:row; align-items:center; gap:26rpx; }

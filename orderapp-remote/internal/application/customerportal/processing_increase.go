@@ -21,12 +21,12 @@ type ProcessingIncreaseCommand struct {
 }
 
 func (s *Service) IncreaseProcessingRequest(ctx context.Context, token string, c ProcessingIncreaseCommand) (ProcessingRequest, error) {
-	current, err := s.requireCustomerCapability(ctx, token, CapabilityProcessing)
+	current, err := s.requireCustomerWrite(ctx, token, CapabilityProcessing)
 	if err != nil {
 		return ProcessingRequest{}, err
 	}
 	c.CustomerID = current.CurrentCustomerID
-	c.Operator = fmt.Sprintf("mini:%d", current.MiniUserID)
+	c.Operator = current.CustomerActor(fmt.Sprintf("mini:%d", current.MiniUserID))
 	row, err := s.IncreaseProcessingRequestForCustomer(ctx, c)
 	visible := current.HasCapability(CapabilitySettlement)
 	return row.WithFeeVisibility(visible), ProcessingResultError(err, visible)

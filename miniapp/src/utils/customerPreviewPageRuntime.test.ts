@@ -63,9 +63,9 @@ it('opens the selected customer without overwriting the employee token', async (
   const view = mount()
   try {
     await view.show()
-    const button = find(view.root, node => node.type === 'button' && text(node) === '查看')[0]
+    const button = find(view.root, node => node.type === 'button' && text(node) === '仅查看')[0]
     await button.props.onTap(); await settle()
-    expect(api.start).toHaveBeenCalledWith('employee-token', 74)
+    expect(api.start).toHaveBeenCalledWith('employee-token', 74, false)
     expect(view.session.token).toBe('preview-token')
     expect(view.session.isCustomerPreview).toBe(true)
     expect(uni.reLaunch).toHaveBeenCalledWith({url: '/pages/home/home'})
@@ -76,10 +76,42 @@ it('rejects a context for a different customer and closes the failed preview', a
   const view = mount()
   try {
     await view.show()
-    await find(view.root, node => node.type === 'button' && text(node) === '查看')[0].props.onTap(); await settle()
+    await find(view.root, node => node.type === 'button' && text(node) === '仅查看')[0].props.onTap(); await settle()
     expect(view.session.token).toBe('employee-token')
     expect(api.exit).toHaveBeenCalledWith('preview-token')
     expect(text(view.root)).toContain('客户预览身份不匹配')
+    expect(uni.reLaunch).not.toHaveBeenCalled()
+  } finally { view.app.unmount() }
+})
+
+it('opens a managed customer for a responsible employee without admin privileges', async () => {
+  const view = mount()
+  view.session.$patch({ roles: ['sales'], employeeID: 5 })
+  api.list.mockResolvedValue({ rows: [{ id: 74, name: '测试客户', can_act_for_customer: true }], has_next: false })
+  api.me.mockResolvedValue({ mini_user_id: 0, current_customer_id: 74, bindings: [], capabilities: [], account_type: 'preview', can_act_for_customer: true, acting_employee_id: 5 })
+  try {
+    await view.show()
+    const action = find(view.root, node => node.type === 'button' && text(node) === '代客操作')[0]
+    expect(action).toBeDefined()
+    await action.props.onTap(); await settle()
+    expect(api.start).toHaveBeenCalledWith('employee-token', 74, true)
+    expect(view.session.isReadOnlyPreview).toBe(false)
+    expect(view.session.token).toBe('preview-token')
+  } finally { view.app.unmount() }
+})
+
+it('closes a delegated token if the actual employee is different', async () => {
+  const view = mount()
+  view.session.$patch({ employeeID: 5 })
+  api.list.mockResolvedValue({ rows: [{ id: 74, name: '测试客户', can_act_for_customer: true }], has_next: false })
+  api.me.mockResolvedValue({ mini_user_id: 0, current_customer_id: 74, bindings: [], capabilities: [], account_type: 'preview', can_act_for_customer: true, acting_employee_id: 6 })
+  try {
+    await view.show()
+    const action = find(view.root, node => node.type === 'button' && text(node) === '代客操作')[0]
+    expect(action).toBeDefined()
+    await action.props.onTap(); await settle()
+    expect(api.exit).toHaveBeenCalledWith('preview-token')
+    expect(view.session.token).toBe('employee-token')
     expect(uni.reLaunch).not.toHaveBeenCalled()
   } finally { view.app.unmount() }
 })

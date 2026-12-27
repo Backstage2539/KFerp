@@ -152,6 +152,15 @@ func decorateAuditLogRow(r *AuditLogRow, payMap, shipMap map[int64]string) {
 	r.Menu = menu
 	r.Feature = feature
 	r.Actor = labelAuditActor(r.Actor)
+	if rawEntityType == "customer_delegation" {
+		meta := auditMetaMap(r.Meta)
+		if name := firstMetaText(meta, "employee_name"); name != "" {
+			r.Actor = fmt.Sprintf("%s（员工 %s）", name, firstMetaText(meta, "employee_id"))
+		}
+		if name := firstMetaText(meta, "customer_name"); name != "" {
+			r.EntityLabel = &name
+		}
+	}
 	if rawField == keyMiniappShareImageNeedShowEntrance || rawField == "login_enabled" {
 		r.OldValue = labelAuditBoolValue(r.OldValue)
 		r.NewValue = labelAuditBoolValue(r.NewValue)
@@ -178,6 +187,7 @@ func auditSearchTerms(q string) []string {
 	q = strings.TrimSpace(q)
 	terms := []string{q}
 	aliases := map[string][]string{
+		"customer_delegation":                {"代客操作"},
 		"ui_setting":                         {"系统设置"},
 		keyMiniappShareImageNeedShowEntrance: {"小程序设置", "分享图片携带小程序入口", "分享图片小程序入口"},
 		keyMiniappShareScope:                 {"小程序设置", "小程序分享范围", "管理员可以分享", "员工可以分享", "所有人可以分享"},
@@ -329,6 +339,8 @@ func auditMenuFeature(entityType, action, field string, meta *string) (string, s
 		}
 	case "material":
 		return "库存管理 / 物料档案", "编辑物料档案"
+	case "customer_delegation":
+		return "员工小程序 / 代客操作", labelAction(action) + "代客操作"
 	case "customer", "customer_asset":
 		if entityType == "customer_asset" {
 			return "订单销售 / 客户档案", "维护客户附件"
@@ -753,6 +765,9 @@ func auditSummary(r *AuditLogRow, rawEntityType, rawAction, rawField string) str
 		actor = "unknown"
 	}
 	menuName := leafMenuName(r.Menu)
+	if rawEntityType == "customer_delegation" {
+		return fmt.Sprintf("%s %s（%s）", actor, r.Feature, ptrText(r.EntityLabel))
+	}
 	if rawEntityType == "employee_order_draft" {
 		target := auditTargetName(r, rawEntityType)
 		if rawAction == "delete" {
@@ -1133,6 +1148,8 @@ func ptrText(v *string) string {
 
 func labelEntityType(t string) string {
 	switch strings.TrimSpace(t) {
+	case "customer_delegation":
+		return "代客操作"
 	case "order":
 		return "订单"
 	case "product":
@@ -1232,6 +1249,10 @@ func labelEntityType(t string) string {
 
 func labelAction(a string) string {
 	switch strings.TrimSpace(a) {
+	case "enter":
+		return "进入"
+	case "exit":
+		return "退出"
 	case "transfer_semi_finished_to_wip":
 		return "转入 WIP 仓"
 	case "update":
@@ -1301,6 +1322,8 @@ func labelAction(a string) string {
 
 func labelField(f string) string {
 	switch strings.TrimSpace(f) {
+	case "customer_id":
+		return "客户编号"
 	case "pay_status_id":
 		return "收款状态"
 	case "ship_status_id":
