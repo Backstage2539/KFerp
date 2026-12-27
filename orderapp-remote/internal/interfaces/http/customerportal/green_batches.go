@@ -24,6 +24,7 @@ type GreenBatchStore interface {
 	List(context.Context, string, int) ([]app.Batch, error)
 	Get(context.Context, string) (app.Batch, error)
 	Delete(context.Context, string, string, int) error
+	Renumber(context.Context, string, string, app.RenumberCommand) (app.Batch, error)
 	Save(context.Context, string, int64, string, app.Save) (app.Batch, error)
 	AddPhoto(context.Context, string, string, []byte) (string, error)
 	Photo(context.Context, string) (string, []byte, error)
@@ -217,6 +218,15 @@ func registerGreenBatches(e *echo.Echo, portal Service, store GreenBatchStore) {
 		v, err := store.Save(c.Request().Context(), miniEmployeeActor(employee), employee.EmployeeID, c.Param("no"), cmd)
 		return greenResult(c, 200, v, err)
 	})
+	g.POST("/batches/:no/renumber", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
+		var cmd app.RenumberCommand
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, 1<<20)
+		if err := c.Bind(&cmd); err != nil {
+			return greenResult(c, 400, nil, app.ErrInvalid)
+		}
+		v, err := store.Renumber(c.Request().Context(), miniEmployeeActor(employee), c.Param("no"), cmd)
+		return greenResult(c, 200, v, err)
+	}))
 	g.DELETE("/batches/:no", route(app.Write, func(c echo.Context, employee portalapp.CurrentContext, store GreenBatchStore) error {
 		version, err := strconv.Atoi(c.QueryParam("version"))
 		if err != nil || version < 1 {

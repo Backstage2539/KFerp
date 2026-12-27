@@ -28,6 +28,8 @@ func TestShortNumberUsesOnlyTagsForSeriesAndReservesPrintedPrefixes(t *testing.T
 	}
 	defer tx.Rollback(ctx)
 	_, err = tx.Exec(ctx, `CREATE TEMP TABLE green_batch_series(tag_ids bigint[] PRIMARY KEY,last_no bigint NOT NULL);
+	CREATE TEMP TABLE green_batches(no text PRIMARY KEY);
+	CREATE TEMP TABLE green_batch_number_history(no text PRIMARY KEY);
 	CREATE TEMP TABLE green_batch_prefixes(prefix text PRIMARY KEY,tag_ids bigint[] NOT NULL)`)
 	if err != nil {
 		t.Fatal(err)

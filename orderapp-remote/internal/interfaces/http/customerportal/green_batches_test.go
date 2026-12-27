@@ -17,6 +17,8 @@ func TestGreenBatchRoutesRequireEmployeeGrant(t *testing.T) {
 		want               int
 	}{
 		{"/batches", "GET", "employee", []string{"orders.read"}, 403},
+		{"/batches/NO1/renumber", "POST", "employee", []string{app.Configure}, 403},
+		{"/batches/NO1/renumber", "POST", "customer", []string{app.Write}, 403},
 		{"/photos/abc", "GET", "customer", []string{"green_batches.write"}, 403},
 		{"/config", "PUT", "employee", []string{"green_batches.write"}, 403},
 		{"/batches", "POST", "preview", []string{"green_batches.write"}, 403},

@@ -1,3 +1,8 @@
+### PR-826-GREEN-DISPLAY-RENUMBER
+
+- 分支 `codex/green-display-renumber`，目标开发环境，Van 验收。DEV-PR826-DISPLAY 分类展示策略与继承。DEV-PR826-NUMBER 手动修改和按规则重新生成批次号、引用与历史。
+- Go 全量、隔离 PostgreSQL 相关三包 279 项、小程序 802 项、类型检查、构建、36 页产物和 ERP 构建通过。微信开发者工具模拟数据验证分类继承、自定义覆盖、手动改号、按规则重发、发号明细和两次更正记录。待 Van 业务验收。
+
 ### PR-825-GREEN-STAGE-SUM
 
 - 分支 `codex/green-stage-sum`，开发环境，Van 验收。DEV-PR825-QUERY 统一批次列表与全量汇总条件，DEV-PR825-UI 当前状态、时间区间及数字求和。

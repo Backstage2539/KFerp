@@ -26,6 +26,12 @@ export const findBatches = (q: string, page: number) => request<Batch[]>('/batch
 export const getBatch = (no: string) => request<Batch>('/batches/' + encodeURIComponent(no))
 export const deleteBatch = (no: string, version: number) => request<{deleted: boolean}>('/batches/' + encodeURIComponent(no) + '?version=' + version, 'DELETE')
 export const saveBatch = (no: string, data: object) => request<Batch>(no ? '/batches/' + encodeURIComponent(no) : '/batches', no ? 'PUT' : 'POST', data)
+export type RenumberCommand = {version: number; config_version: number} & (
+  | {mode: 'manual'; no: string}
+  | {mode: 'regenerate'; inputs: Record<string, string>}
+)
+export const renumberBatch = (no: string, data: RenumberCommand) =>
+  request<Batch>('/batches/' + encodeURIComponent(no) + '/renumber', 'POST', data)
 export async function choosePhotos(count: number, uploaded: (photo: {id: string}) => void) {
   const session = useSessionStore()
   const token = session.token

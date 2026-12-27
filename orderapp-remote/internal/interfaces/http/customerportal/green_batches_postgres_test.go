@@ -20,7 +20,19 @@ import (
 	"time"
 )
 
-func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
+type greenHTTPFixture struct {
+	pool   *pgxpool.Pool
+	schema string
+	store  pg.Store
+	portal *fakeService
+	e      *echo.Echo
+	call   func(string, string, any, int, any)
+}
+
+const greenBasePath = "/api/mini/employee/green"
+
+func newGreenHTTPFixture(t *testing.T) greenHTTPFixture {
+	t.Helper()
 	dsn := os.Getenv("ORDERAPP_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set ORDERAPP_TEST_DATABASE_URL for isolated database test")
@@ -30,12 +42,12 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	schema := fmt.Sprintf("test_green_batches_%d", time.Now().UnixNano())
 	if _, err = pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE") })
 	if _, err = pool.Exec(ctx, "CREATE TABLE "+schema+".audit_logs(actor text,entity_type text, entity_id bigint,action text,field text,old_value text,new_value text,meta jsonb)"); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +60,7 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	portal.me.Permissions = []string{app.Write, app.Configure}
 	e := echo.New()
 	registerGreenBatches(e, &portal, store)
-	base := "/api/mini/employee/green"
+	base := greenBasePath
 	call := func(method, path string, body any, status int, out any) {
 		t.Helper()
 		b, err := json.Marshal(body)
@@ -69,6 +81,14 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 			}
 		}
 	}
+	return greenHTTPFixture{pool, schema, store, &portal, e, call}
+}
+
+func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
+	f := newGreenHTTPFixture(t)
+	pool, schema, store, portal, e, call := f.pool, f.schema, f.store, f.portal, f.e, f.call
+	base := greenBasePath
+	ctx := context.Background()
 	var cfg app.Config
 	call("GET", "/config", nil, 200, &cfg)
 	if len(cfg.Fields) != 14 || len(cfg.Defaults) != 5 {
@@ -92,7 +112,7 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 		call("POST", "/batches", app.Save{RequestID: key, ConfigVersion: cfg.Version}, 200, out)
 	}
 	// Saving shortcuts must not invalidate a draft created using the current version.
-	testGreenQuickFilters(t, pool, schema, &portal, call, cfg)
+	testGreenQuickFilters(t, pool, schema, portal, call, cfg)
 	create("source-001", &source1)
 	create("source-002", &source2)
 	create("target-001", &target)
@@ -262,7 +282,7 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	portal.me.Permissions = []string{app.Write, app.Configure}
 	testGreenMilestones(t, pool, schema, call, asset.ID)
 	testDateDimension(t, call)
-	testGreenFilteredTotals(t, &portal, call)
+	testGreenFilteredTotals(t, portal, call)
 
 	portal.me.Permissions = []string{app.Write}
 	call("GET", "/tables", nil, 200, nil)

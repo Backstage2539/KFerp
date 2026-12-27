@@ -40,6 +40,8 @@ func (s Store) install(ctx context.Context, tx pgx.Tx) error {
  CREATE TABLE IF NOT EXISTS @.green_batch_config(singleton boolean PRIMARY KEY CHECK(singleton), config jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batch_numbers(day text PRIMARY KEY, last_no bigint NOT NULL);
  CREATE TABLE IF NOT EXISTS @.green_batches(id bigserial PRIMARY KEY, no text UNIQUE NOT NULL, employee_id bigint NOT NULL, request_id text NOT NULL, version integer NOT NULL DEFAULT 1, vals jsonb NOT NULL, display text[], UNIQUE(employee_id,request_id));
+ CREATE TABLE IF NOT EXISTS @.green_batch_number_history(no text PRIMARY KEY, batch_id bigint NOT NULL REFERENCES @.green_batches(id), changed_at timestamptz NOT NULL DEFAULT now());
+ CREATE INDEX IF NOT EXISTS green_batch_history_batch ON @.green_batch_number_history(batch_id);
  ALTER TABLE @.green_batches ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT '';
  CREATE TABLE IF NOT EXISTS @.green_batch_photos(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mime text NOT NULL, content bytea NOT NULL);
  `))
@@ -87,6 +89,23 @@ func quickFilterSummary(cfg app.Config) string {
 	return strings.Join(names, "、")
 }
 
+func groupDisplaySummary(cfg app.Config, group string) string {
+	ids, ok := cfg.GroupDisplays[group]
+	if !ok {
+		return "跟随默认展示"
+	}
+	if len(ids) == 0 {
+		return "不展示维度"
+	}
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if f, ok := cfg.Active(id); ok {
+			names = append(names, f.Name)
+		}
+	}
+	return strings.Join(names, "、")
+}
+
 func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Config, error) {
 	var cfg app.Config
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -96,7 +115,11 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 			return err
 		}
 		var field, before, after *string
-		if cmd.Action == "quick_filters" {
+		switch cmd.Action {
+		case "group_display", "reset_group_display":
+			field = pg.StrPtr("分类展示 · " + cmd.ID)
+			before = pg.StrPtr(groupDisplaySummary(cfg, cmd.ID))
+		case "quick_filters":
 			field = pg.StrPtr("首页快捷筛选")
 			before = pg.StrPtr(quickFilterSummary(cfg))
 		}
@@ -123,7 +146,10 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 		if _, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_config SET config=$1 WHERE singleton"), cfg); err != nil {
 			return err
 		}
-		if cmd.Action == "quick_filters" {
+		switch cmd.Action {
+		case "group_display", "reset_group_display":
+			after = pg.StrPtr(groupDisplaySummary(cfg, cmd.ID))
+		case "quick_filters":
 			after = pg.StrPtr(quickFilterSummary(cfg))
 		}
 		return pg.AuditInsertTx(ctx, tx, s.schema, actor, "green_batch_config", nil, cmd.Action, field, before, after, pg.AuditMeta{"change": cmd})
@@ -133,9 +159,13 @@ func (s Store) Change(ctx context.Context, actor string, cmd app.Change) (app.Co
 
 const columns = "no,note,version,vals,display,issued,corrections,number_fields,ARRAY(SELECT t.field_id FROM @.green_record_tables t WHERE t.batch_no=green_batches.no ORDER BY t.field_id)"
 
+func batchScanFields(b *app.Batch) []any {
+	return []any{&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields}
+}
+
 func scanBatch(row pgx.Row) (app.Batch, error) {
 	var b app.Batch
-	err := row.Scan(&b.No, &b.Note, &b.Version, &b.Values, &b.Display, &b.Issued, &b.Corrections, &b.NumberFields, &b.TableFields)
+	err := row.Scan(batchScanFields(&b)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = app.ErrMissing
 	}
@@ -145,10 +175,10 @@ func (s Store) Get(ctx context.Context, no string) (app.Batch, error) {
 	return s.get(ctx, s.pool, no)
 }
 func (s Store) get(ctx context.Context, q queryRow, no string) (app.Batch, error) {
-	return scanBatch(q.QueryRow(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE no=$1 AND deleted_at IS NULL"), no))
+	return scanBatchDetail(q.QueryRow(ctx, s.sql("SELECT "+detailColumns+" FROM @.green_batches b WHERE b.no=$1 AND b.deleted_at IS NULL"), no))
 }
 func (s Store) List(ctx context.Context, search string, page int) ([]app.Batch, error) {
-	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE deleted_at IS NULL AND strpos(upper(no),upper($1))>0 ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
+	rows, err := s.pool.Query(ctx, s.sql("SELECT "+columns+" FROM @.green_batches WHERE deleted_at IS NULL AND (strpos(upper(no),upper($1))>0 OR EXISTS(SELECT FROM @.green_batch_number_history h WHERE h.batch_id=green_batches.id AND strpos(upper(h.no),upper($1))>0)) ORDER BY id DESC LIMIT 30 OFFSET $2"), strings.TrimSpace(search), (page-1)*30)
 	if err != nil {
 		return nil, err
 	}
@@ -298,11 +328,7 @@ func (s Store) Save(ctx context.Context, actor string, employee int64, no string
 		action := "update"
 		if no == "" {
 			action = "create"
-			for _, p := range cfg.Rule {
-				if p.Kind != "text" {
-					saved.NumberFields = append(saved.NumberFields, p.Field)
-				}
-			}
+			saved.NumberFields = numberFields(cfg)
 			saved.Issued, err = s.issueParts(ctx, tx, cfg, cmd, false)
 			if err != nil {
 				return err

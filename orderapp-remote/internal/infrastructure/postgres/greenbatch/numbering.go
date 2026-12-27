@@ -192,7 +192,11 @@ func (s Store) shortNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPar
 			return "", bad("编号前缀冲突，请联系管理员")
 		}
 	}
-	return fmt.Sprintf("%s-%02d", prefix, n), nil
+	no, last, err := s.availableNumber(ctx, tx, prefix, n, 2)
+	if err == nil && issue && last != n {
+		_, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_series SET last_no=$2 WHERE tag_ids=$1"), ids, last)
+	}
+	return no, err
 }
 func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
 	var no string
@@ -212,10 +216,7 @@ func (s Store) Preview(ctx context.Context, cmd app.Save) (string, error) {
 			return err
 		}
 		if len(parts) == 0 {
-			var day string
-			var n int64
-			err = tx.QueryRow(ctx, s.sql("SELECT d,1+COALESCE((SELECT last_no FROM @.green_batch_numbers WHERE day=d),0) FROM (SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD') AS d) today")).Scan(&day, &n)
-			no = fmt.Sprintf("GB-%s-%04d", day, n)
+			no, err = s.dayNumber(ctx, tx, false)
 		} else {
 			no, err = s.shortNumber(ctx, tx, parts, false)
 		}
@@ -227,8 +228,39 @@ func (s Store) nextNumber(ctx context.Context, tx pgx.Tx, parts []app.IssuedPart
 	if len(parts) > 0 {
 		return s.shortNumber(ctx, tx, parts, true)
 	}
+	return s.dayNumber(ctx, tx, true)
+}
+
+func (s Store) dayNumber(ctx context.Context, tx pgx.Tx, issue bool) (string, error) {
 	var day string
 	var n int64
-	err := tx.QueryRow(ctx, s.sql(`INSERT INTO @.green_batch_numbers AS counters VALUES(to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD'),1) ON CONFLICT(day) DO UPDATE SET last_no=counters.last_no+1 RETURNING day,last_no`)).Scan(&day, &n)
-	return fmt.Sprintf("GB-%s-%04d", day, n), err
+	query := `SELECT d,1+COALESCE((SELECT last_no FROM @.green_batch_numbers WHERE day=d),0) FROM (SELECT to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD') AS d) today`
+	if issue {
+		query = `INSERT INTO @.green_batch_numbers AS counters VALUES(to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD'),1) ON CONFLICT(day) DO UPDATE SET last_no=counters.last_no+1 RETURNING day,last_no`
+	}
+	if err := tx.QueryRow(ctx, s.sql(query)).Scan(&day, &n); err != nil {
+		return "", err
+	}
+	no, last, err := s.availableNumber(ctx, tx, "GB-"+day, n, 4)
+	if err == nil && issue && last != n {
+		_, err = tx.Exec(ctx, s.sql("UPDATE @.green_batch_numbers SET last_no=$2 WHERE day=$1"), day, last)
+	}
+	return no, err
+}
+
+// Manual labels can reserve future suffixes without changing a sequence.
+// Issuers already hold its row lock; previews use the same skip logic without
+// modifying the counter.
+func (s Store) availableNumber(ctx context.Context, tx pgx.Tx, prefix string, n int64, width int) (string, int64, error) {
+	for {
+		no := fmt.Sprintf("%s-%0*d", prefix, width, n)
+		taken, err := s.numberTaken(ctx, tx, no)
+		if err != nil {
+			return "", 0, err
+		}
+		if !taken {
+			return no, n, nil
+		}
+		n++
+	}
 }
