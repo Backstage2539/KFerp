@@ -13,9 +13,29 @@ export function isCustomerOrderFullyPaid(value) {
   return ['已付款', '已收款', '已支付', '已收清', '全额付款', '付款完成', 'paid', 'fully_paid', 'fully-paid'].includes(status)
 }
 
+// The list carries the current receivable after credits. Missing amounts and
+// unverified payments must never be inferred from an empty unpaid_amount.
+export function customerOrderPayment(row, shipped = false) {
+  const raw = String(row?.grand_total ?? '').trim()
+  const amount = /^(?:\d+|\d*\.\d{1,2})$/.test(raw) ? Number(raw).toFixed(2) : ''
+  const status = String(row?.pay_status || '').trim()
+  if (amount === '0.00') {
+    if (row.resolution_status === 'closed') return { amount, label: '已关闭 · 无应收', rowClass: '' }
+    if (row.fulfillment_mode === 'stock') {
+      return { amount, label: '本单无应收', note: '运费和服务费另结', rowClass: '' }
+    }
+    if (status === '无需收款') return { amount, label: status, rowClass: '' }
+  }
+  const paid = isCustomerOrderFullyPaid(status)
+  return {
+    amount,
+    label: status || '待核对',
+    rowClass: paid ? (shipped ? 'order-row-complete' : '') : 'order-row-unpaid',
+  }
+}
+
 export function customerBillingRowClass(row, shipped = false) {
-  if (!isCustomerOrderFullyPaid(row?.pay_status)) return 'order-row-unpaid'
-  return shipped ? 'order-row-complete' : ''
+  return customerOrderPayment(row, shipped).rowClass
 }
 
 export function pageSelectionState(rows = [], selected = new Set()) {
