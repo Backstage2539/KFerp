@@ -62,3 +62,22 @@ test('部分账单收款只采用人工指定的明细金额', async () => {
  assert.throws(()=>billingPartialAllocation(lines,{11:'60.01'}))
  assert.throws(()=>billingPartialAllocation(lines,{}))
 })
+
+test('零应收库存代发和已关闭订单不标欠款，也不当作已收款', () => {
+  for (const grand_total of ['.00', '0.00', '0', 0]) {
+    const stock = { fulfillment_mode: 'stock', pay_status: '', grand_total }
+    const closed = { resolution_status: 'closed', pay_status: '未付款', grand_total }
+    assert.equal(customerBillingRowClass(stock, true), '')
+    assert.equal(customerBillingRowClass(stock, false), '')
+    assert.equal(customerBillingRowClass(closed, false), '')
+  }
+  assert.equal(customerBillingRowClass({ grand_total: '.00', pay_status: '无需收款' }, true), '')
+})
+
+test('缺失或无效的金额不能当成零，订单已关闭或使用库存也不能掩盖应收', () => {
+  for (const grand_total of [undefined, null, '', ' ', '无', false, '0.01', '80.00']) {
+    const row = { grand_total, unpaid_amount: '', finance_review: { actual_cents: null } }
+    assert.equal(customerBillingRowClass({ ...row, fulfillment_mode: 'stock', pay_status: '' }, true), 'order-row-unpaid')
+    assert.equal(customerBillingRowClass({ ...row, resolution_status: 'closed', pay_status: '未付款' }), 'order-row-unpaid')
+  }
+})

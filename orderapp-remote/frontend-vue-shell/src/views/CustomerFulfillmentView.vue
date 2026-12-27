@@ -230,12 +230,15 @@
         <table class="fulfillment-orders-table">
           <thead><tr><th v-if="customerAccountActor && activeTab === 'orders'">选择</th><th>订单</th><th>交付信息</th><th class="amount-column">应收金额</th><th>收款</th><th>履约进度</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in fulfillmentOrders" :key="row.id" :class="orderBillingRowClass(row)">
+            <tr v-for="{ row, payment } in orderRows" :key="row.id" :class="payment.rowClass">
               <td v-if="customerAccountActor && activeTab === 'orders'"><input type="checkbox" :aria-label="`选择订单 ${row.order_no}`" :disabled="row.is_void" :checked="selectedSalesOrders.includes(Number(row.id))" @change="toggleSalesOrder(row, $event.target.checked)" /></td>
               <td><button class="order-link" type="button" @click="openFulfillmentOrderDetail(row)">{{ row.order_no }}</button><div class="cell-meta">{{ businessLabel(row.fulfillment_mode || (row.delivery_mode === 'customer_stock' ? row.delivery_mode : row.portal_service_code) || row.order_type) }} · {{ row.order_date || '-' }}</div></td>
               <td><div v-if="isCustomerStockOrder(row)" class="cell-meta">留厂库存 · 无需发货</div><div v-else class="stacked-text receiver-cell"><strong>{{ row.receiver_name || '待补收件人' }} <span>{{ row.receiver_phone || '' }}</span></strong><span class="receiver-address" :title="row.receiver_address">{{ row.ship_tracking_no || row.receiver_address || '待补收件信息' }}</span></div></td>
-              <td class="amount-column"><strong>¥ {{ row.grand_total || '0.00' }}</strong></td>
-              <td><span class="order-status-label" :class="{'status-unpaid': !isOrderFullyPaid(row)}">{{ row.pay_status || '待核对' }}</span></td>
+              <td class="amount-column"><strong>{{ payment.amount ? '¥ ' + payment.amount : '—' }}</strong></td>
+              <td>
+                <span class="order-status-label" :class="{'status-unpaid': payment.rowClass === 'order-row-unpaid'}">{{ payment.label }}</span>
+                <div v-if="payment.note" class="cell-meta">{{ payment.note }}</div>
+              </td>
               <td><span class="order-status-label" :class="{'status-complete': isCustomerStockOrder(row) ? row.delivery_status === 'received' : isShipped(row)}">{{ row.ship_status === '部分发货' ? row.ship_status : orderProgressLabel(row) }}</span><div class="cell-meta">{{ row.confirmation_status && row.confirmation_status !== 'accepted' ? orderConfirmationLabel(row.confirmation_status) : '' }}</div></td>
               <td><div class="actions-inline compact-order-actions"><button class="link-button" type="button" @click="openFulfillmentOrderDetail(row)">详情</button><button class="link-button" type="button" @click="openSalesOrderDrawer(row)">销售单</button><button v-if="activeTab === 'dispatch' && canInternal('stock.write') && !row.is_void && (row.fulfillment_mode === 'stock' || row.portal_service_code === 'direct_ship')" class="link-button" type="button" @click="parcelOrder=row">登记包裹实发</button><button v-if="!customerAccountActor && !isCustomerStockOrder(row)" class="link-button" type="button" @click="openDeliveryNoteDrawer(row)" :disabled="!isShipped(row)">出库单</button></div></td>
             </tr>
@@ -285,7 +288,7 @@
           <section class="drawer-section">
             <h4>订单状态</h4>
             <div class="detail-grid">
-              <span>收款：{{ activeOrderSummary.pay_status || '-' }}</span>
+              <span>收款：{{ activePayment.label }}<span v-if="activePayment.note">（{{ activePayment.note }}）</span></span>
               <span v-if="!isCustomerStockOrder(activeOrderDetail || activeOrderSummary)">发货：{{ activeOrderSummary.ship_status || '-' }}</span>
               <span>履约：{{ orderProgressLabel({ ...activeOrderSummary, ...activeOrderDetail }) }}</span>
               <span>发票：{{ activeOrderSummary.invoice_status || '-' }}</span>
@@ -300,7 +303,7 @@
               <span>商品金额：{{ activeOrderDetail?.total_amount || activeOrderSummary.total_amount || '0.00' }}</span>
               <span>{{activeOrderDetail?.freight?freightLabel(activeOrderDetail.freight):`运费：${activeOrderDetail?.shipping_amount || activeOrderSummary.shipping_amount || '0.00'}`}}</span><span v-if="activeOrderDetail?.freight?.service_fee_cents">代发服务费：¥{{(activeOrderDetail.freight.service_fee_cents/100).toFixed(2)}}（另见账单）</span>
               <span>优惠：{{ activeOrderDetail?.discount_amount || activeOrderSummary.discount_amount || '0.00' }}</span>
-              <span>应收：{{ activeOrderDetail?.grand_total || activeOrderSummary.grand_total || '0.00' }}</span>
+              <span>应收：{{ activePayment.amount || '—' }}</span>
             </div>
             <PurchaseProcessingTotals v-if="canSeeProcessingBills" :totals="savedProcessingTotals(activeOrderDetail)" />
             <FulfillmentFeeAdjustment v-if="canInternal('customers.write') && activeOrderSummary.portal_service_code === 'direct_ship'" :customer-id="Number(customerId)" :order-id="Number(activeOrderSummary.id)" @saved="refreshConfirmationOrder" />
@@ -421,7 +424,7 @@ import { apiFetch, apiGet, appURL } from '../api/client'
 
 import { fulfillmentInventoryTab, fulfillmentModuleTabs, fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
 import { settlementChargeOptions as buildSettlementChargeOptions, settlementPeriodRange } from '../lib/customer-settlement.js'
-import { billPaymentAction, billingPartialAllocation, customerBillingRowClass, isCustomerOrderFullyPaid, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
+import { billPaymentAction, billingPartialAllocation, customerOrderPayment, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
 import { defaultContractStampPlacement } from '../lib/contract-stamp.js'
 import PDFStampPreview from '../components/PDFStampPreview.vue'
 import {freightLabel} from '../lib/freight'
@@ -607,6 +610,9 @@ const loading = ref(false)
 const error = ref('')
 const ok = ref('')
 const fulfillmentOrders = ref([])
+const orderRows = computed(() => fulfillmentOrders.value.map(row => ({
+  row, payment: customerOrderPayment(row, isShipped(row)),
+})))
 const fulfillmentOrdersSummary = ref({})
 const fulfillmentOrdersPage = ref(1)
 const fulfillmentOrdersLimit = ref(10)
@@ -617,6 +623,8 @@ const orderDetailDrawerOpen = ref(false)
 const activeOrderSummary = ref(null)
 const orderShowsPackages = computed(() => [activeOrderSummary.value, activeOrderDetail.value].some(order => order?.fulfillment_mode || order?.order_kind === 'dropship' || ['direct_ship', 'processing_ship'].includes(order?.portal_service_code)))
 const activeOrderDetail = ref(null)
+// edit_data carries the original total. Prefer the adjusted list amount, including zero.
+const activePayment = computed(() => customerOrderPayment({ ...activeOrderDetail.value, ...activeOrderSummary.value }))
 const orderDetailLoading = ref(false)
 const orderDetailError = ref('')
 const salesOrderDrawerOpen = ref(false)
@@ -1350,9 +1358,6 @@ function orderFeeLines(row) {
 function isShipped(row) {
   return String(row?.ship_status || '').includes('已发货')
 }
-
-function isOrderFullyPaid(row) { return isCustomerOrderFullyPaid(row?.pay_status) }
-function orderBillingRowClass(row) { return customerBillingRowClass(row, isShipped(row)) }
 
 function custodyTypeLabel(value) {
   return { raw_bean: '生豆', packaging: '包材', product: '产品' }[value] || value

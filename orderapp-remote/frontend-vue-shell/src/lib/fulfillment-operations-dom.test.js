@@ -735,3 +735,56 @@ test('烘焙数量选档或输入千克，最低档可以点选但不能自定�
     assert.equal(submissions[0].input_g,4500)
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
+
+test('履约收款按当前订单应收展示，代发费用另结，冲减前的编辑金额不覆盖详情应收', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const orders = [
+    { id: 21, order_no: 'SO-STOCK', grand_total: '.00', pay_status: '', fulfillment_mode: 'stock', portal_service_code: 'direct_ship', ship_status: '已发货' },
+    { id: 22, order_no: 'SO-CLOSED', grand_total: '.00', pay_status: '未付款', delivery_mode: 'customer_stock', resolution_status: 'closed' },
+    { id: 23, order_no: 'SO-DUE', grand_total: '45.00', pay_status: '未付款' },
+    { id: 24, order_no: 'SO-PAID', grand_total: '25.00', pay_status: '已付款', ship_status: '已发货' },
+    { id: 25, order_no: 'SO-UNKNOWN', grand_total: '', pay_status: '', fulfillment_mode: 'stock' },
+  ]
+  globalThis.fetch = async url => {
+    const path = String(url)
+    if (path.includes('/overview')) return response({ customer_id: 8, capabilities: [], operations: {}, assets: [] })
+    if (path.includes('/customers')) return response({ customers: [{ id: 8, name: '测试客户' }] })
+    if (path.includes('/detail')) return response({ edit_data: { grand_total: '520.00', items: [] } })
+    return response({ rows: orders, summary: { orders: orders.length } })
+  }
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('订单').click()
+    await flush()
+    const [stock, closed, due, paid, unknown] = document.querySelectorAll('.fulfillment-orders-table tbody tr')
+    assert.match(stock.textContent, /本单无应收/)
+    assert.match(stock.textContent, /运费和服务费另结/)
+    assert.match(closed.textContent, /已关闭 · 无应收/)
+    for (const row of [stock, closed]) {
+      assert.equal(row.querySelector('.amount-column').textContent.trim(), '¥ 0.00')
+      assert.doesNotMatch(row.textContent, /待核对|未付款|已付款/)
+      assert.ok(!row.matches('.order-row-unpaid, .order-row-complete'))
+      assert.equal(row.querySelector('.status-unpaid'), null)
+    }
+    assert.ok(due.matches('.order-row-unpaid'))
+    assert.equal(due.querySelector('.status-unpaid').textContent, '未付款')
+    assert.ok(paid.matches('.order-row-complete'))
+    assert.match(paid.textContent, /已付款/)
+    assert.equal(unknown.querySelector('.status-unpaid').textContent, '待核对')
+    assert.doesNotMatch(unknown.textContent, /0\.00|本单无应收/)
+    closed.querySelector('.order-link').click()
+    await flush()
+    const drawer = document.querySelector('.order-detail-drawer')
+    assert.match(drawer.textContent, /收款：已关闭 · 无应收/)
+    assert.match(drawer.textContent, /应收：0\.00/)
+    assert.doesNotMatch(drawer.textContent, /应收：520\.00/)
+  } finally {
+    app.unmount()
+    globalThis.fetch = original
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
