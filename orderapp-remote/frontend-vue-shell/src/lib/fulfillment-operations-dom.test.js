@@ -6,7 +6,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 
 const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'http://localhost/vue-shell?view=orders', pretendToBeVisual: true })
 for (const key of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event', 'MouseEvent', 'CustomEvent']) globalThis[key] = dom.window[key]
-const { createApp, nextTick } = await import('vue')
+const { createApp, h, nextTick, ref } = await import('vue')
 const components = new Map()
 async function loadComponent(relative) {
   const file = new URL(relative, import.meta.url)
@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -61,7 +61,7 @@ test('留厂订单主状态为生产进度，详情无收件与发货区域，�
   assert.match(rows[0].textContent,/生产完成 · 已入库/);assert.match(rows[0].textContent,/留厂库存.*无需发货/)
   assert.doesNotMatch(rows[0].textContent,/待发货|待补收件|出库单/)
   assert.match(rows[1].textContent,/待发货/);assert.match(rows[1].textContent,/测试收件人/)
-  rows[0].querySelector('.order-link').click();await flush()
+  rows[0].querySelector('.actions-inline button').click();await flush()
   const drawer=document.querySelector('.order-detail-drawer')
   assert.doesNotMatch(drawer.textContent,/收件与快递|收件人：|发货：/)
   assert.match(drawer.textContent,/生产完成 · 已入库/)
@@ -776,7 +776,7 @@ test('履约收款按当前订单应收展示，代发费用另结，冲减前�
     assert.match(paid.textContent, /已付款/)
     assert.equal(unknown.querySelector('.status-unpaid').textContent, '待核对')
     assert.doesNotMatch(unknown.textContent, /0\.00|本单无应收/)
-    closed.querySelector('.order-link').click()
+    closed.querySelector('.actions-inline button').click()
     await flush()
     const drawer = document.querySelector('.order-detail-drawer')
     assert.match(drawer.textContent, /收款：已关闭 · 无应收/)
@@ -821,7 +821,7 @@ test('订单、代发和详情共用账单结清状态，撤销收款后刷新�
     const row = orderRows()[0]
     assert.equal(row.querySelector('.order-status-label').textContent, '已结账')
     assert.equal(row.querySelector('.amount-column').textContent.trim(), '¥ 0.00')
-    row.querySelector('.order-link').click()
+    row.querySelector('.actions-inline button').click()
     await flush()
     const drawer = document.querySelector('.order-detail-drawer')
     assert.match(drawer.textContent, /收款：已结账/)
@@ -831,6 +831,189 @@ test('订单、代发和详情共用账单结清状态，撤销收款后刷新�
     document.querySelector('.fulfillment-orders-panel .panel-head button').click()
     await flush()
     assert.equal(orderRows()[0].querySelector('.status-unpaid').textContent, '已出账 · 未结清')
+  } finally {
+    app.unmount()
+    globalThis.fetch = original
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
+test('履约订单号、箭头和行空白按需展开同一详情，响应乱序和刷新不串单', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const rows = [
+    { id: 81, order_no: 'SO-81', receiver_name: '旧姓名', receiver_address: '旧地址', portal_service_code: 'direct_ship' },
+    { id: 82, order_no: 'SO-82', delivery_mode: 'customer_stock' },
+  ]
+  const detail = {
+    customer_id: '8', receiver_name: '收件甲', receiver_phone: '13800000000', receiver_address: '测试市长街二号三楼',
+    shipping_amount: '8', grand_total: '58', notes: '外箱贴标',
+    items: [{ product_name_snapshot: '水洗豆', bom_spec_name: '227g袋装', qty: '2', unit: '袋',
+      unit_price: '25', line_total: '50', logistics_unit_weight_g: 250, logistics_item_weight_g: 500, note: '磨粉' }],
+  }
+  const calls = []
+  let releaseFirst
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    if (path.includes('/overview')) return response({ customer_id: 8, capabilities: [], operations: {}, assets: [] })
+    if (path.includes('/customers')) return response({ customers: [{ id: 8, name: '测试客户' }] })
+    if (path.endsWith('/detail')) {
+      calls.push(new URL(url))
+      if (calls.length === 1) return new Promise(resolve => { releaseFirst = () => resolve(response({ edit_id: 81, edit_data: detail })) })
+      if (path.includes('/82/')) return response({ edit_id: 82, edit_data: { ...detail, notes: '留厂单备注' } })
+      return response({ edit_id: 81, edit_data: { ...detail, notes: '刷新后备注' } })
+    }
+    return response({ rows, summary: { orders: 2 } })
+  }
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('订单').click()
+    await flush()
+    assert.equal(calls.length, 0)
+    const table = document.querySelector('.fulfillment-orders-table')
+    const [first, second] = table.querySelectorAll('.order-link')
+    const inline = () => table.querySelector('.inline-detail')
+    first.click()
+    await flush()
+    assert.equal(document.querySelector('.order-detail-drawer'), null)
+    assert.equal(calls[0].searchParams.get('lightweight'), '1')
+    assert.ok(calls[0].searchParams.has('inline_generation'))
+    assert.equal(first.getAttribute('aria-expanded'), 'true')
+    assert.equal(inline().getAttribute('aria-busy'), 'true')
+    second.closest('tr').querySelector('.inline-toggle').click()
+    await flush()
+    releaseFirst()
+    await flush()
+    assert.equal(table.querySelectorAll('.inline-detail').length, 1)
+    assert.match(inline().textContent, /留厂库存.*无需发货.*留厂单备注/)
+    assert.doesNotMatch(inline().textContent, /收件甲|长街二号|外箱贴标|13800000000/)
+    first.closest('tr').querySelector('.amount-column').click()
+    await flush()
+    assert.equal(calls.length, 2)
+    for (const value of ['收件甲', '13800000000', '测试市长街二号三楼', '水洗豆', '227g袋装', '2 袋', '¥25.00', '¥50.00', '本项 500g', '磨粉', '外箱贴标', '¥58.00']) {
+      assert.ok(inline().textContent.includes(value), value)
+    }
+    assert.doesNotMatch(inline().textContent, /旧姓名|旧地址|留厂单备注/)
+    first.click()
+    await flush()
+    assert.equal(inline(), null)
+    first.click()
+    await flush()
+    assert.equal(calls.length, 2)
+    document.querySelector('.fulfillment-orders-panel .panel-head button').click()
+    await flush()
+    assert.equal(inline(), null)
+    table.querySelector('.inline-toggle').click()
+    await flush()
+    assert.equal(calls.length, 3)
+    assert.notEqual(calls[0].searchParams.get('inline_generation'), calls[2].searchParams.get('inline_generation'))
+    assert.match(inline().textContent, /刷新后备注/)
+    button('代发').click()
+    await flush()
+    assert.equal(inline(), null)
+    table.querySelector('.order-link').click()
+    await flush()
+    assert.equal(calls.length, 4)
+    assert.match(inline().textContent, /收件甲/)
+    table.querySelector('.actions-inline button').click()
+    await flush()
+    assert.ok(document.querySelector('.order-detail-drawer'))
+    assert.equal(table.querySelectorAll('.inline-detail').length, 1)
+  } finally {
+    app.unmount()
+    globalThis.fetch = original
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
+test('履约客户展开明细不显示内部备注、成本和付款凭证，选择框只影响选择', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const row = { id: 73, order_no: 'SO-73', customer_id: 149, receiver_phone: '客户档案电话' }
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    if (path.includes('/overview')) return response({ customer_id: 149, capabilities: ['product_order'], operations: {}, assets: [] })
+    if (path.endsWith('/detail')) return response({ edit_id: 73, edit_data: {
+      customer_id: '149', receiver_name: '快递收件人', receiver_phone: '', receiver_address: '收件地址快照',
+      notes: '员工内部备注', express_fee: '内部成本', outsource_total_fee: '1050.00',
+      freight: { actual_cost_cents: 200, final_receivable_cents: 300 }, payment_voucher: { id: 77 },
+      items: [{ product_name_snapshot: '公开商品', note: '员工行备注', qty: 1, unit_price: '50', line_total: '50' }],
+    } })
+    return response({ rows: [row], summary: { orders: 1 } })
+  }
+  const app = createApp(component, { customerAccountActor: true, actor: { account_type: 'channel_customer', permissions: ['customer_processing.read'] } })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('订单').click()
+    await flush()
+    const table = document.querySelector('.fulfillment-orders-table')
+    table.querySelector('input[type=checkbox]').click()
+    await flush()
+    assert.equal(table.querySelector('.inline-detail'), null)
+    table.querySelector('.order-link').click()
+    await flush()
+    const inline = table.querySelector('.inline-detail')
+    assert.ok(inline)
+    assert.equal(inline.closest('td').colSpan, 7)
+    assert.match(inline.textContent, /快递收件人.*收件地址快照.*公开商品/)
+    assert.doesNotMatch(inline.textContent, /客户档案电话|员工|成本|委外费用|付款凭证/)
+  } finally {
+    app.unmount()
+    globalThis.fetch = original
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
+test('切换客户清空展开状态，前一客户的迟到响应和归属不符的详情都不展示', async () => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const original = globalThis.fetch
+  const customer = ref(8)
+  let finishOld
+  let calls = 0
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    if (path.includes('/overview')) return response({ customer_id: customer.value, operations: {}, assets: [] })
+    if (path.includes('/customers')) return response({ customers: [{ id: 8, name: '甲' }, { id: 9, name: '乙' }] })
+    if (path.endsWith('/detail')) {
+      calls++
+      const old = { edit_data: { customer_id: '8', receiver_name: '旧客户姓名', items: [] } }
+      if (calls === 1) return new Promise(resolve => { finishOld = () => resolve(response(old)) })
+      if (calls === 2) return response(old)
+      return response({ edit_data: { customer_id: '9', receiver_name: '新客户姓名', items: [] } })
+    }
+    return response({ rows: [{ id: customer.value, order_no: 'SO-' + customer.value }], summary: { orders: 1 } })
+  }
+  const actor = { basic_auth_admin: true }
+  const app = createApp({ render: () => h(component, { customerContextId: customer.value, actor }) })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('订单').click()
+    await flush()
+    button('SO-8').click()
+    await flush()
+    customer.value = 9
+    await flush()
+    assert.equal(document.querySelector('.inline-detail'), null)
+    button('订单').click()
+    await flush()
+    button('SO-9').click()
+    await flush()
+    assert.match(document.querySelector('.inline-detail [role=alert]').textContent, /客户已变化/)
+    button('重试').click()
+    await flush()
+    finishOld()
+    await flush()
+    const detail = document.querySelector('.inline-detail')
+    assert.match(detail.textContent, /新客户姓名/)
+    assert.doesNotMatch(detail.textContent, /旧客户姓名/)
+    assert.equal(calls, 3)
   } finally {
     app.unmount()
     globalThis.fetch = original

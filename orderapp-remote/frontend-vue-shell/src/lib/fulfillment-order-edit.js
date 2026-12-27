@@ -151,10 +151,14 @@ export function fulfillmentItemProductName(item = {}) {
 }
 
 export function fulfillmentListFeeLines(order = {}) {
+  const goods = { label: '商品货款', value: (fulfillmentSavedGoodsCents(order) / 100).toFixed(2) }
+  if (!order.freight && order.fulfillment_bill_status === 'settled') {
+    return [goods, { label: '代发费用', value: '见已结账单' }]
+  }
   const view = order.freight || {}
   const money = cents => (number(cents) / 100).toFixed(2)
   return [
-    { label: '商品货款', value: (fulfillmentSavedGoodsCents(order) / 100).toFixed(2) },
+    goods,
     { label: '代发服务费', value: view.service_fee_cents == null ? '待读取' : money(view.service_fee_cents) },
     ...(view.service_due_cents == null ? [] : [{ label: '服务费结算', value: number(view.service_due_cents) > 0 ? `待收 ${money(view.service_due_cents)}` : '已结清' }]),
     { label: '预估运费', value: view.estimate_known === false || view.estimated_total_cents == null ? '待核算' : money(view.estimated_total_cents) },

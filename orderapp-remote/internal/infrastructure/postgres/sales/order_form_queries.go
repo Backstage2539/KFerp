@@ -2479,11 +2479,9 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 	}
 	for i := range d.Items {
 		d.Items[i].PurchaseProcessingStatus = statuses[d.Items[i].ItemID]
-		enriched, err := orderPublicationTraceSnapshot(ctx, r.pool, r.schema, d.Items[i].BeanListPublicationID, d.Items[i].PriceSourceJSON, true)
-		if err != nil {
-			return nil, err
-		}
-		d.Items[i].PriceSourceJSON = enriched
+	}
+	if err := r.enrichOrderPublicationTraces(ctx, d.Items); err != nil {
+		return nil, err
 	}
 	views, e := freightpg.NewRepository(r.pool, r.schema).OrderEditorViews(ctx, r.pool, []int64{id})
 	if e != nil {

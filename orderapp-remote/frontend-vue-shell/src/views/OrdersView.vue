@@ -262,28 +262,9 @@
             </tr>
             <tr v-if="inlineDetail.id === Number(row.id)" class="inline-detail-row">
               <td colspan="10">
-                <section :id="`inline-order-${row.id}`" class="inline-detail" :aria-label="`${row.order_no} 极简详情`" :aria-busy="inlineDetail.loading">
-                  <p v-if="inlineDetail.loading" role="status" class="muted">正在加载订单明细…</p>
-                  <div v-else-if="inlineDetail.error" role="alert" class="inline-detail-error">
-                    <span>{{ inlineDetail.error }}</span><button class="secondary" type="button" @click="inlineOrders.retry()">重试</button>
-                  </div>
-                  <template v-else-if="inlineDetail.detail">
-                    <table class="inline-items">
-                      <thead><tr><th>商品</th><th>规格</th><th>数量</th><th class="money-cell">单价</th><th class="money-cell">小计</th></tr></thead>
-                      <tbody>
-                        <tr v-for="item in inlineOrderItems(inlineDetail.detail)" :key="item.key">
-                          <td><strong>{{ item.name }}</strong><OrderItemWeights :item="item.weightSnapshot" /><p v-if="item.note" class="inline-note">{{ item.note }}</p></td>
-                          <td>{{ item.spec }}</td><td data-label="数量">{{ item.quantity }}</td><td class="money-cell" data-label="单价">{{ item.price }}</td><td class="money-cell" data-label="小计">{{ item.subtotal }}</td>
-                        </tr>
-                        <tr v-if="!inlineDetail.detail.items?.length"><td colspan="5" class="muted">暂无商品明细</td></tr>
-                      </tbody>
-                    </table>
-                    <div class="inline-totals">
-                      <OrderVoucherButton v-if="canViewCombinedPayments && inlineDetail.detail.payment_voucher" :asset="inlineDetail.detail.payment_voucher" :context="row.order_no" />
-                      <span v-for="line in inlineOrderTotals(inlineDetail.detail)" :key="line.label" :class="{ emphasized: line.emphasized }">{{ line.label }}：{{ line.value }}</span></div>
-                    <p class="inline-note order-note"><span>订单备注：</span>{{ inlineDetail.detail.notes || '—' }}</p>
-                  </template>
-                </section>
+                <OrderInlineDetail :row="row" :state="inlineDetail" :customer-view="customerAccountActor || isCustomerAccountMode(actor)" @retry="inlineOrders.retry()">
+                  <OrderVoucherButton v-if="canViewCombinedPayments && inlineDetail.detail?.payment_voucher" :asset="inlineDetail.detail.payment_voucher" :context="row.order_no" />
+                </OrderInlineDetail>
               </td>
             </tr>
             </template>
@@ -317,14 +298,14 @@
  <OrderConfirmationPanel v-if="activeOrderDetail.confirmation_required" :order-id="Number(activeOrderDetail.id)" :customer-id="Number(activeOrderDetail.customer_id)" @updated="refreshConfirmationOrder" />
           <section v-show="!drawerRetained" class="drawer-section">
             <h4>收件信息</h4>
-            <div v-if="activeOrderDetail.confirmation_required" class="drawer-status-grid">
+            <div v-if="!activeOrderDetail.confirmation_required" :id="`order-recipient-${activeOrderDetail.id}`" class="recipient-editor"></div>
+            <div class="drawer-status-grid recipient-preview">
               <span>收件人：{{ activeOrderDetail.receiver_name || '-' }}</span>
               <span>电话：{{ activeOrderDetail.receiver_phone || '-' }}</span>
               <span>公司：{{ activeOrderDetail.receiver_company || '-' }}</span>
-              <span>来源：{{ activeOrderDetail.portal_service_code || '-' }}</span>
+              <span v-if="activeOrderDetail.confirmation_required">来源：{{ activeOrderDetail.portal_service_code || '-' }}</span>
               <span class="wide-item">地址：{{ activeOrderDetail.receiver_address || '-' }}</span>
             </div>
-            <div v-if="!activeOrderDetail.confirmation_required" :id="`order-recipient-${activeOrderDetail.id}`"></div>
           </section>
           <section v-if="!activeOrderDetail.confirmation_required" class="drawer-section">
             <h4>{{ drawerRetained ? '付款信息' : '付款与交付' }}</h4>
@@ -504,6 +485,7 @@ import ShippingReturnPicker from '../components/ShippingReturnPicker.vue'
 import OrderBatchStatusDialog from '../components/OrderBatchStatusDialog.vue'
 import OrderDetailsCopyButton from '../components/OrderDetailsCopyButton.vue'
 import OrderItemWeights from '../components/OrderItemWeights.vue'
+import OrderInlineDetail from '../components/OrderInlineDetail.vue'
 import { conversionSnapshot, conversionDescription } from '../lib/spec-conversion.js'
 import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
 import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confirmation.js'
@@ -529,9 +511,9 @@ import { invoiceStatusLabel, invoiceStatusTone } from '../lib/order-invoice'
 import { productKindLabel, orderQuoteSourceSummary } from '../lib/order-entry'
 import { orderListSelectionState, selectableOrderIDs, toggleOrderPageSelection } from '../lib/order-list-selection'
 import { formatTrackingSummary, isOrderShipReady, trackingInputSummary, isNonCourierShipMethod, orderDeliveryLabel } from '../lib/order-shipping'
-import { orderTypeLabels, inlineOrderItems, inlineOrderTotals, shouldToggleOrderRow, createOrderInlineDetails } from '../lib/order-list-inline'
+import { orderTypeLabels, shouldToggleOrderRow, createOrderInlineDetails } from '../lib/order-list-inline'
 import { orderListScopeForRequest } from '../lib/order-scope'
-import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
+import { actorHasFullViewAccess, isCustomerAccountMode } from '../lib/menu-permissions.js'
 import { normalizePageSize, paginationFromApi } from '../lib/pagination'
 import { replaceHistoryURL } from '../lib/url-state'
 import DeliveryNoteView from './DeliveryNoteView.vue'
@@ -565,7 +547,7 @@ const canWriteReceipts = computed(() => {
 const receiptIdentity = computed(() => receiptActorIdentity(props.actor))
 
 const inlineDetail = reactive({})
-const inlineOrders = createOrderInlineDetails((id, generation) => apiGet(`/api/orders/${id}/detail?inline_generation=${generation}`), inlineDetail)
+const inlineOrders = createOrderInlineDetails((id, generation) => apiGet(`/api/orders/${id}/detail?inline_generation=${generation}&lightweight=1`), inlineDetail)
 function handleInlineRowClick(row, event) {
   const selection = typeof window !== 'undefined' ? String(window.getSelection?.() || '') : ''
   if (shouldToggleOrderRow(event, selection)) return inlineOrders.toggle(row.id)
@@ -814,6 +796,7 @@ function openOrderDetailDrawer(row) {
 }
 
 function closeOrderDetailDrawer() {
+  detailSequence++
   orderDetailDrawerOpen.value = false
   activeOrderDetail.value = null
   editorFeeSummary.value = null
@@ -846,11 +829,14 @@ function activeOrderEditID() {
   return activeOrderCopyID() ? 0 : id
 }
 
+let detailSequence = 0
 async function loadOrderDetail(id) {
+  const sequence = ++detailSequence
+  const current = () => sequence === detailSequence && Number(activeOrderDetail.value?.id) === Number(id)
   try {
-    const data = await apiGet(`/api/orders/${id}/detail`)
+    const data = await apiGet(`/api/orders/${id}/detail?lightweight=1`)
     const editData = data?.edit_data || {}
-    if (Number(activeOrderDetail.value?.id || 0) !== Number(id)) return
+    if (!current()) return
     activeOrderDetail.value = {
       ...activeOrderDetail.value,
       ...editData,
@@ -865,11 +851,11 @@ async function loadOrderDetail(id) {
     }
     if (editData.fulfillment_mode) {
       const context = await apiGet(`/api/orders/${id}/fulfillment`)
-      if (Number(activeOrderDetail.value?.id || 0) !== Number(id)) return
+      if (!current()) return
       activeOrderDetail.value = { ...activeOrderDetail.value, freight: context.freight || activeOrderDetail.value.freight, fulfillment_fees: context.fees || {}, fulfillment_goods_total_cents: context.goods_total_cents, items: context.items ? mergeFulfillmentDetailItems(editData.items || [], context.items) : editData.items }
     }
   } catch (err) {
-    shippingError.value = err.message || '加载订单详情失败'
+    if (current()) shippingError.value = err.message || '加载订单详情失败'
   }
 }
 
@@ -1242,6 +1228,37 @@ async function loadSenderProfiles() {
   }
 }
 
+function applyOrderPage(data) {
+  const currentDetailID = Number(activeOrderDetail.value?.id || 0)
+  const previousDrawerTrackingNo = activeOrderDetail.value?.ship_tracking_no || ''
+  rows.value = data.rows || []
+  if (currentDetailID) {
+    const refreshed = rows.value.find((row) => Number(row.id) === currentDetailID)
+    if (refreshed) {
+      activeOrderDetail.value = { ...activeOrderDetail.value, ...refreshed }
+      if (drawerTrackingNo.value === previousDrawerTrackingNo) drawerTrackingNo.value = refreshed.ship_tracking_no || ''
+    }
+  }
+  selectedOrderIDs.value = selectedOrderIDs.value.filter((id) => rows.value.some((row) => Number(row.id) === id && !row.is_void))
+  for (const key of Object.keys(orderSenderIDs)) {
+    const id = Number(key)
+    if (orderDetailDrawerOpen.value && id === currentDetailID) continue
+    const selectedRow = rows.value.find((row) => Number(row.id) === id && selectedOrderIDs.value.includes(id))
+    if (!selectedRow || !isShipReady(selectedRow)) delete orderSenderIDs[key]
+  }
+  payStatuses.value = data.pay_statuses || []
+  shipStatuses.value = data.ship_statuses || []
+  processStatuses.value = data.process_statuses || []
+  summary.value = data.summary || {}
+  const pagination = paginationFromApi(data)
+  totalOrders.value = pagination.total || Number(summary.value.orders || rows.value.length || 0)
+  hasPrev.value = pagination.hasPrev
+  hasNext.value = pagination.hasNext
+  page.value = pagination.page
+  filters.limit = pagination.pageSize
+  updateBrowserUrl(page.value)
+}
+
 let loadSequence = 0
 async function load(silent = false) {
   inlineOrders.reset()
@@ -1252,15 +1269,23 @@ async function load(silent = false) {
       if (err.status === 403) return {}
       throw err
     })
-    const [ordersResult, batchResult] = await Promise.allSettled([
-      Promise.all([
-        apiGet(buildUrl(page.value)),
-        readReturnData('/api/orders/shipping-return-templates'),
-        onlyReturnMatches.value ? {} : readReturnData('/api/orders/shipping-return-candidates'),
-      ]),
-      returnBatchID.value ? readReturnData(`/api/orders/shipping-return-batches/${returnBatchID.value}`) : null,
+    const batchID = returnBatchID.value
+    const orders = apiGet(buildUrl(page.value))
+    const extras = Promise.allSettled([
+      readReturnData('/api/orders/shipping-return-templates'),
+      onlyReturnMatches.value ? {} : readReturnData('/api/orders/shipping-return-candidates'),
+      batchID ? readReturnData(`/api/orders/shipping-return-batches/${batchID}`) : null,
     ])
+    const [ordersResult] = await Promise.allSettled([orders])
     if (token !== loadSequence) return
+    if (ordersResult.status === 'fulfilled') {
+      applyOrderPage(ordersResult.value)
+      if (!silent) loading.value = false
+    } else if (!batchID) throw ordersResult.reason
+
+    // The batch may have expired, even when its order filter also failed.
+    const [templates, candidates, batchResult] = await extras
+    if (token !== loadSequence || batchID !== returnBatchID.value) return
     if (batchResult.status === 'rejected' && batchResult.reason.status === 404) {
       returnBatchID.value = 0
       onlyReturnMatches.value = false
@@ -1273,41 +1298,12 @@ async function load(silent = false) {
       await load(silent)
       return
     }
-    if (batchResult.status === 'rejected') throw batchResult.reason
     if (ordersResult.status === 'rejected') throw ordersResult.reason
-    const [data, templates, candidates] = ordersResult.value
-    const batch = batchResult.value
-    const currentDetailID = Number(activeOrderDetail.value?.id || 0)
-    const previousDrawerTrackingNo = activeOrderDetail.value?.ship_tracking_no || ''
-    rows.value = data.rows || []
-    returnTemplates.value = templates.templates || []
-    returnCandidates.value = candidates.rows || []
-    if (batch) returnReport.value = batch.rows || []
-    if (currentDetailID) {
-      const refreshed = rows.value.find((row) => Number(row.id) === currentDetailID)
-      if (refreshed) {
-        activeOrderDetail.value = { ...activeOrderDetail.value, ...refreshed }
-        if (drawerTrackingNo.value === previousDrawerTrackingNo) drawerTrackingNo.value = refreshed.ship_tracking_no || ''
-      }
-    }
-    selectedOrderIDs.value = selectedOrderIDs.value.filter((id) => rows.value.some((row) => Number(row.id) === id && !row.is_void))
-    for (const key of Object.keys(orderSenderIDs)) {
-      const id = Number(key)
-      if (orderDetailDrawerOpen.value && id === currentDetailID) continue
-      const selectedRow = rows.value.find((row) => Number(row.id) === id && selectedOrderIDs.value.includes(id))
-      if (!selectedRow || !isShipReady(selectedRow)) delete orderSenderIDs[key]
-    }
-    payStatuses.value = data.pay_statuses || []
-    shipStatuses.value = data.ship_statuses || []
-    processStatuses.value = data.process_statuses || []
-    summary.value = data.summary || {}
-    const pagination = paginationFromApi(data)
-    totalOrders.value = pagination.total || Number(summary.value.orders || rows.value.length || 0)
-    hasPrev.value = pagination.hasPrev
-    hasNext.value = pagination.hasNext
-    page.value = pagination.page
-    filters.limit = pagination.pageSize
-    updateBrowserUrl(page.value)
+    returnTemplates.value = templates.value?.templates || []
+    returnCandidates.value = candidates.value?.rows || []
+    if (batchID) returnReport.value = batchResult.value?.rows || []
+    const failed = [templates, candidates, batchResult].find(result => result.status === 'rejected')
+    if (failed && !silent) shippingError.value = failed.reason?.message || '快递回传信息加载失败'
   } catch (err) {
     if (!silent && token === loadSequence) error.value = err.message || '加载失败'
   } finally {
@@ -1346,6 +1342,9 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 </script>
 
 <style scoped>
+/* The saved recipient is visible while the embedded editor loads its catalog. */
+.recipient-editor:not(:empty) + .recipient-preview { display: none; }
+
 .list-help { color: #68716b; font-size: 13px; margin: 0 0 12px; }
 .expandable-order { cursor: pointer; }
 .table-wrap > table > thead th:nth-child(3) { min-width: 145px; }
@@ -1358,29 +1357,6 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 button.inline-toggle { height: 26px; min-width: 26px; padding: 0; border: 1px solid #c8d6cc; background: #f5faf6; color: #286343; flex: none; }
 .inline-toggle:focus-visible { outline: 2px solid #26734d; outline-offset: 2px; }
 .inline-detail-row > td { padding: 0 8px 12px; background: #f6faf7; }
-.inline-detail { width: min(100%, calc(100vw - 100px)); position: sticky; left: 0; padding: 12px 16px; border-left: 3px solid #26734d; }
-table.inline-items { min-width: 0; width: 100%; table-layout: fixed; }
-.inline-items th { position: static; background: transparent; font-size: 12px; color: #6b736d; font-weight: 500; }
-.inline-items th:first-child { width: 38%; }
-.inline-items th:nth-child(2) { width: 23%; }
-.inline-items th:nth-child(3) { width: 13%; }
-.inline-items td { overflow-wrap: anywhere; font-size: 13px; }
-.inline-items .money-cell { text-align: right; white-space: nowrap; }
-.inline-note { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; color: #626b65; font-size: 12px; }
-.order-note { margin: 8px 8px 0; }
-.inline-totals { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px 22px; padding: 12px 8px 0; font-size: 13px; overflow-wrap: anywhere; }
-.inline-totals .emphasized { font-weight: 700; color: #205a3a; }
-.inline-detail-error { display: flex; gap: 12px; align-items: center; color: #9f3030; }
-@media (max-width: 700px) {
-  .inline-detail { padding: 8px; }
-  table.inline-items, .inline-items tbody { display: block; }
-  .inline-items thead { display: none; }
-  .inline-items tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px 0; border-bottom: 1px solid #dde5df; }
-  .inline-items td { border: 0; padding: 3px 4px; }
-  .inline-items td:nth-child(-n+2) { grid-column: 1 / -1; }
-  .inline-items td[data-label]::before { content: attr(data-label); display: block; color: #68716b; font-size: 11px; margin-bottom: 2px; }
-  .inline-totals { justify-content: flex-start; gap: 6px 12px; }
-}
 
 .order-summary { display: grid; gap: 10px; }
 .order-summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-size: 13px; }

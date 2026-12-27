@@ -143,3 +143,64 @@ test('a missing return batch clears stale context and reloads normal orders with
     }
   } finally { globalThis.window = oldWindow; globalThis.fetch = oldFetch }
 })
+
+test('列表首屏不等待回传候选，辅助请求失败不丢订单', async () => {
+  let view
+  await renderToString(createSSRApp({setup() {
+    view = View.setup({viewParams:{}, customerContextId:0}, {expose(){}})
+    return () => h('div')
+  }}))
+  const previous = globalThis.fetch
+  const oldWindow = globalThis.window
+  globalThis.window = { location: new URL('http://localhost/vue-shell/?view=orders'), history:{replaceState(){}} }
+  let finish
+  const delayed = new Promise(resolve => { finish = resolve })
+  globalThis.fetch = async url => {
+    if (String(url).includes('shipping-return-candidates')) return delayed
+    return { ok:true, json:async()=>({ rows:[{id:513}], templates:[{id:'sf'}] }) }
+  }
+  const loaded = view.load()
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(view.loading.value, false)
+    assert.equal(view.rows.value[0].id, 513)
+    finish({ok:false,status:500,json:async()=>({error:'候选暂不可用'})})
+    await loaded
+    assert.equal(view.error.value, '')
+    assert.match(view.shippingError.value, /候选暂不可用/)
+    assert.equal(view.returnTemplates.value.length, 1)
+    assert.equal(view.rows.value[0].id, 513)
+  } finally {
+    finish({ok:true,json:async()=>({})})
+    await loaded
+    globalThis.window = oldWindow
+    globalThis.fetch = previous
+  }
+})
+
+test('行展开和抽屉均只请求轻量明细，切单后的旧响应不会覆盖新订单', async () => {
+  let view
+  await renderToString(createSSRApp({setup() {
+    view = View.setup({viewParams:{}, customerContextId:0}, {expose(){}})
+    return () => h('div')
+  }}))
+  const previous = globalThis.fetch, paths = []
+  let release
+  globalThis.fetch = async url => {
+    paths.push(new URL(url,'https://example.test'))
+    if (String(url).includes('/21/')) await new Promise(resolve => { release = resolve })
+    return {ok:true,json:async()=>({edit_data:{receiver_name:'测试收件人',items:[]}})}
+  }
+  try {
+    await view.inlineOrders.toggle(20)
+    view.openOrderDetailDrawer({id:21})
+    view.openOrderDetailDrawer({id:22})
+    await new Promise(resolve => setImmediate(resolve))
+    release()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(view.activeOrderDetail.value.id,22)
+    assert.equal(view.activeOrderDetail.value.receiver_name,'测试收件人')
+    assert.equal(paths.length,3)
+    assert.ok(paths.every(url => url.searchParams.get('lightweight') === '1'))
+  } finally { release?.(); globalThis.fetch = previous }
+})

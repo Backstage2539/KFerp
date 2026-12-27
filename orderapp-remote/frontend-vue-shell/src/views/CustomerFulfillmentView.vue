@@ -230,9 +230,16 @@
         <table class="fulfillment-orders-table">
           <thead><tr><th v-if="customerAccountActor && activeTab === 'orders'">选择</th><th>订单</th><th>交付信息</th><th class="amount-column">应收金额</th><th>收款</th><th>履约进度</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="{ row, payment } in orderRows" :key="row.id" :class="payment.rowClass">
+            <template v-for="{ row, payment } in orderRows" :key="row.id">
+            <tr :class="[payment.rowClass, 'expandable-order', { 'inline-open': inlineDetail.id === Number(row.id) }]" @click="handleInlineRowClick(row, $event)">
               <td v-if="customerAccountActor && activeTab === 'orders'"><input type="checkbox" :aria-label="`选择订单 ${row.order_no}`" :disabled="row.is_void" :checked="selectedSalesOrders.includes(Number(row.id))" @change="toggleSalesOrder(row, $event.target.checked)" /></td>
-              <td><button class="order-link" type="button" @click="openFulfillmentOrderDetail(row)">{{ row.order_no }}</button><div class="cell-meta">{{ businessLabel(row.fulfillment_mode || (row.delivery_mode === 'customer_stock' ? row.delivery_mode : row.portal_service_code) || row.order_type) }} · {{ row.order_date || '-' }}</div></td>
+              <td>
+                <div class="order-number-cell">
+                  <button class="inline-toggle" type="button" :aria-expanded="inlineDetail.id === Number(row.id)" :aria-controls="`inline-order-${row.id}`" :aria-label="`${inlineDetail.id === Number(row.id) ? '收起' : '展开'}订单 ${row.order_no} 极简详情`" @click.stop="inlineOrders.toggle(row.id)">{{ inlineDetail.id === Number(row.id) ? '▾' : '▸' }}</button>
+                  <button class="order-link" type="button" :aria-expanded="inlineDetail.id === Number(row.id)" :aria-controls="`inline-order-${row.id}`" @click.stop="inlineOrders.toggle(row.id)">{{ row.order_no }}</button>
+                </div>
+                <div class="cell-meta">{{ businessLabel(row.fulfillment_mode || (row.delivery_mode === 'customer_stock' ? row.delivery_mode : row.portal_service_code) || row.order_type) }} · {{ row.order_date || '-' }}</div>
+              </td>
               <td><div v-if="isCustomerStockOrder(row)" class="cell-meta">留厂库存 · 无需发货</div><div v-else class="stacked-text receiver-cell"><strong>{{ row.receiver_name || '待补收件人' }} <span>{{ row.receiver_phone || '' }}</span></strong><span class="receiver-address" :title="row.receiver_address">{{ row.ship_tracking_no || row.receiver_address || '待补收件信息' }}</span></div></td>
               <td class="amount-column"><strong>{{ payment.amount ? '¥ ' + payment.amount : '—' }}</strong></td>
               <td>
@@ -242,6 +249,12 @@
               <td><span class="order-status-label" :class="{'status-complete': isCustomerStockOrder(row) ? row.delivery_status === 'received' : isShipped(row)}">{{ row.ship_status === '部分发货' ? row.ship_status : orderProgressLabel(row) }}</span><div class="cell-meta">{{ row.confirmation_status && row.confirmation_status !== 'accepted' ? orderConfirmationLabel(row.confirmation_status) : '' }}</div></td>
               <td><div class="actions-inline compact-order-actions"><button class="link-button" type="button" @click="openFulfillmentOrderDetail(row)">详情</button><button class="link-button" type="button" @click="openSalesOrderDrawer(row)">销售单</button><button v-if="activeTab === 'dispatch' && canInternal('stock.write') && !row.is_void && (row.fulfillment_mode === 'stock' || row.portal_service_code === 'direct_ship')" class="link-button" type="button" @click="parcelOrder=row">登记包裹实发</button><button v-if="!customerAccountActor && !isCustomerStockOrder(row)" class="link-button" type="button" @click="openDeliveryNoteDrawer(row)" :disabled="!isShipped(row)">出库单</button></div></td>
             </tr>
+            <tr v-if="inlineDetail.id === Number(row.id)" class="inline-detail-row">
+              <td :colspan="customerAccountActor && activeTab === 'orders' ? 7 : 6">
+                <OrderInlineDetail :row="row" :state="inlineDetail" :customer-view="customerAccountActor || isCustomerAccountMode(actor)" @retry="inlineOrders.retry()" />
+              </td>
+            </tr>
+            </template>
             <tr v-if="!fulfillmentOrders.length"><td colspan="6" class="muted empty-row">{{ fulfillmentOrdersLoading ? '加载中...' : '暂无履约订单' }}</td></tr>
           </tbody>
         </table>
@@ -434,6 +447,8 @@ import PurchaseProcessingHistory from '../components/PurchaseProcessingHistory.v
 import { savedProcessingTotals } from '../lib/purchase-processing-display'
 import OrderDetailsCopyButton from '../components/OrderDetailsCopyButton.vue'
 import OrderItemWeights from '../components/OrderItemWeights.vue'
+import OrderInlineDetail from '../components/OrderInlineDetail.vue'
+import { createOrderInlineDetails, shouldToggleOrderRow } from '../lib/order-list-inline.js'
 import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
 import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confirmation.js'
 import { onBeforeUnmount as onConfirmationUnmount, onMounted as onConfirmationMount } from 'vue'
@@ -610,6 +625,20 @@ const loading = ref(false)
 const error = ref('')
 const ok = ref('')
 const fulfillmentOrders = ref([])
+const inlineDetail = reactive({})
+const inlineOrders = createOrderInlineDetails(async (id, generation) => {
+  const customer = normalizedCustomerId.value
+  const data = await apiGet(`/api/orders/${id}/detail?inline_generation=${generation}&lightweight=1&fulfillment_customer=${customer}`)
+  if ((data?.edit_id && Number(data.edit_id) !== id) ||
+      (data?.edit_data?.customer_id && Number(data.edit_data.customer_id) !== customer)) {
+    throw new Error('订单或客户已变化，请刷新订单列表')
+  }
+  return data
+}, inlineDetail)
+function handleInlineRowClick(row, event) {
+  const selection = typeof window !== 'undefined' ? String(window.getSelection?.() || '') : ''
+  if (shouldToggleOrderRow(event, selection)) return inlineOrders.toggle(row.id)
+}
 const orderRows = computed(() => fulfillmentOrders.value.map(row => ({
   row, payment: customerOrderPayment(row, isShipped(row)),
 })))
@@ -664,7 +693,10 @@ const adjustment = reactive({
   note: '',
 })
 const normalizedCustomerId = computed(() => Number(customerId.value || 0))
-watch(() => [normalizedCustomerId.value,activeTab.value],()=>{parcelOrder.value=null})
+watch(() => [normalizedCustomerId.value, activeTab.value, props.customerAccountActor, props.actor], () => {
+  parcelOrder.value = null
+  inlineOrders.reset()
+})
 const selectedCustomer = computed(() => customerOptions.value.find((row) => Number(row.id) === normalizedCustomerId.value) || null)
 const selectedCustomerLabel = computed(() => selectedCustomer.value ? customerFulfillmentCustomerOptionLabel(selectedCustomer.value) : '')
 const enabledCapabilities = computed(() => Array.isArray(overview.value?.capabilities) ? overview.value.capabilities : [])
@@ -1182,6 +1214,7 @@ async function adjustCustody() {
 }
 
 async function loadFulfillmentOrders(page=1) {
+ inlineOrders.reset()
  const id=normalizedCustomerId.value, sequence=++orderLoadSequence
  if(!id)return
  fulfillmentOrdersLoading.value=true;error.value=''
@@ -1394,12 +1427,12 @@ function openManual() {
 async function refreshConfirmationOrder() { const id=activeOrderSummary.value?.id; await loadFulfillmentOrders(fulfillmentOrdersPage.value); if(id){ const row=fulfillmentOrders.value.find(row=>Number(row.id)===Number(id)); if(row) await openFulfillmentOrderDetail(row) } }
 let stopConfirmationRefresh
 onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(async () => {
- if(!normalizedCustomerId.value || loading.value)return
+ if(!normalizedCustomerId.value || loading.value || inlineDetail.id)return
  if(['orders','dispatch'].includes(activeTab.value))return loadFulfillmentOrders(fulfillmentOrdersPage.value)
  const id=normalizedCustomerId.value,sequence=customerLoadSequence
  try {const data=await (props.customerAccountActor ? apiGet('/api/customer-processing/portal/fulfillment/overview') : fetchCustomerFulfillmentOverview(id));if(id===normalizedCustomerId.value && sequence===customerLoadSequence)overview.value=data || {}} catch { /* keep the last successful view; manual refresh exposes an error */ }
 }) })
-onConfirmationUnmount(() => stopConfirmationRefresh?.())
+onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() })
 </script>
 
 <style scoped>
@@ -1789,9 +1822,17 @@ td {
   text-align: center;
 }
 
-.fulfillment-orders-table {
-  min-width: 1120px;
-}
+.fulfillment-orders-panel { min-width: 0; }
+.fulfillment-orders-panel > .table-wrap { overflow-x: auto; }
+.fulfillment-orders-table { table-layout: auto; }
+
+.expandable-order { cursor: pointer; }
+.expandable-order:hover { outline: 1px solid #c4d8cb; outline-offset: -1px; }
+.inline-open { box-shadow: inset 4px 0 #26734d; }
+.order-number-cell { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1px solid #c8d6cc; background: #f5faf6; color: #286343; flex: none; }
+.inline-toggle:focus-visible { outline: 2px solid #26734d; outline-offset: 2px; }
+.fulfillment-orders-table .inline-detail-row > td { padding: 0 8px 12px; background: #f6faf7; overflow: visible; white-space: normal; }
 
 .order-link {
   border: 0;
