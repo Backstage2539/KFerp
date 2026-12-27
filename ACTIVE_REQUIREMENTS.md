@@ -1,3 +1,9 @@
+### PR-826-ORDER-PROOF-SEARCH-FILTERS
+
+- 分支 `codex/order-proof-search-filters`，目标开发环境，Van 验收。DEV-PR826-PROOF 订单凭证预览及访问范围，DEV-PR826-SEARCH 收件信息和金额搜索，DEV-PR826-FILTER 员工小程序组合筛选。
+- 本地 `scripts/verify_kferp.sh backend`、隔离 PostgreSQL 销售包 199 项、凭证和列表接口、ERP 2225 项、小程序 805 项、两端构建及小程序类型检查通过。Chrome 与微信开发者工具通过模拟订单验证列表、详情、筛选和预览，微信下载和预览回调使用模拟数据。真实账号、真机和业务验收待确认。
+- 扩展检查中两个内部履约订单旧绑定测试在原版也失败，涉及历史客户工作台和停用登录绑定。保留现有履约范围。手册见订单销售、员工小程序及财务管理。按开发环境流程交付，未申请正式发布。
+
 ### PR-825-GREEN-STAGE-SUM
 
 - 分支 `codex/green-stage-sum`，开发环境，Van 验收。DEV-PR825-QUERY 统一批次列表与全量汇总条件，DEV-PR825-UI 当前状态、时间区间及数字求和。

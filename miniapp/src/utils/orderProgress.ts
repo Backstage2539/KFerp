@@ -6,6 +6,12 @@ export function orderProgressLabel(order: OrderLike = {}): string {
  return [order.process_status, order.ship_status].filter(Boolean).join(' · ') || '待处理'
 }
 
+export function employeeOrderProgressLabel(order: OrderLike) {
+ const progress = orderProgressLabel(order)
+ const production = order.process_status?.trim()
+ return production && !progress.includes(production) ? production + ' · ' + progress : progress
+}
+
 export function directShipProgressLabel(request: {status?: string; packages?: OrderLike[]}): string {
  if (['shipped','delivered','cancelled','partially_shipped'].includes(request.status || '')) return ({shipped:'已发货',delivered:'已签收',cancelled:'已取消',partially_shipped:'部分发货'} as Record<string,string>)[request.status!]
  const labels=(request.packages||[]).map(p=>p.fulfillment_progress?.label).filter(Boolean)

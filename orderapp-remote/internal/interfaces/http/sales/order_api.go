@@ -281,7 +281,9 @@ func (h orderAPIHandler) list(c echo.Context) error {
 		}
 		matchedIDs = b.MatchedOrderIDs()
 	}
+	customerView := support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil
 	result, err := h.sales.ListOrders(c.Request().Context(), salesapp.OrderListQuery{
+		CustomerView:          customerView,
 		MatchedOrderIDs:       matchedIDs,
 		Q:                     query.Q,
 		From:                  query.From,
@@ -305,9 +307,10 @@ func (h orderAPIHandler) list(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
 	}
-	if support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil {
+	if customerView {
 		for i := range result.Rows {
 			result.Rows[i].FinanceReview = nil
+			result.Rows[i].HasPaymentVoucher = false
 		}
 	}
 	total := result.Summary.Orders

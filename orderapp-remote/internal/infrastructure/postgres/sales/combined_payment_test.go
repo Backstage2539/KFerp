@@ -24,7 +24,7 @@ CREATE TABLE %[1]s.pay_statuses(id BIGINT,name TEXT);INSERT INTO %[1]s.pay_statu
 CREATE TABLE %[1]s.ship_statuses(id BIGINT,name TEXT);INSERT INTO %[1]s.ship_statuses VALUES(1,'未发货'),(2,'已发货');
 CREATE TABLE %[1]s.order_audit_logs(order_id BIGINT,actor TEXT,field TEXT,old_value TEXT,new_value TEXT);
 CREATE TABLE %[1]s.audit_logs(actor TEXT,entity_type TEXT,entity_id BIGINT,action TEXT,field TEXT,old_value TEXT,new_value TEXT,meta JSONB);
-CREATE TABLE %[1]s.sales_order_assets(id BIGINT,kind TEXT,created_by TEXT);
+CREATE TABLE %[1]s.sales_order_assets(id BIGINT,kind TEXT,created_by TEXT,object_key TEXT);
 CREATE TABLE %[1]s.sales_order_documents(order_id BIGINT,is_latest BOOLEAN);INSERT INTO %[1]s.sales_order_documents VALUES(11,true),(12,true),(13,true);
 `, schema))
 	if err != nil {

@@ -3,6 +3,7 @@ package sales
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,18 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 		return salesapp.EmployeeOrderCardsPage{}, fmt.Errorf("invalid employee order page")
 	}
 	where, args, next := orderListWhere(r.schema, salesapp.OrderListQuery{Scope: q.Scope, EmployeeID: q.EmployeeID, Q: q.Q, Void: "normal"})
+	// Apply the displayed labels before pagination. A free sample and a retained
+	// order can have ordinary payment/shipping IDs in storage.
+	filter := func(expr, value string) {
+		if value != "" {
+			where = append(where, fmt.Sprintf("(%s) = $%d", expr, next))
+			args = append(args, value)
+			next++
+		}
+	}
+	filter(`CASE WHEN o.settlement_reason='free_sample' THEN '无需收款' ELSE ps.name END`, q.PayStatus)
+	filter(`CASE WHEN o.delivery_mode='customer_stock' THEN '无需发货' ELSE ss.name END`, q.ShipStatus)
+	filter(employeeProcessFilter(r.schema, q.ProcessStatus), q.ProcessStatus)
 	if after := q.After; after != nil {
 		if after.Date == "" {
 			where = append(where, fmt.Sprintf("(o.document_date IS NULL AND o.id < $%d)", next))
@@ -41,6 +54,9 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 			SELECT v.content, COALESCE(c.name,'') customer
 			FROM versions v CROSS JOIN LATERAL (SELECT (v.content).*) o
 			LEFT JOIN %[1]s.customers c ON c.id=o.customer_id
+			LEFT JOIN %[1]s.pay_statuses ps ON ps.id=o.pay_status_id
+			LEFT JOIN %[1]s.ship_statuses ss ON ss.id=o.ship_status_id
+			LEFT JOIN %[1]s.order_process_statuses ops ON ops.id=o.process_status_id
 			WHERE %[2]s ORDER BY o.document_date DESC NULLS LAST, o.id DESC LIMIT $%[3]d
 		), card_items AS (
 			SELECT i.order_id,i.qty,i.product_id,i.product_kind FROM page p
@@ -60,7 +76,8 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 			COALESCE(to_jsonb(o)->>'delivery_mode','ship'),COALESCE(to_jsonb(o)->>'delivery_status',''),
 			COALESCE(to_jsonb(o)->>'settlement_reason',''), COALESCE((to_jsonb(o)->>'prepayment_amount')::numeric,0)::text,
 			COALESCE(to_jsonb(o)->>'confirmation_status','accepted'), COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false),
-			(%[6]s)::float8
+			(%[6]s)::float8,
+			COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0
 		FROM page p CROSS JOIN LATERAL (SELECT (p.content).*) o
 		LEFT JOIN %[1]s.pay_statuses ps ON ps.id=o.pay_status_id
 		LEFT JOIN %[1]s.ship_statuses ss ON ss.id=o.ship_status_id
@@ -82,7 +99,7 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 		}
 		var card salesapp.EmployeeOrderCard
 		var settled float64
-		if err := rows.Scan(&card.ID, &tail.Date, &card.OrderNo, &card.OrderDate, &card.Customer, &card.GrandTotal, &card.PayStatusID, &card.PayStatus, &card.ShipStatusID, &card.ShipStatus, &card.ProcessStatus, &card.DeliveryMode, &card.DeliveryStatus, &card.SettlementReason, &card.PrepaymentAmount, &card.ConfirmationStatus, &card.ConfirmationRequired, &settled); err != nil {
+		if err := rows.Scan(&card.ID, &tail.Date, &card.OrderNo, &card.OrderDate, &card.Customer, &card.GrandTotal, &card.PayStatusID, &card.PayStatus, &card.ShipStatusID, &card.ShipStatus, &card.ProcessStatus, &card.DeliveryMode, &card.DeliveryStatus, &card.SettlementReason, &card.PrepaymentAmount, &card.ConfirmationStatus, &card.ConfirmationRequired, &settled, &card.HasPaymentVoucher); err != nil {
 			return salesapp.EmployeeOrderCardsPage{}, err
 		}
 		total, _ := strconv.ParseFloat(card.GrandTotal, 64)
@@ -94,6 +111,12 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return salesapp.EmployeeOrderCardsPage{}, err
+	}
+	if q.After == nil {
+		page.FilterOptions, err = r.employeeOrderFilterOptions(ctx)
+		if err != nil {
+			return salesapp.EmployeeOrderCardsPage{}, err
+		}
 	}
 	progress, err := progresspg.Load(ctx, r.pool, r.schema, ids)
 	if err != nil {
@@ -113,4 +136,53 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 		page.Rows[i].FulfillmentProgress = progress[page.Rows[i].ID]
 	}
 	return page, nil
+}
+
+func employeeProcessFilter(schema, status string) string {
+	if status != "待计划" {
+		return "ops.name"
+	}
+	// A pre-pagination filter can inspect thousands of orders. Build a single
+	// set of order IDs with demand from the current versions, instead of scanning
+	// the item table for each order with no assigned status.
+	demand := fmt.Sprintf(`o.id IN (
+        SELECT DISTINCT oi_status.order_id
+        FROM (
+            SELECT i.order_id,i.qty,i.product_id,i.product_kind FROM %[1]s.order_items i
+            JOIN %[1]s.orders base ON base.id=i.order_id
+            WHERE NULLIF(base.confirmation_pending,'null'::jsonb) IS NULL
+            UNION ALL
+            SELECT proposed.id,i.qty,i.product_id,i.product_kind FROM %[1]s.orders proposed
+            CROSS JOIN LATERAL jsonb_to_recordset(NULLIF(proposed.confirmation_pending->'items','null'::jsonb))
+                AS i(qty numeric,product_id bigint,product_kind text)
+            WHERE NULLIF(proposed.confirmation_pending,'null'::jsonb) IS NOT NULL
+        ) oi_status
+        LEFT JOIN %[1]s.products p_status ON p_status.id=oi_status.product_id
+        WHERE %[2]s
+    )`, schema, productionDemandItemSQL)
+	return orderProcessStatusExprForDemand(schema, demand)
+}
+
+// Read the dictionaries in one round trip, even for an empty first page. Never
+// infer available choices from a partial page of matching orders.
+func (r Repository) employeeOrderFilterOptions(ctx context.Context) (*salesapp.EmployeeOrderFilterOptions, error) {
+	var opts salesapp.EmployeeOrderFilterOptions
+	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT
+        ARRAY(SELECT name FROM %[1]s.pay_statuses WHERE name<>'' GROUP BY name ORDER BY min(id)),
+        ARRAY(SELECT name FROM %[1]s.ship_statuses WHERE name<>'' GROUP BY name ORDER BY min(id)),
+        ARRAY(SELECT name FROM %[1]s.order_process_statuses WHERE active AND name<>'' GROUP BY name ORDER BY min(sort),min(id))`, r.schema)).
+		Scan(&opts.PayStatuses, &opts.ShipStatuses, &opts.ProcessStatuses)
+	if err != nil {
+		return nil, err
+	}
+	withLabel := func(names []string, name string) []string {
+		if slices.Contains(names, name) {
+			return names
+		}
+		return append(names, name)
+	}
+	opts.PayStatuses = withLabel(opts.PayStatuses, "无需收款")
+	opts.ShipStatuses = withLabel(opts.ShipStatuses, "无需发货")
+	opts.ProcessStatuses = withLabel(opts.ProcessStatuses, "待计划")
+	return &opts, nil
 }

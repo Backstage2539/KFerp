@@ -36,7 +36,7 @@ func TestOrderResponsibleSearchFrontendAndQueryWiring(t *testing.T) {
 	}
 
 	view := string(readDev156File(t, "frontend-vue-shell/src/views/OrdersView.vue"))
-	if !strings.Contains(view, `placeholder="订单号/客户/负责人"`) {
+	if !strings.Contains(view, `placeholder="订单号、客户、负责人、收件人、收件地址、付款金额"`) {
 		t.Fatalf("OrdersView.vue search placeholder must mention responsible person")
 	}
 

@@ -2444,10 +2444,8 @@ test('order entry payment voucher collapses after upload and can open a large pr
   const source = orderEntryViewSource()
 
   assert.match(source, /paymentVoucherCollapsed/)
-  assert.match(source, /voucher-preview-overlay/)
-  assert.match(source, /openPaymentVoucherPreview/)
-  assert.match(source, /paymentVoucherPreviewOpen/)
-  assert.match(source, /paymentVoucherImageURL/)
+  assert.match(source, /<OrderVoucherButton :asset="paymentVoucher" :summary=/)
+  assert.doesNotMatch(source, /:src="paymentVoucherImageURL"/)
 })
 
 test('lineTotal uses manual unit price even for retail rows', () => {

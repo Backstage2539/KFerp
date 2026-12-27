@@ -51,3 +51,11 @@ test('付款凭证只经同源资源访问', () => {
   assert.equal(voucherPath('/assets/sales_order_assets/v1.jpg'),'/assets/sales_order_assets/v1.jpg')
   for(const path of ['https://example.com/v.jpg','//example.com/v','javascript:void(0)','/assets/../api/auth/me','/assets/%2e%2e/api/auth/me']) assert.equal(voucherPath(path),'')
 })
+
+test('历史凭证的文件名按路径分段编码，保留已有前缀及编码，拒绝跨路径访问', () => {
+  const prefix = '/assets/sales_order_assets/payment_voucher/'
+  const encoded = prefix + encodeURIComponent('收款 2#?100%.png')
+  assert.equal(voucherPath(prefix + '收款 2#?100%.png'), encoded)
+  assert.equal(voucherPath('/app' + encoded), '/app' + encoded)
+  for (const name of ['../a', '%2e%2e/x', '%2Fapi', 'x%5Cz', '%00.jpg']) assert.equal(voucherPath(prefix + name), '')
+})

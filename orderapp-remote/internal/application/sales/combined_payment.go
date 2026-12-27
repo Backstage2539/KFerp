@@ -50,6 +50,7 @@ type CombinedPaymentAllocation struct {
 }
 
 type CombinedOrderPaymentResult struct {
+	PaymentVoucherURL     string                      `json:"payment_voucher_url,omitempty"`
 	BatchID               int64                       `json:"batch_id"`
 	CustomerID            int64                       `json:"customer_id"`
 	ActualCents           int64                       `json:"actual_cents"`

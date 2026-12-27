@@ -16,7 +16,11 @@ function compile(path,imports={}) {
     .replace(/from (['"])([^'"]+)\1/g,(_,q,p)=>'from '+JSON.stringify(imports[p] || (p.startsWith('.')?new URL(p.endsWith('.js')?p:p+'.js',file).href:import.meta.resolve(p))))
   return 'data:text/javascript;base64,'+Buffer.from(code).toString('base64')
 }
-const Panel=(await import(compile('../views/FinanceOrderReviews.vue',{'../components/PaginationControls.vue':compile('../components/PaginationControls.vue')}))).default
+const panelUrl = compile('../views/FinanceOrderReviews.vue',{
+  '../components/PaginationControls.vue':compile('../components/PaginationControls.vue'),
+  '../components/OrderVoucherButton.vue':compile('../components/OrderVoucherButton.vue'),
+})
+const Panel=(await import(panelUrl)).default
 const settle=async()=>{for(let n=0;n<3;n++){await new Promise(r=>setImmediate(r));await nextTick()}}
 const element=selector=>document.querySelector(selector)
 const button=label=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===label)
@@ -73,7 +77,7 @@ test('只读账号不能确认对账', async t=>{
   assert.equal(element('[aria-label="SO-1 核实到账"]'),null)
   assert.equal(button('确认对账'),undefined)
 })
-const Closing=(await import(compile('../views/FinanceClosingView.vue',{'./FinanceOrderReviews.vue':compile('../views/FinanceOrderReviews.vue',{'../components/PaginationControls.vue':compile('../components/PaginationControls.vue')})}))).default
+const Closing=(await import(compile('../views/FinanceClosingView.vue',{'./FinanceOrderReviews.vue':panelUrl}))).default
 test('月结前按月检查待对账数，提供直达入口，核对后方可结账',async t=>{
   const reads=[]
   let count=1
@@ -145,4 +149,41 @@ test('财务录入后员工先保存时，突出显示原应收和新应收，�
   button('确认提交').click();await settle()
   assert.match(document.body.textContent,/订单已更新.*订单应收.*¥106.00.*¥100.00/s)
   assert.equal(element('[aria-label="SO-1 核实到账"]').value,'')
+})
+
+test('订单对账支持搜索收件信息与付款金额，保留筛选，单独查看流水凭证', async t => {
+  const row={...pending(4),receipts:[{id:42,receipt_no:'CR-42',payment_voucher_url:'/assets/sales_order_assets/payment_voucher/流水 1#.pdf'}]}
+  const {reads,writes}=await mount(t,{items:[row]})
+  const query=element('input[type="search"]')
+  for(const term of ['收件人','收件地址','付款金额']) assert.ok(query.placeholder.includes(term),term)
+  input('input[type="search"]',' 100.01 ')
+  element('form.filters').dispatchEvent(new window.Event('submit',{cancelable:true}));await settle()
+  assert.equal(reads.at(-1).get('q'),'100.01')
+  assert.equal(reads.at(-1).get('month'),'2026-12')
+  assert.equal(reads.at(-1).get('page'),'1')
+  assert.equal(button('查看付款凭证'),undefined)
+  const urls=[]
+  globalThis.fetch=async(url,options)=>{
+    urls.push([url,options])
+    return new Response('%PDF-1.7',{headers:{'Content-Type':'application/pdf'}})
+  }
+  button('查看收款凭证').click();await settle()
+  assert.equal(new URL(urls[0][0]).pathname,'/app/assets/sales_order_assets/payment_voucher/'+encodeURIComponent('流水 1#.pdf'))
+  assert.match(element('dialog[open] iframe').getAttribute('src'),/^blob:/)
+  assert.equal(element('[aria-label="SO-4 核实到账"]').value,'')
+  assert.equal(writes.length,0)
+})
+
+test('已上传的凭证按需预览，失败提示拒绝权限，拒绝把 HTML 页面当作凭证',async t=>{
+  const {writes}=await mount(t,{items:[{...pending(8),voucher_url:'/assets/sales_order_assets/payment_voucher/收款 1#.jpg'}]})
+  let status=403
+  globalThis.fetch=async()=>new Response('<html>登录页</html>',{status,headers:{'Content-Type':'text/html'}})
+  button('查看付款凭证').click();await settle()
+  assert.match(element('dialog[open] [role="alert"]').textContent,/无权/)
+  assert.equal(element('dialog[open] img,dialog[open] iframe'),null)
+  status=200
+  button('重试').click();await settle()
+  assert.match(element('dialog[open] [role="alert"]').textContent,/格式/)
+  assert.equal(element('dialog[open] img,dialog[open] iframe'),null)
+  assert.equal(writes.length,0)
 })

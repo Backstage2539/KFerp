@@ -20,8 +20,8 @@ describe('employee order detail miniapp page contract', () => {
     expect(listSource).toContain('const incoming = employeeOrderNavigationRows(response.rows)')
     expect(listSource).not.toContain(':url="employeeOrderDetailPagePath(row.id)"')
     expect(listSource).not.toContain('@tap="openOrderDetail(row)"')
-    expect(listSource).toContain('rememberEmployeeOrderListQuery(query)')
-    expect(listSource).toContain('employeeOrderListQuery()')
+    expect(listSource).toContain('rememberEmployeeOrderListQuery(query, session.employeeID)')
+    expect(listSource).toContain('employeeOrderListQuery(session.employeeID)')
   })
 
   it('registers the detail page and renders the web-order information groups', () => {
@@ -109,4 +109,18 @@ it('keeps detail actions in two columns and opens the full form without an extra
   expect(detailSource).toMatch(/\.hero-actions\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/)
   expect(detailSource).toMatch(/\.hero-actions button\s*\{[^}]*white-space:\s*nowrap/)
   expect(copySource).toMatch(/\.order-details-copy\.in-grid\s*\{[^}]*white-space:\s*nowrap/)
+})
+
+it('offers voucher preview without editing the order and never references a web asset URL', () => {
+  const statusSource = readFileSync(resolve('src/components/EmployeeOrderListStatus.vue'), 'utf8')
+  expect(listSource).toContain('收件人')
+  expect(listSource).toContain('收件地址')
+  expect(listSource).toContain('付款金额')
+  expect(listSource).toContain('resetSearch')
+  expect(listSource).toContain('row.has_payment_voucher')
+  expect(detailSource.slice(detailSource.indexOf('<EmployeePaymentSummary'), detailSource.indexOf('class="status-grid"'))).toContain('<EmployeeVoucherPreview')
+  for (const source of [detailSource, listSource, entrySource, statusSource]) {
+    expect(source).toContain('<EmployeeVoucherPreview')
+    expect(source).not.toContain('payment_voucher.url')
+  }
 })

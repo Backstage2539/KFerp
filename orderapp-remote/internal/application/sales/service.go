@@ -291,6 +291,7 @@ type InlineUpdateCommand struct {
 }
 
 type OrderListQuery struct {
+	CustomerView          bool    // Customer-facing searches must not match internal payment records.
 	MatchedOrderIDs       []int64 // nil disables the batch filter; an empty match set returns no orders.
 	FulfillmentQueue      string
 	OrderID               int64
@@ -635,6 +636,7 @@ type OrdersSummary struct {
 }
 
 type OrderRow struct {
+	HasPaymentVoucher     bool                     `json:"has_payment_voucher,omitempty"`
 	FinanceReview         *OrderFinanceState       `json:"finance_review,omitempty"`
 	FulfillmentProgress   *progressdomain.Progress `json:"fulfillment_progress,omitempty"`
 	DeliveryMode          string                   `json:"delivery_mode"`

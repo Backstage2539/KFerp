@@ -14,7 +14,7 @@ func BasicAuth(user, pass, schema string, pool *pgxpool.Pool, eligibility ...ERP
 		return func(c echo.Context) error {
 			path := c.Path()
 			requestPath := c.Request().URL.Path
-			if isAuthPublicPath(path) || isAuthPublicPath(requestPath) || isLoginPagePath(path) || isLoginPagePath(requestPath) || isPublicUnauthenticatedPath(path) || isPublicUnauthenticatedPath(requestPath) {
+			if !isPaymentVoucherPath(requestPath) && (isAuthPublicPath(path) || isAuthPublicPath(requestPath) || isLoginPagePath(path) || isLoginPagePath(requestPath) || isPublicUnauthenticatedPath(path) || isPublicUnauthenticatedPath(requestPath)) {
 				return next(c)
 			}
 			authz := strings.TrimSpace(c.Request().Header.Get("Authorization"))
@@ -92,7 +92,7 @@ func isPublicUnauthenticatedPath(path string) bool {
 	return path == "/api/wechat/official-account/callback" || path == "/app/api/wechat/official-account/callback" || strings.HasPrefix(path, "/api/mini/") ||
 		strings.HasPrefix(path, "/public/bean-list/") ||
 		strings.HasPrefix(path, "/share/") ||
-		strings.HasPrefix(path, "/assets/sales_order_assets/") ||
+		(strings.HasPrefix(path, "/assets/sales_order_assets/") && !isPaymentVoucherPath(path)) ||
 		strings.HasPrefix(path, "/assets/mall_products/") ||
 		path == "/vue-shell" ||
 		strings.HasPrefix(path, "/vue-shell/")

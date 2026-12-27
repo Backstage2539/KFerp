@@ -14,14 +14,18 @@ type EmployeeOrderCursor struct {
 }
 
 type EmployeeOrderCardsQuery struct {
-	Scope      string
-	EmployeeID int64
-	Q          string
-	Limit      int
-	After      *EmployeeOrderCursor
+	PayStatus     string
+	ShipStatus    string
+	ProcessStatus string
+	Scope         string
+	EmployeeID    int64
+	Q             string
+	Limit         int
+	After         *EmployeeOrderCursor
 }
 
 type EmployeeOrderCard struct {
+	HasPaymentVoucher    bool                     `json:"has_payment_voucher,omitempty"`
 	FinanceReview        *OrderFinanceState       `json:"finance_review,omitempty"`
 	ID                   int64                    `json:"id"`
 	OrderNo              string                   `json:"order_no"`
@@ -44,9 +48,16 @@ type EmployeeOrderCard struct {
 	FulfillmentProgress  *progressdomain.Progress `json:"fulfillment_progress,omitempty"`
 }
 
+type EmployeeOrderFilterOptions struct {
+	PayStatuses     []string `json:"pay_statuses"`
+	ShipStatuses    []string `json:"ship_statuses"`
+	ProcessStatuses []string `json:"process_statuses"`
+}
+
 type EmployeeOrderCardsPage struct {
-	Rows []EmployeeOrderCard
-	Next *EmployeeOrderCursor
+	FilterOptions *EmployeeOrderFilterOptions
+	Rows          []EmployeeOrderCard
+	Next          *EmployeeOrderCursor
 }
 
 type EmployeeOrderCardReader interface {

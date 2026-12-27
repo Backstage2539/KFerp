@@ -168,13 +168,14 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 			CASE WHEN COALESCE(to_jsonb(o)->>'settlement_reason','')='free_sample' THEN '无需收款' ELSE COALESCE(ps.name, '') END AS pay_status,
  COALESCE(to_jsonb(o)->>'settlement_reason','') AS settlement_reason,
 			COALESCE(o.payment_method, '') AS payment_method,
+			COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0,
 			COALESCE((to_jsonb(o)->>'prepayment_amount')::numeric,0)::text AS prepayment_amount,
 			COALESCE(ss.name, '') AS ship_status,
 			%s AS ship_tracking_no,
             COALESCE(o.ship_method,'') AS ship_method,
-			CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN COALESCE(o.receiver_name,'') ELSE COALESCE(NULLIF(o.receiver_name,''), NULLIF(c.contact,''), c.name, '') END AS receiver_name,
+			`+orderReceiverNameSQL+` AS receiver_name,
 			CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN COALESCE(o.receiver_phone,'') ELSE COALESCE(NULLIF(o.receiver_phone,''), c.phone, '') END AS receiver_phone,
-			CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN COALESCE(o.receiver_address,'') ELSE COALESCE(NULLIF(o.receiver_address,''), c.address, '') END AS receiver_address,
+			`+orderReceiverAddressSQL+` AS receiver_address,
 			COALESCE(o.receiver_company, '') AS receiver_company,
 			COALESCE(o.portal_service_code,'') AS portal_service_code,
 			COALESCE(o.source_warehouse,'') AS source_warehouse,
@@ -241,7 +242,7 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 		var r salesapp.OrderRow
 		var invoiceObjectKey string
 		var settled float64
-		if err := dbRows.Scan(&r.ID, &r.OrderNo, &r.DocumentDate, &r.OrderDate, &r.CustomerID, &r.Customer, &r.ResponsibleType, &r.ResponsibleID, &r.ResponsibleName, &r.TotalAmount, &r.ShippingAmount, &r.DiscountAmount, &r.GrandTotal, &r.ExpressFee, &r.OutsourceMaterialFee, &r.OutsourceRoastFee, &r.OutsourcePackagingFee, &r.OutsourceManualFee, &r.OutsourceTaxFee, &r.OtherFee, &r.OtherFeeNote, &r.OutsourceOtherFee, &r.OutsourceTotalFee, &r.OrderType, &r.PayStatus, &r.SettlementReason, &r.PaymentMethod, &r.PrepaymentAmount, &r.ShipStatus, &r.ShipTrackingNo, &r.ShipMethod, &r.ReceiverName, &r.ReceiverPhone, &r.ReceiverAddress, &r.ReceiverCompany, &r.PortalServiceCode, &r.SourceWarehouse, &r.DeliveryMode, &r.DeliveryWarehouseCode, &r.DeliveryStatus, &r.FulfillmentMode, &r.SenderID, &r.SenderLabel, &r.SenderName, &r.ProcessStatus, &r.ProductKindSummary, &r.CreatedByEmployee, &r.OrderTypeID, &r.PayStatusID, &r.ShipStatusID, &r.ProcessStatusID, &r.Notes, &r.IsVoid, &r.ResolutionStatus, &r.FulfillmentPaused, &r.InvoiceStatus, &r.InvoiceFilename, &invoiceObjectKey, &r.ConfirmationStatus, &r.ConfirmationRequired, &settled); err != nil {
+		if err := dbRows.Scan(&r.ID, &r.OrderNo, &r.DocumentDate, &r.OrderDate, &r.CustomerID, &r.Customer, &r.ResponsibleType, &r.ResponsibleID, &r.ResponsibleName, &r.TotalAmount, &r.ShippingAmount, &r.DiscountAmount, &r.GrandTotal, &r.ExpressFee, &r.OutsourceMaterialFee, &r.OutsourceRoastFee, &r.OutsourcePackagingFee, &r.OutsourceManualFee, &r.OutsourceTaxFee, &r.OtherFee, &r.OtherFeeNote, &r.OutsourceOtherFee, &r.OutsourceTotalFee, &r.OrderType, &r.PayStatus, &r.SettlementReason, &r.PaymentMethod, &r.HasPaymentVoucher, &r.PrepaymentAmount, &r.ShipStatus, &r.ShipTrackingNo, &r.ShipMethod, &r.ReceiverName, &r.ReceiverPhone, &r.ReceiverAddress, &r.ReceiverCompany, &r.PortalServiceCode, &r.SourceWarehouse, &r.DeliveryMode, &r.DeliveryWarehouseCode, &r.DeliveryStatus, &r.FulfillmentMode, &r.SenderID, &r.SenderLabel, &r.SenderName, &r.ProcessStatus, &r.ProductKindSummary, &r.CreatedByEmployee, &r.OrderTypeID, &r.PayStatusID, &r.ShipStatusID, &r.ProcessStatusID, &r.Notes, &r.IsVoid, &r.ResolutionStatus, &r.FulfillmentPaused, &r.InvoiceStatus, &r.InvoiceFilename, &invoiceObjectKey, &r.ConfirmationStatus, &r.ConfirmationRequired, &settled); err != nil {
 			return nil, false, err
 		}
 		grand, _ := strconv.ParseFloat(r.GrandTotal, 64)
@@ -279,24 +280,30 @@ func orderProcessStatusExpr(schema string) string {
 	return orderProcessStatusExprForItems(schema, schema+".order_items")
 }
 
+const productionDemandItemSQL = `oi_status.qty>0
+    AND COALESCE(oi_status.product_id,0) > 0
+    AND COALESCE(NULLIF(oi_status.product_kind,''), NULLIF(p_status.product_kind,''), 'roasted_bean') IN ('roasted_bean','roasted','drip_bag','instant_coffee')`
+
 func orderProcessStatusExprForItems(schema, itemRelation string) string {
+	demand := fmt.Sprintf(`EXISTS (
+        SELECT 1
+        FROM %[2]s oi_status
+        LEFT JOIN %[1]s.products p_status ON p_status.id=oi_status.product_id
+        WHERE oi_status.order_id=o.id AND %[3]s
+    )`, schema, itemRelation, productionDemandItemSQL)
+	return orderProcessStatusExprForDemand(schema, demand)
+}
+
+func orderProcessStatusExprForDemand(schema, demand string) string {
 	return fmt.Sprintf(`COALESCE(NULLIF(ops.name,''), CASE
-		WHEN EXISTS (
-			SELECT 1
-			FROM %[2]s oi_status
-			LEFT JOIN %[1]s.products p_status ON p_status.id=oi_status.product_id
-			WHERE oi_status.order_id=o.id AND oi_status.qty>0
-			  AND COALESCE(oi_status.product_id,0) > 0
-			  AND COALESCE(NULLIF(oi_status.product_kind,''), NULLIF(p_status.product_kind,''), 'roasted_bean') IN ('roasted_bean','roasted','drip_bag','instant_coffee')
-		)
-		AND NOT EXISTS (
-			SELECT 1 FROM %[1]s.ship_statuses ss_status
-			WHERE ss_status.id=o.ship_status_id
-			  AND ss_status.name LIKE '%%已发货%%'
-		)
-		THEN '待计划'
-		ELSE ''
-	END)`, schema, itemRelation)
+        WHEN %[2]s AND NOT EXISTS (
+            SELECT 1 FROM %[1]s.ship_statuses ss_status
+            WHERE ss_status.id=o.ship_status_id
+              AND ss_status.name LIKE '%%已发货%%'
+        )
+        THEN '待计划'
+        ELSE ''
+    END)`, schema, demand)
 }
 
 func fetchOrderIDNameMap(ctx context.Context, pool *pgxpool.Pool, sqlstr string) (map[int64]string, error) {
@@ -364,6 +371,50 @@ func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, 
 	return s, nil
 }
 
+// Keep the displayed and searchable receiver identical. A fulfillment order
+// with missing shipping information must not inherit the account's address.
+const orderReceiverNameSQL = `CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN COALESCE(o.receiver_name,'') ELSE COALESCE(NULLIF(o.receiver_name,''), NULLIF(c.contact,''), c.name, '') END`
+const orderReceiverAddressSQL = `CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN COALESCE(o.receiver_address,'') ELSE COALESCE(NULLIF(o.receiver_address,''), c.address, '') END`
+
+type orderSearchView int
+
+const (
+	employeeOrders orderSearchView = iota
+	customerOrders
+	financeOrders
+)
+
+var orderSearchEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func orderKeywordSQL(schema, q string, view orderSearchView, args []any) (string, []any) {
+	if q == "" {
+		return "TRUE", args
+	}
+	pattern := "%" + orderSearchEscaper.Replace(q) + "%"
+	args = append(args, pattern)
+	text := fmt.Sprintf(`o.order_no ILIKE $%[1]d OR c.name ILIKE $%[1]d
+        OR (`+orderReceiverNameSQL+`) ILIKE $%[1]d OR (`+orderReceiverAddressSQL+`) ILIKE $%[1]d`, len(args))
+	if view != financeOrders {
+		text += fmt.Sprintf(` OR o.responsible_party_name ILIKE $%[1]d OR o.ship_tracking_no ILIKE $%[1]d OR EXISTS (
+            SELECT 1 FROM %[2]s.order_shipping_trackings ost WHERE ost.order_id=o.id AND ost.tracking_no ILIKE $%[1]d
+        )`, len(args), schema)
+	}
+	if cents, ok := orderSearchCents(q); ok {
+		args = append(args, cents)
+		text += fmt.Sprintf(` OR round((%s)*100)=$%d::bigint`, orderReceivableSQL("o"), len(args))
+		if view != customerOrders {
+			// Zero is meaningful only when explicitly confirmed. Default-zero
+			// payment fields do not constitute a payment record.
+			text += fmt.Sprintf(`
+                OR o.finance_actual_cents=$%[1]d
+                OR round(NULLIF(o.prepayment_amount,0)*100)=$%[1]d
+                OR round(NULLIF(COALESCE(o.payment_goods_amount,0)+COALESCE(o.payment_shipping_amount,0),0)*100)=$%[1]d
+                OR o.id IN (%[2]s)`, len(args), orderReceiptAmountMatches(schema, len(args)))
+		}
+	}
+	return "(" + text + ")", args
+}
+
 func orderListWhere(schema string, query salesapp.OrderListQuery) ([]string, []any, int) {
 	where := make([]string, 0)
 	if query.UnproducedOnly || query.ShipReadyOnly {
@@ -383,11 +434,14 @@ func orderListWhere(schema string, query salesapp.OrderListQuery) ([]string, []a
 		argn++
 	}
 	if q := strings.TrimSpace(query.Q); q != "" {
-		where = append(where, fmt.Sprintf(`(o.order_no ILIKE $%d OR c.name ILIKE $%d OR o.responsible_party_name ILIKE $%d OR o.ship_tracking_no ILIKE $%d OR EXISTS (
-			SELECT 1 FROM %s.order_shipping_trackings ost WHERE ost.order_id=o.id AND ost.tracking_no ILIKE $%d
-		))`, argn, argn, argn, argn, schema, argn))
-		args = append(args, "%"+q+"%")
-		argn++
+		view := employeeOrders
+		if query.CustomerView || query.FulfillmentEmployeeID > 0 {
+			view = customerOrders
+		}
+		var clause string
+		clause, args = orderKeywordSQL(schema, q, view, args)
+		where = append(where, clause)
+		argn = len(args) + 1
 	}
 	if query.CustomerID > 0 {
 		where = append(where, fmt.Sprintf("o.customer_id = $%d", argn))

@@ -11,6 +11,7 @@ import type {
 } from '../api/customerPortal'
 
 let rememberedListQuery = ''
+let listEmployeeID = 0
 
 export function employeeOrderDetailPagePath(orderID: unknown): string {
   const id = Number(orderID)
@@ -33,12 +34,13 @@ export function employeeOrderNavigationRows<T extends { id?: unknown }>(
   return result
 }
 
-export function rememberEmployeeOrderListQuery(query: string) {
+export function rememberEmployeeOrderListQuery(query: string, employeeID = 0) {
+  listEmployeeID = employeeID
   rememberedListQuery = String(query || '').trim()
 }
 
-export function employeeOrderListQuery(): string {
-  return rememberedListQuery
+export function employeeOrderListQuery(employeeID = 0): string {
+  return listEmployeeID === employeeID ? rememberedListQuery : ''
 }
 
 function documentGroupKey(kind: EmployeeOrderDocumentKind): 'sales_order' | 'delivery_note' {

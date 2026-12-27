@@ -106,9 +106,7 @@
               <td>{{ row.counterparty }}</td>
               <td>{{ row.payment_method || '-' }}</td>
               <td>
-                <a v-if="row.payment_voucher_url" :href="row.payment_voucher_url" target="_blank" rel="noreferrer">
-                  {{ row.payment_voucher_filename || '查看凭证' }}
-                </a>
+                <OrderVoucherButton v-if="!customerAccountActor && row.payment_voucher_url" :path="row.payment_voucher_url" :context="row.payment_voucher_filename || row.name" />
                 <span v-else>-</span>
               </td>
               <td>{{ row.cost_unavailable ? '待核算' : money(row.amount) }}</td>
@@ -122,6 +120,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import OrderVoucherButton from '../components/OrderVoucherButton.vue'
 import { fetchFinanceReport, fetchFinanceReportDrilldown } from '../api/finance.js'
 import {
   currentMonth,
@@ -136,6 +135,7 @@ import {
 import { CUSTOMER_WORKSPACE_MODE } from '../lib/workspace-mode.js'
 
 const props = defineProps({
+  customerAccountActor: Boolean,
   workspaceMode: { type: String, default: '' },
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },

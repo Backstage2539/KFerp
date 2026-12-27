@@ -35,7 +35,11 @@ type employeeCardSalesFake struct {
 
 func (s *employeeCardSalesFake) ListEmployeeOrderCards(_ context.Context, q salesapp.EmployeeOrderCardsQuery) (salesapp.EmployeeOrderCardsPage, error) {
 	s.query = q
-	return salesapp.EmployeeOrderCardsPage{Rows: []salesapp.EmployeeOrderCard{{ID: 12, OrderNo: "PAGE-12"}}, Next: &salesapp.EmployeeOrderCursor{Date: "2026-11-02", ID: 12}}, nil
+	var options *salesapp.EmployeeOrderFilterOptions
+	if q.After == nil {
+		options = &salesapp.EmployeeOrderFilterOptions{PayStatuses: []string{"已付款"}, ShipStatuses: []string{"未发货"}, ProcessStatuses: []string{"待计划"}}
+	}
+	return salesapp.EmployeeOrderCardsPage{FilterOptions: options, Rows: []salesapp.EmployeeOrderCard{{ID: 12, OrderNo: "PAGE-12"}}, Next: &salesapp.EmployeeOrderCursor{Date: "2026-11-02", ID: 12}}, nil
 }
 
 func TestMiniEmployeeOrderCardsPreserveScopeAndReturnContinuation(t *testing.T) {
@@ -63,5 +67,19 @@ func TestMiniEmployeeOrderCardsPreserveScopeAndReturnContinuation(t *testing.T) 
 		if role == "sales" && (q.Scope != "mine" || q.EmployeeID != 7) || role == "admin" && (q.Scope != "" || q.EmployeeID != 0) {
 			t.Fatalf("role %s scope %+v", role, q)
 		}
+	}
+}
+
+func TestMiniEmployeeOrderCardsApplyStatusFilters(t *testing.T) {
+	e := echo.New()
+	sales := &employeeCardSalesFake{}
+	registerMiniEmployeeAPI(e, employeePortalService(), sales)
+	req := httptest.NewRequest(http.MethodGet, "/api/mini/employee/orders?lightweight=1&pay_status=%20已付款%20&ship_status=未发货&process_status=待计划&q=106.12", nil)
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	q := sales.query
+	if rec.Code != 200 || q.PayStatus != "已付款" || q.ShipStatus != "未发货" || q.ProcessStatus != "待计划" || q.Q != "106.12" || !strings.Contains(rec.Body.String(), `"filter_options":{"pay_statuses":["已付款"],"ship_statuses":["未发货"],"process_statuses":["待计划"]}`) {
+		t.Fatalf("query=%+v status=%d body=%s", q, rec.Code, rec.Body.String())
 	}
 }

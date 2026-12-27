@@ -13,7 +13,12 @@ import (
 )
 
 func miniEmployeeOrderCards(c echo.Context, employee customerapp.CurrentContext, sales EmployeeSales) error {
-	query := salesapp.EmployeeOrderCardsQuery{Q: strings.TrimSpace(c.QueryParam("q")), Limit: 4}
+	query := salesapp.EmployeeOrderCardsQuery{
+		Q: strings.TrimSpace(c.QueryParam("q")), Limit: 4,
+		PayStatus:     strings.TrimSpace(c.QueryParam("pay_status")),
+		ShipStatus:    strings.TrimSpace(c.QueryParam("ship_status")),
+		ProcessStatus: strings.TrimSpace(c.QueryParam("process_status")),
+	}
 	if raw := c.QueryParam("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 50 {
@@ -53,5 +58,9 @@ func miniEmployeeOrderCards(c echo.Context, employee customerapp.CurrentContext,
 	if page.Next != nil {
 		next = page.Next.Date + "~" + strconv.FormatInt(page.Next.ID, 10)
 	}
-	return c.JSON(http.StatusOK, map[string]any{"rows": page.Rows, "has_next": page.Next != nil, "next_cursor": next})
+	result := map[string]any{"rows": page.Rows, "has_next": page.Next != nil, "next_cursor": next}
+	if page.FilterOptions != nil {
+		result["filter_options"] = page.FilterOptions
+	}
+	return c.JSON(http.StatusOK, result)
 }

@@ -6,6 +6,7 @@ import {
 } from '../api/customerPortal'
 import { employeeOrderFinance, employeePaymentOptions } from '../utils/employeeOrderFinance'
 import { employeeReceiptMethods } from '../composables/useEmployeeOrderStatus'
+import EmployeeVoucherPreview from './EmployeeVoucherPreview.vue'
 import { chooseEmployeePaymentVoucher } from '../utils/employeePaymentVoucher'
 import { useSessionStore } from '../stores/session'
 
@@ -20,7 +21,7 @@ const prepayment = ref('')
 const goods = ref('')
 const shipping = ref('')
 const voucher = ref(0)
-const voucherName = ref('')
+const voucherTempPath = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -37,8 +38,8 @@ const received = computed(() => !detail.value?.order.finance_review && selectedN
 watch(selected, () => {
   if (!detail.value || field.value !== 'pay') return
   prepayment.value = detail.value.order.prepayment_amount || '0'
+  voucherTempPath.value = ''
   voucher.value = Number(detail.value.order.payment_voucher_asset_id || 0)
-  voucherName.value = detail.value.order.payment_voucher?.filename || (voucher.value ? '已上传凭证' : '')
 })
 
 function close() {
@@ -65,8 +66,8 @@ async function open(target: 'pay' | 'ship') {
     prepayment.value = result.order.prepayment_amount || '0'
     goods.value = result.order.payment_goods_amount || ''
     shipping.value = result.order.payment_shipping_amount || ''
+    voucherTempPath.value = ''
     voucher.value = Number(result.order.payment_voucher_asset_id || 0)
-    voucherName.value = result.order.payment_voucher?.filename || (voucher.value ? '已上传凭证' : '')
   } catch (cause) {
     uni.showToast({ title: cause instanceof Error ? cause.message : '加载失败，请重试', icon: 'none' })
   } finally {
@@ -80,8 +81,8 @@ async function chooseVoucher() {
   try {
     const asset = await chooseEmployeePaymentVoucher(session.token, props.order.id)
     if (asset) {
+      voucherTempPath.value = asset.tempPath
       voucher.value = asset.id
-      voucherName.value = asset.filename || '已上传凭证'
       error.value = ''
     }
   } catch (cause) {
@@ -165,8 +166,9 @@ async function save() {
           <text>实收运费</text><input v-model="shipping" class="input" type="digit" placeholder="无运费请填 0" />
         </template>
         <template v-if="paid">
-          <text>收款凭证</text>
-          <button :loading="loading" :disabled="loading || saving" @tap="chooseVoucher">{{ voucherName || '从相册选择凭证' }}</button>
+          <EmployeeVoucherPreview v-if="voucher" :order-id="order.id" :temp-path="voucherTempPath" />
+          <text v-else>收款凭证</text>
+          <button :loading="loading" :disabled="loading || saving" @tap="chooseVoucher">{{ voucher ? '更换凭证' : '从相册选择凭证' }}</button>
         </template>
       </template>
       <text v-if="error" class="error">{{ error }}</text>

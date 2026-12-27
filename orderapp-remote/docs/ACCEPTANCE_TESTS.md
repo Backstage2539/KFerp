@@ -1,3 +1,9 @@
+## PR-826 订单付款凭证、收件与金额搜索、员工订单状态筛选
+
+- 有权限的内部人员无需编辑即可查看图片或 PDF。小程序按当前订单和员工核权，ERP 可以核对原单、单笔、合并收款及更正凭证。客户、未登录及无权限用户不得访问。凭证缺失、文件名带特殊字符与不支持的格式分别验证。查看不改变收款、对账和订单状态。
+- ERP、小程序和订单对账按收件人、部分收件地址、应收或付款金额查找。验证普通单默认收件资料及代发单不借用客户地址。金额按分匹配，核对预付、登记货款加运费、财务核实金额、单笔分摊和分摊合计，排除已撤销流水及无关订单。搜索不能扩大账号权限。
+- 员工小程序叠加关键词、付款、发货与生产状态再分页。核对无需发货、无需收款、待计划、空结果、翻页和重置。状态或订单资料改变后重新匹配。测试见 TestOrderVoucherListAndReceiptLinks、TestMiniEmployeeVoucherPreview、TestERPPaymentVoucherFileRequiresLogin、TestOrderSearchAcrossERPEmployeeAndFinancePostgres、TestEmployeeOrderStatusFiltersBeforeCursorPostgres、employeeOrderFilters.test.ts 和 employeeVoucherPreview.test.ts。
+
 ## PR-824 员工订单编辑与财务对账
 
 - 普通员工销售单商品 100 元、运费 6 元、已付款且有凭证，复制和列表均不把 106 元算作到账。改包邮直接保存，应收 100 元，原凭证保留，实收仍待核实。核对员工备注复制及客户信息隔离。

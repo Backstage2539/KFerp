@@ -24,14 +24,15 @@ type OrderReceiptResult struct {
 }
 
 type OrderReceiptHistory struct {
-	ReceiptID       int64  `json:"receipt_id"`
-	ReceiptNo       string `json:"receipt_no"`
-	ReceiptDate     string `json:"receipt_date"`
-	ActualCents     int64  `json:"actual_cents"`
-	ReceivableCents int64  `json:"receivable_cents"`
-	PaymentMethod   string `json:"payment_method"`
-	VoucherAssetID  int64  `json:"payment_voucher_asset_id"`
-	Actor           string `json:"actor"`
+	PaymentVoucherURL string `json:"payment_voucher_url,omitempty"`
+	ReceiptID         int64  `json:"receipt_id"`
+	ReceiptNo         string `json:"receipt_no"`
+	ReceiptDate       string `json:"receipt_date"`
+	ActualCents       int64  `json:"actual_cents"`
+	ReceivableCents   int64  `json:"receivable_cents"`
+	PaymentMethod     string `json:"payment_method"`
+	VoucherAssetID    int64  `json:"payment_voucher_asset_id"`
+	Actor             string `json:"actor"`
 }
 type orderReceiptRepository interface {
 	RegisterOrderReceipt(context.Context, OrderReceiptCommand) (OrderReceiptResult, error)
