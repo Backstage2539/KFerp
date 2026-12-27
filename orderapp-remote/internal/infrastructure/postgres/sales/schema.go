@@ -5,6 +5,7 @@ import (
 	"fmt"
 	customerstock "orderapp/internal/infrastructure/postgres/customerstock"
 	messagepg "orderapp/internal/infrastructure/postgres/messagecenter"
+	"orderapp/internal/infrastructure/postgres/orderreview"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -144,9 +145,13 @@ func ensureSalesOrderNoteColumn(ctx context.Context, pool *pgxpool.Pool, schema 
 }
 
 func ensureOrderDocumentDateColumn(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	scope, err := orderreview.StartupScope(ctx, pool, schema)
+	if err != nil {
+		return err
+	}
 	stmts := []string{
 		fmt.Sprintf(`ALTER TABLE %s.orders ADD COLUMN IF NOT EXISTS document_date DATE`, schema),
-		fmt.Sprintf(`UPDATE %s.orders SET document_date=order_date WHERE document_date IS NULL`, schema),
+		fmt.Sprintf(`UPDATE %s.orders o SET document_date=order_date WHERE document_date IS NULL AND order_date IS NOT NULL AND `+scope.Order, schema),
 	}
 	for _, stmt := range stmts {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
