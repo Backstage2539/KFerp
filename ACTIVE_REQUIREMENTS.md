@@ -1,3 +1,11 @@
+### PR-828-ORDER-DETAIL-PERF
+
+- 分支 `codex/order-detail-perf-1227`，目标 develop / 开发环境，Van 验收。
+- DEV-PR828-DETAIL 两处展开订单与收件信息，DEV-PR828-PERF 列表分页和详情按需读取，DEV-PR828-BILL 代发账单状态及行色。
+- `scripts/verify_kferp.sh changed`、`backend`、`frontend` 通过，Vue 2,237 项及构建通过。隔离 PostgreSQL 列表、详情、结账和权限共 24 项通过。Chrome 使用模拟订单验证桌面与手机布局，未改动业务记录。
+- 隔离库 1,004 单每页 20 笔，三次 ListOrders 中位数 2.99 秒降到 39 毫秒。五行商品、258 个规格的明细查询由 51 次降为 11 次，响应由 113,419 字节降为 10,929 字节，商品与收件快照相同。
+- 扩展测试 7 项在基线上也失败，涉及旧履约筛选预期、测试库缺表或缺列、无效历史规格。未扩大权限或改动写入规则。开发环境发布与回归结果单独核对，生产未申请。
+
 ### PR-827-ORDER-PROOF-SEARCH-FILTERS
 
 - 分支 `codex/order-proof-search-filters`，目标开发环境，Van 验收。DEV-PR827-PROOF 订单凭证预览及访问范围，DEV-PR827-SEARCH 收件信息和金额搜索，DEV-PR827-FILTER 员工小程序组合筛选。

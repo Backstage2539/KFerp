@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
+    if (['OrderPaymentSummary', 'OrderInlineDetail', 'OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -610,6 +610,42 @@ test('原单重开时展示两个加工行的真实豆款与合计，取消加�
   } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 
+test('普通订单行内明细展示订单收件快照，留厂订单隐藏寄送信息', async () => {
+  const { component } = await loadComponent('../views/OrdersView.vue')
+  const oldFetch = globalThis.fetch
+  const rows = [
+    { id: 81, order_no: 'SO-81', receiver_name: '档案姓名', receiver_address: '档案地址' },
+    { id: 82, order_no: 'SO-82', delivery_mode: 'customer_stock' },
+  ]
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    if (path === '/api/orders') return response({ rows, summary: { orders: 2 } })
+    if (path.endsWith('/detail')) return response({ edit_data: { ...editData, id: Number(path.split('/')[3]) } })
+    return response({ rows: [], profiles: [] })
+  }
+  const app = createApp(component, { actor: { permissions: ['orders.read'] } })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount('#app')
+    await flush()
+    const arrows = document.querySelectorAll('.inline-toggle')
+    arrows[0].click()
+    await flush()
+    const inline = () => document.querySelector('.inline-detail').textContent
+    assert.match(inline(), /张测试.*13800000000.*原地址/)
+    assert.doesNotMatch(inline(), /档案姓名|档案地址/)
+    assert.match(inline(), /已购商品.*227g袋装.*4 袋.*原备注/)
+    arrows[1].click()
+    await flush()
+    assert.match(inline(), /留厂库存.*无需发货/)
+    assert.doesNotMatch(inline(), /张测试|13800000000|原地址|收件人|收件地址/)
+  } finally {
+    app.unmount()
+    globalThis.fetch = oldFetch
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
 test('列表支持按收件信息和付款金额搜索，按需查看付款凭证，不展开或编辑订单', async t => {
   const {component} = await loadComponent('../views/OrdersView.vue')
   const oldFetch = globalThis.fetch
@@ -658,4 +694,44 @@ test('列表支持按收件信息和付款金额搜索，按需查看付款凭�
   assert.ok(button('查看付款凭证',document.querySelector('.inline-detail')))
   document.querySelector('.order-link').click();await flush()
   assert.ok(button('查看付款凭证',document.querySelector('.order-summary')))
+})
+
+test('paid stock shipment is green with separate finance review, drawer shows saved recipient before editor options', async () => {
+  const { component: Orders } = await loadComponent('../views/OrdersView.vue')
+  const previous = globalThis.fetch
+  const settled = { ...order, pay_status:'', ship_status:'已发货', fulfillment_bill_status:'settled', finance_review:{status:'pending'} }
+  let release
+  const editor = new Promise(resolve => { release = () => resolve(response(formData)) })
+  globalThis.fetch = async url => {
+    const request = new URL(String(url), window.location.origin)
+    if (request.pathname === '/api/orders') return response({ rows:[settled], summary:{}, page:1, limit:20 })
+    if (request.pathname === '/api/order/form') return editor
+    if (request.pathname === '/api/orders/117/detail' && request.searchParams.get('lightweight') === '1') return response(formData)
+    if (request.pathname === '/api/orders/117/fulfillment') return response(context)
+    return response({ rows:[], profiles:[], groups:[], assignments:[], regions:[] })
+  }
+  const app = createApp(Orders)
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    const row = document.querySelector('tr.expandable-order')
+    assert.ok(row.classList.contains('state-shipped-paid'))
+    assert.doesNotMatch(row.textContent, /实收待核对|待快递账单/)
+    assert.match(row.querySelector('.payment-summary').textContent, /已结账.*财务待对账/)
+    row.querySelector('.order-link').click()
+    await flush()
+    const drawer = document.querySelector('.order-detail-drawer')
+    assert.match(drawer.querySelector('.recipient-preview').textContent, /张测试.*13800000000.*原地址/)
+    assert.match(drawer.querySelector('.detail-items').textContent, /已购商品/)
+    assert.equal(drawer.querySelector('.fulfillment-recipient-section'), null)
+    release()
+    await flush()
+    assert.equal(drawer.querySelector('.fulfillment-recipient-section input').value, '张测试')
+  } finally {
+    release()
+    app.unmount()
+    globalThis.fetch = previous
+    document.body.innerHTML = '<div id="app"></div>'
+  }
 })

@@ -92,7 +92,7 @@ export function fetchCustomerFulfillmentOrders(customerId, options = {}) {
 }
 
 export function fetchCustomerFulfillmentOrderDetail(orderId) {
-  return apiGet(`/api/orders/${Number(orderId)}/detail`)
+  return apiGet(`/api/orders/${Number(orderId)}/detail?lightweight=1`)
 }
 
 export function fetchCustomerProcessingPortalOverview() {

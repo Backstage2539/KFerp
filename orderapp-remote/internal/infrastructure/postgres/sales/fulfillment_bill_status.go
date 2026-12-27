@@ -7,8 +7,8 @@ import (
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 )
 
-// Only the fulfillment list needs this projection. Look up all sources for the
-// page together, without changing order payment, finance or shipment state.
+// Look up all fulfillment sources for the visible page together without
+// changing order payment, finance or shipment state.
 func (r Repository) fulfillmentBillStatuses(ctx context.Context, ids []int64) (map[int64]string, error) {
 	if len(ids) == 0 {
 		return nil, nil

@@ -430,7 +430,12 @@ func (h orderAPIHandler) detail(c echo.Context) error {
 	if err != nil || id <= 0 {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid id"})
 	}
-	data, err := h.sales.OrderForm(c.Request().Context(), id)
+	load := h.sales.OrderForm
+	if strings.TrimSpace(c.QueryParam("lightweight")) == "1" {
+		// Drawers and inline previews only need the saved order and its type.
+		load = h.sales.OrderDetailForm
+	}
+	data, err := load(c.Request().Context(), id)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}

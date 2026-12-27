@@ -42,7 +42,10 @@ func TestFulfillmentBillStatusFromIssuedCharges(t *testing.T) {
  (802,'BILL-UNISSUED',501,'direct_ship','stock',0),
  (803,'BILL-ZERO',501,'direct_ship','stock',0),
  (804,'BILL-GOODS',501,'product_order','',100),
- (805,'BILL-SERVICE',501,'direct_ship','stock',0);
+ (805,'BILL-SERVICE',501,'direct_ship','stock',0),
+ (806,'BILL-ORDINARY',501,'','',0);
+ INSERT INTO %[1]s.customer_fee_items(id,customer_id,fee_type,source_type,source_id,amount,status,settlement_batch_id)
+ VALUES(46,501,'direct_ship_service','order',806,5,'unsettled',0);
  INSERT INTO %[1]s.freight_actual_shipments(id,carrier_id,tracking_no,order_id,customer_id) VALUES (11,1,'SF01',801,501),(12,1,'SF02',802,501);
  INSERT INTO %[1]s.freight_actual_entries(id,shipment_id,request_key,actual_cents,target_cents,delta_cents,previous_actual_cents,previous_billed_cents,reason,created_by) VALUES
  (21,11,'k1',1350,1850,1850,0,0,'','test'),(22,12,'k2',1050,1550,1550,0,0,'','test');
@@ -96,7 +99,14 @@ func TestFulfillmentBillStatusFromIssuedCharges(t *testing.T) {
 		}
 	}
 	check("fulfillment", map[int64]string{801: "settled", 802: "unbilled", 803: "", 804: "settled", 805: "outstanding"})
-	check("all", map[int64]string{801: "", 804: ""})
+	check("all", map[int64]string{801: "settled", 802: "unbilled", 803: "", 804: "settled", 805: "outstanding", 806: ""})
+	check("", map[int64]string{801: "settled", 804: "settled", 806: ""})
+	customerList, err := salespg.NewRepository(pool, schema).ListOrders(ctx, app.OrderListQuery{
+		Scope: "all", CustomerID: 501, CustomerView: true, OrderID: 801, Limit: 1,
+	})
+	if err != nil || len(customerList.Rows) != 1 || customerList.Rows[0].FulfillmentBillStatus != "" {
+		t.Fatalf("customer view should not gain staff billing badges: %+v err=%v", customerList.Rows, err)
+	}
 	exec(`UPDATE %[1]s.customer_settlement_payment_line_allocations SET amount_cents=5000 WHERE payment_id=61;`)
 	check("fulfillment", map[int64]string{804: "outstanding"})
 	exec(`UPDATE %[1]s.customer_settlement_payment_line_allocations SET amount_cents=10000 WHERE payment_id=61;`)

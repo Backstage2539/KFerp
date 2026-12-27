@@ -125,7 +125,7 @@ test('customer fulfillment API wrappers call the expected endpoints', async () =
     assert.equal(new URL(requests[13].url).searchParams.get('customer_id'), '147')
     assert.equal(new URL(requests[13].url).searchParams.get('page'), '2')
     assert.equal(new URL(requests[13].url).searchParams.get('limit'), '15')
-    assert.equal(new URL(requests[14].url).search, '')
+    assert.equal(new URL(requests[14].url).search, '?lightweight=1')
     assert.equal(JSON.parse(requests[3].init.body).period_from, '2026-03-01')
     assert.equal(JSON.parse(requests[4].init.body).item_name, '埃塞花魁')
     assert.equal(JSON.parse(requests[6].init.body).phone, '13800138075')

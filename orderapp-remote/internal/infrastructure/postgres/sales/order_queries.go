@@ -19,20 +19,42 @@ import (
 
 func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuery) (salesapp.OrderListResult, error) {
 	startedAt := time.Now()
-	rows, hasNext, err := fetchOrders(ctx, r.pool, r.schema, query)
+	var result salesapp.OrderListResult
+	var hasPending bool
+	// Read all four dropdowns and schema capability in one round trip. Older
+	// installations without confirmation snapshots only have accepted orders.
+	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY id) FROM %[1]s.order_types),'[]'),
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY id) FROM %[1]s.pay_statuses),'[]'),
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY id) FROM %[1]s.ship_statuses),'[]'),
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY sort,id) FROM %[1]s.order_process_statuses WHERE active),'[]'),
+		`+hasOrderProposalsSQL, r.schema), r.schema+".orders").Scan(
+		&result.OrderTypes, &result.PayStatuses, &result.ShipStatuses, &result.ProcessStatuses, &hasPending)
+	if err != nil {
+		return salesapp.OrderListResult{}, err
+	}
+	logSlowOrdersStage("options", startedAt, len(result.OrderTypes))
+	startedAt = time.Now()
+	versions := orderListVersions(r.schema, query, hasPending)
+	rows, hasNext, err := fetchOrderPage(ctx, r.pool, r.schema, query, versions)
 	if err != nil {
 		return salesapp.OrderListResult{}, err
 	}
 	ids := make([]int64, len(rows))
-	for i := range rows {
-		ids[i] = rows[i].ID
-	}
-	var bills map[int64]string
-	if strings.TrimSpace(query.Scope) == "fulfillment" {
-		bills, err = r.fulfillmentBillStatuses(ctx, ids)
-		if err != nil {
-			return salesapp.OrderListResult{}, err
+	var fulfillmentIDs []int64
+	// The customer-facing API keeps its existing fulfillment scope. Only staff
+	// can see these additional badges on the main and personal order lists.
+	includeBills := strings.TrimSpace(query.Scope) == "fulfillment" || (!query.CustomerView && query.FulfillmentEmployeeID == 0)
+	for i, row := range rows {
+		ids[i] = row.ID
+		if includeBills && (row.DeliveryMode == "customer_stock" || row.PortalServiceCode == "direct_ship" ||
+			row.PortalServiceCode == "processing_ship" || row.PortalServiceCode == "product_order") {
+			fulfillmentIDs = append(fulfillmentIDs, row.ID)
 		}
+	}
+	bills, err := r.fulfillmentBillStatuses(ctx, fulfillmentIDs)
+	if err != nil {
+		return salesapp.OrderListResult{}, err
 	}
 	states, err := r.financeStates(ctx, ids)
 	if err != nil {
@@ -46,44 +68,13 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	}
 	logSlowOrdersStage("list", startedAt, len(rows))
 	startedAt = time.Now()
-	summary, err := fetchOrdersSummary(ctx, r.pool, r.schema, query)
+	summary, err := fetchOrdersSummary(ctx, r.pool, r.schema, query, versions)
 	if err != nil {
 		return salesapp.OrderListResult{}, err
 	}
 	logSlowOrdersStage("summary", startedAt, summary.Orders)
-	startedAt = time.Now()
-	orderTypes, err := fetchOrderOptions(ctx, r.pool, "SELECT id, name FROM "+r.schema+".order_types ORDER BY id")
-	if err != nil {
-		return salesapp.OrderListResult{}, err
-	}
-	logSlowOrdersStage("options.order_types", startedAt, len(orderTypes))
-	startedAt = time.Now()
-	payStatuses, err := fetchOrderOptions(ctx, r.pool, "SELECT id, name FROM "+r.schema+".pay_statuses ORDER BY id")
-	if err != nil {
-		return salesapp.OrderListResult{}, err
-	}
-	logSlowOrdersStage("options.pay_statuses", startedAt, len(payStatuses))
-	startedAt = time.Now()
-	shipStatuses, err := fetchOrderOptions(ctx, r.pool, "SELECT id, name FROM "+r.schema+".ship_statuses ORDER BY id")
-	if err != nil {
-		return salesapp.OrderListResult{}, err
-	}
-	logSlowOrdersStage("options.ship_statuses", startedAt, len(shipStatuses))
-	startedAt = time.Now()
-	processStatuses, err := fetchOrderOptions(ctx, r.pool, "SELECT id, name FROM "+r.schema+".order_process_statuses WHERE active=true ORDER BY sort,id")
-	if err != nil {
-		return salesapp.OrderListResult{}, err
-	}
-	logSlowOrdersStage("options.process_statuses", startedAt, len(processStatuses))
-	return salesapp.OrderListResult{
-		Rows:            rows,
-		Summary:         summary,
-		OrderTypes:      orderTypes,
-		PayStatuses:     payStatuses,
-		ShipStatuses:    shipStatuses,
-		ProcessStatuses: processStatuses,
-		HasNext:         hasNext,
-	}, nil
+	result.Rows, result.Summary, result.HasNext = rows, summary, hasNext
+	return result, nil
 }
 
 func logSlowOrdersStage(stage string, startedAt time.Time, rows int) {
@@ -136,7 +127,39 @@ func (r Repository) ListOrderAuditLogs(ctx context.Context, orderID int64, limit
 	return out, rows.Err()
 }
 
+const hasOrderProposalsSQL = `EXISTS(SELECT 1 FROM pg_attribute
+	WHERE attrelid=$1::regclass AND attname='confirmation_pending' AND NOT attisdropped)`
+
+// Use the same version for ownership, filtering, pagination and the count.
+// Most orders have no proposal and can be read directly. For a pending edit,
+// populate the composite once, rather than once per projected column.
+func orderListVersions(schema string, query salesapp.OrderListQuery, hasPending bool) string {
+	if !hasPending {
+		return fmt.Sprintf("WITH versions AS (SELECT b.*,NULL::jsonb AS confirmation_pending FROM %s.orders b)", schema)
+	}
+	byID := ""
+	if query.OrderID > 0 && query.MatchedOrderIDs == nil {
+		byID = " AND b.id=$1"
+	}
+	return fmt.Sprintf(`WITH versions AS (
+		SELECT b.* FROM %[1]s.orders b
+		WHERE NULLIF(b.confirmation_pending,'null'::jsonb) IS NULL%[2]s
+		UNION ALL
+		SELECT proposed.* FROM %[1]s.orders b
+		CROSS JOIN LATERAL jsonb_populate_record(b,COALESCE(b.confirmation_pending->'order','{}'::jsonb)) proposed
+		WHERE NULLIF(b.confirmation_pending,'null'::jsonb) IS NOT NULL%[2]s
+	)`, schema, byID)
+}
+
 func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery) ([]salesapp.OrderRow, bool, error) {
+	var hasPending bool
+	if err := pool.QueryRow(ctx, "SELECT "+hasOrderProposalsSQL, schema+".orders").Scan(&hasPending); err != nil {
+		return nil, false, err
+	}
+	return fetchOrderPage(ctx, pool, schema, query, orderListVersions(schema, query, hasPending))
+}
+
+func fetchOrderPage(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string) ([]salesapp.OrderRow, bool, error) {
 	where, args, nextArg := orderListWhere(schema, query)
 
 	wsql := ""
@@ -148,7 +171,24 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 	limitArg := nextArg
 	offsetArg := nextArg + 1
 
-	sql := fmt.Sprintf(`
+	// Only the waiting-for-stock filter needs to inspect items before paging.
+	// Project the display items once for the page, including pending edits.
+	pageSQL := versions + fmt.Sprintf(`, page AS MATERIALIZED (
+		SELECT o.* FROM versions o
+		LEFT JOIN %[1]s.customers c ON c.id=o.customer_id
+		%[2]s
+		ORDER BY o.document_date DESC NULLS LAST, o.id DESC
+		LIMIT $%[3]d OFFSET $%[4]d
+	), page_items AS MATERIALIZED (
+		SELECT i.order_id,i.qty,i.product_id,i.product_kind FROM page p
+		JOIN %[1]s.order_items i ON i.order_id=p.id
+		WHERE NULLIF(p.confirmation_pending,'null'::jsonb) IS NULL
+		UNION ALL
+		SELECT p.id,i.qty,i.product_id,i.product_kind FROM page p
+		CROSS JOIN LATERAL jsonb_to_recordset(NULLIF(p.confirmation_pending->'items','null'::jsonb))
+			AS i(qty numeric,product_id bigint,product_kind text)
+	)`, schema, orderconfirmation.CurrentRead(wsql, schema), limitArg, offsetArg)
+	sql := pageSQL + fmt.Sprintf(`
 		SELECT
 			o.id,
 			COALESCE(o.order_no,'') AS order_no,
@@ -197,7 +237,7 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 			%s AS process_status,
 			COALESCE((
 				SELECT string_agg(DISTINCT COALESCE(NULLIF(oi_kind.product_kind,''), NULLIF(p_kind.product_kind,''), 'roasted'), ',' ORDER BY COALESCE(NULLIF(oi_kind.product_kind,''), NULLIF(p_kind.product_kind,''), 'roasted'))
-				FROM %s.order_items oi_kind
+				FROM page_items oi_kind
 				LEFT JOIN %s.products p_kind ON p_kind.id=oi_kind.product_id
 				WHERE oi_kind.order_id=o.id AND oi_kind.qty>0
 			), '') AS product_kind_summary,
@@ -211,7 +251,7 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 			COALESCE(oi.status,'') AS invoice_status,
 			COALESCE(ia.filename,'') AS invoice_filename,
 			COALESCE(ia.object_key,'') AS invoice_object_key, COALESCE(to_jsonb(o)->>'confirmation_status','accepted'), COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false), (`+resolutionpg.SettledAmountSQL("o", "ps.name")+`)::float8
-		FROM %s.orders o
+		FROM page o
 		LEFT JOIN %s.customers c ON c.id = o.customer_id
 		LEFT JOIN %s.order_types ot ON ot.id = o.order_type_id
 		LEFT JOIN %s.pay_statuses ps ON ps.id = o.pay_status_id
@@ -228,17 +268,9 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 			LIMIT 1
 		) ship_sender ON true
 		LEFT JOIN %s.sender_settings sender ON sender.id=ship_sender.sender_id
-		%s
 		ORDER BY o.document_date DESC NULLS LAST, o.id DESC
-		LIMIT $%d OFFSET $%d
-	`, orderReceivableSQL("o"), orderTrackingSummaryExpr(schema, "o"), orderProcessStatusExpr(schema), schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, wsql, limitArg, offsetArg)
+	`, orderReceivableSQL("o"), orderTrackingSummaryExpr(schema, "o"), orderProcessStatusExprForItems(schema, "page_items"), schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema, schema)
 
-	if query.OrderID > 0 {
-		// orderListWhere binds the primary key first.
-		sql = orderconfirmation.CurrentOrderRead(sql, schema)
-	} else {
-		sql = orderconfirmation.CurrentRead(sql, schema)
-	}
 	dbRows, err := pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, false, err
@@ -347,33 +379,36 @@ func auditIDTextToLabel(v *string, labels map[int64]string) *string {
 	return &label
 }
 
-func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery) (salesapp.OrdersSummary, error) {
+func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string) (salesapp.OrdersSummary, error) {
 	where, args, _ := orderListWhere(schema, query)
 	wsql := ""
 	if len(where) > 0 {
 		wsql = "WHERE " + strings.Join(where, " AND ")
 	}
 
+	// Accounting uses accepted orders. Share one JSON conversion between the
+	// legacy-compatible money expressions instead of serializing every column
+	// on every row repeatedly. OFFSET 0 keeps the lateral projection intact.
+	attrs := func(expr string) string { return strings.ReplaceAll(expr, "to_jsonb(o)", "fields.attrs") }
 	sql := fmt.Sprintf(`
-		SELECT count(*)::int AS orders,
-		       count(distinct o.customer_id)::int AS customers,
-		       COALESCE(to_char(COALESCE(SUM(%s),0), 'FM999999999999990.00'), '0.00') AS total_amount,
+		SELECT COALESCE(to_char(COALESCE(SUM(%s),0), 'FM999999999999990.00'), '0.00') AS total_amount,
 		       COALESCE(to_char(COALESCE(SUM(%s),0), 'FM999999999999990.00'), '0.00') AS paid_amount,
 		       COALESCE(to_char(COALESCE(SUM(%s),0), 'FM999999999999990.00'), '0.00') AS pending_settlement_amount
 		FROM %s.orders o
 		LEFT JOIN %s.customers c ON c.id = o.customer_id
 		LEFT JOIN %s.pay_statuses ps ON ps.id=o.pay_status_id
+		CROSS JOIN LATERAL (SELECT to_jsonb(o) AS attrs OFFSET 0) fields
 		%s
-	`, orderReceivableSQL("o"), resolutionpg.CashAmountSQL("o", "ps.name"), resolutionpg.DueAmountSQL("o", "ps.name"), schema, schema, schema, wsql)
+	`, attrs(orderReceivableSQL("o")), attrs(resolutionpg.CashAmountSQL("o", "ps.name")), attrs(resolutionpg.DueAmountSQL("o", "ps.name")), schema, schema, schema, attrs(wsql))
 
 	var s salesapp.OrdersSummary
-	if err := pool.QueryRow(ctx, sql, args...).Scan(&s.Orders, &s.Customers, &s.TotalAmount, &s.PaidAmount, &s.PendingSettlementAmount); err != nil {
+	if err := pool.QueryRow(ctx, sql, args...).Scan(&s.TotalAmount, &s.PaidAmount, &s.PendingSettlementAmount); err != nil {
 		return salesapp.OrdersSummary{}, err
 	}
-	// Pagination follows the proposed dates/content, while monetary totals keep
-	// the accepted ledger content until confirmation.
-	countSQL := fmt.Sprintf("SELECT count(*)::int,count(distinct o.customer_id)::int FROM %s.orders o LEFT JOIN %s.customers c ON c.id=o.customer_id %s", schema, schema, wsql)
-	if err := pool.QueryRow(ctx, orderconfirmation.CurrentRead(countSQL, schema), args...).Scan(&s.Orders, &s.Customers); err != nil {
+	countSQL := versions + fmt.Sprintf(
+		" SELECT count(*)::int,count(distinct o.customer_id)::int FROM versions o LEFT JOIN %s.customers c ON c.id=o.customer_id %s",
+		schema, orderconfirmation.CurrentRead(wsql, schema))
+	if err := pool.QueryRow(ctx, countSQL, args...).Scan(&s.Orders, &s.Customers); err != nil {
 		return salesapp.OrdersSummary{}, err
 	}
 	return s, nil
