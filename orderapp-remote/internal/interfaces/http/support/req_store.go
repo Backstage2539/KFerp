@@ -329,6 +329,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-PR825-QUERY", title: "PR-825 按里程碑和日期查询并精确汇总本台账匹配批次", status: "review", assignee: "Codex", evidence: "green_filtered_totals_postgres_test.go"},
 		{table: "req_dev", code: "DEV-PR825-UI", title: "PR-825 状态、时间区间筛选与数字维度求和交互", status: "review", assignee: "Codex", evidence: "quickToolbar.test.ts, ledgerFilter.test.ts"},
 		{table: "req_product", code: "PR-824-ORDER-FINANCE-RECONCILIATION", title: "员工订单在财务核对前直接编辑，对账后走更正与结账调整", status: "review", assignee: "Van", evidence: "docs/OP_MANUAL_FINANCE.md, docs/ACCEPTANCE_TESTS.md"},
+		{table: "req_dev", code: "DEV-PR824-STARTUP", title: "PR-824 启动回填保留已月结、已对账的历史代发单", status: "review", assignee: "Codex", evidence: "finance_locked_startup_test.go"},
 		{table: "req_dev", code: "DEV-PR824-ORDER", title: "PR-824 核对前整单编辑并保留履约、运费及收款事实", status: "review", assignee: "Codex", evidence: "order_finance_fulfillment_test.go"},
 		{table: "req_dev", code: "DEV-PR824-REVIEW", title: "PR-824 核实实收、批量对账、审批更正和月结保护", status: "review", assignee: "Codex", evidence: "order_finance_review_api_test.go, finance_review_test.go"},
 		{table: "req_dev", code: "DEV-PR824-UI", title: "PR-824 ERP 与员工小程序编辑及对账界面", status: "review", assignee: "Codex", evidence: "order-finance-panel-dom.test.js, employeeOrderFinance.test.ts"},

@@ -4121,6 +4121,8 @@ func TestRepairSubmittedDirectShipERPOrderDiscountsKeepsHistoricalPricingForInac
 	ctx := context.Background()
 	pool, schema := newCustomerFulfillmentTestDB(t)
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE VIEW %[1]s.product_bom_spec_authorities AS
+			SELECT id AS product_id, false AS configured FROM %[1]s.products;
 		CREATE TABLE IF NOT EXISTS %[1]s.customer_product_aliases (
 			id BIGSERIAL PRIMARY KEY,
 			customer_id BIGINT NOT NULL DEFAULT 0,
