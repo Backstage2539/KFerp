@@ -8,12 +8,16 @@ export interface MilestoneTrackData {
 
 // Reuse the grouping across the whole page. A batch's list card selection only
 // controls the value chips, never which stages or values contribute to progress.
-export function milestoneTracks(config: Config, rows: Batch[]): MilestoneTrackData[] {
+export function milestoneGroups(config: Config) {
   const groups = new Map(orderedGroups(config).map(name => [name, [] as Field[]]))
   for (const field of config.fields) {
     if (field.active) groups.get(field.group)?.push(field)
   }
-  const stages = [...groups].filter(([, fields]) => fields.length > 0)
+  return [...groups].filter(([, fields]) => fields.length > 0)
+}
+
+export function milestoneTracks(config: Config, rows: Batch[]): MilestoneTrackData[] {
+  const stages = milestoneGroups(config)
   // Reserve enough space for each caption on a single line of the 650rpx card.
   const compact = stages.length > 5 || stages.some(([name]) => name.length * stages.length > 24)
   return rows.map(batch => {

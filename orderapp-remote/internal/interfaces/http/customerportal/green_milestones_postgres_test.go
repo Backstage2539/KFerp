@@ -54,6 +54,16 @@ func testGreenMilestones(t *testing.T, pool *pgxpool.Pool, schema string, call f
 		if len(page.Rows) != 1 || page.Rows[0].No != no || !slices.Equal(page.Rows[0].TableFields, instances) || !slices.Equal(page.Rows[0].FilledTableFields, want) {
 			t.Fatalf("list %s expected filled_table_fields %v, got %+v", no, want, page.Rows)
 		}
+		// Filtering must observe the same table data as the milestone track.
+		dimension, _ := cfg.Active(field)
+		query := "q=" + url.QueryEscape(no) + "&stage=" + url.QueryEscape(dimension.Group)
+		var staged app.BatchPage
+		call("GET", "/list?"+query, nil, 200, &staged)
+		var stats struct{ Matched int }
+		call("GET", "/sum?field=quantity&"+query, nil, 200, &stats)
+		if (len(staged.Rows) == 1) != filled || stats.Matched != len(staged.Rows) {
+			t.Fatalf("stage %s: filled=%t, listed=%d, matched=%d", dimension.Group, filled, len(staged.Rows), stats.Matched)
+		}
 		return page.Rows[0]
 	}
 	no := newBatch("milestone-zero", greenObj{"temp": 0})

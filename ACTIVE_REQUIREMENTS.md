@@ -1,3 +1,8 @@
+### PR-825-GREEN-STAGE-SUM
+
+- 分支 `codex/green-stage-sum`，开发环境，Van 验收。DEV-PR825-QUERY 统一批次列表与全量汇总条件，DEV-PR825-UI 当前状态、时间区间及数字求和。
+- Go 全量测试通过，隔离 PostgreSQL 相关三包 272 项通过，覆盖状态回退、跨页精确求和、区间边界、权限与外部台账隔离。小程序 791 项、类型检查、构建和 36 页产物校验通过。微信开发者工具用模拟数据验证发酵和日期区间组合筛选，首屏 10 条，12 条匹配中有 11 条填写鲜果数量，合计 1324 kg。真实业务验收待 Van 确认。
+
 ### PR-824-ORDER-FINANCE-RECONCILIATION
 
 - 分支 `codex/order-finance-reconciliation-1227`，目标开发环境，待 Van 验收。DEV-PR824-ORDER 对账前整单编辑，DEV-PR824-REVIEW 财务核实与更正，DEV-PR824-UI 员工小程序和 ERP。

@@ -207,3 +207,27 @@
   border-radius: 16rpx;
   color: #19654a;
 }
+.ledger-stages { box-sizing: border-box; }
+.ledger-date-mode {
+  display: flex;
+  padding: 6rpx;
+  background: #f1f4f2;
+  border-radius: 18rpx;
+  margin-bottom: 20rpx;
+}
+.ledger-date-mode .ledger-action {
+  flex: 1;
+  min-height: 72rpx;
+  font-size: 27rpx;
+  color: #52665b;
+}
+.ledger-date-mode .ledger-active-mode {
+  color: #19654a;
+  background: #fff;
+  font-weight: 600;
+  border-radius: 14rpx;
+  box-shadow: 0 2rpx 6rpx rgba(17, 59, 37, .1);
+}
+.ledger-quick-date { max-height: 540rpx; }
+.ledger-quick-date .ledger-date { padding-top: 22rpx; padding-bottom: 24rpx; }
+.ledger-quick-day { max-height: 344rpx; }

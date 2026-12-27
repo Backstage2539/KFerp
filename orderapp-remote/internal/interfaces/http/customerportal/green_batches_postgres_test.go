@@ -262,11 +262,13 @@ func TestGreenBatchLedgerPostgresHTTP(t *testing.T) {
 	portal.me.Permissions = []string{app.Write, app.Configure}
 	testGreenMilestones(t, pool, schema, call, asset.ID)
 	testDateDimension(t, call)
+	testGreenFilteredTotals(t, &portal, call)
 
 	portal.me.Permissions = []string{app.Write}
 	call("GET", "/tables", nil, 200, nil)
 	call("PUT", "/tags/visibility", map[string]any{}, 403, nil)
 	portal.me.Permissions = nil
+	call("GET", "/sum?field=quantity", nil, 403, nil)
 	call("GET", "/tables", nil, 403, nil)
 	call("GET", "/tables/shed-log/rows", nil, 403, nil)
 	call("GET", "/templates", nil, 403, nil)

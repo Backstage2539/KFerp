@@ -646,7 +646,7 @@ it('scans the exact rack filter from the list with card scanning disabled',async
   const camera=vi.fn().mockResolvedValueOnce({result:'00001'}).mockRejectedValueOnce({errMsg:'scanCode:fail cancel'})
   Object.assign(uni,{scanCode:camera})
   await tap('扫一扫')
-  expect(api.queryBatches).toHaveBeenLastCalledWith('','created','desc','',{rack:'00001'})
+  expect(api.queryBatches).toHaveBeenLastCalledWith('','created','desc','',{rack:'00001'}, {})
   expect(text(root)).toContain('00001')
   const calls=api.queryBatches.mock.calls.length
   await tap('扫一扫')

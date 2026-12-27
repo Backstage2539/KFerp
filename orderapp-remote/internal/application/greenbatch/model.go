@@ -311,13 +311,27 @@ func (f Field) SelectionValues(raw json.RawMessage) ([]string, error) {
 	return names, nil
 }
 
-type BatchQuery struct {
-	Search  string
-	Sort    string
-	Order   string
-	Cursor  string
-	Filters map[string]string
+type DateRange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
 }
+
+type BatchQuery struct {
+	Stage      string
+	DateRanges map[string]DateRange
+	Search     string
+	Sort       string
+	Order      string
+	Cursor     string
+	Filters    map[string]string
+}
+
+type BatchSum struct {
+	Total   string `json:"total"`
+	Matched int64  `json:"matched"`
+	Filled  int64  `json:"filled"`
+}
+
 type BatchPage struct {
 	Rows []Batch `json:"rows"`
 	Next string  `json:"next"`

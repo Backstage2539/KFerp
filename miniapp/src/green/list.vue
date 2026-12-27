@@ -6,14 +6,15 @@ import { onHide, onReachBottom, onShow } from '@dcloudio/uni-app'
 import { fetchMe,logoutEmployee } from '../api/customerPortal'
 import { isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
-import { isDateField, localTime, cardStyle, cardFields, detailPath, type Batch, type Config } from '../utils/greenBatch'
+import { localTime, cardStyle, cardFields, detailPath, type Batch, type Config, type Field } from '../utils/greenBatch'
+import { formatRange, validCriteria, type GreenCriteria } from './queryCriteria'
 import { quickFilterIds, validFilters } from './quickFilters'
 import LedgerFilter from './LedgerFilter.vue'
 import { scanRack } from './rackScan'
 import BatchValue from './BatchValue.vue'
 import MilestoneTrack from './MilestoneTrack.vue'
 import { milestoneTracks } from './milestones'
-import { deleteBatch, errorText, queryBatches, exportBatches, getConfig } from './api'
+import { deleteBatch, errorText, queryBatches, sumBatches, type BatchSum, exportBatches, getConfig } from './api'
 const session = useSessionStore()
 const canConfigure = computed(() => session.permissions.includes('green_batches.configure'))
 const external=computed(()=>session.accountType==='green_external' || session.token?.startsWith('gx_'))
@@ -33,17 +34,35 @@ const sorts = [
   {label:'最近更新', key:'updated', order:'desc'},
   {label:'最早更新', key:'updated', order:'asc'},
 ]
-type Panel = 'sort' | 'manage' | 'filter' | 'export' | ''
+type Panel = 'sort' | 'manage' | 'filter' | 'export' | 'statistics' | 'sum' | ''
 const panel = ref<Panel>('')
+const sheetTitle = computed(() => {
+  switch (panel.value) {
+    case 'sort': return '排序方式'
+    case 'export': return '全量导出 Excel'
+    case 'statistics': return '统计'
+    case 'sum': return selectedNumber.value ? '求和结果' : '选择求和维度'
+    default: return '管理'
+  }
+})
 const quickId = ref('')
 const filters = ref<Record<string,string>>({})
 const photos = ref(false)
 const exporting = ref(false)
 const fieldById = computed(() => new Map(config.value?.fields.map(f => [f.id, f])))
 const quick = computed(() => config.value ? quickFilterIds(config.value).map(id => fieldById.value.get(id)!) : [])
-const chips = computed(() => Object.entries(filters.value).map(([id,value]) => ({
-  id, value, name: fieldById.value.get(id)?.name || (id === 'rack' ? '晒架号' : id),
-})))
+const criteria = ref<GreenCriteria>({})
+const chips = computed(() => {
+  const {stage, ranges} = criteria.value
+  const selected = Object.entries(filters.value).map(([id, value]) => ({
+    id, value, name: fieldById.value.get(id)?.name || (id === 'rack' ? '晒架号' : id),
+  }))
+  for (const [id, range] of Object.entries(ranges || {})) {
+    selected.push({ id, value: formatRange(range), name: fieldById.value.get(id)?.name || id })
+  }
+  if (stage) selected.unshift({id: '', value: stage, name: '当前状态'})
+  return selected
+})
 const filtered = computed(() => !!applied.value || chips.value.length > 0)
 const dirty = computed(() => query.value.trim() !== applied.value)
 
@@ -53,7 +72,37 @@ function openPanel(next: Panel, id = '') {
   if (next === 'export') photos.value = false
   panel.value = next
 }
-function closePanel() { panel.value = '' }
+function closePanel() {
+  panel.value = ''
+  resetSum()
+}
+
+const numericFields = computed(() => config.value?.fields.filter(f => f.active && f.kind === 'number') || [])
+const selectedNumber = ref<Field>()
+const sum = ref<BatchSum>()
+const sumError = ref('')
+let sumRequest = 0
+
+function resetSum() {
+  sumRequest++
+  sum.value = undefined
+  selectedNumber.value = undefined
+  sumError.value = ''
+}
+
+async function calculateSum(field: Field) {
+  const current = ++sumRequest
+  const token = session.token
+  selectedNumber.value = field
+  sumError.value = ''
+  sum.value = undefined
+  try {
+    const result = await sumBatches(applied.value, filters.value, criteria.value, field.id)
+    if (token === session.token && current === sumRequest) sum.value = result
+  } catch (e) {
+    if (token === session.token && current === sumRequest) sumError.value = errorText(e)
+  }
+}
 function openPage(url: string) {
   closePanel()
   go(url)
@@ -69,19 +118,23 @@ function clearQuery() {
   query.value = applied.value = ''
   return applyFilters({})
 }
-function applyFilters(next: Record<string,string>) {
+function applyFilters(next: Record<string,string>, extra: GreenCriteria = {}) {
   closePanel()
   if (next.rack !== scannedRack) scannedRack = undefined
   filters.value = next
+  criteria.value = extra
   return load()
-}
-function applyQuickDate(id: string, date: string) {
-  if (date && date !== filters.value[id]) return applyFilters({ ...filters.value, [id]: date })
 }
 function removeFilter(id: string) {
   const next = { ...filters.value }
-  delete next[id]
-  return applyFilters(next)
+  const extra = { ...criteria.value }
+  if (!id) delete extra.stage
+  else if (extra.ranges?.[id]) {
+    extra.ranges = { ...extra.ranges }
+    delete extra.ranges[id]
+    if (!Object.keys(extra.ranges).length) delete extra.ranges
+  } else delete next[id]
+  return applyFilters(next, extra)
 }
 function chooseSort(index: number) {
   closePanel()
@@ -229,6 +282,7 @@ async function load(reset = true, refreshConfig = false) {
     config.value = undefined
     query.value = applied.value = ''
     filters.value = {}
+    criteria.value = {}
     scannedRack = undefined
     sortIndex.value = 0
     closePanel()
@@ -251,11 +305,11 @@ async function load(reset = true, refreshConfig = false) {
       session.applyContext(me)
     }
     const sort = sorts[sortIndex.value]
-    const fetchList = () => queryBatches(applied.value, sort.key, sort.order, cursor, filters.value)
+    const fetchList = () => queryBatches(applied.value, sort.key, sort.order, cursor, filters.value, criteria.value)
     // When returning from settings, discard retired criteria before querying.
     // An unfiltered first page still loads alongside configuration.
     const refresh = refreshConfig || !config.value
-    const checkFilters = refresh && Object.keys(filters.value).length > 0
+    const checkFilters = refresh && chips.value.length > 0
     const [cfg, first] = await Promise.all([
       refresh ? getConfig() : config.value!,
       checkFilters ? undefined : fetchList(),
@@ -266,6 +320,7 @@ async function load(reset = true, refreshConfig = false) {
       // A scanned rack can still be queried independently of the manual picker.
       if (scannedRack && filters.value.rack === scannedRack) valid.rack = scannedRack
       filters.value = valid
+      criteria.value = validCriteria(cfg, criteria.value)
     }
     config.value = cfg
     const list = first ?? await fetchList()
@@ -322,18 +377,10 @@ onShow(() => { void refreshMiniappShareMenu() })
           <button class="tool-button primary create-batch" @tap="go('/green/batch')"><text class="plus">＋</text>新建批次</button>
         </view>
         <view v-if="quick.length" class="quick-strip">
-          <template v-for="item in quick" :key="item.id">
-            <picker v-if="isDateField(item)" class="quick-date" mode="date" :value="filters[item.id]" :aria-label="item.name"
-              @change="applyQuickDate(item.id, $event.detail.value)">
-              <view class="tool-button quick-item" :class="{ 'is-active': filters[item.id] }">
-                <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
-              </view>
-            </picker>
-            <button v-else class="tool-button quick-item" :aria-label="item.name"
-              :class="{ 'is-active': filters[item.id] }" @tap="openPanel('filter', item.id)">
-              <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
-            </button>
-          </template>
+          <button v-for="item in quick" :key="item.id" class="tool-button quick-item" :aria-label="item.name"
+            :class="{ 'is-active': filters[item.id] || criteria.ranges?.[item.id] }" @tap="openPanel('filter', item.id)">
+            <text class="quick-name">{{ item.name }}</text><view class="down-arrow" />
+          </button>
           <button class="tool-button all-filters" :class="{ 'is-active': chips.length }" aria-label="全部筛选" @tap="openPanel('filter')">
             <view class="funnel-icon" />筛选<text v-if="chips.length">{{ chips.length }}</text>
           </button>
@@ -348,21 +395,24 @@ onShow(() => { void refreshMiniappShareMenu() })
         </button>
         <button class="tool-button manage-button" @tap="openPanel('manage')"><view class="manage-icon" />管理</button>
       </view>
-      <view v-if="chips.length || (dirty && applied)" class="query-chips">
+      <view v-if="filtered" class="query-chips">
         <button v-if="dirty && applied" class="tool-button query-chip" @tap="submitSearch('')">搜索 {{ applied }} ×</button>
         <button v-for="chip in chips" :key="chip.id" class="tool-button query-chip"
           :aria-label="'移除'+chip.name+'筛选'" @tap="removeFilter(chip.id)">
           <text class="chip-name">{{ chip.name }} {{ chip.value }}</text><text>×</text>
         </button>
-        <button v-if="chips.length > 1" class="tool-button clear-filters" @tap="applyFilters({})">清空筛选</button>
+        <view class="filtered-actions">
+          <button class="tool-button clear-filters" @tap="chips.length ? applyFilters({}) : clearQuery()">{{ chips.length ? '清空筛选' : '清空搜索' }}</button>
+          <button class="tool-button stats-button" @tap="openPanel('statistics')">统计</button>
+        </view>
       </view>
     </template>
     <LedgerFilter v-if="panel==='filter' && config" :config="config" :filters="filters"
-      :quick-id="quickId" @apply="applyFilters" @close="closePanel" />
+      :quick-id="quickId" :criteria="criteria" @apply="applyFilters" @close="closePanel" />
     <view v-if="panel && panel!=='filter'" class="query-mask" @tap="closePanel" @touchmove.stop.prevent>
       <view class="query-sheet" @tap.stop>
         <view class="sheet-title">
-          <text>{{ panel==='sort' ? '排序方式' : panel==='export' ? '全量导出 Excel' : '管理' }}</text>
+          <text>{{ sheetTitle }}</text>
           <button class="tool-button close-sheet" aria-label="关闭" @tap="closePanel">×</button>
         </view>
         <template v-if="panel==='sort'">
@@ -370,6 +420,29 @@ onShow(() => { void refreshMiniappShareMenu() })
             :class="{'is-active': index===sortIndex}" @tap="chooseSort(index)">
             <text>{{ item.label }}</text><text v-if="index===sortIndex">✓</text>
           </button>
+        </template>
+        <button v-else-if="panel==='statistics'" class="tool-button sheet-item" @tap="openPanel('sum')">
+          求和<view class="next-arrow" />
+        </button>
+        <template v-else-if="panel==='sum'">
+          <view v-if="selectedNumber" class="sum-result">
+            <text class="sum-label">{{ selectedNumber.name }}</text>
+            <template v-if="sum">
+              <text class="sum-total">{{ sum.total }}{{ selectedNumber.id === 'quantity' ? ' kg' : '' }}</text>
+              <text class="sum-count">筛选到 {{ sum.matched }} 个批次，{{ sum.filled }} 个有值</text>
+            </template>
+            <view v-else-if="sumError" class="sum-error">
+              <text>{{ sumError }}</text>
+              <button class="tool-button" @tap="calculateSum(selectedNumber)">重试</button>
+            </view>
+            <text v-else class="sum-count">正在计算…</text>
+            <button class="tool-button sum-again" @tap="resetSum">更换维度</button>
+          </view>
+          <scroll-view v-else-if="numericFields.length" scroll-y class="sum-options">
+            <button v-for="field in numericFields" :key="field.id" class="tool-button sheet-item sum-field"
+              @tap="calculateSum(field)"><text>{{ field.name }}</text><view class="next-arrow" /></button>
+          </scroll-view>
+          <text v-else class="export-tip">没有可求和的数字维度</text>
         </template>
         <template v-else-if="panel==='manage'">
           <button class="tool-button sheet-item" @tap="openPage('/green/tables')">表格管理<view class="next-arrow" /></button>
@@ -437,10 +510,8 @@ onShow(() => { void refreshMiniappShareMenu() })
 .scan-icon::after {width:11rpx;height:42rpx}
 .scan-line {position:absolute;top:50%;left:-4rpx;width:34rpx;height:3rpx;background:currentColor;transform:translateY(-50%);z-index:1}
 .quick-strip {align-items:stretch;gap:10rpx;margin-top:14rpx}
-.batch-list .quick-item,.batch-list .all-filters {background:#f1f4f2;flex:1;gap:9rpx;font-size:26rpx;min-height:42px;padding:6rpx 5rpx;box-sizing:border-box}
-.quick-date {flex:1;min-width:0}
-.quick-date .quick-item {height:100%}
-.quick-name {min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+.batch-list .quick-item,.batch-list .all-filters {background:#f1f4f2;flex:1 1 auto;width:auto;gap:9rpx;font-size:26rpx;min-height:42px;padding:6rpx 5rpx;box-sizing:border-box}
+.quick-name {min-width:0;max-width:7em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .batch-list .all-filters {background:white;box-shadow:inset 0 0 0 1px #dce5df;flex:none;min-width:145rpx;padding-inline:12rpx}
 .down-arrow,.next-arrow {width:11rpx;height:11rpx;border-right:3rpx solid currentColor;border-bottom:3rpx solid currentColor;transform:rotate(45deg);margin:-6rpx 4rpx 0 2rpx;flex-shrink:0}
 .next-arrow {transform:rotate(-45deg);margin-top:0;color:#77867f}
@@ -459,7 +530,17 @@ onShow(() => { void refreshMiniappShareMenu() })
 .batch-list .query-chip,.batch-list .tool-button.is-active {color:#19654a;background:#e2f2e9;font-weight:600}
 .batch-list .query-chip,.batch-list .clear-filters {min-height:38px;font-size:25rpx;padding:10rpx 15rpx;border-radius:13rpx;max-width:100%;word-break:break-all}
 .chip-name {min-width:0;text-align:left}
+.filtered-actions {display:flex;align-items:center;gap:8rpx;margin-left:auto}
 .batch-list .clear-filters {color:#28624a}
+.batch-list .stats-button {min-height:38px;font-size:26rpx;padding:0 24rpx;font-weight:600;color:white;background:#206349;border-radius:13rpx}
+.sum-options {max-height:54vh}
+.batch-list .sum-field {text-align:left;word-break:break-all;padding-top:16rpx;padding-bottom:16rpx}
+.sum-result {display:flex;flex-direction:column;align-items:center;padding:20rpx 0 6rpx;text-align:center;word-break:break-all}
+.sum-label {font-size:30rpx;font-weight:600}
+.sum-total {color:#19654a;font-size:58rpx;font-weight:700;margin:12rpx 0;max-width:100%}
+.sum-count {font-size:27rpx;color:#50665b;margin-top:8rpx}
+.sum-error {margin-top:12rpx;color:#a63631}
+.batch-list .sum-again {margin-top:36rpx;width:100%;color:#19654a;background:#e2f2e9;font-weight:600}
 .query-mask {position:fixed;inset:0;top:0;right:0;bottom:0;left:0;z-index:60;background:rgba(10,28,20,.34);display:flex;align-items:flex-end}
 .query-sheet {width:100%;background:white;border-radius:36rpx 36rpx 0 0;box-sizing:border-box;padding:10rpx 28rpx calc(32rpx + env(safe-area-inset-bottom))}
 .sheet-title {justify-content:space-between;font-weight:600;font-size:33rpx;margin-bottom:18rpx;padding:4rpx 0 10rpx 8rpx;border-bottom:1px solid #edf1ee}

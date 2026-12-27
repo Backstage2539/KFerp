@@ -1,3 +1,4 @@
+import type { GreenCriteria } from './queryCriteria'
 import { buildAPIURL, miniRequest, miniUpload, isUnauthorizedRequestError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import type { Batch, Config, Tag, Value } from '../utils/greenBatch'
@@ -87,10 +88,31 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试'
 }
 
-export function queryBatches(q:string,sort:string,order:string,cursor:string,filters:Record<string,string>){
- const parts=Object.entries({q,sort,order,cursor,filters:JSON.stringify(filters)}).map(([key,value])=>key+'='+encodeURIComponent(value))
- return request<{rows:Batch[];next:string}>('/list?'+parts.join('&'))
+function batchParams(q: string, filters: Record<string, string>, criteria: GreenCriteria, extra: Record<string, string>) {
+  const params: Record<string, string> = {q, filters: JSON.stringify(filters), ...extra}
+  if (criteria.stage) params.stage = criteria.stage
+  if (criteria.ranges && Object.keys(criteria.ranges).length) {
+    params.date_ranges = JSON.stringify(criteria.ranges)
+  }
+  return Object.entries(params).map(([key, value]) => key + '=' + encodeURIComponent(value)).join('&')
 }
+
+export function queryBatches(q: string, sort: string, order: string, cursor: string,
+  filters: Record<string, string>, criteria: GreenCriteria = {}) {
+  const params = batchParams(q, filters, criteria, {sort, order, cursor})
+  return request<{rows: Batch[]; next: string}>('/list?' + params)
+}
+
+export interface BatchSum {
+  total: string
+  filled: number
+  matched: number
+}
+
+export function sumBatches(q: string, filters: Record<string, string>, criteria: GreenCriteria, field: string) {
+  return request<BatchSum>('/sum?' + batchParams(q, filters, criteria, {field}))
+}
+
 export async function exportBatches(photos:boolean){
  const session=useSessionStore(),token=session.token
  const file=await uni.downloadFile({url:buildAPIURL(base+'/export?photos='+(photos?'1':'0')),header:{Authorization:'Bearer '+token}})
