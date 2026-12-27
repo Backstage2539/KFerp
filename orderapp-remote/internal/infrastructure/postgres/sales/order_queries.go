@@ -27,6 +27,13 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	for i := range rows {
 		ids[i] = rows[i].ID
 	}
+	var bills map[int64]string
+	if strings.TrimSpace(query.Scope) == "fulfillment" {
+		bills, err = r.fulfillmentBillStatuses(ctx, ids)
+		if err != nil {
+			return salesapp.OrderListResult{}, err
+		}
+	}
 	states, err := r.financeStates(ctx, ids)
 	if err != nil {
 		return salesapp.OrderListResult{}, err
@@ -34,6 +41,7 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	for i := range rows {
 		v := &rows[i]
 		v.FinanceReview = states[v.ID]
+		v.FulfillmentBillStatus = bills[v.ID]
 		financeDisplay(v.FinanceReview, v.GrandTotal, &v.PaidAmount, &v.UnpaidAmount)
 	}
 	logSlowOrdersStage("list", startedAt, len(rows))

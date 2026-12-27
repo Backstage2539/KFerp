@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   customerBillingTotals,
   customerBillingRowClass,
+  customerOrderPayment,
   isCustomerOrderFullyPaid,
   pageSelectionState,
   togglePageSelection,
@@ -79,5 +80,44 @@ test('缺失或无效的金额不能当成零，订单已关闭或使用库存�
     const row = { grand_total, unpaid_amount: '', finance_review: { actual_cents: null } }
     assert.equal(customerBillingRowClass({ ...row, fulfillment_mode: 'stock', pay_status: '' }, true), 'order-row-unpaid')
     assert.equal(customerBillingRowClass({ ...row, resolution_status: 'closed', pay_status: '未付款' }), 'order-row-unpaid')
+  }
+})
+
+test('履约账单已结清时保留订单应收，已发货才标记完成', () => {
+  const stock = { grand_total: '.00', fulfillment_mode: 'stock', pay_status: '', fulfillment_bill_status: 'settled' }
+  assert.deepEqual(customerOrderPayment(stock, true), {
+    amount: '0.00', label: '已结账', rowClass: 'order-row-complete',
+  })
+  assert.deepEqual(customerOrderPayment({ grand_total: '1128.00', pay_status: '已付款', fulfillment_bill_status: 'settled' }), {
+    amount: '1128.00', label: '已结账', rowClass: '',
+  })
+  for (const fulfillment_bill_status of ['', 'paid', undefined]) {
+    assert.equal(customerOrderPayment({ ...stock, fulfillment_bill_status }).label, '本单无应收')
+  }
+})
+
+test('费用未出账与账单未结清仅替代零元库存代发的收款提示', () => {
+  for (const [fulfillment_bill_status, label] of [['unbilled', '费用未出账'], ['outstanding', '已出账 · 未结清']]) {
+    const stock = { fulfillment_bill_status, fulfillment_mode: 'stock', grand_total: 0 }
+    assert.deepEqual(customerOrderPayment(stock, true), {
+      amount: '0.00', label, rowClass: fulfillment_bill_status === 'outstanding' ? 'order-row-unpaid' : '',
+    })
+    assert.equal(customerOrderPayment({ ...stock, grand_total: '0.01', pay_status: '部分付款' }).label, '部分付款')
+    assert.equal(customerOrderPayment({ ...stock, fulfillment_mode: 'on_demand', pay_status: '未付款' }).label, '未付款')
+  }
+})
+
+test('金额无效、订单关闭或作废时不套用履约账单状态', () => {
+  const stock = { fulfillment_mode: 'stock', grand_total: '.00' }
+  for (const row of [
+    ...[null, undefined, '', '无', '-1.00', false, '9'.repeat(400), [0]].map(grand_total => ({ ...stock, grand_total })),
+    { ...stock, resolution_status: 'closed' },
+    { ...stock, resolution_status: 'closed', grand_total: '20.00', pay_status: '未付款' },
+    { ...stock, is_void: true },
+    { ...stock, resolution_status: 'cancelled' },
+  ]) {
+    for (const fulfillment_bill_status of ['settled', 'unbilled', 'outstanding']) {
+      assert.deepEqual(customerOrderPayment({ ...row, fulfillment_bill_status }, true), customerOrderPayment(row, true))
+    }
   }
 })

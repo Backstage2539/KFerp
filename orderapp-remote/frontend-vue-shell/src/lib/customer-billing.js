@@ -16,12 +16,19 @@ export function isCustomerOrderFullyPaid(value) {
 // The list carries the current receivable after credits. Missing amounts and
 // unverified payments must never be inferred from an empty unpaid_amount.
 export function customerOrderPayment(row, shipped = false) {
-  const raw = String(row?.grand_total ?? '').trim()
-  const amount = /^(?:\d+|\d*\.\d{1,2})$/.test(raw) ? Number(raw).toFixed(2) : ''
+  const total = row?.grand_total
+  const raw = typeof total === 'number' || typeof total === 'string' ? String(total).trim() : ''
+  const value = /^(?:\d+|\d*\.\d{1,2})$/.test(raw) ? Number(raw) : NaN
+  const amount = Number.isFinite(value) ? value.toFixed(2) : ''
   const status = String(row?.pay_status || '').trim()
+  const bill = amount && !row.is_void && !['closed', 'cancelled', 'canceled'].includes(row.resolution_status)
+    ? row.fulfillment_bill_status : ''
+  if (bill === 'settled') return { amount, label: '已结账', rowClass: shipped ? 'order-row-complete' : '' }
   if (amount === '0.00') {
     if (row.resolution_status === 'closed') return { amount, label: '已关闭 · 无应收', rowClass: '' }
     if (row.fulfillment_mode === 'stock') {
+      if (bill === 'unbilled') return { amount, label: '费用未出账', rowClass: '' }
+      if (bill === 'outstanding') return { amount, label: '已出账 · 未结清', rowClass: 'order-row-unpaid' }
       return { amount, label: '本单无应收', note: '运费和服务费另结', rowClass: '' }
     }
     if (status === '无需收款') return { amount, label: status, rowClass: '' }

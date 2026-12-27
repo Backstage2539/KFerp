@@ -636,6 +636,7 @@ type OrdersSummary struct {
 }
 
 type OrderRow struct {
+	FulfillmentBillStatus string                   `json:"fulfillment_bill_status,omitempty"`
 	HasPaymentVoucher     bool                     `json:"has_payment_voucher,omitempty"`
 	FinanceReview         *OrderFinanceState       `json:"finance_review,omitempty"`
 	FulfillmentProgress   *progressdomain.Progress `json:"fulfillment_progress,omitempty"`
