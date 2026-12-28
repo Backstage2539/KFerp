@@ -195,7 +195,7 @@ func (r *Repository) resolveRow(ctx context.Context, tx pgx.Tx, carrier int64, v
 	var grouped bool
 	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(DISTINCT no),EXISTS(
 		SELECT 1 FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id
-		WHERE s.order_id=$1 AND e.shipping_return_group_id IS NOT NULL)
+		WHERE s.order_id=$1 AND s.released_at IS NULL AND e.shipping_return_group_id IS NOT NULL)
 		FROM (SELECT tracking_no AS no FROM %[1]s.order_shipping_trackings WHERE order_id=$1
 		UNION SELECT ship_tracking_no FROM %[1]s.orders WHERE id=$1) x WHERE trim(no)<>''`, r.schema), v.OrderID).Scan(&trackingCount, &grouped)
 	if e != nil {
@@ -216,7 +216,7 @@ func (r *Repository) resolveRow(ctx context.Context, tx pgx.Tx, carrier int64, v
 		return v, e
 	}
 	var billed, actual, shipmentID, shipmentOrderID, shipmentCustomerID int64
-	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,actual_cents,billed_cents,revision,order_id,customer_id FROM %s.freight_actual_shipments WHERE carrier_id=$1 AND tracking_no=$2`, r.schema), carrier, v.TrackingNo).Scan(&shipmentID, &actual, &billed, &v.Revision, &shipmentOrderID, &shipmentCustomerID)
+	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id,actual_cents,billed_cents,revision,order_id,customer_id FROM %s.freight_actual_shipments WHERE carrier_id=$1 AND tracking_no=$2 AND released_at IS NULL`, r.schema), carrier, v.TrackingNo).Scan(&shipmentID, &actual, &billed, &v.Revision, &shipmentOrderID, &shipmentCustomerID)
 	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 		return v, e
 	}
@@ -331,7 +331,6 @@ func (r *Repository) ReverseEntry(ctx context.Context, id int64, key, reason, ac
 	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('freight-actual-posting'))`); e != nil {
 		return e
 	}
-	var sid, cid, previousActual, previousBilled, actual, billed, latest, returnGroup int64
 	var oldKey string
 	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT request_key FROM %s.freight_actual_entries WHERE request_key=$1`, r.schema), "reverse:"+key).Scan(&oldKey)
 	if e == nil {
@@ -340,7 +339,18 @@ func (r *Repository) ReverseEntry(ctx context.Context, id int64, key, reason, ac
 	if !errors.Is(e, pgx.ErrNoRows) {
 		return e
 	}
-	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT e.shipment_id,s.customer_id,e.previous_actual_cents,e.previous_billed_cents,s.actual_cents,s.billed_cents,(SELECT max(id) FROM %[1]s.freight_actual_entries WHERE shipment_id=s.id),coalesce(e.shipping_return_group_id,0) FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE e.id=$1 FOR UPDATE OF s`, r.schema), id).Scan(&sid, &cid, &previousActual, &previousBilled, &actual, &billed, &latest, &returnGroup)
+	if e = r.reverseEntryTx(ctx, tx, id, "reverse:"+key, reason, actor); e != nil {
+		return e
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *Repository) reverseEntryTx(ctx context.Context, tx pgx.Tx, id int64, key, reason, actor string) error {
+	var sid, cid, previousActual, previousBilled, actual, billed, latest, returnGroup int64
+	e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT e.shipment_id,s.customer_id,e.previous_actual_cents,e.previous_billed_cents,s.actual_cents,s.billed_cents,(SELECT max(id) FROM %[1]s.freight_actual_entries WHERE shipment_id=s.id),coalesce(e.shipping_return_group_id,0) FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE e.id=$1 AND s.released_at IS NULL FOR UPDATE OF s`, r.schema), id).Scan(&sid, &cid, &previousActual, &previousBilled, &actual, &billed, &latest, &returnGroup)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return fmt.Errorf("运费来源不存在或运单已解除关联")
+	}
 	if e != nil {
 		return e
 	}
@@ -362,7 +372,7 @@ func (r *Repository) ReverseEntry(ctx context.Context, id int64, key, reason, ac
 		return fmt.Errorf("来源已结算或关账，禁止覆盖或撤销")
 	}
 	var reverseID int64
-	e = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.freight_actual_entries(shipment_id,request_key,actual_cents,target_cents,delta_cents,previous_actual_cents,previous_billed_cents,reason,created_by,reverses_id)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)RETURNING id`, r.schema), sid, "reverse:"+key, previousActual, previousBilled, previousBilled-billed, actual, billed, reason, actor, id).Scan(&reverseID)
+	e = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.freight_actual_entries(shipment_id,request_key,actual_cents,target_cents,delta_cents,previous_actual_cents,previous_billed_cents,reason,created_by,reverses_id)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)RETURNING id`, r.schema), sid, key, previousActual, previousBilled, previousBilled-billed, actual, billed, reason, actor, id).Scan(&reverseID)
 	if e != nil {
 		return e
 	}
@@ -374,10 +384,7 @@ func (r *Repository) ReverseEntry(ctx context.Context, id int64, key, reason, ac
 	if _, e = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.freight_actual_shipments SET actual_cents=$2,billed_cents=$3,revision=revision+1 WHERE id=$1`, r.schema), sid, previousActual, previousBilled); e != nil {
 		return e
 	}
-	if e = r.Audit(ctx, tx, actor, "freight_actual", id, "reverse", nil, map[string]any{"reason": reason, "reversal_id": reverseID}); e != nil {
-		return e
-	}
-	return tx.Commit(ctx)
+	return r.Audit(ctx, tx, actor, "freight_actual", id, "reverse", nil, map[string]any{"reason": reason, "reversal_id": reverseID})
 }
 
 func (r *Repository) lockShipmentFees(ctx context.Context, tx pgx.Tx, sid int64) error {

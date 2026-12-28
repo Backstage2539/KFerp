@@ -1344,6 +1344,7 @@ func editDataForAPI(ed *OrderEditData) map[string]any {
 		"ship_status_id":                      strconv.FormatInt(ed.ShipStatusID, 10),
 		"ship_method":                         ed.ShipMethod,
 		"ship_tracking_no":                    ed.ShipTrackingNo,
+		"shipping_return_managed":             ed.ShippingReturnManaged,
 		"logistics_company_id":                ed.LogisticsCompanyID,
 		"logistics_product_id":                ed.LogisticsProductID,
 		"prepayment_amount":                   ed.PrepaymentAmount,

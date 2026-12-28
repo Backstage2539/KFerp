@@ -33,7 +33,7 @@ func (r *Repository) EditableTx(ctx context.Context, q Queryer, id int64) error 
 		return nil
 	}
 	var locked bool
-	e := q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.freight_actual_shipments WHERE order_id=$1 AND revision>0) OR EXISTS(SELECT 1 FROM %[1]s.customer_fee_items f JOIN %[1]s.freight_actual_entries e ON f.source_type='freight_actual' AND f.source_id=e.id JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE s.order_id=$1)`, r.schema), id).Scan(&locked)
+	e := q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.freight_actual_shipments WHERE order_id=$1 AND revision>0 AND released_at IS NULL) OR EXISTS(SELECT 1 FROM %[1]s.customer_fee_items f JOIN %[1]s.freight_actual_entries e ON f.source_type='freight_actual' AND f.source_id=e.id JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE s.order_id=$1 AND s.released_at IS NULL)`, r.schema), id).Scan(&locked)
 	if e != nil {
 		return e
 	}

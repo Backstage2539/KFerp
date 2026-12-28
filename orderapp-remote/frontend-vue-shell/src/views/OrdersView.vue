@@ -130,7 +130,7 @@
             <div v-for="c in r.candidates" :key="c.order_id" class="return-candidate">
               <span>候选订单 <button type="button" class="order-link" @click="openOrderDetailDrawer({ id: c.order_id, order_no: c.order_no, customer: c.customer_name })">{{ c.order_no || '#' + c.order_id }}</button></span>
               <span>{{ c.customer_name }}<template v-if="c.order_date"> · {{ c.order_date }}</template></span>
-              <small :class="{ ready: c.can_select }">{{ c.can_select ? '可发货' : (c.block_reason || '尚未满足发货条件') }}</small>
+              <small :class="{ ready: c.can_select }">{{ c.can_select ? (c.correction ? '可更正运单' : '可发货') : (c.block_reason || '尚未满足发货条件') }}</small>
               <button type="button" class="pick-return" @click="openReturnPicker(c)">核对快递单</button>
             </div>
           </li>
@@ -238,7 +238,7 @@
                 <div v-else class="shipping-summary">
                   <span>{{ senderDisplay(row) }}</span>
                   <button v-if="visibleReturnCandidates.get(Number(row.id))?.length" type="button" class="pick-return" @click.stop="openReturnPicker(row)">
-                    选择快递单（{{ visibleReturnCandidates.get(Number(row.id)).length }}）
+                    {{ hasCorrectionCandidates(row) ? '重新选择快递单' : '选择快递单' }}（{{ visibleReturnCandidates.get(Number(row.id)).length }}）
                   </button>
                   <strong :title="row.ship_tracking_no || ''">{{ formatTrackingSummary(row.ship_tracking_no) }}</strong>
                 </div>
@@ -298,7 +298,7 @@
             <h3>{{ activeOrderDetail?.order_no || '订单详情' }}</h3>
             <p>{{ activeOrderDetail?.customer || '-' }} · 单据 {{ activeOrderDetail?.document_date || activeOrderDetail?.order_date || '-' }} · 订单 {{ activeOrderDetail?.order_date || '-' }}</p>
           </div>
-          <button class="secondary" type="button" @click="closeOrderDetailDrawer">关闭</button>
+          <button class="secondary" type="button" :disabled="shippingCorrectionPanel?.saving" @click="closeOrderDetailDrawer">关闭</button>
         </div>
         <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
         <div v-if="shippingMessage" class="notice ok">{{ shippingMessage }}</div>
@@ -306,14 +306,18 @@
  <OrderConfirmationPanel v-if="activeOrderDetail.confirmation_required" :order-id="Number(activeOrderDetail.id)" :customer-id="Number(activeOrderDetail.customer_id)" @updated="refreshConfirmationOrder" />
           <section v-show="!drawerRetained" class="drawer-section">
             <h4>收件信息</h4>
-            <div v-if="!activeOrderDetail.confirmation_required" :id="`order-recipient-${activeOrderDetail.id}`" class="recipient-editor"></div>
-            <div class="drawer-status-grid recipient-preview">
+            <div v-if="!activeOrderDetail.confirmation_required" :id="`order-recipient-${activeOrderDetail.id}`" class="recipient-editor" v-show="!shippedDirectShip"></div>
+            <div class="drawer-status-grid recipient-preview" :class="{ shipped: shippedDirectShip }">
               <span>收件人：{{ activeOrderDetail.receiver_name || '-' }}</span>
               <span>电话：{{ activeOrderDetail.receiver_phone || '-' }}</span>
               <span>公司：{{ activeOrderDetail.receiver_company || '-' }}</span>
               <span v-if="activeOrderDetail.confirmation_required">来源：{{ activeOrderDetail.portal_service_code || '-' }}</span>
               <span class="wide-item">地址：{{ activeOrderDetail.receiver_address || '-' }}</span>
+              <span v-if="shippedDirectShip" class="wide-item">快递单号：{{ activeOrderDetail.ship_tracking_no || '未关联' }}</span>
             </div>
+            <OrderShippingCorrection ref="shippingCorrectionPanel" v-if="canCorrectShipping" :key="activeOrderDetail.id"
+              :order-id="Number(activeOrderDetail.id)" :can-select="hasCorrectionCandidates(activeOrderDetail)"
+              @saved="shippingCorrectionSaved" @pick="openReturnPicker(activeOrderDetail)" />
           </section>
           <section v-if="!activeOrderDetail.confirmation_required" class="drawer-section">
             <h4>{{ drawerRetained ? '付款信息' : '付款与交付' }}</h4>
@@ -334,7 +338,7 @@
                   </option>
                 </select>
               </label>
-              <label v-if="activeOrderDetail.confirmation_required || !orderEditorCanEdit" class="tracking-fill">
+              <label v-if="!activeOrderCopyID() && !shippedDirectShip && (activeOrderDetail.confirmation_required || !orderEditorCanEdit)" class="tracking-fill">
                 <span>快递单号（可多个）</span>
                 <div class="tracking-fill-row">
                   <textarea v-model.trim="drawerTrackingNo" rows="3" placeholder="多个单号可用换行、逗号或分号分隔" />
@@ -490,6 +494,7 @@
 <script setup>
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import ShippingReturnReview from '../components/ShippingReturnReview.vue'
+import OrderShippingCorrection from '../components/OrderShippingCorrection.vue'
 import ShippingReturnPicker from '../components/ShippingReturnPicker.vue'
 import OrderBatchStatusDialog from '../components/OrderBatchStatusDialog.vue'
 import OrderDetailsCopyButton from '../components/OrderDetailsCopyButton.vue'
@@ -519,7 +524,7 @@ import { resolutionStatus } from '../lib/order-resolution'
 import { invoiceStatusLabel, invoiceStatusTone } from '../lib/order-invoice'
 import { productKindLabel, orderQuoteSourceSummary } from '../lib/order-entry'
 import { orderListSelectionState, selectableOrderIDs, toggleOrderPageSelection } from '../lib/order-list-selection'
-import { formatTrackingSummary, isOrderShipReady, trackingInputSummary, isNonCourierShipMethod, orderDeliveryLabel } from '../lib/order-shipping'
+import { formatTrackingSummary, isOrderShipReady, trackingInputSummary, normalizeTrackingInput, isNonCourierShipMethod, orderDeliveryLabel } from '../lib/order-shipping'
 import { orderTypeLabels, shouldToggleOrderRow, createOrderInlineDetails } from '../lib/order-list-inline'
 import { orderListScopeForRequest } from '../lib/order-scope'
 import { actorHasFullViewAccess, isCustomerAccountMode } from '../lib/menu-permissions.js'
@@ -592,6 +597,20 @@ const editorFeeSummary = ref(null)
 const editorDeliveryMode = ref(null)
 const drawerRetained = computed(() => isCustomerStockOrder({ delivery_mode: editorDeliveryMode.value ?? activeOrderDetail.value?.delivery_mode }))
 const orderEditorCanEdit = ref(false)
+const shippingCorrectionPanel = ref(null)
+const shippingRevision = ref(0)
+const shippedDirectShip = computed(() => {
+  const row = activeOrderDetail.value
+  return !activeOrderCopyID() && row?.shipping_return_managed !== false && row?.portal_service_code === 'direct_ship' && ['stock', 'on_demand'].includes(row.fulfillment_mode)
+    && isShipped(row) && !isNonCourierShipMethod(row.ship_method)
+})
+const canCorrectShipping = computed(() => {
+  const row = activeOrderDetail.value
+  return shippedDirectShip.value && row.shipping_return_managed === true && canManageShippingReturns.value
+    && !drawerRetained.value && !row.confirmation_required && (!row.confirmation_status || row.confirmation_status === 'accepted')
+    && !row.fulfillment_paused && (!row.resolution_status || row.resolution_status === 'open') && row.ship_method !== 'self_pickup'
+    && normalizeTrackingInput(row.ship_tracking_no).length <= 1
+})
 const drawerTrackingNo = ref('')
 const drawerTrackingSaving = ref(false)
 const salesOrderDrawerOpen = ref(false)
@@ -806,6 +825,7 @@ function openOrderDetailDrawer(row) {
 }
 
 function closeOrderDetailDrawer() {
+  if (shippingCorrectionPanel.value?.saving) return
   detailSequence++
   orderDetailDrawerOpen.value = false
   activeOrderDetail.value = null
@@ -856,7 +876,8 @@ async function loadOrderDetail(id) {
       edit_followups: editData.edit_followups || [],
       order_type: (data.order_types || []).find(type => Number(type.id) === Number(editData.order_type_id))?.name || editData.order_type || activeOrderDetail.value?.order_type,
       pay_status: editData.pay_status || activeOrderDetail.value?.pay_status,
-      ship_status: activeOrderDetail.value?.ship_status || editData.ship_status,
+      ship_status: activeOrderDetail.value?.ship_status || editData.ship_status
+        || shipStatuses.value.find(status => Number(status.id) === Number(editData.ship_status_id))?.name,
       process_status: activeOrderDetail.value?.process_status || editData.process_status,
     }
     if (editData.fulfillment_mode) {
@@ -924,7 +945,7 @@ function orderTraceSourceLines(row = {}, type = 'quote') {
 
 function orderEntryPanelKey() {
   const id = Number(activeOrderDetail.value?.id || 0)
-  return `${id}-${activeOrderCopyID() ? 'copy' : 'edit'}`
+  return `${id}-${activeOrderCopyID() ? 'copy' : 'edit'}-${shippingRevision.value}`
 }
 
 async function loadPage(nextPage) {
@@ -1052,6 +1073,7 @@ const bulkResolutionOpen = ref(false)
 async function voidSelectedOrders() { bulkResolutionOpen.value = true }
 
 function copyOrder(row) {
+  if (shippingCorrectionPanel.value?.saving) return
   const id = Number(row?.id || 0)
   if (!id) return
   activeOrderDetail.value = { ...row }
@@ -1098,7 +1120,7 @@ async function generateShippingExcel() {
 async function fillOrderTracking() {
   const orderID = Number(activeOrderDetail.value?.id || 0)
   const trackingNo = trackingInputSummary(drawerTrackingNo.value)
-  if (!orderID || !trackingNo) return
+  if (!orderID || !trackingNo || activeOrderCopyID() || shippedDirectShip.value) return
   drawerTrackingSaving.value = true
   shippingError.value = ''
   shippingMessage.value = ''
@@ -1171,12 +1193,15 @@ const visibleReturnCandidates = computed(() => {
   }
   return byOrder
 })
+function hasCorrectionCandidates(row) {
+  return visibleReturnCandidates.value.get(Number(row.id))?.some(candidate => candidate.correction) || false
+}
 const pickerRows = computed(() => returnPicker.value?.batchId === activeReturnID.value
   ? visibleReturnCandidates.value.get(returnPicker.value?.id) || []
   : [])
 const canManageShippingReturns = computed(() => {
   const actor = props.actor
-  return !props.customerAccountActor && actor?.account_type !== 'channel_customer'
+  return !props.customerAccountActor && !isCustomerAccountMode(actor)
     && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
 })
 
@@ -1245,9 +1270,27 @@ function openReturnPicker(order) {
   returnPicker.value = { id: Number(order.order_id || order.id), no: order.order_no, batchId: activeReturnID.value }
 }
 
+async function shippingCorrectionSaved({ orderId, removed, selected }) {
+  shippingError.value = ''
+  returnCandidates.value = null
+  returnReport.value = []
+  shippingMessage.value = selected ? '已更正快递单号，未重复发货、扣库或发送通知。'
+    : removed ? '已移除错误运单，保留已发货记录。请按本单姓名和电话重新选择同一快递公司的运单。如无匹配，请核对本次回传的寄件列表。'
+    : '已更正本单收件信息，未修改客户地址簿。'
+  await load()
+  if (Number(activeOrderDetail.value?.id) !== orderId || activeOrderCopyID()) return
+  await loadOrderDetail(orderId)
+  if (Number(activeOrderDetail.value?.id) !== orderId || activeOrderCopyID()) return
+  drawerTrackingNo.value = activeOrderDetail.value.ship_tracking_no || ''
+  editorFeeSummary.value = null
+  shippingRevision.value++
+}
+
 async function returnSelectionSaved() {
-  const no = returnPicker.value?.no
+  const { id, no } = returnPicker.value || {}
+  const correction = pickerRows.value.some(row => row.correction)
   returnPicker.value = null
+  if (correction) return shippingCorrectionSaved({ orderId: id, selected: true })
   shippingMessage.value = `已确认发货 · ${no || '运单已回填'}`
   await load()
 }
@@ -1434,7 +1477,7 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 
 <style scoped>
 /* The saved recipient is visible while the embedded editor loads its catalog. */
-.recipient-editor:not(:empty) + .recipient-preview { display: none; }
+.recipient-editor:not(:empty) + .recipient-preview:not(.shipped) { display: none; }
 
 .list-help { color: #68716b; font-size: 13px; margin: 0 0 12px; }
 .expandable-order { cursor: pointer; }

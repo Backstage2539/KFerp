@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderPaymentSummary', 'OrderInlineDetail', 'OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
+    if (['OrderShippingCorrection', 'ShippingReturnPicker', 'OrderPaymentSummary', 'OrderInlineDetail', 'OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -732,6 +732,126 @@ test('paid stock shipment is green with separate finance review, drawer shows sa
     release()
     app.unmount()
     globalThis.fetch = previous
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
+test('已发货代发只更正本单收件信息，显式移除单票后可手工重选一票，保留已发货', async () => {
+  const { component: Orders } = await loadComponent('../views/OrdersView.vue')
+  const originalFetch = globalThis.fetch
+  const saved = { ...editData, ship_status: '已发货', ship_tracking_no: 'SF-A', shipping_return_managed: true, can_edit: false, receiver_company: '示例公司' }
+  const writes = [], errors = []
+  let conflict = true, version = 1, finishSave
+  globalThis.fetch = async (url, options = {}) => {
+    const path = new URL(url).pathname
+    if (options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      writes.push({ path, body })
+      if (path.endsWith('/shipping-correction')) {
+        if (conflict) return response({ error: '运单已变化，请重新核对' }, 409)
+        await new Promise(resolve => { finishSave = resolve })
+        saved.receiver_address = body.receiver_address
+        if (body.remove_tracking) saved.ship_tracking_no = ''
+      } else if (path.endsWith('/shipping-return-selection')) saved.ship_tracking_no = 'SF-B'
+      version++
+      return response({ ok: true })
+    }
+    if (path.endsWith('/shipping-correction')) return response({
+      order_id: 117, version: 'v' + version, tracking_no: saved.ship_tracking_no,
+      receiver_name: saved.receiver_name, receiver_phone: saved.receiver_phone, receiver_company: saved.receiver_company,
+      receiver_address: saved.receiver_address, actual_cents: 1380, billed_cents: 1500,
+    })
+    if (path.endsWith('/shipping-return-candidates')) return response({
+      current_batch_id: 9,
+      rows: saved.ship_tracking_no ? [] : [41, 42].map(id => ({ order_id: 117, id, batch_id: 9, version: 'v3', tracking_no: id === 41 ? 'SF-C' : 'SF-B',
+        can_select: true, correction: true, bulk_eligible: false, actual_cents: 1280, order_receiver: '张测试', order_phone: '13800000000' })),
+    })
+    if (path === '/api/orders') return response({ rows: [{ ...saved }], summary: { orders: 1 } })
+    if (path.endsWith('/detail') || path === '/api/order/form') return response({ ...formData, edit_data: { ...saved } })
+    if (path.endsWith('/fulfillment')) return response({ ...context, ...saved })
+    return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
+  }
+  const app = createApp(Orders, { actor: { permissions: ['orders.write'] } })
+  app.config.errorHandler = error => errors.push(String(error))
+  const field = name => document.querySelector('[aria-label="' + name + '"]')
+  const type = (name, value) => {
+    const node = field(name)
+    node.value = value
+    node.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  try {
+    app.mount('#app')
+    await flush()
+    document.querySelector('.order-link').click()
+    await flush()
+    assert.ok(button('更正快递与收件信息'), '已发货代发订单应提供独立纠错入口')
+    assert.equal(button('回填'), undefined)
+    button('更正快递与收件信息').click()
+    await flush()
+    assert.equal(field('移除错误运单').checked, false)
+    assert.equal(field('本单收件地址').value, '原地址')
+    assert.match(document.body.textContent, /不.*拦截/)
+    type('本单收件地址', '新地址')
+    await flush()
+    assert.equal(button('保存更正').disabled, true)
+    type('更正原因', '原地址错误')
+    await flush()
+    button('保存更正').click()
+    await flush()
+    assert.deepEqual(writes[0], { path: '/api/orders/117/shipping-correction', body: {
+      version: 'v1', tracking_no: 'SF-A', remove_tracking: false, reason: '原地址错误',
+      receiver_name: '张测试', receiver_phone: '13800000000', receiver_address: '新地址', receiver_company: '示例公司',
+    } })
+    assert.match(document.body.textContent, /运单已变化/)
+    assert.equal(field('本单收件地址').value, '新地址')
+    conflict = false
+    button('取消更正').click()
+    await flush()
+    button('更正快递与收件信息').click()
+    await flush()
+    type('本单收件地址', '新地址')
+    type('更正原因', '原地址错误')
+    await flush()
+    button('保存更正').click()
+    button('保存更正').click()
+    await flush()
+    assert.equal(writes.length, 2)
+    assert.equal(button('关闭', document.querySelector('.drawer-head')).disabled, true)
+    finishSave()
+    await flush()
+    assert.match(document.querySelector('.recipient-preview').textContent, /新地址/)
+    assert.equal(saved.ship_tracking_no, 'SF-A')
+    button('更正快递与收件信息').click()
+    await flush()
+    field('移除错误运单').click()
+    type('更正原因', '误选顺丰单')
+    await flush()
+    assert.match(document.body.textContent, /冲回.*13\.80/)
+    assert.match(document.body.textContent, /同一快递公司/)
+    button('保存更正').click()
+    await flush()
+    finishSave()
+    await flush()
+    assert.deepEqual(writes[2].body, { ...writes[0].body, version: 'v2', reason: '误选顺丰单', remove_tracking: true })
+    assert.equal(button('回填'), undefined)
+    assert.match(document.querySelector('.shipping-summary').textContent, /重新选择快递单/)
+    button('重新选择快递单', document.querySelector('.order-detail-drawer')).click()
+    await flush()
+    assert.doesNotMatch(document.querySelector('[role=dialog]').textContent, /确认发货/)
+    field('选择运单 SF-C').click()
+    field('选择运单 SF-B').click()
+    await flush()
+    assert.equal(field('选择运单 SF-C').checked, false)
+    button('确认更正运单').click()
+    await flush()
+    assert.deepEqual(writes.slice(3), [{ path:'/api/orders/117/shipping-return-selection', body:{ candidate_id:42, version:'v3' } }])
+    assert.match(document.querySelector('.order-detail-drawer').textContent, /SF-B/)
+    assert.match(document.querySelector('.order-detail-drawer').textContent, /已发货/)
+    assert.equal(document.querySelector('.shipping-summary .pick-return'), null)
+    assert.deepEqual(errors, [])
+  } finally {
+    app.unmount()
+    globalThis.fetch = originalFetch
     document.body.innerHTML = '<div id="app"></div>'
   }
 })

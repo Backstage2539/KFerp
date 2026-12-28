@@ -46,6 +46,7 @@ export function reviewRows(report, batchId) {
     const entry = { row, order, tail }
     if (row.status !== 'pending') return { ...entry, group:row.status, reason:row.error }
     const manual = reason => ({ ...entry, group:'manual', reason:row.bulk_reason || reason })
+    if (candidates.some(candidate => candidate.correction)) return manual('已发货订单请单独更正一票运单')
     if (!order || orders.get(order.order_id) !== 1 || tracks.get(trackingKey(row)) !== 1 || ids.get(row.id) !== 1) return manual('有多个匹配或重复运单')
     if ((order.batch_id != null && order.batch_id !== batchId) || (order.id != null && order.id !== row.id)) {
       return manual('候选运单已变化，请刷新核对')

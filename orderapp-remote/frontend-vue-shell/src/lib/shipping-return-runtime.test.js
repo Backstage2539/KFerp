@@ -138,3 +138,13 @@ test('旧窗口确认发现本次文件已切换时清空勾选并通知列表�
   assert.deepEqual(events,['stale'])
   assert.deepEqual(vm.selectedIDs.value,[])
 })
+
+test('shipped correction candidates cannot use multi-waybill or bulk confirmation', async () => {
+  const { reviewRows } = await import('./shipping-return-review.js')
+  const candidate = ticket(50, 8, {correction:true, order_receiver:'李测试', order_phone:'13800000000'})
+  const row = {id:50, batch_id:8, status:'pending', tracking_no:'SF50', actual_cents:900, receiver:'李测试', phone:'13800000000', bulk_eligible:true, candidates:[candidate]}
+  const vm = await loadView('ShippingReturnPicker', {batchId:8, orderId:12, rows:[candidate, ticket(51, 8, {correction:true})]}, ()=>{})
+  vm.selectedIDs.value = [50,51]
+  assert.equal(vm.validSelection.value, false)
+  assert.equal(reviewRows([row],8)[0].group, 'manual')
+})

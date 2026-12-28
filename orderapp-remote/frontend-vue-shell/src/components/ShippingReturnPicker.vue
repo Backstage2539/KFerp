@@ -4,12 +4,13 @@
       <section role="dialog" aria-modal="true" aria-labelledby="return-picker-title">
         <header>
           <div>
-            <h3 id="return-picker-title">选择快递单 · {{ orderNo }}</h3>
+            <h3 id="return-picker-title">{{ correction ? '更正快递单号' : '选择快递单' }} · {{ orderNo }}</h3>
             <p>{{ batchRows[0]?.customer_name }}<span v-if="batchRows[0]?.order_date"> · 订单日期 {{ batchRows[0].order_date }}</span></p>
           </div>
           <button ref="closeButton" type="button" :disabled="busy" @click="close">关闭</button>
         </header>
-        <p v-if="batchRows.length">仅显示本次回传的运单。请核对收寄信息，属于本订单的多票可一起勾选确认。</p>
+        <p v-if="correction && batchRows.length">本单已发货，请核对收件人和电话，只能重选同一快递公司的一票运单。将按所选运单登记实际运费，不重复发货、扣库或发送通知。</p>
+        <p v-else-if="batchRows.length">仅显示本次回传的运单。请核对收寄信息，属于本订单的多票可一起勾选确认。</p>
         <p v-else role="status">当前已无可匹配的运单，请关闭并核对本次回传明细。</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <div v-if="batchRows.length" class="scroll">
@@ -17,7 +18,12 @@
             <thead><tr><th>选择</th><th>运单号 / 结算重量</th><th>快递下单 / 揽件时间</th><th>订单收件人 / 电话</th><th>快递收件人 / 电话尾号</th><th>寄件人 / 电话</th><th>实际物流成本</th></tr></thead>
             <tbody>
               <tr v-for="r in batchRows" :key="r.id">
-                <td><input v-model="selectedIDs" type="checkbox" :value="r.id" :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || r.can_select === false" /></td>
+                <td>
+                  <input v-if="correction" type="radio" name="correction-ticket" :checked="selectedIDs.includes(r.id)"
+                    :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || !r.correction || !r.can_select"
+                    @change="selectedIDs = [r.id]" />
+                  <input v-else v-model="selectedIDs" type="checkbox" :value="r.id" :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || r.can_select === false" />
+                </td>
                 <td>
                   <strong>{{ r.tracking_no }}</strong><small>{{ r.settlement_weight_kg ? r.settlement_weight_kg + ' kg' : '重量未记录' }}</small>
                   <small v-if="r.bulk_reason && r.bulk_reason !== r.block_reason" class="blocked">{{ r.bulk_reason }}</small>
@@ -35,10 +41,10 @@
         <footer v-if="batchRows.length">
           <div>
             <strong>已选 {{ selectedRows.length }} 票<span v-if="selectedRows.length"> · {{ weightLabel }}</span> · 实际物流成本 ¥{{ (selectedCents / 100).toFixed(2) }}</strong>
-            <small v-if="selectedRows.length && selectedRows.length < batchRows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
+            <small v-if="!correction && selectedRows.length && selectedRows.length < batchRows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
           </div>
           <button type="button" class="confirm" :disabled="busy || !canWrite || !validSelection" @click="submit">
-            {{ busy ? '确认中…' : '确认发货' }}
+            {{ busy ? '确认中…' : correction ? '确认更正运单' : '确认发货' }}
           </button>
         </footer>
       </section>
@@ -68,9 +74,11 @@ onUnmounted(() => { if (trigger?.isConnected) trigger.focus() })
 
 const batchRows = computed(() => props.rows.filter(row => props.batchId > 0
   && Number(row.batch_id) === props.batchId && Number(row.order_id) === props.orderId))
+const correction = computed(() => batchRows.value.some(row => row.correction))
 const selectedRows = computed(() => batchRows.value.filter(r => selectedIDs.value.includes(r.id)))
 const validSelection = computed(() => selectedRows.value.length > 0
   && selectedIDs.value.length === selectedRows.value.length
+  && (!correction.value || (selectedRows.value.length === 1 && selectedRows.value[0].correction && selectedRows.value[0].can_select === true))
   && selectedRows.value.every(r => r.can_select !== false && r.version && r.version === selectedRows.value[0].version))
 const selectedCents = computed(() => selectedRows.value.reduce((sum, r) => sum + r.actual_cents, 0))
 const weightLabel = computed(() => {
@@ -88,7 +96,7 @@ const weightLabel = computed(() => {
 })
 
 
-watch(() => batchRows.value.map(r => [r.batch_id, r.order_id, r.id, r.version, r.can_select].join(':')).join('|'), () => {
+watch(() => batchRows.value.map(r => [r.batch_id, r.order_id, r.id, r.version, r.can_select, r.correction].join(':')).join('|'), () => {
   selectedIDs.value = []
 })
 function close() {
@@ -110,7 +118,7 @@ async function submit() {
       emit('stale')
       return
     }
-    error.value = err.message || '确认发货失败'
+    error.value = err.message || (correction.value ? '更正运单失败' : '确认发货失败')
   } finally {
     busy.value = false
   }
@@ -120,7 +128,8 @@ async function submit() {
 .return-mask { font-family: system-ui, sans-serif; position: fixed; inset: 0; z-index: 1200; background: #0006; display: grid; place-items: center; padding: 16px; }
 section { box-sizing: border-box; background: #fff; border-radius: 10px; width: min(100%, 1000px); max-height: 90vh; overflow: auto; padding: 22px; color: #202621; }
 header, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h3 { margin: 0; font-size: 18px; }
+header button { flex: none; white-space: nowrap; }
+h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 p, small { font-size: 13px; color: #526257; }
 mark { background: #def3e8; color: #136744; border-radius: 3px; }
 small { display: block; margin-top: 4px; }
@@ -131,7 +140,7 @@ th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #dce5df; 
 th { background: #f3f6f4; white-space: nowrap; }
 input { width: 17px; height: 17px; accent-color: #286248; }
 footer { flex-wrap: wrap; margin-top: 15px; font-size: 14px; }
-button, select { cursor: pointer; border: 1px solid #cad3cb; background: white; border-radius: 5px; padding: 7px 12px; font: inherit; }
+button { cursor: pointer; border: 1px solid #cad3cb; background: white; border-radius: 5px; padding: 7px 12px; font: inherit; }
 .confirm { background: #266444; color: white; border-color: #266444; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 [role=alert], .blocked { color: #9c3826; }

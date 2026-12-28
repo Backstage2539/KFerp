@@ -110,7 +110,7 @@ func (r Repository) recordEditFollowupTx(ctx context.Context, tx pgx.Tx, id int6
 		}
 	}
 	if relationExistsTx(ctx, tx, r.schema+".freight_actual_shipments") {
-		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.freight_actual_shipments WHERE order_id=$1 AND revision>0)`, r.schema), id).Scan(&actual)
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.freight_actual_shipments AS s WHERE order_id=$1 AND revision>0 AND to_jsonb(s)->>'released_at' IS NULL)`, r.schema), id).Scan(&actual)
 		if err != nil {
 			return err
 		}

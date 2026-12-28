@@ -46,7 +46,7 @@ func (r *Repository) ReceivableState(ctx context.Context, tx interface {
 		s.Paid = base
 	}
 	s.Unknown = prepay > goods+s.Paid
-	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT f.source_type,f.source_id,round(f.amount*100)::bigint,coalesce(b.status,''),b.paid_at IS NOT NULL,coalesce(f.status,'unsettled') FROM %[1]s.customer_fee_items f LEFT JOIN %[1]s.freight_actual_entries e ON f.source_type='freight_actual' AND e.id=f.source_id LEFT JOIN %[1]s.freight_actual_shipments a ON a.id=e.shipment_id LEFT JOIN %[1]s.customer_settlement_batches b ON b.id=f.settlement_batch_id AND b.customer_id=f.customer_id WHERE f.customer_id=(SELECT customer_id FROM %[1]s.orders WHERE id=$1) AND f.fee_type='shipping' AND ((f.source_type='order' AND f.source_id=$1) OR a.order_id=$1) ORDER BY f.id`, r.schema), oid)
+	rows, e := tx.Query(ctx, fmt.Sprintf(`SELECT f.source_type,f.source_id,round(f.amount*100)::bigint,coalesce(b.status,''),b.paid_at IS NOT NULL,coalesce(f.status,'unsettled') FROM %[1]s.customer_fee_items f LEFT JOIN %[1]s.freight_actual_entries e ON f.source_type='freight_actual' AND e.id=f.source_id LEFT JOIN %[1]s.freight_actual_shipments a ON a.id=e.shipment_id LEFT JOIN %[1]s.customer_settlement_batches b ON b.id=f.settlement_batch_id AND b.customer_id=f.customer_id WHERE f.customer_id=(SELECT customer_id FROM %[1]s.orders WHERE id=$1) AND f.fee_type='shipping' AND ((f.source_type='order' AND f.source_id=$1) OR (a.order_id=$1 AND a.released_at IS NULL)) ORDER BY f.id`, r.schema), oid)
 	if e != nil {
 		return s, e
 	}
@@ -86,10 +86,17 @@ func (r *Repository) ReceivableState(ctx context.Context, tx interface {
 }
 func (r *Repository) ConfirmActualCostTx(ctx context.Context, tx pgx.Tx, oid, carrier int64, tracking string, actual int64, key, actor string) (string, error) {
 	var priorGroup int64
-	e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(shipping_return_group_id,0) FROM %s.freight_actual_entries WHERE request_key=$1`, r.schema), key).Scan(&priorGroup)
+	var same bool
+	e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(e.shipping_return_group_id,0),
+ s.released_at IS NULL AND s.order_id=$2 AND s.carrier_id=$3 AND s.tracking_no=$4 AND e.actual_cents=$5
+ FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id
+ WHERE e.request_key=$1`, r.schema), key, oid, carrier, tracking, actual).Scan(&priorGroup, &same)
 	if e == nil {
 		if priorGroup > 0 {
 			return "", fmt.Errorf("多票寄件须按原组合核对")
+		}
+		if !same {
+			return "", fmt.Errorf("原运费凭证与本次订单或运单不一致，请核对")
 		}
 		return "已处理", nil
 	}
@@ -131,7 +138,7 @@ func (r *Repository) prepareActualPosting(ctx context.Context, tx pgx.Tx, oid, c
 	var grouped bool
 	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT customer_id,EXISTS(
 		SELECT 1 FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id
-		WHERE s.order_id=$1 AND e.shipping_return_group_id IS NOT NULL)
+		WHERE s.order_id=$1 AND s.released_at IS NULL AND e.shipping_return_group_id IS NOT NULL)
 		FROM %[1]s.orders WHERE id=$1`, r.schema), oid).Scan(&p.customerID, &grouped)
 	if err != nil {
 		return p, err
@@ -144,7 +151,7 @@ func (r *Repository) prepareActualPosting(ctx context.Context, tx pgx.Tx, oid, c
 
 func (r *Repository) recordActualCostTx(ctx context.Context, tx pgx.Tx, p actualPosting, tracking string, actual int64, key string, delta int64) error {
 	var sid, owner, customer, prevActual, prevBilled int64
-	e := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.freight_actual_shipments(carrier_id,tracking_no,order_id,customer_id)VALUES($1,$2,$3,$4) ON CONFLICT(carrier_id,tracking_no) DO UPDATE SET tracking_no=excluded.tracking_no RETURNING id,order_id,customer_id,actual_cents,billed_cents`, r.schema), p.carrierID, tracking, p.orderID, p.customerID).Scan(&sid, &owner, &customer, &prevActual, &prevBilled)
+	e := tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.freight_actual_shipments(carrier_id,tracking_no,order_id,customer_id)VALUES($1,$2,$3,$4) ON CONFLICT(carrier_id,tracking_no) WHERE released_at IS NULL DO UPDATE SET tracking_no=excluded.tracking_no RETURNING id,order_id,customer_id,actual_cents,billed_cents`, r.schema), p.carrierID, tracking, p.orderID, p.customerID).Scan(&sid, &owner, &customer, &prevActual, &prevBilled)
 	if e != nil {
 		return e
 	}
@@ -184,7 +191,7 @@ func (r *Repository) recordActualCostTx(ctx context.Context, tx pgx.Tx, p actual
 // Lock fee membership before its payment batches. NOWAIT prevents a deadlock
 // with settlement creation (batch -> fees); retrying observes the committed payment.
 func (r *Repository) lockOrderReceivable(ctx context.Context, tx pgx.Tx, oid int64) error {
-	clause := fmt.Sprintf(`f.customer_id=(SELECT customer_id FROM %[1]s.orders WHERE id=$1) AND f.fee_type='shipping' AND ((f.source_type='order' AND f.source_id=$1) OR (f.source_type='freight_actual' AND f.source_id IN(SELECT e.id FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments a ON a.id=e.shipment_id WHERE a.order_id=$1)))`, r.schema)
+	clause := fmt.Sprintf(`f.customer_id=(SELECT customer_id FROM %[1]s.orders WHERE id=$1) AND f.fee_type='shipping' AND ((f.source_type='order' AND f.source_id=$1) OR (f.source_type='freight_actual' AND f.source_id IN(SELECT e.id FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments a ON a.id=e.shipment_id WHERE a.order_id=$1 AND a.released_at IS NULL)))`, r.schema)
 	queries := []string{
 		fmt.Sprintf(`SELECT f.id FROM %s.customer_fee_items f WHERE %s ORDER BY f.id FOR UPDATE OF f`, r.schema, clause),
 		fmt.Sprintf(`SELECT b.id FROM %[1]s.customer_settlement_batches b WHERE b.id IN(SELECT f.settlement_batch_id FROM %[1]s.customer_fee_items f WHERE %[2]s) ORDER BY b.id FOR UPDATE OF b NOWAIT`, r.schema, clause),

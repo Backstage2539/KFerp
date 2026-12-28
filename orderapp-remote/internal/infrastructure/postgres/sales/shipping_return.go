@@ -18,6 +18,7 @@ import (
 
 func ensureShippingReturnSchema(ctx context.Context, p *pgxpool.Pool, s string) error {
 	_, e := p.Exec(ctx, fmt.Sprintf(`
+ ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS shipping_correction_id bigint;
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_templates(singleton bool PRIMARY KEY DEFAULT true CHECK(singleton),templates jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_batches(id bigserial PRIMARY KEY,file_key text UNIQUE NOT NULL,filename text NOT NULL,template jsonb NOT NULL,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_current(singleton bool PRIMARY KEY DEFAULT true CHECK(singleton),batch_id bigint NOT NULL REFERENCES %[1]s.shipping_return_batches(id),revision bigint NOT NULL DEFAULT 1);
@@ -154,6 +155,7 @@ type returnOrder struct {
 	name, phone, version    string
 	date, number, customer  string
 	receiver, receiverPhone string
+	correction              bool
 }
 
 func returnOrderSQL(s string) string {
@@ -163,11 +165,13 @@ func returnOrderSQL(s string) string {
 		"COALESCE(to_jsonb(o)->>'delivery_mode','ship')<>'customer_stock'",
 		"COALESCE(to_jsonb(o)->>'fulfillment_paused','false')<>'true'",
 		"COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN ('closed','cancelled','canceled')",
-		fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s.ship_statuses ss WHERE ss.id=o.ship_status_id AND (ss.name LIKE '%%已发货%%' OR ss.name IN ('部分发货','已签收','已出库','已收货','已完成')))", s),
+		fmt.Sprintf(`((o.shipping_correction_id IS NULL AND NOT EXISTS (SELECT 1 FROM %[1]s.ship_statuses ss WHERE ss.id=o.ship_status_id AND (ss.name LIKE '%%已发货%%' OR ss.name IN ('部分发货','已签收','已出库','已收货','已完成'))))
+ OR (o.shipping_correction_id IS NOT NULL AND o.portal_service_code='direct_ship'
+ AND EXISTS (SELECT 1 FROM %[1]s.ship_statuses ss WHERE ss.id=o.ship_status_id AND ss.name='已发货')))`, s),
 	}
 	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,
  md5(to_jsonb(o)::text || coalesce((SELECT ':'||revision::text FROM %[1]s.shipping_return_current),'')),
- coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(o.order_no,''),coalesce(c.name,''),coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
+ coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(o.order_no,''),coalesce(c.name,''),coalesce(o.receiver_name,''),coalesce(o.receiver_phone,''),o.shipping_correction_id IS NOT NULL
  FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE %[2]s AND coalesce(o.ship_tracking_no,'')='' AND NOT EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.order_id=o.id) AND coalesce(o.ship_method,'') NOT IN ('pickup','self_pickup','local_delivery')`, s, strings.Join(where, " AND "))
 }
 func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash string, t d.Template, items []d.Row) (d.Batch, error) {
@@ -485,12 +489,21 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 			return out, app.ShippingReturnConflict("订单和运单不再符合唯一匹配条件，请刷新核对")
 		}
 	}
-	progress, err := loadSalesProgress(ctx, tx, r.schema, []int64{oid})
-	if err != nil {
-		return out, err
-	}
-	if progress[oid] == nil || !progress[oid].CanShip {
-		return out, app.ShippingReturnConflict("本单实物库存尚未全部分配或履约状态不允许发货，请先处理订单库存后刷新")
+	if eligible.correction {
+		if choice != nil || len(group.items) != 1 {
+			return out, app.ShippingReturnConflict("已发货更正请手工选择一票运单")
+		}
+		if e = r.prepareShippingRebind(ctx, tx, oid, group.carrierID); e != nil {
+			return out, e
+		}
+	} else {
+		progress, err := loadSalesProgress(ctx, tx, r.schema, []int64{oid})
+		if err != nil {
+			return out, err
+		}
+		if progress[oid] == nil || !progress[oid].CanShip {
+			return out, app.ShippingReturnConflict("本单实物库存尚未全部分配或履约状态不允许发货，请先处理订单库存后刷新")
+		}
 	}
 	tracking := app.TrackingNumbersSummary(group.trackingNos)
 	var occupied bool
@@ -503,6 +516,9 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	}
 	if _, e = appendOrderTrackingNumbersTx(ctx, tx, r.schema, oid, tracking, "shipping_return", actor); e != nil {
 		return out, e
+	}
+	if eligible.correction {
+		return r.finishShippingRebind(ctx, tx, actor, oid, group)
 	}
 	shipped := lookupDefaultStatusID(ctx, tx, r.schema, "ship_statuses", "已发货")
 	if shipped <= 0 {
