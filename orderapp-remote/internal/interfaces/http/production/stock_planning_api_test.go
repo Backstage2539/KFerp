@@ -8,44 +8,79 @@ import (
 	"github.com/labstack/echo/v4"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	productionapp "orderapp/internal/application/production"
+	pgproduction "orderapp/internal/infrastructure/postgres/production"
 	"strings"
 	"testing"
 )
 
-func TestStockProductionPreviewIsReadOnlyAndCreatesIndependentMaterialPlan(t *testing.T) {
+func TestStandaloneStockPlanAPIRejectsPreviewAndCreate(t *testing.T) {
+	repo := &workOrderAPIRepo{}
+	e := echo.New()
+	registerProductionPlanAPI(e, productionapp.NewService(repo))
+	body := map[string]any{"source_type": "stock", "request_id": "stock-1", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 20, "target_warehouse": "wip"}}}
+	for _, path := range []string{"/api/production-plans/preview", "/api/production-plans"} {
+		rec := serveMultilevelProductionJSON(t, e, http.MethodPost, path, body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请选择订单需求") {
+			t.Errorf("%s returned %d: %.150s", path, rec.Code, rec.Body.String())
+		}
+	}
+	body["revision"] = 1
+	if rec := serveMultilevelProductionJSON(t, e, http.MethodPatch, "/api/production-plans/5", body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请选择订单需求") {
+		t.Errorf("stock target replacement returned %d: %.150s", rec.Code, rec.Body.String())
+	}
+	if repo.productionPlan.ID != 0 {
+		t.Fatal("retired request created a plan")
+	}
+}
+
+func TestProductionPlanOnlyAcceptsOrderDemandAndKeepsIdempotency(t *testing.T) {
 	pool, schema := newProductionFlowTestDB(t)
 	ctx := context.Background()
 	seedMultilevelMaterialOutputFlow(t, ctx, pool, schema)
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10`, schema))
-	app := newProductionFlowTestEcho(pool, schema)
-	body := map[string]any{"source_type": "stock", "request_id": "stock-1", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 20, "target_warehouse": "wip"}}}
-	preview := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans/preview", body)
-	if preview.Code != 200 {
-		t.Fatalf("preview %d %s", preview.Code, preview.Body.String())
+	e := newProductionFlowTestEcho(pool, schema)
+	body := map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 20}}}
+	for _, path := range []string{"/api/production-plans/preview", "/api/production-plans"} {
+		if rec := serveMultilevelProductionJSON(t, e, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
 	}
 	assertProductionFlowCount(t, pool, schema, "production_plans", "true", 0)
 	assertProductionFlowCount(t, pool, schema, "production_plan_items", "true", 0)
-	create := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body)
-	if create.Code != 200 {
-		t.Fatalf("create %d %s", create.Code, create.Body.String())
+	body = map[string]any{"source_type": "erp_order", "request_id": "order-1", "selected": []string{"1-227"}}
+	for i := 0; i < 2; i++ {
+		if rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", body); rec.Code != http.StatusOK {
+			t.Fatalf("create %d: %s", i, rec.Body)
+		}
 	}
-	var p struct {
-		ID int64 `json:"id"`
-	}
-	if err := json.Unmarshal(create.Body.Bytes(), &p); err != nil {
-		t.Fatal(err)
-	}
-	assertProductionFlowCount(t, pool, schema, "production_plan_items", fmt.Sprintf("production_plan_id=%d AND output_type='material' AND output_material_id=10 AND output_qty=20 AND planned_g=25000 AND order_nos=''", p.ID), 1)
-	again := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body)
-	if again.Code != 200 {
-		t.Fatalf("retry %s", again.Body.String())
-	}
-	assertProductionFlowCount(t, pool, schema, "production_plans", "true", 1)
-	body["items"] = []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 21, "target_warehouse": "wip"}}
-	if rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body); rec.Code == 200 {
+	assertProductionFlowCount(t, pool, schema, "production_plans", "source_type='erp_order'", 1)
+	assertProductionFlowCount(t, pool, schema, "production_plan_items", "output_type='material' AND output_material_id=10", 1)
+	body["input_by_key"] = map[string]int64{"1-227": 23000}
+	if rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", body); rec.Code == http.StatusOK {
 		t.Fatal("same idempotency key must not accept changed quantity")
 	}
+}
+
+// Construct an existing material draft in the isolated schema. Exercise the
+// normal detail and execution APIs without reopening independent creation.
+func loadLegacyMaterialDraft(t *testing.T, pool *pgxpool.Pool, schema string, e *echo.Echo, kg float64) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := context.Background()
+	var id, rev int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %[1]s.production_plans(plan_no,source_type,status,created_by,picking_version)
+		VALUES ('PP-LEGACY-'||nextval('%[1]s.production_plans_id_seq')::text,'stock','draft','测试员',1) RETURNING id,revision`, schema)).Scan(&id, &rev); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pgproduction.NewRepository(pool, schema).UpdateProductionPlan(ctx, productionapp.UpdateProductionPlanCommand{
+		ID: id, Revision: rev, Operator: "测试员", SourceType: "stock",
+		Items: []productionapp.StockProductionTarget{{OutputType: "material", OutputMaterialID: 10, OutputQty: kg, TargetWarehouse: "wip"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serveMultilevelProductionJSON(t, e, http.MethodGet, fmt.Sprintf("/api/production-plans/%d", id), nil)
 }
 
 // These legacy regression scenarios intentionally execute an already-issued
@@ -97,8 +132,7 @@ func TestStockSupplyPartialReceiptsEnablePackagingAndKeepCostsIncremental(t *tes
 	seedProductionFlowWIPUnitBatch(t, ctx, pool, schema, 1020, 20, "MB-BAG-STOCK", "227g包装袋", 1000)
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.material_batches SET unit_cost=50 WHERE id=1030`, schema))
 	app := newProductionFlowTestEcho(pool, schema)
-	createPlan := func(body map[string]any) int64 {
-		rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body)
+	preparePlan := func(rec *httptest.ResponseRecorder) int64 {
 		if rec.Code != 200 {
 			t.Fatalf("create %s", rec.Body.String())
 		}
@@ -115,11 +149,11 @@ func TestStockSupplyPartialReceiptsEnablePackagingAndKeepCostsIncremental(t *tes
 			t.Fatalf("submit %s", rec.Body.String())
 		}
 	}
-	stock := createPlan(map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 30, "target_warehouse": "wip"}}})
+	stock := preparePlan(loadLegacyMaterialDraft(t, pool, schema, app, 30))
 	submit(stock)
 	markLegacyPlanForTest(t, ctx, pool, schema, stock)
 	assertProductionFlowCount(t, pool, schema, "orders", fmt.Sprintf("process_status_id IN (SELECT id FROM %s.order_process_statuses WHERE name='待处理')", schema), 1)
-	orders := createPlan(map[string]any{"from": "2026-08-01", "to": "2026-08-31", "selected": []string{"1-227"}})
+	orders := preparePlan(serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", map[string]any{"from": "2026-08-01", "to": "2026-08-31", "selected": []string{"1-227"}}))
 	assertProductionFlowCount(t, pool, schema, "production_plan_items", fmt.Sprintf("production_plan_id=%d AND output_type='material'", orders), 0)
 	assertProductionFlowCount(t, pool, schema, "production_supply_allocations", fmt.Sprintf("production_plan_id=%d AND required_g=22700 AND status='proposed'", orders), 1)
 	submit(orders)
@@ -209,8 +243,7 @@ func TestInflightSupplyConcurrentSubmissionAndCancellationRelease(t *testing.T) 
 	seedProductionFlowWIPBatch(t, ctx, pool, schema, 1030, 30, "MB-CONCURRENT-GREEN", "生产生豆", 100000)
 	seedProductionFlowWIPUnitBatch(t, ctx, pool, schema, 1020, 20, "MB-CONCURRENT-BAG", "227g包装袋", 1000)
 	app := newProductionFlowTestEcho(pool, schema)
-	create := func(body map[string]any) int64 {
-		rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body)
+	preparePlan := func(rec *httptest.ResponseRecorder) int64 {
 		if rec.Code != 200 {
 			t.Fatalf("create %s", rec.Body.String())
 		}
@@ -219,13 +252,13 @@ func TestInflightSupplyConcurrentSubmissionAndCancellationRelease(t *testing.T) 
 		preparePlanningTest(t, ctx, pool, schema, app, p.ID)
 		return p.ID
 	}
-	stock := create(map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 30, "target_warehouse": "wip"}}})
+	stock := preparePlan(loadLegacyMaterialDraft(t, pool, schema, app, 30))
 	if rec := serveMultilevelProductionJSON(t, app, http.MethodPost, fmt.Sprintf("/api/production-plans/%d/submit", stock), nil); rec.Code != 200 {
 		t.Fatalf("stock submit %s", rec.Body.String())
 	}
 	ids := []int64{}
 	for _, day := range []string{"2026-08-10", "2026-08-11"} {
-		ids = append(ids, create(map[string]any{"from": day, "to": day, "selected": []string{"1-227"}}))
+		ids = append(ids, preparePlan(serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", map[string]any{"from": day, "to": day, "selected": []string{"1-227"}})))
 	}
 	type result struct {
 		id   int64
@@ -398,8 +431,8 @@ func TestStockPlanningRejectsCustomerMaterialForOtherCustomer(t *testing.T) {
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`INSERT INTO %[1]s.customers(id,name) VALUES(901,'货主甲'),(902,'订单乙');UPDATE %[1]s.materials SET owner_customer_id=901,onhand_g=0,purchase_price=0,is_semi_finished=true WHERE id=10;UPDATE %[1]s.orders SET customer_id=902 WHERE id=1`, schema))
 	app := newProductionFlowTestEcho(pool, schema)
 	stock := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans/preview", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 10, "target_warehouse": "wip"}}})
-	if stock.Code != 200 {
-		t.Fatalf("own material stock preview %s", stock.Body.String())
+	if stock.Code != http.StatusBadRequest {
+		t.Fatalf("standalone material preview %s", stock.Body.String())
 	}
 	demands := serveMultilevelProductionJSON(t, app, http.MethodGet, "/api/produce/unproduced?from=2026-08-01&to=2026-08-31", nil)
 	var data productionapp.PlanSummaryData
@@ -421,7 +454,7 @@ func TestStockSupplyCoverageCombinesExistingStockWithEligibleInflightWarehouse(t
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10`, schema))
 	seedProductionFlowWIPBatch(t, ctx, pool, schema, 1030, 30, "MIX-GREEN", "生豆", 100000)
 	app := newProductionFlowTestEcho(pool, schema)
-	rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 30, "target_warehouse": "wip"}}})
+	rec := loadLegacyMaterialDraft(t, pool, schema, app, 30)
 	var stock productionapp.ProductionPlanDetail
 	if rec.Code != 200 {
 		t.Fatalf("stock %s", rec.Body.String())

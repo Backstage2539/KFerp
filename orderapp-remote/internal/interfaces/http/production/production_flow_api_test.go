@@ -2602,6 +2602,10 @@ func newProductionFlowTestDB(t *testing.T) (*pgxpool.Pool, string) {
 	}
 	schema := fmt.Sprintf("test_prod_flow_%d", time.Now().UnixNano())
 	mustExecProductionFlowTestSQL(t, ctx, pool, "CREATE SCHEMA "+schema)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		pool.Close()
+	})
 	mustExecProductionFlowTestSQL(t, ctx, pool, productionFlowTestBaseDDL(schema))
 	if err := postgrescompany.EnsureSchema(ctx, pool, schema); err != nil {
 		t.Fatalf("company EnsureSchema: %v", err)
@@ -2634,10 +2638,9 @@ func newProductionFlowTestDB(t *testing.T) (*pgxpool.Pool, string) {
 		t.Fatalf("sales EnsureSchema: %v", err)
 	}
 
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
-		pool.Close()
-	})
+	// The production-only test schema omits orderresolution.EnsureSchema.
+	// Finished receipts still read the quantity closed on retained sales.
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`ALTER TABLE %s.customer_stock_entitlements ADD COLUMN IF NOT EXISTS closed_qty BIGINT NOT NULL DEFAULT 0`, schema))
 	return pool, schema
 }
 

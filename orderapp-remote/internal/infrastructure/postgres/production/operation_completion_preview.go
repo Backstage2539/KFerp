@@ -761,7 +761,8 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 			if err != nil {
 				return p, wo, err
 			}
-			if strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+			if strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) ||
+				(p.Materials[i].MaterialID > 0 && p.Materials[i].OwnerCustomerID > 0 && strings.Contains(wo.SalesSpecSnapshotJSON, `"processing_upstream_reserved"`)) {
 				p.Materials[i].AvailableQty = 0
 				for _, b := range p.Materials[i].EligibleBatches {
 					p.Materials[i].AvailableQty += b.AvailableQty

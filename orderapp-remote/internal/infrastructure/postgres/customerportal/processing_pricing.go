@@ -173,6 +173,15 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 				if prepared.TypeMeasure != nil && prepared.TypeMeasure.GrindYield > 0 && op.OutputType == "material" {
 					measure = sales.ProcessingOperationMeasure{InputKG: m.ActualInputKG, OutputKG: rootInputKG, OutputQty: rootInputKG, OutputUnit: "kg"}
 				}
+				if op.OutputType == "material" {
+					for _, material := range item.Materials {
+						if up := material.Upstream; up != nil && material.MaterialID == op.OutputID {
+							// Charge only the additional intermediate produced in this order.
+							measure = sales.ProcessingOperationMeasure{InputKG: float64(up.RequiredG) / 1000, OutputKG: float64(up.OutputG) / 1000, OutputQty: float64(up.OutputG) / 1000, OutputUnit: "kg"}
+							break
+						}
+					}
+				}
 				m.Operations[op.OperationID] = measure
 			}
 		}

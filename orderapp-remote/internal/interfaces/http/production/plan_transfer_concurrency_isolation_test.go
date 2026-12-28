@@ -33,7 +33,7 @@ func TestPlanTransferSerializesWithIncomingWIP(t *testing.T) {
 			e := newProductionFlowTestEcho(pool, schema)
 			stock := stockapp.NewService(pgstock.NewRepository(pool, schema))
 			registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stock)
-			cr := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+			cr := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 			var plan app.ProductionPlanDetail
 			if cr.Code != 200 || json.Unmarshal(cr.Body.Bytes(), &plan) != nil || len(plan.ComponentSources) != 1 {
 				t.Fatalf("plan %d %s", cr.Code, cr.Body.String())

@@ -1200,6 +1200,8 @@ func workOrderWIPCoverageForNeedsTx(ctx context.Context, tx pgx.Tx, schema strin
 	type sharedStockBudget struct {
 		wipG, wipUnits, availableG, availableUnits int64
 	}
+	var checkCustomerBatches = hasWorkOrderStatus && hasCustomerProcessingReservations && workOrderID > 0
+	var boundCustomerBatches bool
 	stockBudgets := map[string]sharedStockBudget{}
 	for _, need := range aggregateMaterialConsumptionNeeds(needs) {
 		if need.Source == "finished_product" || need.ComponentType == "finished_product" {
@@ -1330,6 +1332,34 @@ func workOrderWIPCoverageForNeedsTx(ctx context.Context, tx pgx.Tx, schema strin
 		}
 		availableG := maxInt64(0, wipG-otherReservedG)
 		availableUnits := maxInt64(0, wipUnits-otherReservedUnits)
+		// The upstream order may have been released before its own stock reached
+		// WIP. Show only batches eligible for this order at the actual start.
+		if need.OwnerCustomerID > 0 && checkCustomerBatches {
+			err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_orders w WHERE w.id=$1 AND to_jsonb(w)->'sales_spec_snapshot_json'?'processing_upstream_reserved')`, schema), workOrderID).Scan(&boundCustomerBatches)
+			if err != nil {
+				return nil, err
+			}
+			checkCustomerBatches = false
+		}
+		if need.OwnerCustomerID > 0 && boundCustomerBatches {
+			use := app.OperationMaterialUse{MaterialID: need.MaterialID, OwnerCustomerID: need.OwnerCustomerID, Warehouse: warehouse, Unit: need.Unit}
+			if need.DeductG > 0 {
+				use.Unit = "g"
+			}
+			batches, e := startedMaterialBatchesTx(ctx, tx, schema, workOrderID, use)
+			if e != nil {
+				return nil, e
+			}
+			var qty int64
+			for _, batch := range batches {
+				qty += int64(batch.AvailableQty)
+			}
+			if need.DeductG > 0 {
+				wipG, availableG = qty, qty
+			} else {
+				wipUnits, availableUnits = qty, qty
+			}
+		}
 		stockKey := fmt.Sprintf("%s:%d:%d:%s:%s", normalizeBomComponentType(need.ComponentType), need.MaterialID, need.OwnerCustomerID, warehouse, strings.ToLower(strings.TrimSpace(need.Unit)))
 		budget, hasBudget := stockBudgets[stockKey]
 		if !hasBudget {

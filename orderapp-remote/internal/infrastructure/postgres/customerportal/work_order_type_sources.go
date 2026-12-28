@@ -169,6 +169,11 @@ func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context,
 		return nil, rows.Err()
 	}
 	if len(types) > 0 {
+		// Existing published catalogues predate the distinction between material
+		// ownership and manufacture. Enrich the response without republishing them.
+		if err := r.markPrivateIntermediatesTx(ctx, tx, customerID, types); err != nil {
+			return nil, err
+		}
 		edges, e := r.roastCatalogTx(ctx, tx, customerID)
 		if e != nil {
 			return nil, e

@@ -283,6 +283,9 @@ func restrictProcessingPickedSourceTx(ctx context.Context, tx pgx.Tx, schema str
 		return err
 	}
 	if len(warehouses) == 0 {
+		if s.ComponentType == "material" {
+			return fmt.Errorf("前道原料「%s」缺少客户预约来源", s.ComponentName)
+		}
 		return nil
 	}
 	allowed := []app.ProductionPlanComponentSourceOption{}
@@ -293,7 +296,7 @@ func restrictProcessingPickedSourceTx(ctx context.Context, tx pgx.Tx, schema str
 		if g, ok := warehouses[o.Warehouse]; ok {
 			o.AvailableG = min(o.AvailableG, g)
 			allowed = append(allowed, o)
-		} else if o.Warehouse == "wip" {
+		} else if o.Warehouse == "wip" && s.ComponentType != "material" {
 			allowed = append(allowed, o)
 		}
 	}

@@ -147,11 +147,11 @@ func (r Repository) privateProcessingComponentsTx(ctx context.Context, tx pgx.Tx
 	for i := range lines {
 		line := &lines[i]
 		var owner int64
-		ownerSQL := fmt.Sprintf(`SELECT coalesce(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR SHARE`, r.schema)
+		ownerSQL := fmt.Sprintf(`SELECT coalesce(owner_customer_id,0),is_semi_finished FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR SHARE`, r.schema)
 		if line.ComponentType == "finished_product" {
-			ownerSQL = fmt.Sprintf(`SELECT coalesce(customer_id,0) FROM %s.products WHERE id=$1 AND active FOR SHARE`, r.schema)
+			ownerSQL = fmt.Sprintf(`SELECT coalesce(customer_id,0),false FROM %s.products WHERE id=$1 AND active FOR SHARE`, r.schema)
 		}
-		if err := tx.QueryRow(ctx, ownerSQL, line.MaterialID).Scan(&owner); err != nil {
+		if err := tx.QueryRow(ctx, ownerSQL, line.MaterialID).Scan(&owner, &line.IsSemiFinished); err != nil {
 			return nil, nil, err
 		}
 		line.OwnerType = "customer"
@@ -184,7 +184,7 @@ func (r Repository) privateProcessingComponentsTx(ctx context.Context, tx pgx.Tx
 				unit, quantity = "g", grams
 			}
 		}
-		view = append(view, app.ProcessingWorkOrderComponent{MaterialID: line.MaterialID, Name: line.MaterialName, OwnerType: line.OwnerType, Unit: unit, QuantityPerUnit: quantity, RatioPct: processingDisplayRatio(*line)})
+		view = append(view, app.ProcessingWorkOrderComponent{IsSemiFinished: line.IsSemiFinished, MaterialID: line.MaterialID, Name: line.MaterialName, OwnerType: line.OwnerType, Unit: unit, QuantityPerUnit: quantity, RatioPct: processingDisplayRatio(*line)})
 	}
 	raw, err := json.Marshal(lines)
 	item.MaterialSnapshot = string(raw)
@@ -379,7 +379,7 @@ func privateMaterialDetails(snapshot string, qty float64) ([]app.ProcessingMater
 		if err != nil {
 			return nil, err
 		}
-		materials = append(materials, app.ProcessingMaterialPreview{MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, OwnerType: line.OwnerType, RatioPct: processingDisplayRatio(line), ComponentType: line.ComponentType, RequiredG: g, RequiredUnits: n})
+		materials = append(materials, app.ProcessingMaterialPreview{IsSemiFinished: line.IsSemiFinished, MaterialID: line.MaterialID, MaterialName: line.MaterialName, Unit: line.Unit, OwnerType: line.OwnerType, RatioPct: processingDisplayRatio(line), ComponentType: line.ComponentType, RequiredG: g, RequiredUnits: n})
 	}
 	return materials, nil
 }

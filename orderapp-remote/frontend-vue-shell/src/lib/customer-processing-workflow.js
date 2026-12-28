@@ -43,6 +43,11 @@ export function validProcessingQuantity(quantity, unit) {
   return steps >= 1 && Number.isSafeInteger(Math.round(steps)) && Math.abs(steps - Math.round(steps)) < 1e-8
 }
 
+export function processingMaterialSourceLabel(row) {
+  if (row.owner_type === 'factory') return '工厂提供'
+  return row.is_semi_finished || row.upstream ? '前道半成品' : '客户提供'
+}
+
 export function processingMaterialQuantities(material) {
   const unit = material.unit || (material.required_g ? 'g' : '件')
   const factor = processingWeightFactors[unit.trim().toLowerCase()]

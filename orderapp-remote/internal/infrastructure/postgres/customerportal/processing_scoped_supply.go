@@ -148,6 +148,7 @@ func (r Repository) processingOwnerScopedSupplyTx(ctx context.Context, tx pgx.Tx
 }
 
 type processingIntermediateRecipe struct {
+	inputName               string
 	product, spec, material int64
 	factor                  float64
 }
@@ -163,26 +164,36 @@ func (r processingIntermediateRecipe) matches(s app.ProcessingStockSource) bool 
 }
 
 func (r Repository) processingIntermediateRecipeTx(ctx context.Context, tx pgx.Tx, customerID, id int64) (processingIntermediateRecipe, error) {
+	return r.intermediateRecipeTx(ctx, tx, customerID, id, false)
+}
+
+func (r Repository) intermediateRecipeTx(ctx context.Context, tx pgx.Tx, customerID, id int64, customerInput bool) (processingIntermediateRecipe, error) {
+	var inputName string
 	var supplierID, supplierSpec, materialID int64
 	var outputPerInput float64
 	var qty, ratio, loss, outputQty float64
 	var consume, unit string
 	var components int
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.component_product_id,i.component_bom_spec_id,i.material_id,i.consume_unit,i.qty_per_unit::float8,i.ratio_pct::float8,COALESCE(NULLIF(i.material_loss_rate,0),v.material_loss_rate,0)::float8,v.output_qty::float8,v.output_unit,
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.component_product_id,i.component_bom_spec_id,i.material_id,i.consume_unit,i.qty_per_unit::float8,i.ratio_pct::float8,COALESCE(NULLIF(i.material_loss_rate,0),v.material_loss_rate,0)::float8,v.output_qty::float8,v.output_unit,COALESCE(source.name,''),
   (SELECT count(*) FROM %[1]s.production_bom_version_items x WHERE x.version_id=v.id AND x.variant_id=0 AND (x.ratio_pct>0 OR x.qty_per_unit>0))
-  FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.status='active' AND bom.output_type='material' AND bom.output_material_id=b.output_id JOIN %[1]s.production_bom_versions v ON v.id=b.bom_version_id AND v.status='published'
+  FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.production_boms bom ON bom.id=b.bom_id AND bom.status='active' AND bom.output_type='material' AND bom.output_material_id=b.output_id JOIN %[1]s.production_bom_versions v ON v.id=b.bom_version_id AND v.bom_id=bom.id AND v.status='published'
   JOIN %[1]s.production_bom_version_items i ON i.version_id=v.id AND i.variant_id=0
-  LEFT JOIN %[1]s.materials source ON i.component_type='material' AND source.id=i.material_id AND source.is_semi_finished AND source.deprecated_at IS NULL AND source.owner_customer_id IN (0,$2)
+  LEFT JOIN %[1]s.materials source ON i.component_type='material' AND source.id=i.material_id AND source.deprecated_at IS NULL
+  AND CASE WHEN $3 THEN source.owner_customer_id=$2 AND source.is_customer_supplied AND NOT source.is_semi_finished
+    AND source.id<>b.output_id AND lower(trim(source.unit)) IN ('kg','g','千克','克','公斤')
+    ELSE source.is_semi_finished AND source.owner_customer_id IN (0,$2) END
   LEFT JOIN %[1]s.products p ON p.id=i.component_product_id AND p.customer_id=$2 AND p.active
   JOIN %[1]s.materials m ON m.id=b.output_id AND m.owner_customer_id=$2 AND m.deprecated_at IS NULL
-  WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default AND ((i.component_type IN ('product','finished_product') AND p.id IS NOT NULL AND i.component_bom_spec_id>0) OR source.id IS NOT NULL) ORDER BY i.id LIMIT 1`, r.schema), id, customerID).Scan(&supplierID, &supplierSpec, &materialID, &consume, &qty, &ratio, &loss, &outputQty, &unit, &components)
+  WHERE b.output_type='material' AND b.output_id=$1 AND b.is_default
+  AND (NOT $3 OR (m.is_semi_finished AND NOT m.is_customer_supplied AND source.id IS NOT NULL AND i.component_product_id=0 AND i.component_bom_spec_id=0))
+  AND ((i.component_type IN ('product','finished_product') AND p.id IS NOT NULL AND i.component_bom_spec_id>0) OR source.id IS NOT NULL) ORDER BY i.id LIMIT 1`, r.schema), id, customerID, customerInput).Scan(&supplierID, &supplierSpec, &materialID, &consume, &qty, &ratio, &loss, &outputQty, &unit, &inputName, &components)
 	if err == pgx.ErrNoRows {
 		return processingIntermediateRecipe{}, nil
 	}
 	if err != nil {
 		return processingIntermediateRecipe{}, err
 	}
-	if components != 1 || loss < 0 || loss >= 1 {
+	if components != 1 || loss < 0 || loss >= 1 || (customerInput && (outputQty <= 0 || portalProcessingWeightUnitGrams(unit) <= 0)) {
 		return processingIntermediateRecipe{}, nil
 	}
 	if consume == "ratio_pct" && ratio == 100 {
@@ -192,7 +203,7 @@ func (r Repository) processingIntermediateRecipeTx(ctx context.Context, tx pgx.T
 	} else {
 		return processingIntermediateRecipe{}, nil
 	}
-	return processingIntermediateRecipe{product: supplierID, spec: supplierSpec, material: materialID, factor: outputPerInput}, nil
+	return processingIntermediateRecipe{inputName: inputName, product: supplierID, spec: supplierSpec, material: materialID, factor: outputPerInput}, nil
 }
 
 const processingFutureBalance = `greatest(0,i.target_qty-coalesce(inbound.qty,0)-coalesce(shipping.qty,0)-coalesce(used.qty,0))`
@@ -296,7 +307,16 @@ func (r Repository) reserveProcessingVirtualSourceTx(ctx context.Context, tx pgx
 	// describe the same physical future output and must share the supplier budget.
 	var options []processingAvailabilitySource
 	var err error
-	if s.StockInputType != "" {
+	if s.StockInputType == customerMaterialInput {
+		recipe, e := r.intermediateRecipeTx(ctx, tx, customerID, need.MaterialID, true)
+		if e != nil {
+			return e
+		}
+		if recipe.material != s.SupplierMaterialID || recipe.factor != s.SupplierUnitFactor {
+			return app.ErrProcessingStockRouteUnavailable
+		}
+		options, err = r.processingCustomerInputSourcesTx(ctx, tx, customerID, recipe, true)
+	} else if s.StockInputType != "" {
 		source := app.ProcessingStockSource{SupplierRequestItemID: s.SupplierItemID, InventoryType: s.StockInputType, ItemID: s.SupplierProductID, ProductID: s.SupplierProductID, BomSpecID: s.SupplierSpecID, BomVariantID: s.SupplierVariantID}
 		if s.SupplierMaterialID > 0 {
 			source.ItemID = s.SupplierMaterialID

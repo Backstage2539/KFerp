@@ -2309,14 +2309,8 @@ func (s *Service) CreateProductionPlan(ctx context.Context, cmd CreateProduction
 		cmd.SourceType = "erp_order"
 	}
 	cmd.Operator = strings.TrimSpace(cmd.Operator)
-	if cmd.SourceType == "stock" {
-		if err := validateStockProductionTargets(cmd); err != nil {
-			return ProductionPlanDetail{}, err
-		}
-		return s.repo.CreateProductionPlan(ctx, cmd)
-	}
-	if cmd.SourceType != "erp_order" {
-		return ProductionPlanDetail{}, fmt.Errorf("invalid production plan source")
+	if err := cmd.ValidateSource(); err != nil {
+		return ProductionPlanDetail{}, err
 	}
 	if cmd.Selected == nil || len(cmd.Selected) == 0 {
 		return ProductionPlanDetail{}, fmt.Errorf("selected production items required")
@@ -2351,21 +2345,16 @@ func (s *Service) UpdateProductionPlan(ctx context.Context, cmd UpdateProduction
 	if cmd.Operator == "" {
 		return ProductionPlanDetail{}, fmt.Errorf("operator required")
 	}
-	if cmd.SourceType == "stock" {
-		if err := validateStockProductionTargets(CreateProductionPlanCommand{Items: cmd.Items, SourceType: cmd.SourceType}); err != nil {
-			return ProductionPlanDetail{}, err
-		}
-	} else {
-		if cmd.SourceType != "erp_order" || len(cmd.Selected) == 0 {
-			return ProductionPlanDetail{}, fmt.Errorf("selected production items required")
-		}
-		hasSelected := false
-		for _, selected := range cmd.Selected {
-			hasSelected = hasSelected || selected
-		}
-		if !hasSelected {
-			return ProductionPlanDetail{}, fmt.Errorf("selected production items required")
-		}
+	source := CreateProductionPlanCommand{SourceType: cmd.SourceType, Items: cmd.Items}
+	if err := source.ValidateSource(); err != nil {
+		return ProductionPlanDetail{}, err
+	}
+	hasSelected := false
+	for _, selected := range cmd.Selected {
+		hasSelected = hasSelected || selected
+	}
+	if !hasSelected {
+		return ProductionPlanDetail{}, fmt.Errorf("selected production items required")
 	}
 	if cmd.InputByKey == nil {
 		cmd.InputByKey = map[string]int64{}

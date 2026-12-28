@@ -527,6 +527,30 @@ func TestServiceCancelsProductionPlanDraftWithTrimmedAuditContext(t *testing.T) 
 	}
 }
 
+func TestStandaloneStockPlanRequestsRejectedBeforePlanning(t *testing.T) {
+	repo := &fakeFlowRepo{}
+	svc := NewService(repo)
+	for _, source := range []string{"stock", " stock ", "erp_order", ""} {
+		cmd := CreateProductionPlanCommand{SourceType: source, Items: []StockProductionTarget{{OutputMaterialID: 10, OutputQty: 1}}}
+		if source == "erp_order" || source == "" {
+			cmd.Selected = map[string]bool{"1-227": true}
+		}
+		if _, err := svc.PreviewProductionPlan(context.Background(), cmd); err == nil || !strings.Contains(err.Error(), "请选择订单需求") {
+			t.Errorf("preview source %q: %v", source, err)
+		}
+		if _, err := svc.CreateProductionPlan(context.Background(), cmd); err == nil || !strings.Contains(err.Error(), "请选择订单需求") {
+			t.Errorf("create source %q: %v", source, err)
+		}
+		patch := UpdateProductionPlanCommand{ID: 5, Revision: 1, Operator: "计划员", SourceType: source, Items: cmd.Items, Selected: cmd.Selected}
+		if _, err := svc.UpdateProductionPlan(context.Background(), patch); err == nil || !strings.Contains(err.Error(), "请选择订单需求") {
+			t.Errorf("update source %q: %v", source, err)
+		}
+	}
+	if repo.productionPlan.ID != 0 {
+		t.Fatal("stock targets reached plan creation")
+	}
+}
+
 func TestCreateProductionPlanDefaultsSelectedNeedInputWhenPlanRowHasNoEditableRoastInput(t *testing.T) {
 	repo := &fakeFlowRepo{
 		productionPlan: ProductionPlanDetail{

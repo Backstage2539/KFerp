@@ -124,7 +124,6 @@
         <div class="panel-head-actions">
           <button class="secondary" type="button" @click="scrollToPlanRecords">计划记录</button>
           <button class="secondary" type="button" @click="navigateProductionView('productionManual')">操作说明</button>
-          <button class="secondary" type="button" @click="openStockPlanning">半成品备货</button>
           <button class="secondary" type="button" @click="load(false)" :disabled="loading">刷新</button>
         </div>
       </div>
@@ -138,20 +137,6 @@
         <button class="secondary" type="button" @click="openShipReadyOrders">去订单列表直接发货</button>
       </div>
 
-    </section>
-
-    <section v-if="stockPlanningOpen" class="panel">
-      <div class="panel-head"><h3>半成品备货</h3><button class="secondary" @click="stockPlanningOpen = false">收起</button></div>
-      <p class="muted">按目标产出安排自制物料，使用默认已发布 BOM。可先独立烘焙备货，后续订单计划会关联尚未分配的预计产出。</p>
-      <div v-for="(target, index) in stockTargets" :key="index" class="filters">
-        <label><span>自制物料</span><select v-model.number="target.output_material_id" @change="invalidateStockPreview"><option :value="0">请选择</option><option v-for="m in stockMaterials" :key="m.id" :value="m.id">{{ m.name }}（{{ m.unit }}）</option></select></label>
-        <label><span>目标产出量（{{ stockTargetUnit(target) }}）</span><input v-model.number="target.output_qty" type="number" min="0.001" step="any" @input="invalidateStockPreview" /></label>
-        <label><span>目标仓</span><select v-model="target.target_warehouse" @change="invalidateStockPreview"><option v-for="w in warehouses" :key="w.code" :value="w.code">{{ w.name }}</option></select></label>
-        <button class="secondary" :disabled="stockTargets.length === 1" @click="stockTargets.splice(index, 1); invalidateStockPreview()">移除</button>
-      </div>
-      <div class="panel-head-actions"><button class="secondary" @click="stockTargets.push({ output_type: 'material', output_material_id: 0, output_qty: 1, target_warehouse: 'wip' }); invalidateStockPreview()">增加物料</button><button class="secondary" :disabled="previewLoading" @click="previewStockPlanning">预览备货需求</button><button class="primary" :disabled="saving || !stockPreview" @click="createStockPlanning">创建备货草稿</button></div>
-      <div v-if="stockPlanningError" class="error">{{ stockPlanningError }}</div>
-      <div v-if="stockPreview" class="table-wrap"><table><thead><tr><th>产出 / 组件</th><th>需求</th><th>现货覆盖</th><th>在途覆盖</th><th>新增生产 / 采购缺口</th></tr></thead><tbody><tr v-for="node in manufacturingPlanRows(stockPreview)" :key="node.key"><td :style="{ paddingLeft: `${8 + node.depth * 18}px` }">{{ node.name }}</td><td>{{ manufacturingQtyText(node.required_qty, node.unit) }}</td><td>{{ manufacturingQtyText(node.stock_covered_qty, node.unit) }}<small v-if="node.inflight_covered_qty > 0">在途 {{ manufacturingQtyText(node.inflight_covered_qty, node.unit) }}</small></td><td>{{ manufacturingQtyText(node.inflight_covered_qty, node.unit) }}</td><td>{{ manufacturingQtyText(node.shortage_qty, node.unit) }} · {{ node.action_label }}</td></tr></tbody></table></div>
     </section>
 
     <section class="panel production-step-panel">
@@ -842,39 +827,12 @@ const activePlanningStep = ref('selectDemand')
 const demandKeyword = ref('')
 const demandSourceFilter = ref('')
 const materialFilter = ref('all')
-const stockPlanningOpen = ref(false)
-const stockMaterials = ref([])
-const stockTargets = ref([{ output_type: 'material', output_material_id: 0, output_qty: 1, target_warehouse: 'wip' }])
-const stockPreview = ref(null)
-const stockPlanningError = ref('')
-let stockRequestID = ''
 let planCreateRequestID = ''
 let restoringPlanningLocation = false
 let planningViewActive = true
 let planningDisposed = false
 let detailRequestSeq = 0
 let lastPlanningURL = ''
-function invalidateStockPreview() { stockPreview.value = null; stockRequestID = '' }
-function stockTargetUnit(target) { return stockMaterials.value.find((m) => m.id === target.output_material_id)?.unit || '按物料档案' }
-async function openStockPlanning() {
- stockPlanningOpen.value = true
- try { const data = await apiGet(productionCustomerPath('/api/materials?active=active&limit=500', props.customerContextId)); stockMaterials.value = (data.rows || []).filter((m) => m.is_semi_finished) } catch(err) { stockPlanningError.value = err.message || '加载自制物料失败' }
-}
-function stockPlanningPayload() { return { source_type: 'stock', items: stockTargets.value.map((t) => ({ ...t, output_type: 'material' })) } }
-async function previewStockPlanning() {
- previewLoading.value = true; stockPlanningError.value = ''
- try { stockPreview.value = await apiSend('/api/production-plans/preview', { body: stockPlanningPayload() }); stockRequestID = crypto.randomUUID() } catch(err) { stockPreview.value = null; stockPlanningError.value = err.message || '备货预览失败' } finally { previewLoading.value = false }
-}
-async function createStockPlanning() {
- if (saving.value) return
- saving.value = true; stockPlanningError.value = ''
- try {
-  currentPlan.value = await apiSend('/api/production-plans', { body: { ...stockPlanningPayload(), request_id: stockRequestID } })
-  replaceSelected({}); planRows.value = []; manufacturingPlan.value = currentPlan.value
-  const created = currentPlan.value
-  await openProductionPlanDetail(created); await loadProductionPlans(); stockPlanningOpen.value = false; invalidateStockPreview()
- } catch(err) { stockPlanningError.value = err.message || '创建备货草稿失败' } finally { saving.value = false; if (productionPlanDetail.value && !productionPlanDetailError.value) void syncProductionPlanSupply() }
-}
 const warehouses = ref([])
 const targetWarehouseSavingItemID = ref(0)
 const componentSourceSavingID = ref(0)

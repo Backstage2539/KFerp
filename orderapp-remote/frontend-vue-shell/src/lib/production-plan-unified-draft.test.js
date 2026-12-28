@@ -163,17 +163,19 @@ test('visible draft automatically updates supply and retains the returned tasks'
   } finally { app.close() }
 })
 
-test('creating a stock planning draft immediately reconciles its supply', async () => {
-  const app = await setup(undefined, { apiSend: async endpoint => String(endpoint).endsWith('/refresh-supply')
-    ? { plan: { ...draft, draft_token: 'v2', items: [{ id: 7, output_name: '上游半成品' }] }, changed: true }
-    : structuredClone(draft) })
+test('planning starts from demand and still opens historical material plans', async () => {
+  const historical = { ...draft, source_type: 'stock', status: 'submitted', items: [{ id: 7, output_name: '上游半成品' }] }
+  const app = await setup(undefined, { apiGet: async () => structuredClone(historical) })
   try {
-    globalThis.document.visibilityState = 'visible'
-    await app.state.createStockPlanning()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const requests = app.calls.filter(([method, endpoint]) => method === 'apiSend' && String(endpoint).endsWith('/refresh-supply'))
-    assert.equal(requests.length, 1)
+    for (const action of ['openStockPlanning', 'previewStockPlanning', 'createStockPlanning']) {
+      assert.equal(typeof app.state[action], 'undefined', action)
+    }
+    const { descriptor } = parse(fs.readFileSync(viewURL, 'utf8'))
+    assert.doesNotMatch(descriptor.template.content, /半成品备货|创建备货草稿|预览备货需求/)
+    assert.match(descriptor.template.content, /ProductionPlanSemiFinishedStock/)
+    await app.state.openProductionPlanDetail(historical)
     assert.equal(app.state.productionPlanDetail.value.items[0].output_name, '上游半成品')
+    assert.equal(app.calls.some(([method]) => method === 'apiSend'), false)
   } finally { app.close() }
 })
 
