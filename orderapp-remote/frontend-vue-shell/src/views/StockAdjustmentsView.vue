@@ -68,10 +68,11 @@
         </div>
         <label v-if="!isMaterialCostAdjustment && form.item_type === 'material'"><span>目标数量（{{ selectedMaterialUnitLabel }}）</span><input type="number" min="0" :step="selectedMaterialUsesCount ? 1 : 0.001" v-model.number="form.target_qty" /></label>
         <label v-if="!isMaterialCostAdjustment && form.item_type === 'finished_product' && !selectedProductUsesBOMSpecs"><span>目标散装g</span><input type="number" min="0" step="1" v-model.number="form.target_g" /></label>
-        <label v-if="!isMaterialCostAdjustment && form.item_type === 'finished_product'"><span>{{ selectedProductUsesBOMSpecs ? `目标数量（${selectedProductBOMSpec?.unit || '规格单位'}）` : '成品目标件数' }}</span><input type="number" min="0" step="1" v-model.number="form.target_units" /></label>
+        <div v-if="isWeightBOMSpec" class="span-2 error">该规格按重量管理，不能用件数调整计重库存。</div>
+        <label v-else-if="!isMaterialCostAdjustment && form.item_type === 'finished_product'"><span>{{ selectedProductUsesBOMSpecs ? `目标数量（${selectedProductBOMSpec?.unit || '规格单位'}）` : '成品目标件数' }}</span><input type="number" min="0" step="1" v-model.number="form.target_units" placeholder="填写盘点后的总数" /></label>
         <label v-if="!isMaterialCostAdjustment && form.item_type === 'material'"><span>补录成本（元/{{ selectedMaterialUnitLabel }}）</span><input type="number" min="0" step="0.0001" v-model.number="form.target_unit_cost" placeholder="不填则用物料默认采购价" /></label>
         <label class="span-3"><span>原因</span><input v-model.trim="form.reason" placeholder="实物盘点差异 / 批次成本更正" /></label>
-        <button class="primary" type="button" @click="submit" :disabled="saving">{{ isMaterialCostAdjustment ? '提交成本调整' : '提交调整' }}</button>
+        <button class="primary" type="button" @click="submit" :disabled="saving || isWeightBOMSpec">{{ isMaterialCostAdjustment ? '提交成本调整' : '提交调整' }}</button>
       </div>
     </section>
   </div>
@@ -104,7 +105,7 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const ok = ref('')
-const form = reactive({ adjustment_type: 'quantity', item_type: 'material', item_id: 0, bom_spec_id: 0, spec_g: 0, warehouse: 'raw_materials', target_qty: 0, target_g: 0, target_units: 0, material_batch_id: 0, target_unit_cost: 0, reason: '' })
+const form = reactive({ adjustment_type: 'quantity', item_type: 'material', item_id: 0, bom_spec_id: 0, spec_g: 0, warehouse: 'raw_materials', target_qty: 0, target_g: 0, target_units: '', material_batch_id: 0, target_unit_cost: 0, reason: '' })
 const isMaterialCostAdjustment = computed(() => form.adjustment_type === 'material_cost')
 const currentOptions = computed(() => form.item_type === 'material'
   ? materials.value
@@ -114,6 +115,7 @@ const selectedProduct = computed(() => products.value.find((row) => Number(row.i
 const selectedProductUsesBOMSpecs = computed(() => form.item_type === 'finished_product' && usesCurrentBOMSpecs(selectedProduct.value || {}))
 const selectedProductBOMSpecs = computed(() => currentBOMSpecs(selectedProduct.value || {}))
 const selectedProductBOMSpec = computed(() => selectedBOMSpec(selectedProduct.value || {}, form.bom_spec_id))
+const isWeightBOMSpec = computed(() => selectedProductUsesBOMSpecs.value && inventoryUnitWeightInGrams(selectedProductBOMSpec.value?.unit) > 0)
 const selectedMaterialUnitLabel = computed(() => selectedMaterial.value?.unit || selectedMaterial.value?.Unit || '库存单位')
 const selectedMaterialUsesCount = computed(() => inventoryUnitWeightInGrams(selectedMaterialUnitLabel.value) <= 0)
 const warehouseOptions = computed(() => {
@@ -143,7 +145,7 @@ async function loadOptions() {
   try {
     const [mat, prod, wh] = await Promise.all([apiGet('/api/materials?limit=500'), apiGet('/api/products/inventory?limit=200'), apiGet('/api/stock/warehouses')])
     materials.value = mat.rows || []
-    products.value = prod.rows || prod.products || []
+    products.value = prod.products || []
     warehouses.value = wh.rows || []
     onFinishedProductChange()
   } catch (err) { error.value = err.message || '加载失败' } finally { loading.value = false }
@@ -194,6 +196,12 @@ async function submit() {
   error.value = ''
   ok.value = ''
   try {
+    if (form.item_type === 'finished_product') {
+      if (!selectedProduct.value) throw new Error('请选择成品')
+      if (!warehouseOptions.value.some(row => row.code === form.warehouse)) throw new Error('请选择成品仓库')
+      if (selectedProductUsesBOMSpecs.value && !selectedProductBOMSpec.value) throw new Error('请选择当前默认 BOM 的规格')
+      if (!Number.isSafeInteger(form.target_units) || form.target_units < 0) throw new Error('请填写盘点后的成品总数，清零请输入 0')
+    }
     const body = isMaterialCostAdjustment.value ? {
       adjustment_type: 'material_cost',
       item_type: 'material',
@@ -211,7 +219,6 @@ async function submit() {
       target_unit_cost: Number(form.target_unit_cost || 0),
       reason: form.reason,
     } : buildFinishedAdjustmentPayload(form, selectedProduct.value || {})
-    if (form.item_type === 'finished_product' && selectedProductUsesBOMSpecs.value && !selectedProductBOMSpec.value) throw new Error('请选择当前默认 BOM 的规格')
     const data = await apiSend('/api/stock/adjustments', { body })
     ok.value = data.adjustment_id
     await Promise.all([loadMaterialBalances(), loadMaterialBatches()])
@@ -237,7 +244,7 @@ watch(() => form.adjustment_type, () => {
     form.spec_g = 0
     form.warehouse = 'raw_materials'
     form.target_g = 0
-    form.target_units = 0
+    form.target_units = ''
   }
   loadMaterialBatches()
   loadMaterialBalances()
@@ -263,6 +270,12 @@ watch(() => form.item_id, () => {
 
 watch(() => form.warehouse, loadMaterialBalances)
 
+watch(() => [form.item_type, form.item_id, form.warehouse, form.bom_spec_id, form.spec_g], () => {
+  if (form.item_type !== 'finished_product') return
+  form.target_units = ''
+  form.target_g = 0
+})
+
 onMounted(loadOptions)
 </script>
 
@@ -271,6 +284,7 @@ onMounted(loadOptions)
 .stock-operation-page.embedded { padding:0; }
 .panel { border:1px solid #e5e7eb; border-radius:8px; padding:12px; background:#fff; }
 .panel-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; }
+.panel-head button { flex-shrink:0; white-space:nowrap; }
 .panel-head h2 { margin:0 0 4px; font-size:18px; }
 .panel-head p { margin:0; color:#6b7280; font-size:13px; }
 .operation-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; align-items:end; }
@@ -281,7 +295,7 @@ label { min-width:0; position:relative; }
 label span { display:block; color:#666; font-size:12px; margin-bottom:5px; }
 label small { display:block; color:#6b7280; font-size:12px; line-height:1.4; margin-top:4px; }
 input, select, button { font:inherit; min-height:38px; border-radius:6px; }
-input, select { width:100%; border:1px solid #d1d5db; padding:7px 9px; }
+input, select { box-sizing:border-box; width:100%; border:1px solid #d1d5db; padding:7px 9px; }
 input:disabled { background:#f9fafb; color:#6b7280; }
 button { padding:8px 12px; cursor:pointer; }
 button:disabled { cursor:not-allowed; opacity:.6; }

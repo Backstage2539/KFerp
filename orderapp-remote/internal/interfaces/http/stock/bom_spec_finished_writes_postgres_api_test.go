@@ -326,6 +326,40 @@ INSERT INTO %[1]s.customer_stock_entitlement_receipts
 		t.Fatalf("page cancel must restore balances: source=%d target=%d error=%v", sourceUnits, destinationUnits, err)
 	}
 
+	t.Run("customer stock count keeps owner across BOM versions", func(t *testing.T) {
+		move := post("/api/stock/finished-transfers", fmt.Sprintf(`{"batch_code":%q,"product_id":7,"bom_spec_id":91,"unit_code":"袋","from_warehouse":"finished_goods","to_warehouse":"customer_74","target_owner_customer_id":74,"qty_units":7}`, sourceBatch))
+		if move.Code != http.StatusOK {
+			t.Fatalf("transfer old lot: %d %s", move.Code, move.Body.String())
+		}
+		adjust := func(units int64) *httptest.ResponseRecorder {
+			return post("/api/stock/adjustments", fmt.Sprintf(`{"item_type":"finished_product","item_id":7,"bom_spec_id":91,"warehouse":"customer_74","unit_code":"袋","target_units":%d,"reason":"客户仓实盘"}`, units))
+		}
+		for _, target := range []int64{5, 9} {
+			reply := adjust(target)
+			if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), `"bom_variant_id":291`) {
+				t.Fatalf("adjust to %d: %d %s", target, reply.Code, reply.Body.String())
+			}
+		}
+		var company, customer, oldLot, gain, logged int64
+		if err := pool.QueryRow(ctx, fmt.Sprintf(`
+			SELECT
+			  (SELECT onhand_units FROM %[1]s.finished_inventory WHERE product_id=7 AND bom_spec_id=91 AND warehouse='finished_goods' AND owner_customer_id=0),
+			  (SELECT onhand_units FROM %[1]s.finished_inventory WHERE product_id=7 AND bom_spec_id=91 AND warehouse='customer_74' AND owner_customer_id=74),
+			  (SELECT COALESCE(sum(remaining_units),0) FROM %[1]s.stock_batches WHERE item_id=7 AND bom_spec_id=91 AND bom_variant_id=191 AND owner_customer_id=74),
+			  (SELECT COALESCE(sum(remaining_units),0) FROM %[1]s.stock_batches WHERE item_id=7 AND bom_spec_id=91 AND bom_variant_id=291 AND owner_customer_id=74),
+			  (SELECT count(*) FROM %[1]s.stock_ledger_entries l
+			   JOIN %[1]s.audit_logs a ON a.entity_id=l.source_doc_id AND a.entity_type='stock_adjustment' AND a.action='submit'
+			   JOIN %[1]s.stock_batches b ON b.batch_code=l.source_batch_code
+			   WHERE l.source_doc_type='stock_adjustment' AND l.warehouse='customer_74' AND l.bom_spec_id=91
+			     AND l.owner_customer_id=74 AND b.owner_customer_id=74 AND a.meta->>'owner_customer_id'='74')
+		`, schema)).Scan(&company, &customer, &oldLot, &gain, &logged); err != nil {
+			t.Fatal(err)
+		}
+		if company != 5 || customer != 9 || oldLot != 5 || gain != 4 || logged != 2 {
+			t.Errorf("company/customer/old lot/gain/owned logs = %d/%d/%d/%d/%d, want 5/9/5/4/2", company, customer, oldLot, gain, logged)
+		}
+	})
+
 }
 
 func TestStandardFinishedBatchAdjustmentAPIReconcilesWarehouseInventory(t *testing.T) {
@@ -628,6 +662,52 @@ VALUES(1185,553,19,'227g袋装','袋',false,5),(1186,553,20,'454g袋装','袋',t
 	if first454 != 0 || second454 != 1 || first227 != 0 || second227 != 4 || added227 != 1 {
 		t.Fatalf("FIFO/additional batch remaining = %d/%d/%d/%d/%d, want 0/1/0/4/1", first454, second454, first227, second227, added227)
 	}
+	t.Run("partial shipments without owner retain the original customer lot", func(t *testing.T) {
+		mustExecStockHTTPPostgres(t, ctx, pool, fmt.Sprintf(`
+			INSERT INTO %[1]s.warehouses(code,name,kind,active,customer_id) VALUES('count_wh','客户仓','finished',true,74);
+			INSERT INTO %[1]s.stock_batches(batch_code,item_type,item_id,bom_spec_id,bom_variant_id,owner_customer_id,source_doc_type,qty_units,remaining_units)
+			VALUES('MOVED','finished_product',7,20,1186,74,'stock_entry_transfer',22,7);
+			INSERT INTO %[1]s.finished_inventory(product_id,spec_g,bom_spec_id,bom_variant_id,warehouse,onhand_units,owner_customer_id)
+			VALUES(7,0,20,1186,'count_wh',7,74);
+			INSERT INTO %[1]s.stock_ledger_entries(item_type,item_id,bom_spec_id,bom_variant_id,warehouse,source_batch_code,source_doc_type,owner_customer_id,qty_change_units)
+			VALUES('finished_product',7,20,1186,'count_wh','MOVED','stock_entry',74,22),
+			      ('finished_product',7,20,1186,'count_wh','MOVED','sales_order_shipment',0,-12),
+			      ('finished_product',7,20,1186,'count_wh','MOVED','sales_order_shipment',0,-3);
+		`, schema))
+		adjust := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/api/stock/adjustments", bytes.NewBufferString(`{"item_type":"finished_product","item_id":7,"warehouse":"count_wh","bom_spec_id":20,"unit_code":"袋","target_units":6,"reason":"实盘"}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := adjust(); rec.Code != http.StatusOK {
+			t.Fatalf("partial shipment: %d %s", rec.Code, rec.Body.String())
+		}
+		var balance int64
+		if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT remaining_units FROM %s.stock_batches WHERE batch_code='MOVED' AND owner_customer_id=74`, schema)).Scan(&balance); err != nil || balance != 6 {
+			t.Fatalf("customer source balance %d, error %v", balance, err)
+		}
+		mustExecStockHTTPPostgres(t, ctx, pool, fmt.Sprintf(`UPDATE %s.stock_ledger_entries SET owner_customer_id=75 WHERE source_batch_code='MOVED' AND source_doc_type='stock_entry'`, schema))
+		if rec := adjust(); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "货主") {
+			t.Fatalf("missing matching receipt: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("weight specification cannot be overwritten as pieces", func(t *testing.T) {
+		mustExecStockHTTPPostgres(t, ctx, pool, fmt.Sprintf(`
+			INSERT INTO %[1]s.production_bom_specs VALUES(21,883,'loose','散装','kg');
+			INSERT INTO %[1]s.production_bom_version_variants VALUES(1187,553,21,'散装','kg',false,7);
+		`, schema))
+		req := httptest.NewRequest(http.MethodPost, "/api/stock/adjustments", bytes.NewBufferString(`{"item_type":"finished_product","item_id":7,"warehouse":"customer_wh","bom_spec_id":21,"unit_code":"kg","target_units":5,"reason":"实盘"}`))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "计重") {
+			t.Fatalf("weight count: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
 }
 
 func newStockHTTPPostgresTestDB(t *testing.T) (*pgxpool.Pool, string) {

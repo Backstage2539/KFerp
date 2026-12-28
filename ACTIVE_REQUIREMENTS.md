@@ -1,3 +1,10 @@
+### PR-834-FINISHED-ADJUSTMENT
+
+- 分支 codex/stock-adjust-owner-1228，目标 develop / 开发环境，Van 验收。
+- DEV-PR834-SELECT 成品选择使用商品目录和当前 BOM 规格。DEV-PR834-OWNER 按仓库核对成品货主、批次、调整流水及操作日志。
+- `scripts/verify_kferp.sh changed`、`backend`、`frontend` 通过。Go 102 包，Vue 2,251 项及构建，库存三包隔离 PostgreSQL 195 项通过。Chrome 桌面和手机使用模拟接口验证。
+- 验收和另两项旧库存接口既有失败见 orderapp-remote/docs/acceptance/2026-12-28-finished-adjustment.md。待合并并部署开发环境。正式环境仅只读核对。
+
 ### PR-833-REMOVE-PRODUCTION-MINIMUM
 
 - 分支 codex/remove-production-minimum，目标 develop 及开发环境，Van 验收。
