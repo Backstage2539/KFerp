@@ -49,14 +49,29 @@ func (e BusinessExecutor) inspectReusedOutputs(ctx context.Context, run app.Run)
 		var owner, bomID, versionID int64
 		var active bool
 		if n.Kind == app.ModuleMaterial {
-			var manufactured bool
-			err := q.QueryRow(ctx, fmt.Sprintf(`SELECT name,COALESCE(unit,''),COALESCE(owner_customer_id,0),COALESCE(is_semi_finished,false),deprecated_at IS NULL FROM %s.materials WHERE id=$1 FOR SHARE`, e.schema), id).Scan(&name, &unit, &owner, &manufactured, &active)
-			if err != nil || !active || !manufactured {
-				fail("请选择有效的已有自制物料")
+			var manufactured, customerSupplied bool
+			err := q.QueryRow(ctx, fmt.Sprintf(`SELECT name,COALESCE(unit,''),COALESCE(owner_customer_id,0),
+				COALESCE(is_semi_finished,false),COALESCE(is_customer_supplied,false),deprecated_at IS NULL
+				FROM %s.materials WHERE id=$1 FOR SHARE`, e.schema), id).Scan(&name, &unit, &owner, &manufactured, &customerSupplied, &active)
+			if err != nil || !active || (!manufactured && !customerSupplied) {
+				fail("请选择有效的自制物料或当前客户提供的物料")
 				continue
 			}
 			if owner != positiveNumber(values["owner_customer_id"]) {
 				fail("已有物料归属已变化或不匹配，请重新选择")
+				continue
+			}
+			if !manufactured && customerSupplied {
+				if owner == 0 || owner != positiveNumber(run.Inputs["__run_settings"]["default_customer_id"]) {
+					fail("客户送料的货主须与本次建品客户一致")
+					continue
+				}
+				// A delivery has no manufacturing dependency, even if the archive
+				// still has a binding from an earlier supply mode.
+				details[n.ID] = map[string]any{
+					"type": n.Kind, "id": id, "name": name, "unit": unit, "owner_customer_id": owner,
+					"supply_mode": "customer_supplied", "bom_id": int64(0), "bom_version_id": int64(0),
+				}
 				continue
 			}
 		} else {

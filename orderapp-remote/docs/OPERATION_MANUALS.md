@@ -1,3 +1,5 @@
+[商品创建器从客户送料开始加工](OP_MANUAL_PRODUCT_CREATOR.md#从客户送料开始加工)说明如何直接使用客户提供的熟豆做挂耳。
+
 客户来料入库和客户托管账调整由工厂库存单据办理，见[库存作业手册](OP_MANUAL_STOCK.md#客户生豆寄存与加工库存)。库存明细及已购待入库预订见[客户履约手册](OP_MANUAL_CUSTOMER_FULFILLMENT.md#实物库存和已购待入库)。
 
 在[代加工费用模板](OP_MANUAL_PRODUCTION.md#代加工费用模板)查看规则明细、通过弹窗新增模板或发布新版。

@@ -134,7 +134,7 @@
                 <template v-if="valuesFor(node.id).action === 'reuse'">
                   <label class="pc-run-field-inline"><span>搜索已有物料 *</span><input :value="materialSearchText[materialSearchKey(node.id, 'output')] || selectedMaterialLabel(valuesFor(node.id))" placeholder="输入物料名称或编码" @input="searchMaterialForOutput(node, $event.target.value)" /></label>
                   <div v-if="materialSearchResults[materialSearchKey(node.id, 'output')]?.length" class="pc-material-search-results">
-                    <button v-for="option in materialSearchResults[materialSearchKey(node.id, 'output')]" :key="option.id" type="button" @click="selectMaterialOutput(node, option)"><strong>{{ option.name }}</strong><span>{{ option.code || '无编码' }} · {{ option.unit }} · {{ option.owner_label }}</span></button>
+                    <button v-for="option in materialSearchResults[materialSearchKey(node.id, 'output')]" :key="option.id" type="button" @click="selectMaterialOutput(node, option)"><strong>{{ option.name }}</strong><span>{{ option.code || '无编码' }} · {{ option.unit }} · {{ option.owner_label }}<template v-if="workflowVersion >= 8 && option.supply_mode"> · {{ materialSupplyLabel(option.supply_mode) }}</template></span></button>
                   </div>
                 </template>
                 <label v-else class="pc-run-field-inline"><span>产出名称 * <button v-if="workflowVersion >= 3 && valuesFor(node.id).name_mode === 'manual'" class="pc-reset-name" type="button" @click.prevent="restoreVariableName(node)">恢复变量默认值</button></span><input v-model.trim="valuesFor(node.id).name" :placeholder="generatedOutputName(node) || '输入半成品名称'" :disabled="isNodeFieldFixed(node, 'name')" @input="markNameManual(node)" /></label>
@@ -150,7 +150,13 @@
                   <template v-if="stageBOM(node.id)"><span>沿用{{ stageCategoryTitle(stageBOM(node.id)) }}</span><strong>{{ stageCategoryLabel(stageBOM(node.id)) }}</strong></template>
                   <template v-else><span>分类</span><button class="pc-classification-pick" type="button" @click="openClassificationDrawer('material_catalog', node.id)">{{ archiveClassificationLabel(valuesFor(node.id), 'material_catalog', archiveOwner(node.id)) || '未分类 · 选择分类' }}</button></template>
                 </div>
-                <div v-if="isReusedNode(node.id)" class="pc-reference-summary"><strong>{{ selectedMaterialLabel(valuesFor(node.id)) || '请选择已有自制物料' }}</strong><span>{{ referenceSummary(node) }}</span><small>沿用已有默认制造 BOM；原配方、库存、分类及默认绑定保持不变。</small></div><small v-else class="pc-run-help">该物料由上游 BOM 生成；物料档案保持一个库存规格。</small>
+                <div v-if="isReusedNode(node.id)" class="pc-reference-summary">
+                  <strong>{{ selectedMaterialLabel(valuesFor(node.id)) || '请选择该客户提供的物料或已有自制物料' }}</strong>
+                  <span v-if="valuesFor(node.id).material_id">{{ referenceSummary(node) }}</span>
+                  <small v-if="valuesFor(node.id).material_id">原配方、库存、分类及默认绑定保持不变。</small>
+                  <small v-else>客户送料可直接用于下游加工。自制物料需有默认已发布制造 BOM。</small>
+                </div>
+                <small v-else class="pc-run-help">该物料由上游 BOM 生成；物料档案保持一个库存规格。</small>
               </template>
 
               <template v-else-if="node.data.module.kind === 'product' && node.data.config.data_role === 'output'">
@@ -395,7 +401,7 @@
               <span>{{ step.name }}</span><strong>{{ step.action }}</strong>
               <small v-if="step.status === 'skipped'">{{ inactiveReason(step.node_id) }}</small>
               <template v-else><small v-for="row in archivePreviewRows(step)" :key="row.key">{{ row.name }} · {{ row.owner }} · {{ row.category }}</small></template>
-              <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ material.supply_mode === 'manufacture' ? '自制' : material.supply_mode === 'customer_supplied' ? '客户物料' : '外购' }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
+              <small v-for="material in step.details?.material_objects || []" :key="material.row_id">{{ material.role }}：{{ material.name || '待填写' }} · {{ materialSupplyLabel(material.supply_mode, isReusedNode(step.node_id)) }}<template v-if="material.producer_node_id"> · 由 {{ sourceNodeName(material.producer_node_id) }} 生成</template></small>
               <small v-if="step.details?.specification_template">规格模板：{{ step.details.specification_template.name }} · {{ step.details.specification_template.version_no }}（{{ step.details.specification_template.variant_count }} 个规格）<template v-if="step.details.main_input?.source_node_name"> · 主体来源：{{ step.details.main_input.source_node_name }}</template></small>
             </div>
           </div>
@@ -531,6 +537,7 @@ let activeRunID = 0
 let priceTargetLoadRevision = 0
 const bomOptions = ref([])
 const templateName = ref('商品创建模板')
+const selectedOutputSupplyModes = ref({})
 const materialSearchText = ref({})
 const materialSearchResults = ref({})
 const materialSearchOffsets = ref({})
@@ -668,6 +675,7 @@ watch(() => props.run, (run) => {
   const replacingRun = activeRunID > 0 && activeRunID !== Number(run.id)
   if (activeRunID !== Number(run.id)) {
     activeRunID = Number(run.id)
+    selectedOutputSupplyModes.value = {}
     originalBomVariants.value = {}
     specificationTemplateDetails.value = {}
     optionError.value = ''
@@ -755,12 +763,29 @@ function handleOutputAction(node) {
   applyVariableNames()
   void loadSpecificationTemplatesForRun(props.run)
 }
+function materialSupplyLabel(mode, reused = true) {
+  if (mode === 'customer_supplied') return reused ? '客户送料' : '客户物料'
+  if (mode === 'manufacture') return '自制'
+  return mode === 'purchase' ? '外购' : '待核对'
+}
+function materialReferenceSource(id, preview) {
+  // The template's supply_mode describes creating an output, not the selected archive.
+  const snapshot = Number(preview?.id) === Number(id) ? preview : null
+  const mode = snapshot?.supply_mode || selectedOutputSupplyModes.value[id]
+  if (snapshot?.bom_id) return `自制 · 已有默认 BOM #${snapshot.bom_id}`
+  if (mode === 'customer_supplied') return '客户送料 · 无需制造 BOM'
+  if (mode === 'manufacture') return '自制 · 预览时核对默认制造 BOM'
+  if (mode === 'purchase') return '外购物料请在投入节点选择'
+  return '取得方式以业务预览为准'
+}
 function referenceSummary(node) {
   const values = valuesFor(node.id), material = node.data.module.kind === 'material'
   const owner = Number(material ? values.owner_customer_id : values.customer_id)
   const preview = props.run.preview?.steps?.find(s => s.node_id === node.id)?.details?.reference_snapshot
   const label = customerOptions.value.find(c => c.id === owner)?.label || (owner ? `客户 ${owner}` : '本公司')
-  return [material ? values.material_code : values.product_code, label, material ? values.unit : '', preview?.bom_id ? `已有默认 BOM #${preview.bom_id}` : '制造配置在预览时核对', `分类：${values.existing_classification || '未分类'}`].filter(Boolean).join(' · ')
+  const source = material ? materialReferenceSource(values.material_id, preview)
+    : preview?.bom_id ? `已有默认 BOM #${preview.bom_id}` : '制造配置在预览时核对'
+  return [material ? values.material_code : values.product_code, label, material ? values.unit : '', source, `分类：${values.existing_classification || '未分类'}`].filter(Boolean).join(' · ')
 }
 async function searchExistingProducts(nodeID, query) {
   productSearchText.value[nodeID] = query
@@ -1438,6 +1463,7 @@ function normalizedMaterialOption(row) {
   const ownerCustomerID = Number(row.owner_customer_id || 0)
   return {
     id: Number(row.id), name: row.name || '', code: row.code || '', unit: row.unit || row.inventory_unit || '',
+    supply_mode: row.supply_mode,
     owner_customer_id: ownerCustomerID, owner_type: row.owner_type || (ownerCustomerID > 0 ? 'customer' : 'factory'),
     owner_name: row.owner_name || '', owner_label: row.owner_name || (ownerCustomerID > 0 ? `客户 ${ownerCustomerID}` : '本公司'),
   }
@@ -1520,7 +1546,10 @@ function selectMaterialOutput(node, rawOption) {
   values.unit = option.unit
   values.owner_type = option.owner_type
   values.owner_customer_id = option.owner_customer_id
-  if (workflowVersion.value >= 8) void loadReferenceClassification(node, option.id, 'material')
+  if (workflowVersion.value >= 8) {
+    selectedOutputSupplyModes.value[option.id] = option.supply_mode
+    void loadReferenceClassification(node, option.id, 'material')
+  }
   const key = materialSearchKey(node.id, 'output')
   materialSearchResults.value[key] = []
   materialSearchText.value[key] = ''
@@ -2002,7 +2031,10 @@ function archivePreviewRows(step) {
     else if (kind === 'bom' || stageBOM(nodeID)) category = stageCategoryLabel(kind === 'bom' ? nodeID : stageBOM(nodeID)).replace(' · 选择分类', '')
     else category = archiveClassificationLabel(values, `${kind}_catalog`, owner) || '未分类'
   }
-  return [{ key: nodeID, name: values.name || values.product_name || values.material_name || nodeName,
+  const name = kind === 'material' && isReusedNode(nodeID)
+    ? step.details?.reference_snapshot?.name || selectedMaterialLabel(values)
+    : values.name || values.product_name || values.material_name
+  return [{ key: nodeID, name: name || nodeName,
     owner: assignment?.owner_name || ownershipLabel(owner), category }]
 }
 
