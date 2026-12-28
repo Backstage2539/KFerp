@@ -351,3 +351,34 @@ test('寄件更正仅供内部可回填员工处理有效、已发货的单票�
     assert.equal(view.shippedDirectShip.value, false, '复制时不能隐藏新单的收件表单')
   }
 })
+
+test('单独改订单日期不依赖整单权限状态，客户、只读、复制及财务锁定时不可改', async () => {
+  const row = { id: 9, order_date: '2026-10-01', edit_revision: 'r1', can_edit: false, ship_status: '已发货',
+    confirmation_status: 'accepted', fulfillment_mode: 'stock', portal_service_code: 'direct_ship' }
+  for (const [actor, allowed] of [
+    [{permissions:['orders.write']}, true], [{basic_auth_admin:true}, true], [{permissions:['orders.read']}, false],
+    [{account_type:'channel_customer', permissions:['*']}, false], [{customer_account_mode:true,permissions:['*']},false],
+  ]) {
+    let v
+    await renderToString(createSSRApp({setup() {
+      v=View.setup({actor,viewParams:{}},{expose(){}})
+      return ()=>h('div')
+    }}))
+    v.activeOrderDetail.value={...row}
+    assert.equal(v.canEditDate.value,allowed)
+    assert.equal(v.canOpenEditor.value,false)
+    for (const change of [{is_void:true},{confirmation_required:true},{confirmation_status:'pending'},
+        {finance_review:{status:'confirmed'}},{finance_review:{status:'closed'}},{finance_review:{correction_id:7}},
+        {fulfillment_paused:true},{resolution_status:'closed'},{edit_revision:''}]) {
+      v.activeOrderDetail.value={...row,...change}
+      assert.equal(v.canEditDate.value,false,JSON.stringify(change))
+    }
+    v.activeOrderDetail.value={...row,shipping_return_managed:false,can_edit:true}
+    assert.equal(v.canOpenEditor.value,false)
+    assert.equal(v.showTrackingFill.value,allowed)
+    v.copyOrder(row)
+    assert.equal(v.canEditDate.value,false)
+    assert.equal(v.editorOpen.value,true)
+    assert.equal(v.showTrackingFill.value,false)
+  }
+})

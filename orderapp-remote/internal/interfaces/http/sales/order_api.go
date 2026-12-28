@@ -216,6 +216,7 @@ func registerOrderAPI(e *echo.Echo, salesSvc *salesapp.Service, messages Message
 	e.PUT("/api/orders/:id/edit-followups/:followup_id", h.resolveEditFollowup)
 	e.GET("/api/orders", h.list)
 	e.GET("/api/orders/:id/detail", h.detail)
+	e.POST("/api/orders/:id/order-date", h.updateOrderDate)
 	e.PATCH("/api/orders/:id/recipient", h.staffRecipient)
 	e.GET("/api/orders/:id/fulfillment", h.fulfillmentEdit)
 	e.POST("/api/orders/:id/fulfillment/preview", func(c echo.Context) error { return h.fulfillmentEditCommand(c, false) })

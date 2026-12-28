@@ -288,7 +288,7 @@
         </div>
           <p v-if="freeSampleSettlement" class="full-span no-payment">商品和运费均为零，无需填写收款方式或凭证。</p>
           </template>
-          <p v-else class="full-span fulfillment-explanation">{{ fulfillmentEditContext?.fulfillment_mode === 'stock' ? '库存一件代发：从本客户全部已购库存及待入库权益选择商品；货款在原购货单结算，本代发单不重复收取货款。' : '无库存一件代发：原单商品沿用确认价格，新增或更换规格按本行数量取当前授权代发价格，另计服务费和运费。' }}</p>
+          <p v-else-if="!props.embedded" class="full-span fulfillment-explanation">{{ fulfillmentEditContext?.fulfillment_mode === 'stock' ? '库存一件代发：从本客户全部已购库存及待入库权益选择商品；货款在原购货单结算，本代发单不重复收取货款。' : '无库存一件代发：原单商品沿用确认价格，新增或更换规格按本行数量取当前授权代发价格，另计服务费和运费。' }}</p>
           <p v-if="editBlockReason && !financeReview" class="full-span notice warn">{{ editBlockReason }}</p>
           </div>
         </Teleport>

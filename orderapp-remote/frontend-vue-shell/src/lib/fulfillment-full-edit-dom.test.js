@@ -51,16 +51,23 @@ const response = (data, status = 200) => ({ ok: status < 400, status, json: asyn
 async function flush() { for (let i = 0; i < 5; i++) { await nextTick(); await new Promise(resolve => setImmediate(resolve)) } }
 function button(text, root = document) { return [...root.querySelectorAll('button')].find(node => node.textContent.trim() === text) }
 
+const writer = { actor: { permissions: ['orders.write'] } }
+async function enterOrderEditor() {
+  assert.equal(document.querySelector('.order-edit-panel'), null, '查看时不加载整单表单')
+  button('修改订单', document.querySelector('.drawer-actions')).click()
+  await flush()
+}
+
 test('留厂编辑隐藏寄递字段，切换交付方式与重新打开时稳定同步父子区域', async () => {
   const { component: Orders } = await loadComponent('../views/OrdersView.vue')
   const oldFetch=globalThis.fetch, errors=[]
   const retained={...order,id:115,order_no:'SO-RETAINED',portal_service_code:'product_order',fulfillment_mode:'',delivery_mode:'customer_stock',delivery_status:'pending_receipt',process_status:'待生产',ship_status:'待发货'}
   const data={...formData,edit_id:115,edit_data:{...editData,...retained,edit_id:115,delivery_warehouse_code:'customer-warehouse',items:[]},pay_statuses:[{id:1,name:'未付款'}]}
   globalThis.fetch=async url=>{const path=new URL(String(url),window.location.origin).pathname;if(path==='/api/orders')return response({rows:[retained],summary:{orders:1}});if(path.endsWith('/detail')||path==='/api/order/form')return response(data);return response({rows:[],profiles:[],groups:[],assignments:[],warehouses:[]})}
-  const app=createApp(Orders);app.config.errorHandler=e=>errors.push(String(e));app.config.warnHandler=()=>{}
+  const app=createApp(Orders,writer);app.config.errorHandler=e=>errors.push(String(e));app.config.warnHandler=()=>{}
   const section=title=>[...document.querySelectorAll('.order-detail-drawer .drawer-section')].find(el=>el.querySelector('h4')?.textContent===title)
   const visible=el=>!!el&&!el.closest('[style*="display: none"]')
-  try{app.mount(document.querySelector('#app'));await flush();document.querySelector('.order-link').click();await flush()
+  try{app.mount(document.querySelector('#app'));await flush();document.querySelector('.order-link').click();await flush(); await enterOrderEditor()
     const mode=()=>document.querySelector('.delivery-choice select')
     assert.equal(mode().value,'customer_stock')
     assert.equal(visible(section('收件信息')),false);assert.equal(visible(section('快递信息')),false)
@@ -71,11 +78,11 @@ test('留厂编辑隐藏寄递字段，切换交付方式与重新打开时稳�
     assert.doesNotMatch(document.querySelector('#order-workflow-115').textContent,/配送方式|交付状态|快递单号/)
     assert.ok(document.querySelector('#order-recipient-115'),'Teleport target stays mounted')
     mode().value='ship';mode().dispatchEvent(new Event('change',{bubbles:true}));await flush()
-    assert.equal(visible(section('收件信息')),true);assert.equal(visible(section('快递信息')),true)
+    assert.equal(visible(section('快递信息')),true);assert.equal(section('收件信息'),undefined)
     assert.match(document.querySelector('#order-workflow-115').textContent,/配送方式/)
     assert.equal(document.querySelector('.fulfillment-recipient-section input').value,'张测试','hidden history stays intact')
     button('关闭',document.querySelector('.drawer-head')).click();await flush()
-    document.querySelector('.order-link').click();await flush()
+    document.querySelector('.order-link').click();await flush(); await enterOrderEditor()
     assert.equal(mode().value,'customer_stock');assert.equal(visible(section('收件信息')),false)
     assert.deepEqual(errors,[])
   }finally{app.unmount();globalThis.fetch=oldFetch;document.body.innerHTML='<div id="app"></div>'}
@@ -143,13 +150,14 @@ test('area A alone shows recalculated draft fees and restores saved fees when th
     if (path === '/api/orders/117/fulfillment/preview') return response({ items, goods_total_cents: 0, fees: previewFees, preview_token: 'fees-preview', edit_revision: 'revision-1' })
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders)
+  const app = createApp(Orders, writer)
   app.config.warnHandler = () => {}
   try {
     app.mount(document.querySelector('#app'))
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     assert.match(document.querySelector('.order-summary .fulfillment-fees').textContent, /代发服务费¥14.00/)
     button('重新核算代发费用').click()
     await flush()
@@ -182,7 +190,7 @@ test('real OrdersView and OrderEntry templates load a fulfillment edit without n
     if (path === '/api/orders/117/fulfillment') return response(context)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -190,6 +198,7 @@ test('real OrdersView and OrderEntry templates load a fulfillment edit without n
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     assert.ok(resolveForm, 'the actual child starts loading the selected order')
     const pendingShowsBlankEntry = [...document.querySelectorAll('h2')].some(node => node.textContent.trim() === '录单')
     resolveForm()
@@ -200,11 +209,12 @@ test('real OrdersView and OrderEntry templates load a fulfillment edit without n
     assert.equal(delivery.disabled, true, 'a fulfillment edit cannot promise a delivery-mode change that is not submitted')
     const recipient = [...document.querySelectorAll('.fulfillment-recipient-section label')].find(label => label.querySelector('span')?.textContent === '收件人').querySelector('input')
     assert.equal(recipient.value, '张测试', 'the exact stored recipient is hydrated into the shared input')
-    assert.match(document.querySelector('.quote-source-summary').textContent, /原购货库存\/权益/)
+    assert.equal(document.querySelector('.drawer-section > .quote-source-summary'), null, '库存代发不再重复展示来源')
+    assert.match(document.querySelector('.order-edit-panel .quote-source-summary').textContent, /原购货库存\/权益/)
     assert.ok(button('新增明细'), 'the same product editor supports adding items')
     assert.ok(button('保存订单'), 'full-order save is available')
     assert.equal([...document.querySelectorAll('.order-detail-drawer button')].filter(node => node.textContent.trim() === '保存订单').length, 1, 'the drawer has one save action at the bottom')
-    assert.equal(document.querySelector('#order-workflow-117 button'), null, 'payment and delivery do not contain an extra save action')
+    assert.equal(document.querySelector('#order-workflow-117'), null, '库存代发不再展示付款与交付说明')
     assert.equal(document.querySelectorAll('.order-detail-drawer .fulfillment-fees').length, 1, 'fees appear only in summary area A')
     assert.match(document.body.textContent, /已购商品/)
     assert.match(document.querySelector('.fulfillment-supply').textContent, /本单原占用 4/)
@@ -255,7 +265,7 @@ test('on-demand full editor shows its authorized pricing and submits quantity th
     if (path === '/api/orders/117/fulfillment') return response(demand)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -263,6 +273,7 @@ test('on-demand full editor shows its authorized pricing and submits quantity th
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     const price = document.querySelector('.line-item .price-control input')
     assert.equal(price.value, '32')
     const spec = document.querySelector('.line-item .spec-control select')
@@ -316,7 +327,7 @@ test('real full-edit controls add a customer entitlement spec, preserve failed e
     if (path === '/api/orders/117/fulfillment') return response(stored)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -324,6 +335,7 @@ test('real full-edit controls add a customer entitlement spec, preserve failed e
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     const address = [...document.querySelectorAll('.fulfillment-recipient-section label')].find(label => label.textContent.trim() === '地址').querySelector('input')
     address.value = '云南省昆明市盘龙区新地址'
     address.dispatchEvent(new Event('input', { bubbles: true }))
@@ -386,7 +398,7 @@ test('failed asynchronous edit loading remains closable and retries without rend
     if (path === '/api/orders/117/fulfillment') return failed ? response({ error: '暂时无法读取代发订单' }, 503) : response(context)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -394,6 +406,7 @@ test('failed asynchronous edit loading remains closable and retries without rend
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     assert.match(document.body.textContent, /暂时无法读取代发订单/)
     assert.equal(document.querySelector('.line-item'), null)
     assert.ok(button('关闭', document.querySelector('[aria-label="加载订单编辑"]')))
@@ -432,7 +445,7 @@ test('restoring the original address after another destination preview restores 
     if (path === '/api/orders/117/fulfillment') return response(stored)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -440,6 +453,7 @@ test('restoring the original address after another destination preview restores 
     await flush()
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     const address = [...document.querySelectorAll('.fulfillment-recipient-section label')].find(label => label.querySelector('span')?.textContent === '地址').querySelector('input')
     address.value = '北京市朝阳区新地址2号'
     address.dispatchEvent(new Event('input', { bubbles: true }))
@@ -492,7 +506,7 @@ test('historical discounted amounts, net order totals and rich item snapshots su
     if (path === '/api/orders/117/fulfillment') return response(stored)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders, { viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
+  const app = createApp(Orders, { ...writer, viewParams: {}, workspaceMode: '', customerContextId: 0, customerContextLabel: '' })
   app.config.errorHandler = error => errors.push(String(error.message || error))
   app.config.warnHandler = () => {}
   try {
@@ -501,6 +515,7 @@ test('historical discounted amounts, net order totals and rich item snapshots su
     assert.match(document.body.textContent, /商品货款.*104.80/)
     document.querySelector('.order-link').click()
     await flush()
+    await enterOrderEditor()
     const detail = document.querySelector('.detail-item')
     assert.match(detail.textContent, /227g袋装 × 4袋/)
     assert.match(detail.textContent, /物流重量：单件 270g · 本项 1080g/)
@@ -556,10 +571,10 @@ test('physical replenishment is opt-in and saves only the reviewed batch preview
     if (path.endsWith('/fulfillment')) return response(context)
     return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
   }
-  const app = createApp(Orders); app.config.warnHandler = () => {}
+  const app = createApp(Orders, writer); app.config.warnHandler = () => {}
   try {
     app.mount(document.querySelector('#app')); await flush()
-    document.querySelector('.order-link').click(); await flush()
+    document.querySelector('.order-link').click(); await flush(); await enterOrderEditor()
     const toggle = () => [...document.querySelectorAll('label')].find(el => el.textContent.includes('使用客户现货补足待入库预订')).querySelector('input')
     assert.equal(toggle().checked, false)
     toggle().click(); await flush()
@@ -595,11 +610,11 @@ test('原单重开时展示两个加工行的真实豆款与合计，取消加�
     if(path.endsWith('/fulfillment'))return response(demand)
     return response({rows:[],profiles:[],groups:[],regions:[]})
   }
-  const app=createApp(component)
+  const app=createApp(component,writer)
   app.config.warnHandler=()=>{}
   try {
     app.mount(document.querySelector('#app')); await flush()
-    document.querySelector('.order-link').click(); await flush()
+    document.querySelector('.order-link').click(); await flush(); await enterOrderEditor()
     const detail=document.querySelector('.detail-items'), editor=document.querySelector('.order-detail-drawer .order-entry') || document
     for (const amount of ['118.00','114.00','226.00','222.00']) assert.ok(detail.textContent.includes(amount),amount)
     const checks=editor.querySelectorAll('.purchase-processing input[type=checkbox]:checked')
@@ -727,7 +742,7 @@ test('paid stock shipment is green with separate finance review, drawer shows sa
     assert.equal(drawer.querySelector('.fulfillment-recipient-section'), null)
     release()
     await flush()
-    assert.equal(drawer.querySelector('.fulfillment-recipient-section input').value, '张测试')
+    assert.equal(drawer.querySelector('.fulfillment-recipient-section'), null, '已发货代发不再展开不可保存的表单')
   } finally {
     release()
     app.unmount()
@@ -789,6 +804,8 @@ test('已发货代发只更正本单收件信息，显式移除单票后可手�
     button('更正快递与收件信息').click()
     await flush()
     assert.equal(field('移除错误运单').checked, false)
+    assert.equal(document.querySelector('.shipping-layout')?.style.display, 'none', '更正时由表单取代收件信息和寄件人预览')
+    assert.equal(button('修改订单日期'), undefined, '同时只能进行一项更正')
     assert.equal(field('本单收件地址').value, '原地址')
     assert.match(document.body.textContent, /不.*拦截/)
     type('本单收件地址', '新地址')
@@ -854,4 +871,90 @@ test('已发货代发只更正本单收件信息，显式移除单票后可手�
     globalThis.fetch = originalFetch
     document.body.innerHTML = '<div id="app"></div>'
   }
+})
+
+test('查看已发货代发单只加载详情，单据操作置顶，寄收件、运单和更正共用一个快递区', async t => {
+  const { component: Orders } = await loadComponent('../views/OrdersView.vue')
+  const saved = { ...editData, document_date: '2026-10-28', ship_status: '已发货', shipping_return_managed: true,
+    ship_tracking_no: 'SF-TEST', receiver_company: '测试单位', confirmation_status: 'accepted', can_edit: true }
+  const requests = [], original = globalThis.fetch
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    requests.push(path)
+    if (path === '/api/orders') return response({ rows: [saved] })
+    if (path.endsWith('/detail')) return response({ edit_data: saved })
+    if (path.endsWith('/fulfillment')) return response(context)
+    return response({ rows: [], profiles: [] })
+  }
+  const app = createApp(Orders, { actor: {permissions:['orders.write']} })
+  app.config.warnHandler = () => {}
+  t.after(() => { app.unmount(); globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' })
+  app.mount('#app'); await flush()
+  document.querySelector('.order-link').click(); await flush()
+  const drawer = document.querySelector('.order-detail-drawer')
+  assert.ok(!requests.includes('/api/order/form'), '查看订单不读取整单编辑器')
+  assert.doesNotMatch(drawer.textContent, /付款与交付|库存一件代发|库存来源|生产来源|订单信息|编辑订单|订单补录/)
+  assert.equal(drawer.querySelector('.order-edit-panel'), null)
+  assert.equal(button('修改订单', drawer), undefined)
+  const actions = drawer.querySelector('.drawer-actions')
+  const shipping = drawer.querySelector('.shipping-details')
+  assert.ok(actions.compareDocumentPosition(shipping) & Node.DOCUMENT_POSITION_FOLLOWING)
+  for (const label of ['销售单','出库单','发票','复制订单']) assert.ok(button(label, actions), label)
+  for (const label of ['张测试','13800000000','原地址','测试单位','SF-TEST','快递单号']) assert.ok(shipping.textContent.includes(label), label)
+  assert.equal(drawer.textContent.split('SF-TEST').length, 2)
+  assert.ok(shipping.querySelector('select[aria-label="选择寄件人"]'))
+  assert.ok(button('更正快递与收件信息', shipping))
+  assert.ok(drawer.querySelector('.detail-items'))
+  assert.ok(drawer.querySelector('.order-summary'))
+})
+
+test('列表可直接改已发货订单日期，保存只带日期及原版本，失败保留输入，成功同步详情与列表', async t => {
+  const { component: Orders } = await loadComponent('../views/OrdersView.vue')
+  const saved = { ...editData, order_date: '2026-10-22', document_date: '2026-10-28', can_edit: false, shipping_return_managed: true,
+    confirmation_status:'accepted', ship_status: '已发货', ship_tracking_no: 'SF-A', finance_review:{status:'pending'} }
+  const original = globalThis.fetch, writes = []
+  let finish
+  globalThis.fetch = async (url, opts={}) => {
+    const path = new URL(url).pathname
+    if (opts.method === 'POST') {
+      const body=JSON.parse(opts.body)
+      writes.push({path,body})
+      if (writes.length===1) return response({error:'目标月份已结账，不能修改到该月'},409)
+      await new Promise(resolve => {finish = resolve})
+      saved.order_date=body.order_date
+      saved.edit_revision='revision-2'
+      return response({ok:true,order_date:saved.order_date,edit_revision:saved.edit_revision})
+    }
+    if (path === '/api/orders') return response({ rows:[{...saved,edit_revision:undefined}] })
+    if (path.endsWith('/detail')) return response({edit_data:{...saved}})
+    if (path.endsWith('/fulfillment')) return response(context)
+    return response({rows:[], profiles:[]})
+  }
+  const app=createApp(Orders,{actor:{permissions:['orders.write']}})
+  app.config.warnHandler=()=>{}
+  t.after(()=>{ app.unmount();globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' })
+  app.mount('#app'); await flush()
+  const rowDate=()=>document.querySelector('.date-stack button')
+  const input=()=>document.querySelector('.drawer-head [aria-label="订单日期"]')
+  const enter=async value=>{input().value=value;input().dispatchEvent(new Event('input',{bubbles:true}));await flush()}
+  assert.ok(rowDate(),'点击订单日期进入日期编辑')
+  rowDate().click(); await flush()
+  assert.equal(input().value,'2026-10-22')
+  assert.equal(button('保存日期').disabled,true)
+  assert.equal(document.querySelector('.inline-detail'),null)
+  await enter('2026-09-30');button('保存日期').click();await flush()
+  assert.match(document.querySelector('.drawer-head').textContent,/目标月份已结账/)
+  assert.equal(input().value,'2026-09-30')
+  await enter('2026-10-20');button('保存日期').click();await flush()
+  assert.equal(button('关闭',document.querySelector('.drawer-head')).disabled,true)
+  assert.deepEqual(writes[1],{path:'/api/orders/117/order-date',body:{edit_revision:'revision-1',order_date:'2026-10-20'}})
+  finish(); await flush()
+  assert.match(rowDate().textContent,/2026-10-20/)
+  assert.match(document.querySelector('.drawer-head').textContent,/2026-10-28.*2026-10-20/)
+  assert.match(document.querySelector('.shipping-details').textContent,/SF-A/)
+  button('修改订单日期').click();await flush()
+  assert.equal(input().value,'2026-10-20')
+  await enter('2026-10-15');button('取消',document.querySelector('.drawer-head')).click();await flush()
+  assert.equal(input(),null)
+  assert.equal(writes.length,2)
 })
