@@ -232,3 +232,36 @@ test('template upload opens a separate batch review and must not send a shipment
   assert.equal(vm.returnReview.value,null)
   assert.equal(vm.returnPicker.value.id,71)
 })
+
+test('寄件更正仅供内部可回填员工处理有效、已发货的单票代发，复制时仍可录入新单收件信息', async () => {
+  const order = { id: 14, portal_service_code: 'direct_ship', fulfillment_mode: 'on_demand',
+    ship_status: '已发货', confirmation_status: 'accepted', ship_tracking_no: 'SF-A', shipping_return_managed: true }
+  for (const [actor, allowed] of [
+    [{account_type:'employee', permissions:['orders.write']}, true],
+    [{basic_auth_admin:true}, true],
+    [{account_type:'employee', permissions:['orders.read']}, false],
+    [{account_type:'channel_customer', permissions:['*']}, false],
+    [{customer_account_mode:true, permissions:['*']}, false],
+  ]) {
+    let view
+    await renderToString(createSSRApp({setup() {
+      view = View.setup({ viewParams:{}, actor }, {expose(){}})
+      return () => h('div')
+    }}))
+    view.activeOrderDetail.value = { ...order }
+    assert.equal(view.canCorrectShipping.value, allowed)
+    view.activeOrderDetail.value.ship_tracking_no = ''
+    assert.equal(view.canCorrectShipping.value, allowed, '移除运单后仍可修改本单收件信息')
+    for (const change of [
+      {shipping_return_managed:false}, {is_void:true}, {ship_tracking_no:'SF-A\nSF-B'}, {delivery_mode:'customer_stock'}, {portal_service_code:'product_order'},
+      {fulfillment_mode:''}, {confirmation_status:'pending'}, {ship_method:'pickup'}, {ship_status:'待发货'},
+      {confirmation_required:true}, {fulfillment_paused:true}, {resolution_status:'closed'}, {ship_method:'self_pickup'},
+    ]) {
+      view.activeOrderDetail.value = {...order, ...change}
+      assert.equal(view.canCorrectShipping.value, false, JSON.stringify(change))
+    }
+    view.copyOrder(order)
+    assert.equal(view.canCorrectShipping.value, false)
+    assert.equal(view.shippedDirectShip.value, false, '复制时不能隐藏新单的收件表单')
+  }
+})

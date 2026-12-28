@@ -582,6 +582,7 @@ type OrderEditData struct {
 	PaymentMethod         string
 	ShipStatusID          int64
 	ShipMethod            string
+	ShippingReturnManaged bool
 	ShipTrackingNo        string
 	LogisticsCompanyID    int64
 	LogisticsProductID    int64

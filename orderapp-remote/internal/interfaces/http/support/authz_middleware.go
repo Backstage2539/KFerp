@@ -716,7 +716,7 @@ func isInternalCustomerProcessingRequest(path string) bool {
 func isInternalCustomerStockRequest(path string) bool {
 	path = strings.TrimPrefix(path, "/app")
 	return isInternalCustomerProcessingRequest(path) || path == "/api/stock/customer-material-receipts" || strings.HasPrefix(path, "/api/orders/shipping-return-") ||
-		strings.HasPrefix(path, "/api/orders/") && strings.HasSuffix(path, "/shipping-return-selection") ||
+		strings.HasPrefix(path, "/api/orders/") && (strings.HasSuffix(path, "/shipping-return-selection") || strings.HasSuffix(path, "/shipping-correction")) ||
 		path == "/api/orders/shipping-tracking-excel" ||
 		strings.HasPrefix(path, "/api/stock/virtual-warehouses") ||
 		strings.HasPrefix(path, "/api/settings/logistics/") ||

@@ -315,7 +315,7 @@ WITH orders AS (
 // Emit one carrier cost per order/waybill, including zero only for a posted bill.
 const parcelCarrierActualColumn = ` || jsonb_build_array(CASE WHEN tracking IS NOT NULL AND row_number() OVER(PARTITION BY order_no,tracking ORDER BY key)=1 THEN (
  SELECT SUM(f.actual_cents)/100.0 FROM @.freight_actual_shipments f JOIN orders o ON o.id=f.order_id AND o.order_no=records.order_no
- WHERE f.customer_id=$1 AND f.tracking_no=records.tracking AND f.revision>0
+ WHERE f.customer_id=$1 AND f.tracking_no=records.tracking AND f.revision>0 AND f.released_at IS NULL
  ) END) AS cells FROM records`
 
 const feeHistorySQL = `
@@ -339,7 +339,7 @@ const feeHistorySQL = `
  LEFT JOIN @.freight_actual_entries fe ON f.source_type='freight_actual' AND fe.id=f.source_id LEFT JOIN @.freight_actual_shipments fs ON fs.id=fe.shipment_id AND fs.customer_id=$1
  LEFT JOIN @.orders o ON o.id=CASE WHEN f.source_type='order' THEN f.source_id ELSE fs.order_id END AND o.customer_id=$1
  LEFT JOIN LATERAL(SELECT string_agg(DISTINCT oi.item_name,'、') AS product FROM @.order_items oi WHERE oi.order_id=o.id) items ON true
- WHERE f.customer_id=$1 AND COALESCE(f.processing_billing_run_id,0)=0 AND (f.fee_type IN('direct_ship_service','processing','roasting','labor','packaging','storage','adjustment') OR (f.fee_type='shipping' AND f.source_type='freight_actual'))`
+ WHERE f.customer_id=$1 AND fs.released_at IS NULL AND COALESCE(f.processing_billing_run_id,0)=0 AND (f.fee_type IN('direct_ship_service','processing','roasting','labor','packaging','storage','adjustment') OR (f.fee_type='shipping' AND f.source_type='freight_actual'))`
 
 const billHistorySQL = `
  SELECT (COALESCE(s.confirmed_at,s.created_at) AT TIME ZONE 'Asia/Shanghai')::date AS day,s.id::text AS key,

@@ -2307,6 +2307,7 @@ func (r Repository) listFeeItems(ctx context.Context, customerID int64, limit in
 		       to_char(occurred_at,'YYYY-MM-DD HH24:MI'), settlement_batch_id, status, note
 		FROM %s.customer_fee_items f
 		WHERE customer_id=$1
+		  AND NOT (f.source_type='freight_actual' AND f.status='reversed')
 		ORDER BY occurred_at DESC, id DESC
 		LIMIT $2
 	`, r.schema), customerID, limit)

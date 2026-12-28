@@ -2263,6 +2263,9 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 			COALESCE(o.ship_status_id,0) as ship_status_id,
 			COALESCE(o.ship_method,'') as ship_method,
 			%s as ship_tracking_no,
+			(to_jsonb(o)->>'shipping_correction_id' IS NOT NULL OR EXISTS (
+				SELECT 1 FROM %s.order_shipping_trackings t WHERE t.order_id=o.id AND t.source='shipping_return'
+			)) AS shipping_return_managed,
 			COALESCE(o.logistics_company_id,0) as logistics_company_id,
 			COALESCE(o.logistics_product_id,0) as logistics_product_id,
 			COALESCE(o.payment_goods_amount,0) as payment_goods_amount,
@@ -2320,7 +2323,7 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 		LEFT JOIN %s.customers c ON c.id=o.customer_id
 		LEFT JOIN %s.sales_order_assets a ON a.id=o.payment_voucher_asset_id
 		WHERE o.id=$1
-	`, orderTrackingSummaryExpr(r.schema, "o"), r.schema, r.schema, r.schema, r.schema)
+	`, orderTrackingSummaryExpr(r.schema, "o"), r.schema, r.schema, r.schema, r.schema, r.schema)
 
 	var d salesapp.OrderEditData
 	var totalAmt, shipAmt, discAmt, roundAmt, grandAmt float64
@@ -2341,6 +2344,7 @@ func (r Repository) fetchOrderEdit(ctx context.Context, id int64) (*salesapp.Ord
 		&d.ShipStatusID,
 		&d.ShipMethod,
 		&d.ShipTrackingNo,
+		&d.ShippingReturnManaged,
 		&d.LogisticsCompanyID,
 		&d.LogisticsProductID,
 		&paymentGoodsAmt,

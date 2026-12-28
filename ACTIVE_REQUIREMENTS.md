@@ -1,3 +1,10 @@
+### PR-837-SHIPPING-CORRECTION
+
+- 分支 codex/order-shipping-correction，开发环境，Van 验收。
+- DEV-PR837-RETURN 核对单票回填来源、费用状态和订单版本，解除错误关联并记录操作。DEV-PR837-RECIPIENT 从订单详情更正本单收件信息，支持重新选择运单。
+- scripts/verify_kferp.sh changed、backend、frontend 通过。Go 102 包，Vue 2,260 项及构建。隔离 PostgreSQL 及接口定向回归 28 项通过，桌面和手机 Chrome 模拟通过。
+- 证据见 orderapp-remote/docs/acceptance/2026-12-28-shipping-correction.md。待合入 develop 后仅部署开发环境 ERP，未操作生产订单。
+
 ### PR-836-STOCK-ADJUST-WAREHOUSE
 
 - 分支 codex/stock-adjust-warehouse-1228，目标 develop 及开发环境，Van 验收。

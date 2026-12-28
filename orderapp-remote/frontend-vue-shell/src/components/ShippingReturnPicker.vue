@@ -4,7 +4,7 @@
       <section role="dialog" aria-modal="true" aria-labelledby="return-picker-title">
         <header>
           <div>
-            <h3 id="return-picker-title">选择快递单 · {{ orderNo }}</h3>
+            <h3 id="return-picker-title">{{ correction ? '更正快递单号' : '选择快递单' }} · {{ orderNo }}</h3>
             <p>{{ rows[0]?.customer_name }}<span v-if="rows[0]?.order_date"> · 订单日期 {{ rows[0].order_date }}</span></p>
           </div>
           <button ref="closeButton" type="button" :disabled="busy" @click="close">关闭</button>
@@ -15,7 +15,8 @@
             <option v-for="id in batches" :key="id" :value="id">批次 #{{ id }}</option>
           </select>
         </label>
-        <p v-if="batchRows.length">请核对收寄信息，勾选属于本订单的运单。同批多票可一起确认发货。</p>
+        <p v-if="correction && batchRows.length">本单已发货，请核对收件人和电话，只能重选同一快递公司的一票运单。将按所选运单登记实际运费，不重复发货、扣库或发送通知。</p>
+        <p v-else-if="batchRows.length">请核对收寄信息，勾选属于本订单的运单。同批多票可一起确认发货。</p>
         <p v-else role="status">当前已无可匹配的运单，请关闭并核对本次回传明细。</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <div v-if="batchRows.length" class="scroll">
@@ -23,7 +24,12 @@
             <thead><tr><th>选择</th><th>运单号 / 结算重量</th><th>快递下单 / 揽件时间</th><th>订单收件人 / 电话</th><th>快递收件人 / 电话尾号</th><th>寄件人 / 电话</th><th>实际物流成本</th></tr></thead>
             <tbody>
               <tr v-for="r in batchRows" :key="r.id">
-                <td><input v-model="selectedIDs" type="checkbox" :value="r.id" :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || r.can_select === false" /></td>
+                <td>
+                  <input v-if="correction" type="radio" name="correction-ticket" :checked="selectedIDs.includes(r.id)"
+                    :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || !r.correction || !r.can_select"
+                    @change="selectedIDs = [r.id]" />
+                  <input v-else v-model="selectedIDs" type="checkbox" :value="r.id" :aria-label="'选择运单 ' + r.tracking_no" :disabled="busy || !canWrite || r.can_select === false" />
+                </td>
                 <td>
                   <strong>{{ r.tracking_no }}</strong><small>{{ r.settlement_weight_kg ? r.settlement_weight_kg + ' kg' : '重量未记录' }}</small>
                   <small v-if="r.bulk_reason && r.bulk_reason !== r.block_reason" class="blocked">{{ r.bulk_reason }}</small>
@@ -41,10 +47,10 @@
         <footer v-if="batchRows.length">
           <div>
             <strong>已选 {{ selectedRows.length }} 票<span v-if="selectedRows.length"> · {{ weightLabel }}</span> · 实际物流成本 ¥{{ (selectedCents / 100).toFixed(2) }}</strong>
-            <small v-if="selectedRows.length && selectedRows.length < rows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
+            <small v-if="!correction && selectedRows.length && selectedRows.length < rows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
           </div>
           <button type="button" class="confirm" :disabled="busy || !canWrite || !validSelection" @click="submit">
-            {{ busy ? '确认中…' : '确认发货' }}
+            {{ busy ? '确认中…' : correction ? '确认更正运单' : '确认发货' }}
           </button>
         </footer>
       </section>
@@ -72,12 +78,14 @@ let trigger
 onMounted(() => { trigger = document.activeElement; closeButton.value?.focus() })
 onUnmounted(() => { if (trigger?.isConnected) trigger.focus() })
 
+const correction = computed(() => props.rows.some(row => row.correction))
 const batches = computed(() => [...new Set(props.rows.map(r => Number(r.batch_id)))].sort((a, b) => b - a))
 const activeBatch = computed(() => batches.value.includes(selectedBatch.value) ? selectedBatch.value : batches.value[0])
 const batchRows = computed(() => props.rows.filter(r => Number(r.batch_id) === activeBatch.value))
 const selectedRows = computed(() => batchRows.value.filter(r => selectedIDs.value.includes(r.id)))
 const validSelection = computed(() => selectedRows.value.length > 0
   && selectedIDs.value.length === selectedRows.value.length
+  && (!correction.value || (selectedRows.value.length === 1 && selectedRows.value[0].correction && selectedRows.value[0].can_select === true))
   && selectedRows.value.every(r => r.can_select !== false && r.version && r.version === selectedRows.value[0].version))
 const selectedCents = computed(() => selectedRows.value.reduce((sum, r) => sum + r.actual_cents, 0))
 const weightLabel = computed(() => {
@@ -95,7 +103,7 @@ const weightLabel = computed(() => {
 })
 
 
-watch(() => batchRows.value.map(r => [r.id, r.version, r.can_select].join(':')).join('|'), () => {
+watch(() => batchRows.value.map(r => [r.id, r.version, r.can_select, r.correction].join(':')).join('|'), () => {
   selectedIDs.value = []
 })
 function changeBatch(id) {
@@ -117,7 +125,7 @@ async function submit() {
     await apiSend(`/api/orders/${props.orderId}/shipping-return-selection`, { body })
     emit('saved')
   } catch (err) {
-    error.value = err.message || '确认发货失败'
+    error.value = err.message || (correction.value ? '更正运单失败' : '确认发货失败')
   } finally {
     busy.value = false
   }
