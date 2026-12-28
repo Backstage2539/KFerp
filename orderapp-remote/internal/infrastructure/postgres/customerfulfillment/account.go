@@ -138,16 +138,19 @@ func (r *Repository) CustomerAccount(ctx context.Context, q app.AccountQuery) (a
 		}
 	}
 
-	freightJoin := ""
+	freightJoin, freightFilter := "", ""
 	shipmentFields := "0::bigint,''::text"
 	orderJoin := "f.source_type='order' AND o.id=f.source_id"
 	if relationExists(ctx, tx, r.schema+".freight_actual_entries") {
 		freightJoin = fmt.Sprintf(" LEFT JOIN %s.freight_actual_entries fe ON f.source_type='freight_actual' AND fe.id=f.source_id LEFT JOIN %s.freight_actual_shipments fs ON fs.id=fe.shipment_id AND fs.customer_id=f.customer_id ", r.schema, r.schema)
 		orderJoin = "((f.source_type='order' AND o.id=f.source_id) OR (f.source_type='freight_actual' AND o.id=fs.order_id))"
 		shipmentFields = "coalesce(fs.id,0)," + freightSourceTrackingSQL(r.schema)
+		// Released waybills retain both entries for audit only. Showing either
+		// entry here reattaches the wrong parcel and reports a fictitious refund.
+		freightFilter = " AND to_jsonb(fs)->>'released_at' IS NULL"
 	}
 	// An order link is only valid when its source explicitly identifies an order of this customer.
-	fees, err := tx.Query(ctx, fmt.Sprintf(`SELECT f.id,coalesce(f.source_type,''),coalesce(f.source_id,0),coalesce(o.id,0),coalesce(o.order_no,''),f.fee_type,coalesce(to_jsonb(f)->>'note',''),(round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)),coalesce(nullif(f.currency,''),'CNY'),to_char(f.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),coalesce(s.id,0),coalesce(s.settlement_no,''),coalesce(s.status,''),coalesce(to_char(s.paid_at,'YYYY-MM-DD HH24:MI'),''),%[4]s,round(f.amount*100)::bigint,COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0),%[5]s,COALESCE((to_jsonb(f)->>'resolution_settled_out_cents')::bigint,0) FROM %[1]s.customer_fee_items f %[2]s LEFT JOIN %[1]s.orders o ON %[3]s AND o.customer_id=f.customer_id LEFT JOIN %[1]s.customer_settlement_batches s ON s.id=f.settlement_batch_id AND s.customer_id=f.customer_id WHERE f.customer_id=$1 ORDER BY f.occurred_at DESC,f.id DESC`, r.schema, freightJoin, orderJoin, shipmentFields, resolutionpg.FeeCashCentsSQL("f", "s.status")), q.CustomerID)
+	fees, err := tx.Query(ctx, fmt.Sprintf(`SELECT f.id,coalesce(f.source_type,''),coalesce(f.source_id,0),coalesce(o.id,0),coalesce(o.order_no,''),f.fee_type,coalesce(to_jsonb(f)->>'note',''),(round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)),coalesce(nullif(f.currency,''),'CNY'),to_char(f.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),coalesce(s.id,0),coalesce(s.settlement_no,''),coalesce(s.status,''),coalesce(to_char(s.paid_at,'YYYY-MM-DD HH24:MI'),''),%[4]s,round(f.amount*100)::bigint,COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0),%[5]s,COALESCE((to_jsonb(f)->>'resolution_settled_out_cents')::bigint,0) FROM %[1]s.customer_fee_items f %[2]s LEFT JOIN %[1]s.orders o ON %[3]s AND o.customer_id=f.customer_id LEFT JOIN %[1]s.customer_settlement_batches s ON s.id=f.settlement_batch_id AND s.customer_id=f.customer_id WHERE f.customer_id=$1%[6]s ORDER BY f.occurred_at DESC,f.id DESC`, r.schema, freightJoin, orderJoin, shipmentFields, resolutionpg.FeeCashCentsSQL("f", "s.status"), freightFilter), q.CustomerID)
 	if err != nil {
 		return d, err
 	}

@@ -113,6 +113,8 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		}
 		return c.JSON(200, map[string]any{"rows": v})
 	})
+	e.GET("/api/orders/:id/shipping-correction", shippingCorrection(s))
+	e.POST("/api/orders/:id/shipping-correction", shippingCorrection(s))
 	e.POST("/api/orders/:id/shipping-return-selection", func(c echo.Context) error {
 		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
 			return err

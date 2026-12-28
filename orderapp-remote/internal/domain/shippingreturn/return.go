@@ -31,6 +31,7 @@ type Template struct {
 	Columns    map[string]Column `json:"columns"`
 }
 type Row struct {
+	Correction         bool   `json:"correction,omitempty"`
 	OrderReceiver      string `json:"order_receiver,omitempty"`
 	OrderPhone         string `json:"order_phone,omitempty"`
 	BulkEligible       bool   `json:"bulk_eligible,omitempty"`

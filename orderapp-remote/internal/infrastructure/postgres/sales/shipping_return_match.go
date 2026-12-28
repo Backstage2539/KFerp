@@ -11,7 +11,7 @@ import (
 )
 
 func (o *returnOrder) scan(row pgx.Row) error {
-	return row.Scan(&o.id, &o.name, &o.phone, &o.version, &o.date, &o.number, &o.customer, &o.receiver, &o.receiverPhone)
+	return row.Scan(&o.id, &o.name, &o.phone, &o.version, &o.date, &o.number, &o.customer, &o.receiver, &o.receiverPhone, &o.correction)
 }
 
 // Legacy customer contact fallback may suggest an order for manual review.
@@ -133,6 +133,7 @@ func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Queri
 			v.ID, v.BatchID, v.OrderID, v.Version = id, bid, o.id, o.version
 			v.OrderNo, v.OrderDate, v.CustomerName = o.number, o.date, o.customer
 			v.OrderReceiver, v.OrderPhone = o.receiver, o.receiverPhone
+			v.Correction = o.correction
 			v.BulkReason = why
 			if duplicate {
 				v.BulkReason = "运单号重复，请人工核对"
@@ -148,7 +149,9 @@ func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Queri
 	}
 	for i := range out {
 		v := &out[i]
-		if byRow[v.ID] > 1 {
+		if v.Correction {
+			v.BulkReason = "已发货更正，请手工选择一票运单"
+		} else if byRow[v.ID] > 1 {
 			v.BulkReason = "一票对应多个订单，请人工核对"
 		} else if byOrder[v.OrderID] > 1 {
 			v.BulkReason = "同一订单有多票候选，请人工核对"

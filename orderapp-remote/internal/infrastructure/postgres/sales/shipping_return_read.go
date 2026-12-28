@@ -135,7 +135,7 @@ func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, 
 	seen := map[int64]bool{}
 	ids := []int64{}
 	for _, v := range out {
-		if !seen[v.OrderID] {
+		if !v.Correction && !seen[v.OrderID] {
 			ids = append(ids, v.OrderID)
 			seen[v.OrderID] = true
 		}
@@ -146,6 +146,11 @@ func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, 
 	}
 	for i := range out {
 		v := &out[i]
+		if v.Correction {
+			v.CanSelect = true
+			v.BlockReason = ""
+			continue
+		}
 		v.BlockReason = "订单尚未满足发货条件"
 		if p := progress[v.OrderID]; p != nil {
 			v.CanSelect, v.BlockReason = p.CanShip, p.BlockReason
@@ -163,7 +168,7 @@ func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, 
 func (r Repository) checkReturnFactoryStock(ctx context.Context, tx pgx.Tx, candidates []d.Row) error {
 	ids := make([]int64, 0, len(candidates))
 	for _, c := range candidates {
-		if c.CanSelect {
+		if c.CanSelect && !c.Correction {
 			ids = append(ids, c.OrderID)
 		}
 	}

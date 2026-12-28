@@ -105,3 +105,13 @@ test('shipping return settings and upload report expose optional pickup time and
 test('confirmed actual cost displays final customer freight and receipts for manual orders',()=>{assert.match(freightLabel({charge_mode:'manual_current',current_receivable_cents:2000,final_receivable_cents:1400,received_freight_cents:500,due_freight_cents:900,actual_cost_cents:1200}),/最终运费 ¥14.00 · 已收 ¥5.00 · 待收 ¥9.00 · 成本 ¥12.00/)})
 
 test('order cards include the actual freight adjustment exactly once',async()=>{const {customerFulfillmentOrderFees}=await import('./customer-fulfillment.js');const {inlineOrderTotals}=await import('./order-list-inline.js');const {fulfillmentFeeSummary,fulfillmentListFeeLines}=await import('./fulfillment-order-edit.js');const order={total_amount:100,grand_total:120,shipping_amount:20,freight:{final_receivable_cents:1400,actual_cost_cents:1200,received_freight_cents:500,due_freight_cents:900}};assert.equal(customerFulfillmentOrderFees(order).at(-1).value,'114');assert.equal(inlineOrderTotals(order).at(-1).value,'¥114.00');assert.equal(fulfillmentFeeSummary({service_fee_cents:200},10000,order.freight).total,11600);assert.equal(fulfillmentListFeeLines(order).find(x=>x.label==='最终运费').value,'14.00')})
+
+test('shipped correction candidates cannot use multi-waybill or bulk confirmation', async () => {
+  const { reviewRows } = await import('./shipping-return-review.js')
+  const candidate = ticket(50, 8, {correction:true, order_receiver:'李测试', order_phone:'13800000000'})
+  const row = {id:50, batch_id:8, status:'pending', tracking_no:'SF50', actual_cents:900, receiver:'李测试', phone:'13800000000', bulk_eligible:true, candidates:[candidate]}
+  const vm = await loadView('ShippingReturnPicker', {orderId:12, rows:[candidate, ticket(51, 8, {correction:true})]}, ()=>{})
+  vm.selectedIDs.value = [50,51]
+  assert.equal(vm.validSelection.value, false)
+  assert.equal(reviewRows([row],8)[0].group, 'manual')
+})

@@ -15,17 +15,24 @@ func (r *Repository) ConfirmShippingReturnCostsTx(ctx context.Context, tx pgx.Tx
 	if len(rows) == 0 {
 		return "", fmt.Errorf("请选择寄件行")
 	}
-	keyFor := func(id int64) string { return fmt.Sprintf("shipping-return:%d", id) }
+	ids := make([]int64, len(rows))
+	for i, v := range rows {
+		ids[i] = v.ID
+	}
+	keys, err := r.shippingReturnKeys(ctx, tx, ids)
+	if err != nil {
+		return "", err
+	}
 	if len(rows) == 1 {
 		v := rows[0]
-		return r.ConfirmActualCostTx(ctx, tx, oid, carrier, v.TrackingNo, v.ActualCents, keyFor(v.ID), actor)
+		return r.ConfirmActualCostTx(ctx, tx, oid, carrier, v.TrackingNo, v.ActualCents, keys[v.ID], actor)
 	}
 	groupID := rows[0].ID
 	var total int64
 	byKey := make(map[string]shippingreturn.Row, len(rows))
 	tracks := make(map[string]bool, len(rows))
 	for _, v := range rows {
-		key := keyFor(v.ID)
+		key := keys[v.ID]
 		if _, duplicate := byKey[key]; duplicate || v.ID <= 0 || v.TrackingNo == "" || tracks[v.TrackingNo] {
 			return "", fmt.Errorf("寄件行或运单号无效或重复")
 		}
@@ -41,7 +48,7 @@ func (r *Repository) ConfirmShippingReturnCostsTx(ctx context.Context, tx pgx.Tx
 	// Replays must agree with the whole financial posting, including amounts.
 	// A previous fee for this order cannot be attributed to a new set of parcels.
 	posted, err := tx.Query(ctx, fmt.Sprintf(`SELECT e.request_key,coalesce(e.shipping_return_group_id,0),s.carrier_id,s.tracking_no,e.actual_cents
-	 FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE s.order_id=$1`, r.schema), oid)
+	 FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE s.order_id=$1 AND s.released_at IS NULL`, r.schema), oid)
 	if err != nil {
 		return "", err
 	}
@@ -79,7 +86,7 @@ func (r *Repository) ConfirmShippingReturnCostsTx(ctx context.Context, tx pgx.Tx
 		if v.ID == groupID {
 			delta = posting.decision.TargetCents - posting.state.Current
 		}
-		if err := r.recordActualCostTx(ctx, tx, posting, v.TrackingNo, v.ActualCents, keyFor(v.ID), delta); err != nil {
+		if err := r.recordActualCostTx(ctx, tx, posting, v.TrackingNo, v.ActualCents, keys[v.ID], delta); err != nil {
 			return "", err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
+	fulfillmentapp "orderapp/internal/application/customerfulfillment"
 	app "orderapp/internal/application/customerportal"
 	salesapp "orderapp/internal/application/sales"
 	"orderapp/internal/infrastructure/postgres/authz"
@@ -480,5 +481,53 @@ func TestRecordedShipmentHistoryTotalsAtParcelByOrderProductAndSpec(t *testing.T
 		if m["订单实发"] != tc.total || m["包裹实发"] != tc.parcel || m["订单数量"] != tc.ordered {
 			t.Fatalf("运单%s %s: 订单累计/包裹/订货 = %v/%v/%v，期望%v/%v/%v", tc.tracking, tc.product, m["订单实发"], m["包裹实发"], m["订单数量"], tc.total, tc.parcel, tc.ordered)
 		}
+	}
+}
+
+func TestShippingCorrectionCustomerFeeVisibility(t *testing.T) {
+	pool, schema := newParcelTestDB(t)
+	ctx := context.Background()
+	if err := freight.NewRepository(pool, schema).EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The original fee and its reversal must remain auditable without becoming
+	// customer-facing waybills, refunds, or selectable charges.
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+ INSERT INTO %[1]s.freight_actual_shipments(id,carrier_id,tracking_no,order_id,customer_id,actual_cents,billed_cents,revision,released_at)
+ VALUES(51,1,'WRONG-SF',7430,7430,0,0,2,now()),(52,1,'RIGHT-SF',7430,7430,800,1300,1,NULL);
+ INSERT INTO %[1]s.freight_actual_entries(id,shipment_id,request_key,actual_cents,target_cents,delta_cents,previous_actual_cents,previous_billed_cents,reason,created_by,reverses_id)
+ VALUES(61,51,'old',1130,1630,1630,0,0,'old','test',NULL),(62,51,'undo',0,0,-1630,1130,1630,'undo','test',61),(63,52,'new',800,1300,1300,0,0,'new','test',NULL);
+ INSERT INTO %[1]s.customer_fee_items(customer_id,source_type,source_id,fee_type,amount,status,note)
+ VALUES(7430,'freight_actual',61,'shipping',16.30,'reversed','WRONG-SF'),(7430,'freight_actual',62,'shipping',-16.30,'reversed','internal correction'),(7430,'freight_actual',63,'shipping',13,'unsettled','RIGHT-SF');
+ INSERT INTO %[1]s.order_shipping_trackings(order_id,tracking_no) VALUES(7430,'RIGHT-SF');`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	portal := NewRepository(pool, schema)
+	fulfillment := customerfulfillment.NewRepository(pool, schema)
+	fees, err := portal.listFeeItems(ctx, 7430, 20)
+	if err != nil || len(fees) != 1 || fees[0].SourceID != 63 {
+		t.Errorf("customer fee list includes released freight: %+v %v", fees, err)
+	}
+	history, err := portal.ProcessingHistory(ctx, 7430, app.ProcessingHistoryQuery{Section: "fees", Page: 1, Limit: 20})
+	if err != nil || history.Total != 1 || len(history.Rows) != 1 || history.Rows[0].Cells[9] != 13.0 {
+		t.Errorf("fee history includes released freight: %+v %v", history, err)
+	}
+	account, err := fulfillment.CustomerAccount(ctx, fulfillmentapp.AccountQuery{CustomerID: 7430, View: "order_fees", OrderID: 7430})
+	if err != nil || len(account.Fees) != 1 || account.Summary.RefundCents != 0 || len(account.OrderFeeGroups) != 1 || len(account.OrderFeeGroups[0].Shipments) != 1 || account.OrderFeeGroups[0].Shipments[0].TrackingNo != "RIGHT-SF" {
+		t.Errorf("released freight reappeared on customer account: fees=%+v refund=%d %v", account.Fees, account.Summary.RefundCents, err)
+	}
+	bill, err := fulfillment.ListUnbilledCharges(ctx, fulfillmentapp.BillingQuery{CustomerID: 7430, FeeType: "shipping"})
+	if err != nil || len(bill.Rows) != 1 || bill.Rows[0].SourceNo != "RIGHT-SF" || bill.Rows[0].DueCents != 1300 {
+		t.Errorf("unbilled charges=%+v %v", bill.Rows, err)
+	}
+	// If the same waybill is entered again without a cost, a released zero
+	// balance is not a freshly confirmed zero-cost shipment.
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.order_shipping_trackings(order_id,tracking_no) VALUES(7430,'WRONG-SF')`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	parcels, err := portal.ProcessingHistory(ctx, 7430, app.ProcessingHistoryQuery{Section: "shipping", Document: "WRONG-SF", IncludeFreight: true, Page: 1, Limit: 20})
+	if err != nil || len(parcels.Rows) != 1 || parcels.Rows[0].Cells[len(parcels.Columns)-1] != nil {
+		t.Errorf("released zero appears as a confirmed carrier cost: %+v %v", parcels, err)
 	}
 }
