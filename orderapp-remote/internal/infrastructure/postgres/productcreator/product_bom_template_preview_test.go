@@ -131,6 +131,10 @@ func TestV5BOMPreviewShowsSharedConnectedRouteAndOverridesEveryProductVariant(t 
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+ CREATE TABLE %[1]s.production_bom_spec_templates(id bigint, active bool, owner_customer_id bigint);
+ CREATE TABLE %[1]s.production_bom_spec_template_versions(id bigint, template_id bigint, status text);
+ INSERT INTO %[1]s.production_bom_spec_templates VALUES(12,true,0);
+ INSERT INTO %[1]s.production_bom_spec_template_versions VALUES(92,12,'published');
  CREATE TABLE %[1]s.process_route_operations(id bigint, route_id bigint, seq int, operation_id bigint, operation text, standard_cost_capacity_id bigint);
  CREATE TABLE %[1]s.manufacturing_operations(id bigint,name text);
  CREATE TABLE %[1]s.manufacturing_workstation_capacities(id bigint,name text,status text,workstation_id bigint);

@@ -50,6 +50,7 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 			continue
 		}
 		output := stringValue(node.Config["data_role"]) == "output"
+		reusedOutput := app.IsReusedOutput(run.Workflow, node, run.Inputs)
 		rows := mapRows(run.Inputs[node.ID]["rows"])
 		if output {
 			row := cloneJSONMap(run.Inputs[node.ID])
@@ -67,7 +68,7 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 				field = "rows." + rowID + ".supply_mode"
 			}
 			consumed := used[node.ID][rowID]
-			if stringValue(row["action"]) == "reuse" && (consumed || run.Workflow.Version >= 7) {
+			if reusedOutput || (stringValue(row["action"]) == "reuse" && (consumed || run.Workflow.Version >= 7)) {
 				id := int64(positiveNumber(row["material_id"]))
 				var hasBOM bool
 				q := fmt.Sprintf(`SELECT m.name,CASE WHEN m.is_semi_finished THEN 'manufacture' WHEN m.is_customer_supplied THEN 'customer_supplied' ELSE 'purchase' END,EXISTS(
@@ -88,25 +89,31 @@ func (e BusinessExecutor) inspectMaterialSources(ctx context.Context, run app.Ru
 					issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: strings.TrimSuffix(field, "supply_mode") + "material_id", Code: "material_unavailable", Message: "投入配方物料不存在、已停用或暂时无法读取"})
 					continue
 				}
-				if app.IsReusedOutput(run.Workflow, node, run.Inputs) {
+				if reusedOutput {
 					validProducer = hasBOM
 				} else {
 					validProducer = validProducer || hasBOM
 				}
 			}
+			// A reused customer delivery replaces the producer. Its source is
+			// the selected archive, even when the draft still says manufacture.
+			customerInput := reusedOutput && mode == "customer_supplied"
 			nodeMode := mode
 			if mode == "customer_supplied" {
 				nodeMode = "purchase"
 			}
-			if run.Workflow.Version >= 7 && nodeMode != app.MaterialSupplyMode(node) {
+			if run.Workflow.Version >= 7 && !customerInput && nodeMode != app.MaterialSupplyMode(node) {
 				issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: field, Code: "material_supply_mode_mismatch", Message: fmt.Sprintf("%s：所选物料“%s”的真实取得方式与节点不符。投入节点可选外购或客户物料，自制物料需使用连接了 BOM 的自制节点", node.Name, name)})
 			}
 			role := "投入配方物料"
-			if output {
+			producerID := producers[node.ID]
+			if customerInput {
+				producerID = ""
+			} else if output {
 				role = "BOM 产出物料"
 			}
-			summaries = append(summaries, map[string]any{"row_id": rowID, "name": name, "supply_mode": mode, "role": role, "producer_node_id": producers[node.ID], "consumed": consumed})
-			if (consumed || app.IsReusedOutput(run.Workflow, node, run.Inputs)) && (mode == "manufacture" || mode == "manufactured") && !validProducer {
+			summaries = append(summaries, map[string]any{"row_id": rowID, "name": name, "supply_mode": mode, "role": role, "producer_node_id": producerID, "consumed": consumed})
+			if (consumed || reusedOutput) && (mode == "manufacture" || mode == "manufactured") && !validProducer {
 				issues = append(issues, app.ValidationIssue{NodeID: node.ID, Field: field, Code: "manufacturing_source_missing", Message: fmt.Sprintf("%s：投入配方的自制物料“%s”缺少制造来源，请连接上游 BOM 产出，或引用具有默认已发布制造 BOM 的物料；外购原料请选择“外购”", node.Name, name)})
 			}
 		}

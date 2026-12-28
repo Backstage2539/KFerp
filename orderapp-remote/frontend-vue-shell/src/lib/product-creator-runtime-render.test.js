@@ -188,6 +188,39 @@ test('V8 reuse disables dedicated upstream forms and their variables, retaining 
  assert.doesNotMatch(html,/仅上游名称/)
 })
 
+test('V8 reused material shows customer supply without treating the template default as its source', async () => {
+  const workflow = { version: 8, nodes: [
+    { id: 'semi', kind: 'material', name: '烘焙半成品物料', config: { data_role: 'output', supply_mode: 'manufacture' } },
+  ], edges: [] }
+  const modules = [{ kind: 'material', name: '物料', workflow_version: 8, inputs: [], outputs: [], fields: [] }]
+  const render = async (semi, snapshot, materials = []) => {
+    const preview = snapshot && { valid: true, steps: [{
+      node_id: 'semi', details: { reference_snapshot: snapshot, material_objects: materials },
+    }] }
+    const run = { id: 85, status: 'draft', workflow, inputs: { semi }, preview }
+    const html = await renderToString(createSSRApp({ render: () => h(Run, { run, modules }) }))
+    if (materials.length) {
+      const panel = html.match(/class="pc-run-preview-result"[^]*?<\/section>/)?.[0] || ''
+      assert.match(panel, /客户熟豆 · 客户送料/)
+      assert.doesNotMatch(panel, /新建熟豆/)
+    }
+    return html.match(/class="pc-reference-summary"[^]*?<\/div>/)?.[0] || ''
+  }
+  const reuse = { action: 'reuse', material_id: 92, material_name: '客户熟豆', owner_customer_id: 41, supply_mode: 'manufacture' }
+  const supplied = { id: 92, supply_mode: 'customer_supplied', bom_id: 0 }
+  const summary = await render({ ...reuse, name: '新建熟豆' }, supplied, [
+    { row_id: 'output', name: '客户熟豆', supply_mode: 'customer_supplied', role: '引用已有物料' },
+  ])
+  assert.match(summary, /客户熟豆[^]*客户送料[^]*无需制造 BOM/)
+  assert.doesNotMatch(summary, /沿用已有默认制造 BOM|制造配置在预览时核对/)
+  assert.match(await render({ action: 'reuse' }), /客户送料/)
+  assert.match(await render(reuse, { id: 92, bom_id: 53 }), /已有默认 BOM #53/)
+  assert.doesNotMatch(await render(reuse), /沿用已有默认制造 BOM/)
+  assert.doesNotMatch(await render(reuse, { id: 93, bom_id: 53 }), /已有默认 BOM #53/)
+  assert.doesNotMatch(await render({ ...reuse, material_id: 93 }, supplied), /无需制造 BOM/)
+  assert.equal(await render({ ...reuse, action: 'create' }, supplied), '')
+})
+
 test('completed run separates reused archives from created results',async()=>{
  const workflow={version:8,nodes:[],edges:[]}
  const current_objects=[{type:'material',id:140,name:'卡蒂姆5T中深烘',origin:'reused'},{type:'product',id:957,name:'坚果浓香挂耳-盒装',origin:'created'}]

@@ -1,3 +1,10 @@
+### PR-845-CREATOR-CUSTOMER-MATERIAL
+
+- 分支 codex/creator-customer-roast，目标 develop 与开发环境 ERP，Van 验收。
+- DEV-PR845-REUSE 从本客户已有来料继续加工，跳过该物料的上游，核对货主与预览快照。DEV-PR845-VIEW 运行页区分客户送料和自制来源。
+- 隔离 PostgreSQL 与建品接口等 86 项通过。scripts/verify_kferp.sh changed、backend、frontend 通过，Go 102 个测试包，Vue 2345 项及 Vite 构建。
+- 记录见 orderapp-remote/docs/acceptance/2026-12-29-creator-customer-material.md。待合并与部署开发环境 ERP，保留小程序。
+
 ### PR-844-FACTORY-CUSTOMER-INVENTORY
 
 - codex/factory-customer-inventory → develop → 开发环境 ERP。Van 验收。
