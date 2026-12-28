@@ -3,7 +3,11 @@
 - 分支 codex/stock-adjust-owner-1228，目标 develop / 开发环境，Van 验收。
 - DEV-PR834-SELECT 成品选择使用商品目录和当前 BOM 规格。DEV-PR834-OWNER 按仓库核对成品货主、批次、调整流水及操作日志。
 - `scripts/verify_kferp.sh changed`、`backend`、`frontend` 通过。Go 102 包，Vue 2,251 项及构建，库存三包隔离 PostgreSQL 195 项通过。Chrome 桌面和手机使用模拟接口验证。
-- 验收和另两项旧库存接口既有失败见 orderapp-remote/docs/acceptance/2026-12-28-finished-adjustment.md。待合并并部署开发环境。正式环境仅只读核对。
+- 验收和另两项旧库存接口既有失败见 orderapp-remote/docs/acceptance/2026-12-28-finished-adjustment.md。
+- [#392](https://github.com/Backstage2539/KFerp/pull/392) 已合并。2026-12-28 20:28 以 `KFERP_ERP_ONLY=1 ./deploy_orderapp.sh development` 部署 `origin/develop d2d147ceda71eb589ea17ccd8a8b479ccbe95ca9`。小程序开发包保留 `ade9fd71f`。未发布正式环境，未更改真实库存。
+- 开发环境未登录根路径 303、登录页 200、未认证仓库接口 401。已授权盘点入口、商品目录、仓库接口均 200。PR/DEV 三条可查，操作手册与运行文件已核对。StockOperationsView-C6Owpckr.js 在本地、服务器、容器、外网 SHA-256 均为 `81346ddbab9fb1da36564505c18239c9ecbbeea3d1cc97de68e3a190499481a0`。
+- 开发环境回退源码 `/opt/stacks/erp/orderapp.backup.deploy-20261228201539-d2d147ceda71`，原镜像 `kferp-orderapp-rollback:development-20261228201539-d2d147ceda71`。待 Van 业务验收。
+- 正式发布准备使用 codex/reconcile-main-1228 对齐历史。已核对正式分支的 PR-832 与开发分支内容一致，随完整 develop 一起发布 PR-831、PR-833、PR-834，微信正式包需单独上传、审核和发布。
 
 ### PR-833-REMOVE-PRODUCTION-MINIMUM
 
