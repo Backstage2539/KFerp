@@ -110,7 +110,7 @@ test('employee and fulfillment manuals explain customer delegation and price rec
     const markdown = await readFile(new URL(`../../../docs/${manualDocNameForView(view)}`, import.meta.url), 'utf8')
     const blocks = parseManualMarkdown(markdown)
     assert.ok(blocks.some(block => block.type === 'h2' && block.text.includes('代客操作')), view)
-    for (const term of ['负责人', '仅查看', '返回员工工作台', '操作日志', '可用商品及规格']) {
+    for (const term of ['管理员可为所有', '未分配负责人', '普通员工只能', '返回员工工作台', '操作日志', '可用商品及规格']) {
       assert.ok(markdown.includes(term), `${view} missing ${term}`)
     }
   }

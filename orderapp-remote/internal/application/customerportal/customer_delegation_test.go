@@ -20,7 +20,7 @@ func TestAdminPreviewCannotWriteThroughCustomerServices(t *testing.T) {
 	}
 }
 
-func TestCustomerDelegationRequiresResponsibleEmployee(t *testing.T) {
+func TestCustomerDelegationRequiresOwnerOrAdmin(t *testing.T) {
 	ctx := context.Background()
 	repo := &previewRepo{}
 	svc := NewService(repo, nil)
@@ -29,6 +29,46 @@ func TestCustomerDelegationRequiresResponsibleEmployee(t *testing.T) {
 	}
 	if _, err := svc.StartCustomerDelegation(ctx, "employee-token", 74); err == nil {
 		t.Fatal("employee allowed for unassigned customer")
+	}
+	if _, err := svc.StartCustomerDelegation(ctx, "other-employee-token", 74); err == nil {
+		t.Fatal("admin without a mini user identity allowed to delegate")
+	}
+}
+
+func TestCustomerDelegationAdminScopeAndRoleRevocation(t *testing.T) {
+	ctx := context.Background()
+	for _, owner := range []int64{0, 18} {
+		repo := &previewRepo{admin: true, responsibleEmployeeID: owner}
+		svc := NewService(repo, nil)
+		session, err := svc.StartCustomerDelegation(ctx, "employee-token", 74)
+		if err != nil {
+			t.Errorf("admin cannot enter customer with owner %d: %v", owner, err)
+			continue
+		}
+		current, err := svc.Me(ctx, session.Token)
+		if err != nil || !current.CanActForCustomer || current.CurrentCustomerID != 74 ||
+			current.ResponsibleEmployeeID != owner || current.ActingEmployeeID != 15 ||
+			current.EmployeeID != 0 || len(current.Roles)+len(current.Permissions) != 0 {
+			t.Fatalf("delegated identity: %+v, %v", current, err)
+		}
+		if _, err = svc.CreateProcessingRequest(ctx, session.Token, validProcessingRequestCommand()); !errors.Is(err, ErrCapabilityNotEnabled) {
+			t.Fatalf("admin bypassed customer capabilities: %v", err)
+		}
+		if _, err = svc.CreateFulfillmentOrder(ctx, session.Token, validFulfillmentOrderCommand(PortalServiceProductOrder)); err != nil ||
+			repo.fulfillmentCommand.CustomerID != 74 || repo.fulfillmentCommand.Actor != "employee:15" {
+			t.Fatalf("order scope: %+v, %v", repo.fulfillmentCommand, err)
+		}
+		repo.admin = false
+		if err = svc.DeleteRecipientAddress(ctx, session.Token, 1, 1); err == nil || repo.recipientDeleteCommand.ID != 0 {
+			t.Fatal("former admin can write using existing session")
+		}
+		if _, err = svc.StartCustomerDelegation(ctx, "employee-token", 74); err == nil {
+			t.Fatal("former admin issued a new session")
+		}
+		repo.admin = true
+		if _, err = svc.Me(ctx, session.Token); err == nil {
+			t.Fatal("revoked session survived restoration of admin role")
+		}
 	}
 }
 
@@ -73,7 +113,6 @@ func TestCustomerDelegationScopedWriteRevocationAndAudit(t *testing.T) {
 	if len(repo.events) != 2 || repo.events[0] != "delegate_enter" || repo.events[1] != "delegate_exit" {
 		t.Fatalf("missing delegation audit: %v", repo.events)
 	}
-	repo.admin = true
 	session, err = svc.StartCustomerDelegation(ctx, "employee-token", 74)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +122,7 @@ func TestCustomerDelegationScopedWriteRevocationAndAudit(t *testing.T) {
 		t.Fatal("former owner allowed to write")
 	}
 	if _, err = svc.StartCustomerDelegation(ctx, "employee-token", 74); err == nil {
-		t.Fatal("admin can act for someone else's customer")
+		t.Fatal("ordinary employee can act for someone else's customer")
 	}
 	repo.responsibleEmployeeID = 15
 	if _, err = svc.Me(ctx, session.Token); err == nil {

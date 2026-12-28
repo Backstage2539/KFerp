@@ -60,8 +60,7 @@ func (s *Service) StartAdminPreview(ctx context.Context, employeeToken string, c
 	return s.startCustomerSession(ctx, employeeToken, customerID, false)
 }
 
-// StartCustomerDelegation is explicit. A legacy preview can never become a
-// writable session, even when the administrator is also the customer owner.
+// StartCustomerDelegation is explicit. Legacy previews remain read-only.
 func (s *Service) StartCustomerDelegation(ctx context.Context, employeeToken string, customerID int64) (AdminPreviewSession, error) {
 	return s.startCustomerSession(ctx, employeeToken, customerID, true)
 }
@@ -71,6 +70,13 @@ func authorizedPreviewEmployee(employee CurrentContext, delegated bool) bool {
 		return employee.AccountType == "employee" && employee.EmployeeID > 0 && employee.MiniUserID > 0
 	}
 	return isPreviewAdmin(employee)
+}
+
+// CanDelegateFor applies the same employee scope to the directory, entry and
+// each request. Customer status and enabled services are checked separately.
+func (employee CurrentContext) CanDelegateFor(responsibleEmployeeID int64) bool {
+	return authorizedPreviewEmployee(employee, true) &&
+		(employee.EmployeeID == responsibleEmployeeID || isPreviewAdmin(employee))
 }
 
 func (s *Service) startCustomerSession(ctx context.Context, employeeToken string, customerID int64, delegated bool) (AdminPreviewSession, error) {
@@ -87,7 +93,7 @@ func (s *Service) startCustomerSession(ctx context.Context, employeeToken string
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
 	customer, err := repo.AdminPreviewCustomer(ctx, customerID)
-	if err != nil || customer.CurrentCustomerID != customerID || (delegated && customer.ResponsibleEmployeeID != employee.EmployeeID) {
+	if err != nil || customer.CurrentCustomerID != customerID || (delegated && !employee.CanDelegateFor(customer.ResponsibleEmployeeID)) {
 		return AdminPreviewSession{}, ErrAdminPreviewDenied
 	}
 	securityVersion, err := repo.AdminPreviewSecurityVersion(ctx, employee.EmployeeID, customerID)
@@ -227,7 +233,7 @@ func (s *Service) previewContext(ctx context.Context, token string) (CurrentCont
 		s.removePreview(token)
 		return CurrentContext{}, err
 	}
-	if current.CurrentCustomerID != p.customerID || (p.delegated && current.ResponsibleEmployeeID != p.employeeID) {
+	if current.CurrentCustomerID != p.customerID || (p.delegated && !employee.CanDelegateFor(current.ResponsibleEmployeeID)) {
 		s.removePreview(token)
 		return CurrentContext{}, ErrAdminPreviewDenied
 	}
