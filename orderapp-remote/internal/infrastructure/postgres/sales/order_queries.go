@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"orderapp/internal/infrastructure/postgres/orderconfirmation"
-	progresspg "orderapp/internal/infrastructure/postgres/orderprogress"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 	"strconv"
 	"strings"
@@ -161,7 +160,10 @@ func fetchOrders(ctx context.Context, pool *pgxpool.Pool, schema string, query s
 }
 
 func fetchOrderPage(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string) ([]salesapp.OrderRow, bool, error) {
-	where, args, nextArg := orderListWhere(schema, query)
+	where, args, nextArg, err := filteredOrderListWhere(ctx, pool, schema, query)
+	if err != nil {
+		return nil, false, err
+	}
 
 	wsql := ""
 	if len(where) > 0 {
@@ -313,12 +315,15 @@ func fetchOrderPage(ctx context.Context, pool *pgxpool.Pool, schema string, quer
 		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
 			return err
 		}
-		progress, err := progresspg.Load(ctx, tx, schema, ids)
+		progress, err := loadSalesProgress(ctx, tx, schema, ids)
 		if err != nil {
 			return err
 		}
 		for i := range out {
 			out[i].FulfillmentProgress = progress[out[i].ID]
+			if v := out[i].FulfillmentProgress; v != nil && v.Production == "生产完成" && out[i].ProcessStatusID == 0 {
+				out[i].ProcessStatus = v.Production
+			}
 		}
 		return nil
 	})
@@ -395,7 +400,10 @@ func auditIDTextToLabel(v *string, labels map[int64]string) *string {
 }
 
 func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string) (salesapp.OrdersSummary, error) {
-	where, args, _ := orderListWhere(schema, query)
+	where, args, _, err := filteredOrderListWhere(ctx, pool, schema, query)
+	if err != nil {
+		return salesapp.OrdersSummary{}, err
+	}
 	wsql := ""
 	if len(where) > 0 {
 		wsql = "WHERE " + strings.Join(where, " AND ")
@@ -473,7 +481,24 @@ func orderKeywordSQL(schema, q string, view orderSearchView, args []any) (string
 	return "(" + text + ")", args
 }
 
+func filteredOrderListWhere(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery) ([]string, []any, int, error) {
+	var ids []int64
+	if query.ShipReadyOnly || query.UnproducedOnly || query.ProcessStatusID > 0 {
+		var err error
+		ids, err = (Repository{pool: pool, schema: schema}).historicalOrderIDs(ctx, query.ShipReadyOnly)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	clauses, args, next := orderListWhereWithCredit(schema, query, ids)
+	return clauses, args, next, nil
+}
+
 func orderListWhere(schema string, query salesapp.OrderListQuery) ([]string, []any, int) {
+	return orderListWhereWithCredit(schema, query, nil)
+}
+
+func orderListWhereWithCredit(schema string, query salesapp.OrderListQuery, recovered []int64) ([]string, []any, int) {
 	where := make([]string, 0)
 	if query.UnproducedOnly || query.ShipReadyOnly {
 		where = append(where, "COALESCE(to_jsonb(o)->>'confirmation_status','accepted')='accepted'")
@@ -572,19 +597,33 @@ func orderListWhere(schema string, query salesapp.OrderListQuery) ([]string, []a
 		argn++
 	}
 	if query.ProcessStatusID > 0 {
-		where = append(where, fmt.Sprintf("COALESCE(o.process_status_id,0) = $%d", argn))
+		expr := fmt.Sprintf("COALESCE(o.process_status_id,0) = $%d", argn)
 		args = append(args, query.ProcessStatusID)
 		argn++
+		if len(recovered) > 0 {
+			expr = fmt.Sprintf("(%s OR (o.process_status_id IS NULL AND o.id=ANY($%d::bigint[]) AND EXISTS (SELECT 1 FROM %s.order_process_statuses ps WHERE ps.id=$%d AND ps.name='生产完成')))", expr, argn, schema, argn-1)
+			args = append(args, recovered)
+			argn++
+		}
+		where = append(where, expr)
 	}
 	if query.UnproducedOnly {
 		where = append(where, "COALESCE(o.process_status_id,0) IN (0,1,2)")
+		if len(recovered) > 0 {
+			where = append(where, fmt.Sprintf("NOT (o.id=ANY($%d::bigint[]))", argn))
+			args = append(args, recovered)
+			argn++
+		}
 	}
 	if query.CompletedOnly {
 		where = append(where, "COALESCE(o.pay_status_id,0)=2 AND (COALESCE(o.ship_status_id,0) IN (3,4) OR (to_jsonb(o)->>'delivery_mode'='customer_stock' AND to_jsonb(o)->>'delivery_status'='received'))")
 	}
 	if query.ShipReadyOnly {
 		where = append(where, "COALESCE(to_jsonb(o)->>'delivery_mode','ship')<>'customer_stock'")
-		where = append(where, fmt.Sprintf("EXISTS (SELECT 1 FROM %s.order_process_statuses ops WHERE ops.id=o.process_status_id AND ops.name IN ('生产完成','已生产完成','无需生产','库存待发货'))", schema))
+		ready, extra := shipReadyPredicate(schema, argn, recovered)
+		where = append(where, ready)
+		args = append(args, extra...)
+		argn += len(extra)
 		where = append(where, fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s.ship_statuses ss WHERE ss.id=o.ship_status_id AND ss.name LIKE '%%已发货%%')", schema))
 	}
 	if from := strings.TrimSpace(query.From); from != "" {

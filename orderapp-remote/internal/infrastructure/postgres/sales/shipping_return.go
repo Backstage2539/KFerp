@@ -12,7 +12,6 @@ import (
 	app "orderapp/internal/application/sales"
 	d "orderapp/internal/domain/shippingreturn"
 	freight "orderapp/internal/infrastructure/postgres/freight"
-	progresspg "orderapp/internal/infrastructure/postgres/orderprogress"
 	"strconv"
 	"strings"
 )
@@ -449,7 +448,7 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 			return out, app.ShippingReturnConflict("订单和运单不再符合唯一匹配条件，请刷新核对")
 		}
 	}
-	progress, err := progresspg.Load(ctx, tx, r.schema, []int64{oid})
+	progress, err := loadSalesProgress(ctx, tx, r.schema, []int64{oid})
 	if err != nil {
 		return out, err
 	}

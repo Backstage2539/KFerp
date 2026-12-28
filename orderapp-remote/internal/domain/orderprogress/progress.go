@@ -3,6 +3,8 @@ package orderprogress
 
 import "strings"
 
+const BlockProductionPending = "订单尚未满足发货条件"
+
 type Progress struct {
 	Label       string `json:"label"`
 	Production  string `json:"production"`
@@ -60,7 +62,7 @@ func Compute(in Input) Progress {
 		p.Label = strings.Trim(strings.Join([]string{in.ProcessStatus, in.ShipStatus}, " · "), " ·")
 		p.CanShip = ready
 		if !ready {
-			p.BlockReason = "订单尚未满足发货条件"
+			p.BlockReason = BlockProductionPending
 		}
 	}
 	if in.ShipMethod == "pickup" || in.ShipMethod == "self_pickup" || in.ShipMethod == "local_delivery" {

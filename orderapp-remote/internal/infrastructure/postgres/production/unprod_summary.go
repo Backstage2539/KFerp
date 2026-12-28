@@ -16,6 +16,8 @@ import (
 )
 
 type UnprodNeedRow struct {
+	sourceWarehouse          string
+	factoryStock             *finishedInventoryAvailability
 	ParentProductName        string                                `json:"parent_product_name"`
 	OrderDetails             []productionapp.ProductionDemandOrder `json:"order_details"`
 	ProductID                int64                                 `json:"product_id"`
@@ -169,21 +171,33 @@ func excludeReservedOrderFulfillment(ctx context.Context, pool productionDemandQ
 		return nil, err
 	}
 	if hasStockItemID && hasStockUnits {
+		// Weight-based BOM allocations are stored in grams. Use their frozen
+		// inventory unit here, and leave legacy unit-only allocations untouched.
+		gramsPerUnit := map[int64]float64{}
+		for _, demand := range demands {
+			if factor := productionWeightUnitGrams(demand.InventoryUnit); demand.BomSpecID > 0 && factor > 0 {
+				for _, detail := range demand.OrderDetails {
+					gramsPerUnit[detail.OrderItemID] = factor
+				}
+			}
+		}
 		rows, err := pool.Query(ctx, fmt.Sprintf(`
-			SELECT order_item_id,COALESCE(SUM(allocated_units),0)::float8
-			FROM %s.order_stock_batch_allocations
+			SELECT order_item_id,COALESCE(allocated_units,0)::float8,COALESCE((to_jsonb(a)->>'allocated_g')::bigint,0)
+			FROM %s.order_stock_batch_allocations a
 			WHERE order_item_id=ANY($1)
-			GROUP BY order_item_id
 		`, schema), orderItemIDs)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var orderItemID int64
+			var orderItemID, grams int64
 			var qty float64
-			if err := rows.Scan(&orderItemID, &qty); err != nil {
+			if err := rows.Scan(&orderItemID, &qty, &grams); err != nil {
 				rows.Close()
 				return nil, err
+			}
+			if factor := gramsPerUnit[orderItemID]; factor > 0 && grams > 0 {
+				qty = float64(grams) / factor
 			}
 			covered[orderItemID] += qty
 		}
@@ -346,7 +360,8 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 				)
 			END,'') AS inventory_unit,
 			COALESCE(o.customer_id,0),
-			'' AS target_warehouse,oi.id,o.id,COALESCE(rule_customer.name,''),COALESCE(parent_product.name,p.name,''),COALESCE((to_jsonb(oi)->>'processing_source_item_id')::bigint,0)
+			'' AS target_warehouse,oi.id,o.id,COALESCE(rule_customer.name,''),COALESCE(parent_product.name,p.name,''),COALESCE((to_jsonb(oi)->>'processing_source_item_id')::bigint,0),
+			COALESCE(NULLIF(to_jsonb(o)->>'source_warehouse',''),'finished_goods')
 		FROM %s.order_items oi
 		JOIN %s.orders o ON o.id=oi.order_id
 		JOIN %s.products p ON p.id=oi.product_id
@@ -392,7 +407,7 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 	order := make([]string, 0)
 	for rows.Next() {
 		var orderItemID, orderID, purchaseSource int64
-		var customerName, parentName string
+		var customerName, parentName, sourceWarehouse string
 		var (
 			productID, parentProductID, bomSpecID, bomVariantID, customerID      int64
 			product, productionKind, typeName, subtypeName, orderNo              string
@@ -407,7 +422,7 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 			&productID, &bomSpecID, &bomVariantID, &parentProductID, &product, &productionKind,
 			&typeID, &subtypeID, &typeName, &subtypeName, &operationTemplateID,
 			&orderNo, &qty, &forceProduce, &priceSourceJSON, &salesUnit, &specLabel,
-			&netContentQty, &netContentUnit, &inventoryUnit, &customerID, &targetWarehouse, &orderItemID, &orderID, &customerName, &parentName, &purchaseSource,
+			&netContentQty, &netContentUnit, &inventoryUnit, &customerID, &targetWarehouse, &orderItemID, &orderID, &customerName, &parentName, &purchaseSource, &sourceWarehouse,
 		); err != nil {
 			return nil, err
 		}
@@ -473,12 +488,12 @@ func fetchSalesOrderProductionDemands(ctx context.Context, pool productionDemand
 		snapshot.TargetWarehouse = strings.TrimSpace(targetWarehouse)
 		snapshotJSONBytes, _ := json.Marshal(snapshot)
 		snapshotJSON = string(snapshotJSONBytes)
-		groupKey := productionQuantitySnapshotGroupKey(snapshot)
+		groupKey := productionQuantitySnapshotGroupKey(snapshot) + "\x1f" + sourceWarehouse
 		demand := bySnapshot[groupKey]
 		if demand == nil {
 			demand = &productionDemand{
 				UnprodNeedRow: UnprodNeedRow{
-					ProductID: productID, ParentProductID: snapshot.ParentProductID,
+					sourceWarehouse: sourceWarehouse, ProductID: productID, ParentProductID: snapshot.ParentProductID,
 					BomSpecID: snapshot.BomSpecID, BomVariantID: snapshot.BomVariantID,
 					SelectionKey: productionDemandSelectionKey(productID, snapshot.BomSpecID, 0), Product: product,
 					ProductionKind: productionKind, ProductTypeCategoryID: typeID,
@@ -935,10 +950,14 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 	if len(demands) == 0 {
 		return []UnprodNeedRow{}, nil
 	}
+	var hasFactoryDemand bool
 	productIDs := make([]int64, 0, len(demands))
 	productSeen := map[int64]bool{}
 	warehouseSeen := map[string]bool{"finished_goods": true}
 	for _, demand := range demands {
+		if demand.BomSpecID > 0 && demand.BomVariantID > 0 && demand.DemandSource != "customer_processing" {
+			hasFactoryDemand = true
+		}
 		if !productSeen[demand.ProductID] {
 			productSeen[demand.ProductID] = true
 			productIDs = append(productIDs, demand.ProductID)
@@ -1073,6 +1092,11 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 	}
 	rows.Close()
 
+	if hasFactoryDemand && hasBomSpecReservations {
+		if err := loadFactoryDemandStock(ctx, pool, schema, productIDs, availability); err != nil {
+			return nil, err
+		}
+	}
 	orderedDemands := append([]productionDemand(nil), demands...)
 	sort.SliceStable(orderedDemands, func(i, j int) bool {
 		left, right := orderedDemands[i], orderedDemands[j]
@@ -1125,13 +1149,20 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 			warehouse = stockdomain.WarehouseFinishedGoods
 		}
 		availabilityKey := productionDemandSelectionKey(row.ProductID, row.BomSpecID, row.SpecG) + "\x1f" + warehouse
+		physical := row.BomSpecID > 0 && row.BomVariantID > 0 && row.DemandSource != "customer_processing" && frozen.PurchaseSourceItemID == 0 && frozen.TargetWarehouse == ""
+		if physical {
+			availabilityKey = row.factoryDemandStockKey()
+		}
 		current := availability[availabilityKey]
-		if frozen.PurchaseSourceItemID > 0 {
+		if frozen.PurchaseSourceItemID > 0 || row.DemandSource == "customer_processing" {
 			availabilityKey += fmt.Sprintf(":purchase:%d", frozen.PurchaseSourceItemID)
 			current = nil
 		}
 		if current == nil {
 			current = &finishedInventoryAvailability{}
+		}
+		if physical {
+			row.factoryStock = current
 		}
 		row.NeedUnits = int64(math.Ceil(demand.SalesSpecCount))
 		row.NeedInventoryQty = productiondomain.SalesSpecCountToInventoryQuantity(demand.SalesSpecCount, row.InventoryQtyPerSalesUnit)
@@ -1145,7 +1176,9 @@ func finalizeUnproducedNeeds(ctx context.Context, pool productionDemandQueryer, 
 		}
 		row.AvailableG = remainingAvailableG[availabilityKey]
 		availableSalesSpecCount := float64(remainingAvailableUnits[availabilityKey])
-		if row.SpecG > 0 {
+		if physical && productionWeightUnitGrams(row.InventoryUnit) > 0 {
+			availableSalesSpecCount = manufacturingQtyFromCanonical(row.AvailableG, 0, row.InventoryUnit)
+		} else if row.SpecG > 0 {
 			availableSalesSpecCount = float64(row.AvailableG) / float64(row.SpecG)
 		}
 		row.AvailableInventoryQty = productiondomain.SalesSpecCountToInventoryQuantity(availableSalesSpecCount, row.InventoryQtyPerSalesUnit)

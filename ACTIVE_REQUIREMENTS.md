@@ -1,3 +1,10 @@
+### PR-832-PRODUCTION-CREDIT
+
+- 分支 codex/production-credit-1228，目标 develop / 开发环境，Van 验收。
+- DEV-PR832-PLAN 核对排产需求与同版本实物。DEV-PR832-CREDIT 共享完工按剩余量分摊。DEV-PR832-SHIP 历史核查与顺丰发货校验。
+- 变更检查、默认 Go 门禁、Vue 2,245 项与构建、隔离 PostgreSQL 及 HTTP 37 项、三种视口和历史只读复核。扩展 PostgreSQL 的 6 个基线用例另列。
+- 证据见 orderapp-remote/docs/acceptance/2026-12-28-production-credit.md。待合入 develop 并部署开发环境。
+
 ### PR-830-CUSTOMER-DELEGATION
 
 - 分支 codex/customer-delegation-1227，目标 develop / 开发环境，Van 验收。
