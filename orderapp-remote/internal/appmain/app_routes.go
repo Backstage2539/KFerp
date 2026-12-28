@@ -128,7 +128,7 @@ func registerAppRoutes(e *echo.Echo, pool *pgxpool.Pool, cfg appConfig) func(con
 	freighthttp.RegisterRoutes(e, pool, schema, customerFulfillmentSvc)
 	resolutionhttp.RegisterRoutes(e, orderResolution, authzSvc)
 	customerfulfillmenthttp.RegisterRoutes(e, customerfulfillmenthttp.Dependencies{Authz: authzSvc, CustomerFulfillment: customerFulfillmentSvc, Customers: customerSvc, MessageCenter: messageCenterSvc, Sales: salesSvc, SharedProcessing: customerPortalSvc, AssetDir: assetDir})
-	cataloghttp.RegisterRoutes(e, cataloghttp.Dependencies{Catalog: catalogSvc})
+	cataloghttp.RegisterRoutes(e, cataloghttp.Dependencies{Catalog: catalogSvc, Authz: authzSvc, Materials: materialsSvc})
 	materialshttp.RegisterRoutes(e, materialshttp.Dependencies{Materials: materialsSvc})
 	bomhttp.RegisterRoutes(e, bomhttp.Dependencies{Bom: bomSvc})
 	costinghttp.RegisterRoutes(e, costinghttp.Dependencies{Costing: costingSvc, Authz: authzSvc})

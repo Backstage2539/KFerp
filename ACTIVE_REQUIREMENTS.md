@@ -1,3 +1,10 @@
+### PR-835-MATERIAL-CUSTOMER-DEFAULT
+
+- 分支 codex/material-customer-default-1228，Van 验收。目标 develop、main 和生产 ERP。
+- DEV-PR835-SOURCE 在物料档案就地选择默认物料分组或客户目录，保留已有归类并记录操作。DEV-PR835-ASSIGN 校验归属、物料模板与客户节点，统一列表、新建、复制和移动。
+- scripts/verify_kferp.sh changed、backend、frontend 均通过。Go 102 个有测试的包、Vue 2255 项及构建、9 个定向接口和日志用例、Chrome 模拟桌面和手机交互通过。额外数据库整包的两项半成品历史失败在 46dc10baa 复现。
+- 手册与验证证据见 orderapp-remote/docs/acceptance/2026-12-28-material-customer-default.md。待合并后以 KFERP_ERP_ONLY=1 ./deploy_orderapp.sh production 发布。
+
 ### PR-834-FINISHED-ADJUSTMENT
 
 - 分支 codex/stock-adjust-owner-1228，目标 develop / 开发环境，Van 验收。

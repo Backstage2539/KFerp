@@ -17,15 +17,16 @@ type BatchInput struct {
 }
 
 type BatchRow struct {
-	Name                  string                       `json:"name"`
-	Unit                  string                       `json:"unit"`
-	BatchNo               string                       `json:"batch_no"`
-	MinLevelQty           float64                      `json:"min_level_qty"`
-	SupplyMode            string                       `json:"supply_mode"`
-	IndustryFields        []MaterialIndustryFieldValue `json:"industry_fields"`
-	GroupID               int64                        `json:"group_id"`
-	GroupItemID           int64                        `json:"group_item_id"`
-	CustomerCatalogNodeID int64                        `json:"customer_catalog_node_id"`
+	Name                    string                       `json:"name"`
+	Unit                    string                       `json:"unit"`
+	BatchNo                 string                       `json:"batch_no"`
+	MinLevelQty             float64                      `json:"min_level_qty"`
+	SupplyMode              string                       `json:"supply_mode"`
+	IndustryFields          []MaterialIndustryFieldValue `json:"industry_fields"`
+	GroupID                 int64                        `json:"group_id"`
+	GroupItemID             int64                        `json:"group_item_id"`
+	UseDefaultMaterialGroup bool                         `json:"use_default_material_group,omitempty"`
+	CustomerCatalogNodeID   int64                        `json:"customer_catalog_node_id"`
 }
 
 type CreateBatchCommand struct {
@@ -59,7 +60,9 @@ func (s *Service) CreateBatch(ctx context.Context, cmd CreateBatchCommand) ([]Ma
 			reason = "警戒线应为非负数"
 		case row.GroupID < 0 || row.GroupItemID < 0 || row.CustomerCatalogNodeID < 0 || row.GroupID == 0 && (row.GroupItemID != 0 || row.CustomerCatalogNodeID != 0):
 			reason = "请重新选择分组"
-		case ownerID > 0 && row.GroupID > 0 && row.CustomerCatalogNodeID == 0:
+		case row.UseDefaultMaterialGroup && (ownerID <= 0 || row.GroupID <= 0 || row.CustomerCatalogNodeID != 0):
+			reason = "请重新选择默认物料分组"
+		case ownerID > 0 && row.GroupID > 0 && row.CustomerCatalogNodeID == 0 && !row.UseDefaultMaterialGroup:
 			reason = "请选择当前客户的分组"
 		}
 		if reason != "" {

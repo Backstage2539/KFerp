@@ -16,6 +16,10 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+func registerProductRoutes(e *echo.Echo, svc *catalogapp.Service) {
+	RegisterRoutes(e, Dependencies{Catalog: svc})
+}
+
 func expectLegacyClassificationWriteGone(t *testing.T, rec *httptest.ResponseRecorder, label string) {
 	t.Helper()
 	if rec.Code != http.StatusGone || !bytes.Contains(rec.Body.Bytes(), []byte("classification write APIs are legacy readonly")) {

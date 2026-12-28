@@ -3092,8 +3092,38 @@ func (r Repository) SaveBusinessGroupAssignment(ctx context.Context, cmd catalog
 		if cmd.OwnerCustomerID != nil && ownerID != *cmd.OwnerCustomerID {
 			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "物料不属于所选归属"}
 		}
+		if ownerID > 0 {
+			// An open drawer may predate a change to this customer's group source.
+			var mode string
+			err = tx.QueryRow(ctx, "SELECT mode FROM "+r.schema+".customer_material_classification_settings WHERE customer_id=$1 FOR SHARE", ownerID).Scan(&mode)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return catalogapp.BusinessGroupAssignment{}, err
+			}
+			if err == nil && (mode == "default") != cmd.UseDefaultMaterialGroup {
+				return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "客户物料分组来源已变更，请刷新后重选"}
+			}
+		}
 	}
-	if ownerID > 0 {
+	if cmd.UseDefaultMaterialGroup {
+		// A customer material may reference the active material templates directly.
+		// A customer node, when supplied, must never fall back to this path.
+		if usageKey != "material_catalog" || ownerID <= 0 || cmd.OwnerCustomerID == nil || cmd.CustomerCatalogNodeID != 0 {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "默认物料分组与归属不匹配"}
+		}
+		var name, code string
+		err = tx.QueryRow(ctx, fmt.Sprintf(`
+			SELECT g.name, g.code FROM %[1]s.business_groups g
+			JOIN %[1]s.business_group_usages u ON u.group_id=g.id AND u.active AND lower(u.usage_key)='material_catalog'
+			WHERE g.id=$1 AND g.active AND ($2=0 OR EXISTS (
+				SELECT 1 FROM %[1]s.business_group_items WHERE group_id=g.id AND id=$2 AND active
+			)) FOR SHARE OF g,u`, r.schema), cmd.GroupID, cmd.GroupItemID).Scan(&name, &code)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return catalogapp.BusinessGroupAssignment{}, err
+		}
+		if err != nil || protectedBusinessGroupTemplate(name, code) {
+			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: "默认物料分组已变更，请刷新后重选"}
+		}
+	} else if ownerID > 0 {
 		if _, _, err := postgresinfra.CustomerClassification(ctx, tx, r.schema, ownerID, cmd.GroupID, cmd.GroupItemID, cmd.CustomerCatalogNodeID); err != nil {
 			return catalogapp.BusinessGroupAssignment{}, catalogapp.ValidationError{Message: err.Error()}
 		}

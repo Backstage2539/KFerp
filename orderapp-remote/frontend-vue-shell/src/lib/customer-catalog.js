@@ -1,4 +1,5 @@
-import { apiGet } from '../api/client.js'
+import { apiGet, apiSend } from '../api/client.js'
+import { isSystemDefaultBusinessGroup } from './product-settings.js'
 
 export async function fetchCustomerCatalogProjection(customerID) {
   const id = Number(customerID || 0)
@@ -10,7 +11,27 @@ export async function fetchCustomerCatalogProjection(customerID) {
 export async function fetchMaterialCustomerClassifications(customerID) {
   const id = Number(customerID || 0)
   if (!id) return customerCatalogProjection()
-  return customerCatalogProjection(await apiGet(`/api/materials/customer-classifications?customer_id=${id}`))
+  const data = await apiGet(`/api/materials/customer-classifications?customer_id=${id}`)
+  const groups = customerCatalogProjection(data).groups.filter(group => !isSystemDefaultBusinessGroup(group))
+  return { groups, mode: data.mode || 'customer', configured: Boolean(data.configured) }
+}
+
+export function saveMaterialCustomerClassificationMode(customerID, mode) {
+  return apiSend(`/api/materials/customer-classifications?customer_id=${Number(customerID)}`, {
+    method: 'PUT', body: { mode },
+  })
+}
+
+export function materialClassificationGroups(catalog, defaults) {
+  if (catalog?.mode === 'default') return defaults
+  return catalog?.groups || []
+}
+
+export function materialClassificationReference(catalog, groupID, itemID) {
+  if (catalog?.mode === 'default') return { use_default_material_group: true }
+  const node = customerClassificationNodeID(catalog?.groups || [], groupID, itemID)
+  if (!node) throw new Error('请重新选择客户分组')
+  return { customer_catalog_node_id: node }
 }
 
 export function customerCatalogCustomerID(ownership, contextID = 0) {

@@ -20,7 +20,7 @@ test('material options survive an inaccessible company profile or a missing indu
     const state = {
       companyName: { value: '本公司' }, customerOptions: { value: [] }, productUnitDefinitions: { value: [] }, industryFieldTemplates: { value: [] }, error: { value: '' },
       normalizeUnit: row => row, normalizeTemplate: row => row,
-      loadMaterials: async () => {}, loadMaterialBusinessGroupAssignments: async () => {}, loadMaterialBusinessGroupConfiguration: async () => {},
+      loadMaterials: async () => {}, loadCustomerMaterialGroups: async () => {}, loadMaterialBusinessGroupAssignments: async () => {}, loadMaterialBusinessGroupConfiguration: async () => {},
       fetchAllCustomerOptions: async () => [{ id: 19, name: '验收客户', active: true }],
       apiGet: async url => {
         if (url === '/api/company/profile') throw Object.assign(new Error('没有公司设置权限'), { status: 403 })

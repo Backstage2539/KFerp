@@ -309,6 +309,8 @@ func auditMenuFeature(entityType, action, field string, meta *string) (string, s
 		return "设置 / 分组模板", "维护分组模板"
 	case "business_group_usage":
 		return "设置 / 分组模板", "维护功能引用"
+	case "customer_material_classification":
+		return "库存管理 / 物料档案", "维护客户分组"
 	case "business_group_feature_selection":
 		switch firstMetaText(auditMetaMap(meta), "feature_key") {
 		case "product_catalog":
@@ -798,6 +800,12 @@ func auditSummary(r *AuditLogRow, rawEntityType, rawAction, rawField string) str
 		return fmt.Sprintf("%s 在%s修改了%s 的%s：%s -> %s", actor, menuName, target, field, oldValue, newValue)
 	case "save_product_production_config", "save_business_group", "save_business_group_assignment":
 		return fmt.Sprintf("%s 在%s保存了%s", actor, menuName, auditTargetName(r, rawEntityType))
+	case "save_material_classification_mode":
+		source := "默认物料分组"
+		if firstMetaText(auditMetaMap(r.Meta), "mode") == "customer" {
+			source = "客户目录分组"
+		}
+		return fmt.Sprintf("%s 在%s将%s设为%s", actor, menuName, auditTargetName(r, rawEntityType), source)
 	case "save_business_group_feature_selection":
 		return fmt.Sprintf("%s 在%s保存了%s", actor, menuName, auditTargetName(r, rawEntityType))
 	case "ensure_business_group_usage":
@@ -962,6 +970,8 @@ func auditTargetHint(r *AuditLogRow, rawEntityType string) string {
 		return firstMetaText(meta, "product_id")
 	case "business_group", "business_group_usage":
 		return firstMetaText(meta, "name", "group_id")
+	case "customer_material_classification":
+		return firstMetaText(meta, "customer_name", "customer_id")
 	case "business_group_feature_selection":
 		switch firstMetaText(meta, "feature_key") {
 		case "product_catalog":
@@ -1168,6 +1178,8 @@ func labelEntityType(t string) string {
 		return "分组模板"
 	case "business_group_usage":
 		return "功能引用"
+	case "customer_material_classification":
+		return "客户物料分组"
 	case "business_group_feature_selection":
 		return "功能分组模板选择"
 	case "business_group_assignment":
@@ -1309,6 +1321,8 @@ func labelAction(a string) string {
 		return "重置密码"
 	case "save_product_production_config", "save_business_group", "save_business_group_assignment":
 		return "保存"
+	case "save_material_classification_mode":
+		return "保存分组来源"
 	case "save_business_group_feature_selection":
 		return "保存分组模板选择"
 	case "ensure_business_group_usage":
@@ -1322,6 +1336,8 @@ func labelAction(a string) string {
 
 func labelField(f string) string {
 	switch strings.TrimSpace(f) {
+	case "material_classification_mode":
+		return "分组来源"
 	case "customer_id":
 		return "客户编号"
 	case "pay_status_id":

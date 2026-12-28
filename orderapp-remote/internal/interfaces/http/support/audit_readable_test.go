@@ -379,6 +379,13 @@ func TestDecorateAuditLogRowScannedEntitiesUseReadableLabels(t *testing.T) {
 			wantTarget:  "业务分类 91",
 		},
 		{
+			name:       "customer material group source",
+			entityType: "customer_material_classification", action: "save_material_classification_mode", field: "material_classification_mode",
+			meta:     `{"customer_id":42,"customer_name":"甲","mode":"default"}`,
+			wantMenu: "库存管理 / 物料档案", wantFeature: "维护客户分组", wantEntity: "客户物料分组",
+			wantAction: "保存分组来源", wantField: "分组来源", wantTarget: "客户物料分组 甲",
+		},
+		{
 			name:        "product catalog group template selection",
 			entityType:  "business_group_feature_selection",
 			action:      "save_business_group_feature_selection",
