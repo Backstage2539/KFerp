@@ -149,14 +149,20 @@
 
         <div v-if="billingView === 'unbilled'" class="billing-filters">
           <label><span>费用类型</span><select v-model="billingFilter.fee_type"><option v-for="option in billingFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-          <div class="billing-period-picker" role="group" aria-label="费用日期">
-            <button v-for="period in billingDateOptions" :key="period.value" type="button" :class="{ active: billingDateMode === period.value }" @click="setBillingPeriod(period.value)">{{ period.label }}</button>
+          <div class="billing-order-date" role="group" aria-label="订单日期">
+            <span>订单日期</span>
+            <div class="billing-period-picker">
+              <button v-for="period in billingDateOptions" :key="period.value" type="button" :class="{ active: billingDateMode === period.value }" @click="setBillingPeriod(period.value)">{{ period.label }}</button>
+            </div>
           </div>
           <template v-if="billingDateMode === 'custom'">
             <label><span>开始日期</span><input v-model="billingFilter.date_from" type="date" /></label>
             <label><span>结束日期</span><input v-model="billingFilter.date_to" type="date" /></label>
           </template>
-          <span class="muted">共 {{ billingTotal }} 笔费用，其中 {{ billingSelectableTotal }} 笔可出账</span>
+          <div class="billing-count muted">
+            <span>共 {{ billingTotal }} 笔费用，其中 {{ billingSelectableTotal }} 笔可出账</span>
+            <small>无关联订单的费用按费用发生日显示和筛选。</small>
+          </div>
         </div>
 
         <div v-if="billingView === 'unbilled'" class="table-scroll">
@@ -168,7 +174,7 @@
             </colgroup>
             <thead><tr>
               <th v-if="canInternal('stock.write')"><input type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" /></th>
-              <th>发生日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>已收</th><th>未收</th><th>确认状态</th>
+              <th>订单日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>已收</th><th>未收</th><th>确认状态</th>
             </tr></thead>
             <tbody>
               <tr v-for="row in unbilledCharges" :key="row.id">
@@ -200,7 +206,7 @@
         <div v-if="billingPreview" class="billing-preview">
           <div class="panel-head"><div><h4>确认出账</h4><p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreview.fee_items }} 笔</p></div><strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong></div>
           <div class="billing-category-totals"><span v-for="item in billingPreviewCategories" :key="item.type">{{ chargeTypeLabel(item.type) }}：¥{{ moneyFromCents(item.amount_cents) }}</span></div>
-          <div class="table-scroll"><table class="billing-table"><thead><tr><th>发生日期</th><th>类型</th><th>单号</th><th>费用明细</th><th>应收</th><th>出账前已收</th><th>本次出账</th></tr></thead><tbody>
+          <div class="table-scroll"><table class="billing-table"><thead><tr><th>订单日期</th><th>类型</th><th>单号</th><th>费用明细</th><th>应收</th><th>出账前已收</th><th>本次出账</th></tr></thead><tbody>
             <tr v-for="line in billingPreview.lines" :key="`${line.charge_type}-${line.source_type}-${line.source_id}`"><td>{{ line.occurred_at }}</td><td>{{ chargeTypeLabel(line.charge_type) }}</td><td>{{ line.source_no || (line.charge_type === 'shipping' ? '未记录' : line.source_id) }}</td><td>{{ line.description }}<small v-if="line.adjustment_cents"> · 订单处理调整 ¥{{ moneyFromCents(-line.adjustment_cents) }}</small><div v-if="line.detail?.order_id" class="billing-source-detail"><div>订单收货地址：{{ line.detail.receiver_address || '未记录' }}<span v-if="line.detail.receiver_address_source">（{{ line.detail.receiver_address_source }}）</span></div><div v-if="line.detail.other_fee_cents">其他费用 ¥{{ moneyFromCents(line.detail.other_fee_cents) }}{{ line.detail.other_fee_note ? '（' + line.detail.other_fee_note + '）' : '' }}</div><div v-for="(shipment, index) in line.detail.shipments || []" :key="index">运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="line.charge_type === 'shipping' && !line.detail.shipments?.length">寄件重量：未记录</div></div></td><td>{{ moneyFromCents(line.receivable_cents) }}</td><td>{{ moneyFromCents(line.issued_received_cents || line.received_cents) }}</td><td>{{ moneyFromCents(line.amount_cents) }}</td></tr>
           </tbody></table></div>
           <div class="head-actions"><button class="secondary" type="button" :disabled="billingExportLoading" @click="exportBillingPreview">{{ billingExportLoading ? '导出中…' : '导出预览 Excel' }}</button><button class="secondary" type="button" :disabled="billingIssueLoading" @click="billingPreview = null">取消</button><button class="primary" type="button" :disabled="billingIssueLoading" @click="confirmBillingIssue">{{ billingIssueLoading ? '出账中…' : '确认出账' }}</button></div>
@@ -379,7 +385,8 @@
         <p v-if="billPaymentError" class="error" role="alert">{{ billPaymentError }}</p>
         <p v-if="billPaymentNotice" class="ok" role="status">{{ billPaymentNotice }}</p>
         <p v-if="canInternal('stock.write') && activeBill.status === 'paid' && !activeBill.payment_reversible" class="muted">{{ activeBill.payment_reversal_reason || '该账单没有可撤销的收款记录，请核对历史收款。' }}</p>
-        <div class="table-scroll"><table class="billing-table"><thead><tr><th>发生日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>出账</th><th>出账前已收</th><th>出账后已收</th><th>当前未收</th></tr></thead><tbody>
+        <p class="muted">无关联订单的费用显示费用发生日。历史账单保留出账时记录的日期。</p>
+        <div class="table-scroll"><table class="billing-table"><thead><tr><th>订单日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>出账</th><th>出账前已收</th><th>出账后已收</th><th>当前未收</th></tr></thead><tbody>
           <template v-for="line in activeBill.lines || []" :key="line.id || `${line.charge_type}-${line.source_type}-${line.source_id}`">
             <tr><td>{{ line.occurred_at }}</td><td>{{ chargeTypeLabel(line.charge_type) }}</td><td><button v-if="line.detail?.order_id || line.source_type === 'order'" class="link-button" type="button" @click="openSalesOrderDrawer({ id: line.detail?.order_id || line.source_id })">{{ line.charge_type === 'shipping' ? (line.source_no || '未记录') : (line.detail?.order_no || line.source_no) }}</button><span v-else>{{ line.source_no || (line.charge_type === 'shipping' ? '未记录' : line.source_id) }}</span></td><td>{{ line.description }}</td><td>{{ moneyFromCents(line.receivable_cents) }}</td><td>{{ moneyFromCents(line.amount_cents) }}</td><td>{{ moneyFromCents(line.issued_received_cents || 0) }}</td><td>{{ moneyFromCents(line.received_cents) }}</td><td>{{ moneyFromCents(line.due_cents) }}</td></tr>
             <tr v-if="line.source_type==='customer_fee_item' && line.adjustment_cents"><td colspan="9">费用冲减 ¥{{ moneyFromCents(line.adjustment_cents) }} · 原收款 ¥{{ moneyFromCents(line.cash_received_cents || 0) }} · 资金已处置 ¥{{ moneyFromCents(line.settled_out_cents || 0) }}。原出账和收款凭据保留。</td></tr>
@@ -1440,6 +1447,26 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 </script>
 
 <style scoped>
+.billing-workspace,
+.billing-preview {
+  grid-template-columns: minmax(0, 1fr);
+}
+.billing-workspace .table-scroll {
+  overflow-x: auto;
+}
+.billing-order-date > span {
+  display: block;
+  margin-bottom: 4px;
+  color: #718097;
+  font-size: 11px;
+}
+.billing-count {
+  display: grid;
+  gap: 4px;
+}
+.billing-count small {
+  font-size: 12px;
+}
 .embedded-processing { grid-column: 1 / -1; width: 100%; min-width: 0 }
 
 .billing-source-detail { display: grid; gap: 4px; padding: 7px 12px; color: #526174; background: #f6f9f7; line-height: 1.6; overflow-wrap: anywhere; }

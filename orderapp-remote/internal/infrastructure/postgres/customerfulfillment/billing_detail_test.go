@@ -153,7 +153,7 @@ UPDATE %[1]s.order_shipment_orders SET tracking_no='SF-OTHER' WHERE id=2;`, sche
 		t.Fatalf("group preview %+v %v", preview, err)
 	}
 	bill, err := repo.IssueBilling(ctx, app.IssueBillingCommand{BillingPreviewCommand: command, PreviewVersion: preview.PreviewVersion, IdempotencyKey: "two-tracking-snapshot"})
-	if err != nil || bill.TotalAmountCents != 1110 || len(bill.Lines) != 1 || bill.Lines[0].SourceNo != "SF-A\nSF-B" || len(bill.Lines[0].Detail.Shipments) != 2 {
+	if err != nil || bill.TotalAmountCents != 1110 || len(bill.Lines) != 1 || bill.Lines[0].SourceNo != "SF-A\nSF-B" || len(bill.Lines[0].Detail.Shipments) != 2 || bill.Lines[0].OccurredAt != "2026-10-22" {
 		t.Fatalf("group snapshot %+v %v", bill, err)
 	}
 
