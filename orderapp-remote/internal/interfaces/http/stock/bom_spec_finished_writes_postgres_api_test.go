@@ -83,6 +83,8 @@ INSERT INTO %[1]s.product_bom_spec_migrations(product_id,state) VALUES(7,'cutove
 INSERT INTO %[1]s.warehouses(code,name,kind,sort_order,is_default,active,description)
 VALUES('finished_shop','门店成品仓','finished',45,false,true,'门店成品仓')
 ON CONFLICT(code) DO UPDATE SET active=true;
+INSERT INTO %[1]s.finished_inventory(product_id,bom_spec_id,bom_variant_id,spec_g,warehouse)
+VALUES(7,91,191,0,'finished_goods'),(7,92,192,0,'finished_goods');
 `, schema))
 
 	e := echo.New()
@@ -137,6 +139,12 @@ UPDATE %[1]s.production_bom_output_bindings SET bom_version_id=42 WHERE output_t
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"bom_variant_id":191`) {
 		t.Fatalf("POST V2 transfer status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	t.Run("a different BOM spec in the same warehouse does not authorize an adjustment", func(t *testing.T) {
+		rec := post("/api/stock/adjustments", `{"item_type":"finished_product","item_id":7,"bom_spec_id":92,"unit_code":"袋","warehouse":"finished_shop","target_units":1,"reason":"跨规格"}`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "库存记录") {
+			t.Fatalf("unexpected spec adjustment: %d %s", rec.Code, rec.Body.String())
+		}
+	})
 	var source91, source92, target91, entryVariant int64
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT onhand_units FROM %s.finished_inventory WHERE product_id=7 AND bom_spec_id=91 AND warehouse='finished_goods'`, schema)).Scan(&source91); err != nil {
 		t.Fatal(err)
@@ -424,7 +432,7 @@ INSERT INTO %s.products(id,name) VALUES(7,'初晓'),(58,'曜石2.0');
 		}
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO %s.finished_inventory(product_id,bom_spec_id,bom_variant_id,spec_g,warehouse,onhand_units,onhand_loose_g)
-			VALUES($1,0,0,0,'customer_wh',28,0)
+			VALUES($1,0,0,0,'customer_wh',28,0),($1,0,0,454,'customer_wh',0,0),($1,0,0,227,'customer_wh',0,0)
 		`, schema), product.id); err != nil {
 			t.Fatalf("insert legacy inventory summary for %s: %v", product.name, err)
 		}

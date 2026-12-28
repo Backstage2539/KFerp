@@ -1,3 +1,10 @@
+### PR-836-STOCK-ADJUST-WAREHOUSE
+
+- 分支 codex/stock-adjust-warehouse-1228，目标 develop 及开发环境，Van 验收。
+- DEV-PR836-SCOPE 按类型、仓库加载盘点对象并在提交时核对库存归属。DEV-PR836-BALANCE 按对象和规格显示当前库存，切换仓库清空上次选择。
+- scripts/verify_kferp.sh changed、backend、frontend 通过。Go 102 包、Vue 2,257 项及构建、隔离 PostgreSQL 库存三包 199 项、Chrome 模拟桌面与手机通过。
+- 验收见 orderapp-remote/docs/acceptance/2026-12-28-stock-adjust-warehouse.md。待合入 develop 和部署开发环境。
+
 ### PR-835-MATERIAL-CUSTOMER-DEFAULT
 
 - 分支 codex/material-customer-default-1228，Van 验收。目标 develop、main 和生产 ERP。

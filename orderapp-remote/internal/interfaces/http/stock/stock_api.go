@@ -125,6 +125,16 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
 	})
 
+	e.GET("/api/stock/adjustment-options", func(c echo.Context) error {
+		rows, err := stockSvc.ListAdjustmentOptions(c.Request().Context(), stockapp.AdjustmentOptionsQuery{
+			ItemType: c.QueryParam("item_type"), Warehouse: c.QueryParam("warehouse"),
+		})
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+		}
+		return c.JSON(http.StatusOK, map[string]any{"rows": rows})
+	})
+
 	e.GET("/api/stock/material-balances", func(c echo.Context) error {
 		ids := make([]int64, 0)
 		for _, raw := range strings.Split(c.QueryParam("material_ids"), ",") {
@@ -357,14 +367,21 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 		} else if req.BomSpecID > 0 && req.ItemType != "material" {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "请填写盘点后的成品总数，清零请输入 0"})
 		}
+		adjustmentType := strings.TrimSpace(req.AdjustmentType)
+		warehouse := strings.TrimSpace(req.Warehouse)
+		if adjustmentType == "quantity" && warehouse == "" {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "请选择盘点仓库"})
+		}
+		// The material master's legacy backfill always targets the default raw-material warehouse.
+		materialBackfill := req.ItemType == "material" && adjustmentType == "" && warehouse == ""
 		result, err := stockSvc.CreateAdjustment(c.Request().Context(), stockapp.StockAdjustmentCommand{
-			AdjustmentType:  req.AdjustmentType,
+			AdjustmentType:  adjustmentType,
 			ItemType:        req.ItemType,
 			ItemID:          req.ItemID,
 			SpecG:           req.SpecG,
 			BomSpecID:       req.BomSpecID,
 			BomVariantID:    req.BomVariantID,
-			Warehouse:       req.Warehouse,
+			Warehouse:       warehouse,
 			TargetG:         req.TargetG,
 			TargetUnits:     targetUnits,
 			TargetQty:       valueOfFloat64(req.TargetQty),
@@ -374,6 +391,8 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 			TargetUnitCost:  req.TargetUnitCost,
 			Reason:          req.Reason,
 			Operator:        support.ActorOf(c),
+
+			RequireWarehouseStock: adjustmentType != "material_cost" && !materialBackfill,
 		})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})

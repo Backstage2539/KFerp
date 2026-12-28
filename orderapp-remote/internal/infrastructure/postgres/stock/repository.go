@@ -1353,26 +1353,38 @@ func (r Repository) CreateAdjustment(ctx context.Context, cmd stockapp.StockAdju
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	ownerCustomerID := int64(0)
-	if cmd.ItemType == itemTypeMaterial {
+	if cmd.ItemType == itemTypeMaterial && !cmd.RequireWarehouseStock {
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1`, r.schema), cmd.ItemID).Scan(&ownerCustomerID); err != nil {
 			return stockapp.StockAdjustmentResult{}, err
 		}
 		if err := r.validateMaterialOwnerAndWarehousesTx(ctx, tx, cmd.ItemID, ownerCustomerID, cmd.Warehouse); err != nil {
 			return stockapp.StockAdjustmentResult{}, err
 		}
-	}
-	if cmd.ItemType == itemTypeFinishedProduct {
+	} else {
 		// A count cannot transfer ownership. Keep the warehouse binding stable
 		// through the batch, summary, ledger and audit writes.
+		var kind string
 		err := tx.QueryRow(ctx, fmt.Sprintf(`
-			SELECT customer_id FROM %s.warehouses WHERE code=$1 AND active FOR SHARE
-		`, r.schema), cmd.Warehouse).Scan(&ownerCustomerID)
+			SELECT customer_id,kind FROM %s.warehouses WHERE code=$1 AND active FOR SHARE
+		`, r.schema), cmd.Warehouse).Scan(&ownerCustomerID, &kind)
 		if err == pgx.ErrNoRows {
 			return stockapp.StockAdjustmentResult{}, fmt.Errorf("warehouse not found: %s", cmd.Warehouse)
 		}
 		if err != nil {
 			return stockapp.StockAdjustmentResult{}, err
 		}
+		if cmd.RequireWarehouseStock && !adjustmentWarehouseKindMatches(cmd.ItemType, kind) {
+			return stockapp.StockAdjustmentResult{}, fmt.Errorf("盘点对象类型与仓库不匹配")
+		}
+		// Shared material warehouses hold company and customer lots. The locked
+		// material master determines the owner for the count and its new batches.
+		if cmd.ItemType == itemTypeMaterial && ownerCustomerID == 0 {
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT owner_customer_id FROM %s.materials WHERE id=$1 FOR UPDATE`, r.schema), cmd.ItemID).Scan(&ownerCustomerID); err != nil {
+				return stockapp.StockAdjustmentResult{}, err
+			}
+		}
+	}
+	if cmd.ItemType == itemTypeFinishedProduct {
 		if cmd.BomSpecID > 0 {
 			identity, err := resolveFinishedProductBomSpecIdentityTx(ctx, tx, r.schema, cmd.ItemID, cmd.BomSpecID, cmd.BomVariantID, cmd.UnitCode)
 			if err != nil {
@@ -1664,14 +1676,39 @@ func (r Repository) applyAdjustmentTx(ctx context.Context, tx pgx.Tx, cmd stocka
 	if cmd.ItemType == itemTypeMaterial {
 		var name string
 		var materialUnit string
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(name,''),COALESCE(unit,'') FROM %s.materials WHERE id=$1 FOR UPDATE`, r.schema), cmd.ItemID).Scan(&name, &materialUnit); err != nil {
+		var materialOwner int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(name,''),COALESCE(unit,''),owner_customer_id FROM %s.materials WHERE id=$1 FOR UPDATE`, r.schema), cmd.ItemID).Scan(&name, &materialUnit, &materialOwner); err != nil {
 			return "", 0, 0, 0, 0, nil, err
 		}
-		if err := r.ensureWarehouseExistsTx(ctx, tx, cmd.Warehouse); err != nil {
-			return "", 0, 0, 0, 0, nil, err
+		if cmd.RequireWarehouseStock && materialOwner != ownerCustomerID {
+			return "", 0, 0, 0, 0, nil, fmt.Errorf("物料货主与盘点仓库不一致，请先核对")
 		}
 		var beforeG, beforeUnits int64
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		if cmd.RequireWarehouseStock {
+			var found, conflict bool
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`
+				SELECT COALESCE(SUM(qty_g),0)::bigint,COALESCE(SUM(qty_units),0)::bigint,
+				       COUNT(*) FILTER (WHERE matches)>0,
+				       COUNT(*) FILTER (WHERE NOT matches AND (qty_g<>0 OR qty_units<>0))>0
+				FROM (
+					SELECT l.qty_g,l.qty_units,COALESCE(b.material_id=l.material_id AND b.owner_customer_id=$3,false) matches
+					FROM %[1]s.material_batch_locations l
+					LEFT JOIN %[1]s.material_batches b ON b.id=l.material_batch_id
+					WHERE l.material_id=$1 AND l.warehouse=$2
+					ORDER BY b.received_at,b.id FOR UPDATE OF l
+				) locations
+			`, r.schema), cmd.ItemID, cmd.Warehouse, ownerCustomerID).Scan(&beforeG, &beforeUnits, &found, &conflict); err != nil {
+				return "", 0, 0, 0, 0, nil, err
+			}
+			if conflict {
+				return "", 0, 0, 0, 0, nil, fmt.Errorf("物料批次与盘点对象或仓库货主不一致，请先核对")
+			}
+			if !found {
+				return "", 0, 0, 0, 0, nil, fmt.Errorf("所选仓库没有该物料的库存记录，请重新选择")
+			}
+		} else if err := r.ensureWarehouseExistsTx(ctx, tx, cmd.Warehouse); err != nil {
+			return "", 0, 0, 0, 0, nil, err
+		} else if err := tx.QueryRow(ctx, fmt.Sprintf(`
 			SELECT COALESCE(SUM(qty_g),0)::bigint,COALESCE(SUM(qty_units),0)::bigint
 			FROM %s.material_batch_locations WHERE material_id=$1 AND warehouse=$2
 		`, r.schema), cmd.ItemID, cmd.Warehouse).Scan(&beforeG, &beforeUnits); err != nil {
@@ -1722,7 +1759,7 @@ func (r Repository) applyAdjustmentTx(ctx context.Context, tx pgx.Tx, cmd stocka
 	if err := postgresinfra.LockFinishedInventoryIdentityTx(ctx, tx, r.schema, cmd.ItemID, cmd.BomSpecID, cmd.SpecG); err != nil {
 		return "", 0, 0, 0, 0, nil, err
 	}
-	batches, err := finishedStockBatchesForAdjustmentTx(ctx, tx, r.schema, cmd.ItemID, cmd.BomSpecID, cmd.SpecG, cmd.Warehouse, ownerCustomerID)
+	batches, err := finishedStockBatchesForAdjustmentTx(ctx, tx, r.schema, cmd, ownerCustomerID)
 	if err != nil {
 		return "", 0, 0, 0, 0, nil, err
 	}
@@ -1739,6 +1776,9 @@ func (r Repository) applyAdjustmentTx(ctx context.Context, tx pgx.Tx, cmd stocka
 	}
 	if (beforeUnits != 0 || beforeLoose != 0) && summaryOwner != ownerCustomerID {
 		return "", 0, 0, 0, 0, nil, fmt.Errorf("成品库存货主与盘点仓库不一致，请先核对")
+	}
+	if cmd.RequireWarehouseStock && len(batches) == 0 && (err == pgx.ErrNoRows || summaryOwner != ownerCustomerID) {
+		return "", 0, 0, 0, 0, nil, fmt.Errorf("所选仓库没有该成品规格的库存记录，请重新选择")
 	}
 	hasAvailableBatchBalance := false
 	for _, batch := range batches {
@@ -1807,10 +1847,10 @@ type finishedAdjustmentBatch struct {
 	unitCost       float64
 }
 
-func finishedStockBatchesForAdjustmentTx(ctx context.Context, tx pgx.Tx, schema string, productID, bomSpecID, specG int64, warehouse string, ownerCustomerID int64) ([]finishedAdjustmentBatch, error) {
+func finishedStockBatchesForAdjustmentTx(ctx context.Context, tx pgx.Tx, schema string, cmd stockapp.StockAdjustmentCommand, ownerCustomerID int64) ([]finishedAdjustmentBatch, error) {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		WITH locked AS (
-			SELECT b.*,l.id ledger_id,l.owner_customer_id ledger_owner,l.source_doc_type ledger_source,l.qty_change_units ledger_units
+			SELECT b.*,l.id ledger_id,l.warehouse ledger_warehouse,l.owner_customer_id ledger_owner,l.source_doc_type ledger_source,l.qty_change_units ledger_units
 			FROM %[1]s.stock_batches b
 			LEFT JOIN LATERAL (
 				SELECT id,warehouse,owner_customer_id,source_doc_type,qty_change_units
@@ -1826,18 +1866,9 @@ func finishedStockBatchesForAdjustmentTx(ctx context.Context, tx pgx.Tx, schema 
 		SELECT b.id,b.batch_code,b.remaining_g,b.remaining_units,COALESCE(b.unit_cost,0)::float8,
 		       b.qty_g,b.qty_units,COALESCE(b.source_doc_type,''),COALESCE(b.source_doc_id,0),COALESCE(b.source_batch_id,''),
 		       b.owner_customer_id,
-		       -- Some old shipment rows omitted the owner. Only a matching
-		       -- receipt of this lot in this warehouse can establish ownership.
-		       COALESCE(CASE WHEN b.owner_customer_id>0 AND b.ledger_owner=0
-		                         AND b.ledger_source='sales_order_shipment' AND b.ledger_units<0
-		         THEN (SELECT l.owner_customer_id FROM %[1]s.stock_ledger_entries l
-		               WHERE l.source_batch_code=b.batch_code AND l.item_type=b.item_type AND l.item_id=b.item_id
-		                 AND l.bom_spec_id=b.bom_spec_id AND l.bom_variant_id=b.bom_variant_id AND l.spec_g=b.spec_g
-		                 AND l.warehouse=$5 AND l.qty_change_units>0 AND l.id<b.ledger_id
-		               ORDER BY l.id DESC LIMIT 1)
-		         ELSE b.ledger_owner END,0)
+		       `+finishedAdjustmentLedgerOwnerSQL+`
 		FROM locked b ORDER BY b.created_at,b.id
-	`, schema), itemTypeFinishedProduct, productID, bomSpecID, specG, warehouse)
+	`, schema), itemTypeFinishedProduct, cmd.ItemID, cmd.BomSpecID, cmd.SpecG, cmd.Warehouse)
 	if err != nil {
 		return nil, err
 	}
@@ -1851,8 +1882,14 @@ func finishedStockBatchesForAdjustmentTx(ctx context.Context, tx pgx.Tx, schema 
 			&qtyG, &qtyUnits, &sourceDocType, &sourceDocID, &sourceBatchID, &batchOwner, &ledgerOwner); err != nil {
 			return nil, err
 		}
-		if (batch.remainingUnits != 0 || batch.remainingG != 0) && (batchOwner != ownerCustomerID || ledgerOwner != ownerCustomerID) {
-			return nil, fmt.Errorf("成品批次 %s 的货主与库存流水或盘点仓库不一致，请先核对", batch.code)
+		if batchOwner != ownerCustomerID || ledgerOwner != ownerCustomerID {
+			if batch.remainingUnits != 0 || batch.remainingG != 0 {
+				return nil, fmt.Errorf("成品批次 %s 的货主与库存流水或盘点仓库不一致，请先核对", batch.code)
+			}
+			if cmd.RequireWarehouseStock {
+				// An exhausted lot belonging to another customer cannot authorize a count.
+				continue
+			}
 		}
 		quantityOnlyLegacyBatch := strings.TrimSpace(sourceDocType) == "" && sourceDocID == 0 && strings.TrimSpace(sourceBatchID) == "" &&
 			((qtyG != 0 && batch.remainingG == 0) || (qtyUnits != 0 && batch.remainingUnits == 0))

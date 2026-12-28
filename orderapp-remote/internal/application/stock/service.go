@@ -744,6 +744,9 @@ type StockAdjustmentCommand struct {
 	TargetUnitCost  float64
 	Reason          string
 	Operator        string
+
+	// Warehouse counts may adjust existing records only, including zero balances.
+	RequireWarehouseStock bool
 }
 
 type StockAdjustmentResult struct {

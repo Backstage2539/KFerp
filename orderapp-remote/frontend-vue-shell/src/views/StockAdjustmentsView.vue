@@ -4,13 +4,13 @@
       <div class="panel-head">
         <div>
           <h2>盘点调整</h2>
-          <p>只用于实物盘点数量和批次成本修正，不替代正常发料、转仓或工艺损耗。</p>
+          <p>{{ isMaterialCostAdjustment ? '选择物料和批次，核对剩余库存后更正成本。' : '先选仓库，再选本仓的物料或成品。目标数量请填写盘点后的总数。' }}</p>
         </div>
-        <button class="secondary" type="button" @click="loadOptions" :disabled="loading">刷新</button>
+        <button class="secondary" type="button" @click="loadOptions" :disabled="loading || loadingStock || saving">刷新</button>
       </div>
-      <div v-if="error" class="error">{{ error }}</div>
-      <div v-if="ok" class="ok">调整单已提交：#{{ ok }}</div>
-      <div class="operation-grid">
+      <div v-if="error" class="error" role="alert">{{ error }}</div>
+      <div v-if="ok" class="ok" role="status">调整单已提交：#{{ ok }}</div>
+      <fieldset class="operation-grid" :disabled="loading || saving">
         <label>
           <span>调整类型</span>
           <select v-model="form.adjustment_type">
@@ -25,55 +25,82 @@
             <option value="finished_product">成品</option>
           </select>
         </label>
-        <label :class="isMaterialCostAdjustment ? 'span-2' : ''">
-          <span>对象</span>
-          <SearchableSelect
-            v-model="form.item_id"
-            :options="currentOptions"
-            :option-label="itemLabel"
-            placeholder="输入名称 / 编号"
-            empty-text="没有匹配对象"
-          />
-        </label>
-        <label v-if="isMaterialCostAdjustment" class="span-2">
-          <span>原料批次</span>
-          <SearchableSelect
-            v-model="form.material_batch_id"
-            :options="materialBatches"
-            :option-label="batchLabel"
-            placeholder="选择要修正成本的批次"
-            empty-text="当前物料没有可用批次"
-          />
-        </label>
-        <label v-if="isMaterialCostAdjustment"><span>目标成本（元/{{ selectedMaterialUnitLabel }}）</span><input type="number" min="0" step="0.0001" v-model.number="form.target_unit_cost" /><small>重量及袋、件、盒等离散物料均按批次剩余库存计算价值变化。</small></label>
-        <label v-if="!isMaterialCostAdjustment && form.item_type === 'finished_product' && selectedProductUsesBOMSpecs">
-          <span>BOM 规格</span>
-          <select v-model.number="form.bom_spec_id">
-            <option v-for="row in selectedProductBOMSpecs" :key="row.bom_spec_id" :value="row.bom_spec_id">
-              {{ row.name }}（{{ row.unit }}）
-            </option>
-          </select>
-        </label>
-        <label v-else-if="!isMaterialCostAdjustment && form.item_type === 'finished_product'"><span>规格(g)</span><input type="number" min="0" step="1" v-model.number="form.spec_g" /></label>
         <label v-if="!isMaterialCostAdjustment">
           <span>仓库</span>
           <select v-model="form.warehouse">
+            <option disabled value="">请选择仓库</option>
             <option v-for="row in warehouseOptions" :key="row.code" :value="row.code">{{ row.name }}</option>
           </select>
         </label>
-        <div v-if="!isMaterialCostAdjustment && form.item_type === 'material' && selectedMaterial" class="balance-card span-2">
-          <strong>当前仓库账面库存：{{ materialBalance.book_qty }} {{ selectedMaterialUnitLabel }}</strong>
-          <span>可用库存：{{ materialBalance.available_qty }} {{ selectedMaterialUnitLabel }}</span>
-          <span v-if="Number(materialBalance.frozen_qty || 0) > 0">冻结库存：{{ materialBalance.frozen_qty }} {{ selectedMaterialUnitLabel }}</span>
-        </div>
-        <label v-if="!isMaterialCostAdjustment && form.item_type === 'material'"><span>目标数量（{{ selectedMaterialUnitLabel }}）</span><input type="number" min="0" :step="selectedMaterialUsesCount ? 1 : 0.001" v-model.number="form.target_qty" /></label>
-        <label v-if="!isMaterialCostAdjustment && form.item_type === 'finished_product' && !selectedProductUsesBOMSpecs"><span>目标散装g</span><input type="number" min="0" step="1" v-model.number="form.target_g" /></label>
-        <div v-if="isWeightBOMSpec" class="span-2 error">该规格按重量管理，不能用件数调整计重库存。</div>
-        <label v-else-if="!isMaterialCostAdjustment && form.item_type === 'finished_product'"><span>{{ selectedProductUsesBOMSpecs ? `目标数量（${selectedProductBOMSpec?.unit || '规格单位'}）` : '成品目标件数' }}</span><input type="number" min="0" step="1" v-model.number="form.target_units" placeholder="填写盘点后的总数" /></label>
-        <label v-if="!isMaterialCostAdjustment && form.item_type === 'material'"><span>补录成本（元/{{ selectedMaterialUnitLabel }}）</span><input type="number" min="0" step="0.0001" v-model.number="form.target_unit_cost" placeholder="不填则用物料默认采购价" /></label>
+        <label :class="{ 'span-2': isMaterialCostAdjustment }">
+          <span>对象</span>
+          <SearchableSelect
+            :key="form.adjustment_type + ':' + form.item_type + ':' + form.warehouse"
+            v-model="form.item_id"
+            :options="currentOptions"
+            :option-label="itemLabel"
+            :disabled="loading || saving || loadingStock || (!isMaterialCostAdjustment && !currentOptions.length)"
+            :placeholder="placeholder"
+            empty-text="没有匹配对象"
+          />
+        </label>
+        <div v-if="emptyWarehouse" role="status" class="notice">该仓库暂无{{ isFinished ? '成品' : '物料' }}库存记录，请选择其他仓库。</div>
+        <template v-if="isMaterialCostAdjustment">
+          <label class="span-2">
+            <span>原料批次</span>
+            <SearchableSelect
+              v-model="form.material_batch_id"
+              :options="materialBatches"
+              :option-label="batchLabel"
+              placeholder="选择要修正成本的批次"
+              empty-text="当前物料没有可用批次"
+            />
+          </label>
+          <label class="span-2">
+            <span>目标成本（元/{{ selectedMaterialUnitLabel }}）</span>
+            <input type="number" min="0" step="0.0001" v-model.number="form.target_unit_cost" />
+            <small>重量及袋、件、盒等离散物料均按批次剩余库存计算价值变化。</small>
+          </label>
+        </template>
+        <template v-else-if="stock">
+          <label v-if="isFinished">
+            <span>{{ hasBOMSpecs ? 'BOM 规格' : '规格(g)' }}</span>
+            <select v-model="form.spec">
+              <option v-for="row in specs" :key="specKey(row)" :value="specKey(row)">
+                {{ row.bom_spec_id ? row.bom_spec_name + '（' + row.unit_code + '）' : row.spec_g + 'g' }}
+              </option>
+            </select>
+          </label>
+          <div class="balance-card span-2" role="status">
+            <strong>当前仓库账面库存 <b>{{ stock.book_qty }} {{ stock.unit_code }}</b></strong>
+            <template v-if="!isFinished">
+              <span>可用库存 {{ stock.available_qty }} {{ stock.unit_code }}</span>
+              <span v-if="stock.frozen_qty > 0">冻结库存 {{ stock.frozen_qty }} {{ stock.unit_code }}</span>
+            </template>
+            <span v-else-if="isLegacy">散装 {{ stock.loose_g || 0 }} g</span>
+          </div>
+          <div v-if="blockedReason" class="notice error">{{ blockedReason }}</div>
+          <template v-else-if="!isFinished">
+            <label>
+              <span>目标数量（{{ selectedMaterialUnitLabel }}）</span>
+              <input type="number" min="0" :step="selectedMaterialUsesCount ? 1 : 0.001" v-model.number="form.target_qty" placeholder="填写盘点后的总数" />
+            </label>
+            <label>
+              <span>补录成本（元/{{ selectedMaterialUnitLabel }}）</span>
+              <input type="number" min="0" step="0.0001" v-model.number="form.target_unit_cost" placeholder="不填则用物料默认采购价" />
+            </label>
+          </template>
+          <template v-else>
+            <label>
+              <span>{{ isLegacy ? '成品目标件数' : '目标数量（' + stock.unit_code + '）' }}</span>
+              <input type="number" min="0" step="1" v-model.number="form.target_units" placeholder="填写盘点后的总数" />
+            </label>
+            <label v-if="isLegacy"><span>目标散装g</span><input type="number" min="0" step="1" v-model.number="form.target_g" /></label>
+          </template>
+        </template>
         <label class="span-3"><span>原因</span><input v-model.trim="form.reason" placeholder="实物盘点差异 / 批次成本更正" /></label>
-        <button class="primary" type="button" @click="submit" :disabled="saving || isWeightBOMSpec">{{ isMaterialCostAdjustment ? '提交成本调整' : '提交调整' }}</button>
-      </div>
+        <button class="primary" type="button" @click="submit" :disabled="saving || loadingStock || (isMaterialCostAdjustment ? !form.material_batch_id : !stock || !!blockedReason)">{{ isMaterialCostAdjustment ? '提交成本调整' : '提交调整' }}</button>
+      </fieldset>
     </section>
   </div>
 </template>
@@ -83,46 +110,68 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import { inventoryUnitWeightInGrams } from '../lib/production-execution-hub'
-import {
-  buildFinishedAdjustmentPayload,
-  currentBOMSpecs,
-  defaultBOMSpecID,
-  selectedBOMSpec,
-  usesCurrentBOMSpecs,
-} from '../lib/stock-bom-spec'
+import { buildFinishedAdjustmentPayload } from '../lib/stock-bom-spec'
 
 const props = defineProps({
   embedded: { type: Boolean, default: false },
 })
 
-const materials = ref([])
-const products = ref([])
 const warehouses = ref([])
+const stocks = ref([])
+const costMaterials = ref([])
 const materialBatches = ref([])
-const materialBalance = ref({ book_qty: 0, available_qty: 0, frozen_qty: 0 })
-let materialBalanceRequest = 0
 const loading = ref(false)
+const loadingStock = ref(false)
 const saving = ref(false)
 const error = ref('')
 const ok = ref('')
-const form = reactive({ adjustment_type: 'quantity', item_type: 'material', item_id: 0, bom_spec_id: 0, spec_g: 0, warehouse: 'raw_materials', target_qty: 0, target_g: 0, target_units: '', material_batch_id: 0, target_unit_cost: 0, reason: '' })
-const isMaterialCostAdjustment = computed(() => form.adjustment_type === 'material_cost')
-const currentOptions = computed(() => form.item_type === 'material'
-  ? materials.value
-  : products.value)
-const selectedMaterial = computed(() => materials.value.find((row) => Number(row.id || row.ID || 0) === Number(form.item_id || 0)) || null)
-const selectedProduct = computed(() => products.value.find((row) => Number(row.id || row.product_id || 0) === Number(form.item_id || 0)) || null)
-const selectedProductUsesBOMSpecs = computed(() => form.item_type === 'finished_product' && usesCurrentBOMSpecs(selectedProduct.value || {}))
-const selectedProductBOMSpecs = computed(() => currentBOMSpecs(selectedProduct.value || {}))
-const selectedProductBOMSpec = computed(() => selectedBOMSpec(selectedProduct.value || {}, form.bom_spec_id))
-const isWeightBOMSpec = computed(() => selectedProductUsesBOMSpecs.value && inventoryUnitWeightInGrams(selectedProductBOMSpec.value?.unit) > 0)
-const selectedMaterialUnitLabel = computed(() => selectedMaterial.value?.unit || selectedMaterial.value?.Unit || '库存单位')
-const selectedMaterialUsesCount = computed(() => inventoryUnitWeightInGrams(selectedMaterialUnitLabel.value) <= 0)
-const warehouseOptions = computed(() => {
-  const kind = form.item_type === 'finished_product' ? 'finished' : ''
-  const rows = warehouses.value.filter((row) => kind ? row.kind === kind : row.kind !== 'finished')
-  return rows.length ? rows : [{ code: form.item_type === 'finished_product' ? 'finished_goods' : 'raw_materials', name: form.item_type === 'finished_product' ? '成品仓' : '原料仓' }]
+const form = reactive({
+  adjustment_type: 'quantity', item_type: 'material', warehouse: '', item_id: 0, spec: '',
+  target_qty: '', target_g: '', target_units: '', material_batch_id: 0, target_unit_cost: '', reason: '',
 })
+const isMaterialCostAdjustment = computed(() => form.adjustment_type === 'material_cost')
+const isFinished = computed(() => form.item_type === 'finished_product')
+const warehouseOptions = computed(() => warehouses.value.filter(row =>
+  row.active !== false && (row.kind === 'finished') === isFinished.value))
+const currentOptions = computed(() => {
+  if (isMaterialCostAdjustment.value) return costMaterials.value
+  const items = new Map()
+  for (const row of stocks.value) {
+    if (row.warehouse !== form.warehouse || row.item_type !== form.item_type) continue
+    if (!items.has(row.item_id)) {
+      items.set(row.item_id, { id: row.item_id, name: row.item_name, code: row.item_code, specs: [] })
+    }
+    items.get(row.item_id).specs.push(row)
+  }
+  return [...items.values()]
+})
+const selectedItem = computed(() => currentOptions.value.find(row => row.id === form.item_id))
+const specs = computed(() => selectedItem.value?.specs || [])
+const stock = computed(() => isFinished.value
+  ? specs.value.find(row => specKey(row) === form.spec)
+  : specs.value[0])
+const hasBOMSpecs = computed(() => specs.value.some(row => row.bom_spec_id > 0))
+const isLegacy = computed(() => isFinished.value && stock.value && !stock.value.bom_spec_id)
+const selectedMaterialUnitLabel = computed(() => stock.value?.unit_code || selectedItem.value?.unit || selectedItem.value?.Unit || '库存单位')
+const selectedMaterialUsesCount = computed(() => !(stock.value?.is_weight ?? (inventoryUnitWeightInGrams(selectedMaterialUnitLabel.value) > 0)))
+const blockedReason = computed(() => {
+  if (stock.value?.blocked_reason) return stock.value.blocked_reason
+  if (stock.value?.bom_spec_id && inventoryUnitWeightInGrams(stock.value.unit_code) > 0) {
+    return '该规格按重量管理，不能用件数调整计重库存。'
+  }
+  return ''
+})
+const emptyWarehouse = computed(() => !isMaterialCostAdjustment.value && form.warehouse && !loadingStock.value && !error.value && !currentOptions.value.length)
+const placeholder = computed(() => {
+  if (!isMaterialCostAdjustment.value && !form.warehouse) return '请先选择仓库'
+  if (loadingStock.value) return '正在读取库存…'
+  if (emptyWarehouse.value) return '暂无可选对象'
+  return '输入名称 / 编号'
+})
+
+function specKey(row) {
+  return row.bom_spec_id > 0 ? row.bom_spec_id : 'legacy-' + row.spec_g
+}
 
 function itemLabel(row) {
   const name = String(row?.name || row?.Name || '').trim()
@@ -143,52 +192,92 @@ async function loadOptions() {
   loading.value = true
   error.value = ''
   try {
-    const [mat, prod, wh] = await Promise.all([apiGet('/api/materials?limit=500'), apiGet('/api/products/inventory?limit=200'), apiGet('/api/stock/warehouses')])
-    materials.value = mat.rows || []
-    products.value = prod.products || []
-    warehouses.value = wh.rows || []
-    onFinishedProductChange()
-  } catch (err) { error.value = err.message || '加载失败' } finally { loading.value = false }
+    if (isMaterialCostAdjustment.value) {
+      const mat = await apiGet('/api/materials?limit=500')
+      costMaterials.value = mat.rows || []
+      if (!selectedItem.value) form.item_id = 0
+      await loadMaterialBatches()
+    } else {
+      const wh = await apiGet('/api/stock/warehouses')
+      warehouses.value = wh.rows || []
+      if (!warehouseOptions.value.some(row => row.code === form.warehouse)) form.warehouse = ''
+      else await loadStock()
+    }
+  } catch (err) {
+    stocks.value = []
+    costMaterials.value = []
+    form.item_id = 0
+    error.value = err.message || '加载失败'
+  } finally {
+    loading.value = false
+  }
 }
 
+let stockRequest = 0
+async function loadStock() {
+  const request = ++stockRequest
+  const warehouse = form.warehouse
+  if (!warehouse || isMaterialCostAdjustment.value) {
+    loadingStock.value = false
+    return
+  }
+  error.value = ''
+  loadingStock.value = true
+  try {
+    const params = new URLSearchParams({ warehouse, item_type: form.item_type })
+    const data = await apiGet('/api/stock/adjustment-options?' + params)
+    if (request !== stockRequest) return
+    stocks.value = data.rows || []
+    if (!selectedItem.value) form.item_id = 0
+  } catch (err) {
+    if (request !== stockRequest) return
+    stocks.value = []
+    form.item_id = 0
+    error.value = err.message || '读取该仓库存失败，请刷新重试'
+  } finally {
+    if (request === stockRequest) loadingStock.value = false
+  }
+}
+
+let batchRequest = 0
 async function loadMaterialBatches() {
+  const request = ++batchRequest
   materialBatches.value = []
   form.material_batch_id = 0
   if (!isMaterialCostAdjustment.value || !form.item_id) return
   try {
-    const url = new URL('/api/stock/material-batches', window.location.origin)
-    url.searchParams.set('material_id', String(form.item_id))
-    url.searchParams.set('active_only', '1')
-    url.searchParams.set('limit', '500')
-    const data = await apiGet(url)
-    materialBatches.value = data.rows || []
+    const params = new URLSearchParams({ material_id: form.item_id, active_only: '1', limit: '500' })
+    const data = await apiGet('/api/stock/material-batches?' + params)
+    if (request === batchRequest) materialBatches.value = data.rows || []
   } catch (err) {
-    error.value = err.message || '加载批次失败'
+    if (request === batchRequest) error.value = err.message || '加载批次失败'
   }
 }
 
-async function loadMaterialBalances() {
-  const request = ++materialBalanceRequest
-  const materialID = Number(form.item_id || 0)
-  const warehouse = String(form.warehouse || '')
-  materialBalance.value = { book_qty: 0, available_qty: 0, frozen_qty: 0 }
-  if (isMaterialCostAdjustment.value || form.item_type !== 'material' || !materialID || !warehouse) return
-  try {
-    const url = new URL('/api/stock/material-balances', window.location.origin)
-    url.searchParams.set('warehouse', warehouse)
-    url.searchParams.set('material_ids', String(materialID))
-    const data = await apiGet(url)
-    if (request !== materialBalanceRequest || Number(form.item_id || 0) !== materialID || String(form.warehouse || '') !== warehouse) return
-    materialBalance.value = data.rows?.[0] || materialBalance.value
-    initializeMaterialTargetFromBalance()
-  } catch (err) {
-    if (request !== materialBalanceRequest) return
-    error.value = err.message || '加载当前仓库库存失败'
+function adjustmentBody() {
+  if (isMaterialCostAdjustment.value) {
+    return {
+      adjustment_type: 'material_cost', item_type: 'material', item_id: form.item_id,
+      material_batch_id: form.material_batch_id, target_unit_cost: Number(form.target_unit_cost || 0), reason: form.reason,
+    }
   }
-}
-
-function initializeMaterialTargetFromBalance() {
-  form.target_qty = Number(materialBalance.value.book_qty || 0)
+  const row = stock.value
+  if (!row || row.warehouse !== form.warehouse || blockedReason.value) throw new Error('请选择该仓库的可盘点对象')
+  if (!isFinished.value) {
+    if (!Number.isFinite(form.target_qty) || form.target_qty < 0 || (selectedMaterialUsesCount.value && !Number.isSafeInteger(form.target_qty))) {
+      throw new Error('请填写盘点后的物料数量，清零请输入 0')
+    }
+    return {
+      adjustment_type: 'quantity', item_type: 'material', item_id: form.item_id, warehouse: form.warehouse,
+      target_qty: form.target_qty, unit_code: row.unit_code, target_unit_cost: Number(form.target_unit_cost || 0), reason: form.reason,
+    }
+  }
+  if (!Number.isSafeInteger(form.target_units) || form.target_units < 0) throw new Error('请填写盘点后的成品总数，清零请输入 0')
+  if (isLegacy.value && (!Number.isSafeInteger(form.target_g) || form.target_g < 0)) throw new Error('请填写盘点后的散装克数')
+  return buildFinishedAdjustmentPayload({ ...form, spec_g: row.spec_g, bom_spec_id: row.bom_spec_id }, {
+    bom_spec_authoritative: row.bom_spec_id > 0,
+    bom_specs: [{ bom_spec_id: row.bom_spec_id, unit: row.unit_code }],
+  })
 }
 
 async function submit() {
@@ -196,86 +285,55 @@ async function submit() {
   error.value = ''
   ok.value = ''
   try {
-    if (form.item_type === 'finished_product') {
-      if (!selectedProduct.value) throw new Error('请选择成品')
-      if (!warehouseOptions.value.some(row => row.code === form.warehouse)) throw new Error('请选择成品仓库')
-      if (selectedProductUsesBOMSpecs.value && !selectedProductBOMSpec.value) throw new Error('请选择当前默认 BOM 的规格')
-      if (!Number.isSafeInteger(form.target_units) || form.target_units < 0) throw new Error('请填写盘点后的成品总数，清零请输入 0')
-    }
-    const body = isMaterialCostAdjustment.value ? {
-      adjustment_type: 'material_cost',
-      item_type: 'material',
-      item_id: form.item_id,
-      material_batch_id: form.material_batch_id,
-      target_unit_cost: Number(form.target_unit_cost || 0),
-      reason: form.reason,
-    } : form.item_type === 'material' ? {
-      adjustment_type: 'quantity',
-      item_type: 'material',
-      item_id: form.item_id,
-      warehouse: form.warehouse,
-      target_qty: Number(form.target_qty || 0),
-      unit_code: selectedMaterial.value?.unit || selectedMaterial.value?.Unit || '',
-      target_unit_cost: Number(form.target_unit_cost || 0),
-      reason: form.reason,
-    } : buildFinishedAdjustmentPayload(form, selectedProduct.value || {})
-    const data = await apiSend('/api/stock/adjustments', { body })
+    const data = await apiSend('/api/stock/adjustments', { body: adjustmentBody() })
     ok.value = data.adjustment_id
-    await Promise.all([loadMaterialBalances(), loadMaterialBatches()])
-  } catch (err) { error.value = err.message || '提交失败' } finally { saving.value = false }
+    form.reason = ''
+    form.target_unit_cost = ''
+    if (isMaterialCostAdjustment.value) await loadMaterialBatches()
+    else await loadStock()
+  } catch (err) {
+    error.value = err.message || '提交失败'
+  } finally {
+    saving.value = false
+  }
 }
-
-watch(() => form.item_type, () => {
-  form.item_id = 0
-  form.warehouse = form.item_type === 'finished_product' ? 'finished_goods' : 'raw_materials'
-  form.target_qty = 0
-  form.bom_spec_id = 0
-  form.material_batch_id = 0
-  materialBatches.value = []
-})
 
 watch(() => form.adjustment_type, () => {
-  materialBatches.value = []
-  form.material_batch_id = 0
-  if (isMaterialCostAdjustment.value) {
-    const keepMaterialID = form.item_type === 'material' ? form.item_id : 0
-    form.item_type = 'material'
-    form.item_id = keepMaterialID
-    form.spec_g = 0
-    form.warehouse = 'raw_materials'
-    form.target_g = 0
-    form.target_units = ''
-  }
-  loadMaterialBatches()
-  loadMaterialBalances()
+  form.item_type = 'material'
+  form.warehouse = ''
+  form.item_id = 0
+  form.reason = ''
+  error.value = ''
+  ok.value = ''
+  if (isMaterialCostAdjustment.value) loadOptions()
 })
-
-function onFinishedProductChange() {
-  if (form.item_type !== 'finished_product') {
-    form.bom_spec_id = 0
-    return
-  }
-  const selectedStillExists = selectedProductBOMSpecs.value.some((row) => Number(row.bom_spec_id) === Number(form.bom_spec_id))
-  form.bom_spec_id = selectedProductUsesBOMSpecs.value
-    ? (selectedStillExists ? Number(form.bom_spec_id) : defaultBOMSpecID(selectedProduct.value || {}))
-    : 0
-  if (selectedProductUsesBOMSpecs.value) form.target_g = 0
-}
-
+watch(() => form.item_type, () => { form.warehouse = '' })
+watch(() => form.warehouse, () => {
+  form.item_id = 0
+  form.reason = ''
+  stocks.value = []
+  error.value = ''
+  ok.value = ''
+  loadStock()
+})
 watch(() => form.item_id, () => {
+  form.target_unit_cost = ''
+  form.spec = ''
   loadMaterialBatches()
-  loadMaterialBalances()
-  onFinishedProductChange()
 })
-
-watch(() => form.warehouse, loadMaterialBalances)
-
-watch(() => [form.item_type, form.item_id, form.warehouse, form.bom_spec_id, form.spec_g], () => {
-  if (form.item_type !== 'finished_product') return
+watch(specs, rows => {
+  if (!isFinished.value || !rows.length || rows.some(row => specKey(row) === form.spec)) return
+  const preferred = rows.find(row => row.is_default && !row.blocked_reason) || rows.find(row => !row.blocked_reason) || rows[0]
+  form.spec = specKey(preferred)
+})
+function initializeMaterialTargetFromBalance(row) {
+  form.target_qty = row && !isFinished.value ? row.book_qty : ''
+}
+watch(stock, row => {
+  initializeMaterialTargetFromBalance(row)
   form.target_units = ''
-  form.target_g = 0
+  form.target_g = isLegacy.value ? Number(row.loose_g || 0) : ''
 })
-
 onMounted(loadOptions)
 </script>
 
@@ -287,10 +345,12 @@ onMounted(loadOptions)
 .panel-head button { flex-shrink:0; white-space:nowrap; }
 .panel-head h2 { margin:0 0 4px; font-size:18px; }
 .panel-head p { margin:0; color:#6b7280; font-size:13px; }
-.operation-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; align-items:end; }
+.operation-grid { min-width:0; padding:0; margin:0; border:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; align-items:end; }
 .span-2 { grid-column:span 2; }
 .span-3 { grid-column:span 3; }
-.balance-card { display:flex; flex-wrap:wrap; gap:8px 18px; min-height:38px; align-items:center; padding:8px 10px; border:1px solid #bfdbfe; border-radius:6px; background:#eff6ff; font-size:13px; }
+.notice { grid-column:1/-1; font-size:14px; color:#475569; padding:10px; background:#f8fafc; border-radius:6px; }
+.balance-card b { font-size:17px; color:#1e40af; padding-left:4px; }
+.balance-card { box-sizing:border-box; display:flex; flex-wrap:wrap; gap:8px 18px; min-height:38px; align-items:center; padding:8px 10px; border:1px solid #bfdbfe; border-radius:6px; background:#eff6ff; font-size:13px; }
 label { min-width:0; position:relative; }
 label span { display:block; color:#666; font-size:12px; margin-bottom:5px; }
 label small { display:block; color:#6b7280; font-size:12px; line-height:1.4; margin-top:4px; }
