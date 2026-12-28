@@ -45,7 +45,7 @@ test('补购仅带服务端确认的权益缺口，并保留原代发数量', as
   let editor
   await renderToString(createSSRApp({ setup() { editor = View.setup({ customerId: 78, customerLabel: '喜沁咖啡' }, { expose() {}, emit() {} }); return () => h('div') } }))
   editor.mode.value = 'stock'
-  editor.settings.value = { modes: [{ mode: 'stock', enabled: true, warehouse_code: 'XI-QIN' }] }
+  editor.settings.value = { modes: [{ mode: 'stock', enabled: true, warehouse_code: 'XI-QIN', warehouse_name: '喜沁仓库', warehouse_is_virtual: true }] }
   const family = { parent_product_id: 10, name: '曜石 2.0', specs: [{ product_id: 11, bom_spec_id: 12, bom_variant_id: 13, spec_name: '454g', inventory_unit: '袋' }] }
   editor.catalog.value = { product_families: [family] }
   editor.selectFamily(editor.lines.value[0], family)
@@ -61,7 +61,7 @@ test('库存代发可随时打开留厂购货，保留原代发草稿', async ()
   let editor
   await renderToString(createSSRApp({ setup() { editor = View.setup({ customerId: 78, customerLabel: '喜沁咖啡' }, { expose() {}, emit() {} }); return () => h('div') } }))
   editor.mode.value = 'stock'
-  editor.settings.value = { modes: [{ mode: 'stock', enabled: true, warehouse_code: 'XI-QIN' }] }
+  editor.settings.value = { modes: [{ mode: 'stock', enabled: true, warehouse_code: 'XI-QIN', warehouse_name: '喜沁仓库', warehouse_is_virtual: true }] }
   editor.form.receiver_name = '测试收件人'
   editor.startStockPurchase()
   assert.deepEqual(editor.topup.value, { warehouse_code: 'XI-QIN', items: [], kind: 'purchase' })

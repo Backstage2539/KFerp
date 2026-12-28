@@ -59,6 +59,7 @@ type Row struct {
 	OrderDate          string `json:"order_date,omitempty"`
 }
 type Batch struct {
+	CurrentBatchID   int64   `json:"current_batch_id"`
 	Rematched        bool    `json:"rematched,omitempty"`
 	WeightBackfilled int     `json:"weight_backfilled,omitempty"`
 	WeightSkipped    int     `json:"weight_skipped,omitempty"`

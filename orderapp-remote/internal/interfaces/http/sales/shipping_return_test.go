@@ -38,8 +38,8 @@ func (r *returnAPIRepo) ImportShippingReturn(_ context.Context, _, _, _ string, 
 	// A preview may list orders already posted by an earlier confirmation.
 	return d.Batch{ID: 1, Rows: rows, Pending: len(rows), OrderIDs: []int64{3}}, nil
 }
-func (r *returnAPIRepo) ShippingReturnCandidates(context.Context, int64) ([]d.Row, error) {
-	return []d.Row{{ID: 1, OrderID: 3, Version: "v1"}}, nil
+func (r *returnAPIRepo) ShippingReturnCandidateSnapshot(context.Context, int64) (int64, []d.Row, error) {
+	return 1, []d.Row{{ID: 1, BatchID: 1, OrderID: 3, Version: "v1"}}, nil
 }
 func (r *returnAPIRepo) SelectShippingReturn(context.Context, string, int64, int64, string) (app.FillShipmentTrackingResult, error) {
 	r.selected++
@@ -76,7 +76,7 @@ func TestShippingReturnAPI(t *testing.T) {
 	if res := call(http.MethodGet, "/api/orders/shipping-return-candidates", "", bytes.NewBuffer(nil), false); res.Code != 403 {
 		t.Fatal(res.Code, res.Body)
 	}
-	if res := call(http.MethodGet, "/api/orders/shipping-return-candidates", "", bytes.NewBuffer(nil), true); res.Code != 200 || !strings.Contains(res.Body.String(), `"version":"v1"`) {
+	if res := call(http.MethodGet, "/api/orders/shipping-return-candidates", "", bytes.NewBuffer(nil), true); res.Code != 200 || !strings.Contains(res.Body.String(), `"version":"v1"`) || !strings.Contains(res.Body.String(), `"current_batch_id":1`) {
 		t.Fatal(res.Code, res.Body)
 	}
 	for _, tc := range []struct {
@@ -159,5 +159,5 @@ func TestShippingReturnAPI(t *testing.T) {
 }
 
 func (r *returnAPIRepo) ShippingReturnBatch(_ context.Context, id int64) (d.Batch, error) {
-	return d.Batch{ID: id}, nil
+	return d.Batch{ID: id, CurrentBatchID: id}, nil
 }

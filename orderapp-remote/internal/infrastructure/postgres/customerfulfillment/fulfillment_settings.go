@@ -102,6 +102,7 @@ func (r *Repository) loadFulfillmentSettings(ctx context.Context, q miniDirectSh
 	}
 	s.Defaults, s.DefaultsRevision = &defaults, defaults.Revision
 	for i := range s.Modes {
+		s.Modes[i].FulfillmentWarehouseDisplay = nil
 		p, e := freightpg.NewRepository(r.pool, r.schema).LoadPolicy(ctx, q, id, s.Modes[i].Mode, lock)
 		if e != nil {
 			return s, e
@@ -144,11 +145,26 @@ func (r *Repository) ValidateCustomerFulfillmentModeTx(ctx context.Context, tx p
 	}
 	return "", fmt.Errorf("该客户未启用所选代发场景")
 }
+
+const fulfillmentWarehouseFilter = ` WHERE code=$1 AND customer_id=$2 AND active=true AND kind IN ('finished','customer_finished','customer_processing','customer')`
+
+func (r *Repository) LoadFulfillmentWarehouseDisplay(ctx context.Context, id int64, code string) (*app.FulfillmentWarehouseDisplay, error) {
+	var display app.FulfillmentWarehouseDisplay
+	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT name,is_virtual FROM %s.warehouses`+fulfillmentWarehouseFilter, r.schema), strings.TrimSpace(code), id).Scan(&display.WarehouseName, &display.WarehouseIsVirtual)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &display, nil
+}
+
 func (r *Repository) validateFulfillmentWarehouse(ctx context.Context, q miniDirectShipQuerier, id int64, code string) error {
 	var found string
 	// Hold the validated binding until commit, serializing against virtual
 	// warehouse deletion/reassignment and their business-reference guards.
-	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT code FROM %s.warehouses WHERE code=$1 AND customer_id=$2 AND active=true AND kind IN ('finished','customer_finished','customer_processing','customer') FOR SHARE`, r.schema), strings.TrimSpace(code), id).Scan(&found)
+	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT code FROM %s.warehouses`+fulfillmentWarehouseFilter+` FOR SHARE`, r.schema), strings.TrimSpace(code), id).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("库存代发必须绑定该客户启用的成品仓")
 	}
@@ -233,6 +249,7 @@ func (r *Repository) SaveFulfillmentSettings(ctx context.Context, c app.SaveFulf
 			continue
 		}
 		mode := *incoming
+		mode.FulfillmentWarehouseDisplay = nil
 		if len(mode.InheritedFields) > 0 {
 			mode = app.ResolveFulfillmentModeDefaults(mode, app.FulfillmentModeDefault(*old.Defaults, incoming.Mode))
 		}

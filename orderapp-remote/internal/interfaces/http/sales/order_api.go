@@ -279,6 +279,9 @@ func (h orderAPIHandler) list(c echo.Context) error {
 		if err != nil {
 			return shippingReturnReadError(c, err)
 		}
+		if b.CurrentBatchID != id {
+			return staleShippingReturn(c)
+		}
 		matchedIDs = b.MatchedOrderIDs()
 	}
 	customerView := support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil

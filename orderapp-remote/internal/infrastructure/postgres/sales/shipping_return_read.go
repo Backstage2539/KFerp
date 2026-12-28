@@ -11,18 +11,22 @@ import (
 // A read-only snapshot keeps each row's current candidates, readiness and applied
 // order consistent if someone confirms a shipment while the report is loading.
 func (r Repository) ShippingReturnBatch(ctx context.Context, id int64) (d.Batch, error) {
-	batch, err := r.returnBatch(ctx, id)
-	batch.OrderIDs = nil // A report must never trigger shipment notifications.
-	return batch, err
-}
-
-func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) {
-	b := d.Batch{ID: id, Rows: []d.Row{}}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return b, err
+		return d.Batch{}, err
 	}
 	defer tx.Rollback(ctx)
+	return r.finishReturnBatchTx(ctx, tx, id)
+}
+
+// Build the report before committing so a failed preview never switches the
+// current file. Reports never request shipment notifications.
+func (r Repository) finishReturnBatchTx(ctx context.Context, tx pgx.Tx, id int64) (d.Batch, error) {
+	current, err := r.currentReturnBatchTx(ctx, tx)
+	if err != nil {
+		return d.Batch{}, err
+	}
+	b := d.Batch{ID: id, CurrentBatchID: current, Rows: []d.Row{}}
 	var cfg d.Template
 	if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT template FROM %s.shipping_return_batches WHERE id=$1", r.schema), id).Scan(&cfg); err != nil {
 		if err == pgx.ErrNoRows {
@@ -31,13 +35,15 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 		return b, err
 	}
 	reasons := map[int64]string{}
-	candidates, err := r.readShippingReturnCandidates(ctx, tx, 0, id, reasons)
-	if err != nil {
-		return b, err
-	}
 	byRow := make(map[int64][]d.Row)
-	for _, v := range candidates {
-		byRow[v.ID] = append(byRow[v.ID], v)
+	if id == current {
+		candidates, err := r.readShippingReturnCandidates(ctx, tx, 0, id, reasons)
+		if err != nil {
+			return b, err
+		}
+		for _, v := range candidates {
+			byRow[v.ID] = append(byRow[v.ID], v)
+		}
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id,r.payload,r.status,COALESCE(o.id,0),COALESCE(o.order_no,''),COALESCE(to_char(o.order_date,'YYYY-MM-DD'),''),COALESCE(c.name,''),r.result,coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
  FROM %[1]s.shipping_return_rows r LEFT JOIN %[1]s.orders o ON o.id=r.selected_order_id LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE r.batch_id=$1 ORDER BY r.id`, r.schema), id)
@@ -45,7 +51,6 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 		return b, err
 	}
 	defer rows.Close()
-	seenApplied := map[int64]bool{}
 	for rows.Next() {
 		var v d.Row
 		var rid, oid int64
@@ -59,11 +64,14 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 		case "applied":
 			b.Updated++
 			v.Error = result
-			if !seenApplied[oid] {
-				b.OrderIDs = append(b.OrderIDs, oid)
-				seenApplied[oid] = true
-			}
 		case "pending":
+			if id != current {
+				v.Candidates = nil
+				v.CanSelect, v.BulkEligible = false, false
+				v.Status, v.Error = "skipped", "历史回传未确认，请在本次寄件列表中核对。"
+				b.Skipped++
+				break
+			}
 			v.Candidates = byRow[rid]
 			if len(v.Candidates) > 0 {
 				b.Pending++
@@ -111,16 +119,28 @@ func (r Repository) returnBatch(ctx context.Context, id int64) (d.Batch, error) 
 }
 
 func (r Repository) ShippingReturnCandidates(ctx context.Context, oid int64) ([]d.Row, error) {
+	_, rows, err := r.ShippingReturnCandidateSnapshot(ctx, oid)
+	return rows, err
+}
+
+func (r Repository) ShippingReturnCandidateSnapshot(ctx context.Context, oid int64) (int64, []d.Row, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := r.readShippingReturnCandidates(ctx, tx, oid, 0, nil)
+	current, err := r.currentReturnBatchTx(ctx, tx)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return rows, tx.Commit(ctx)
+	if current == 0 {
+		return 0, []d.Row{}, tx.Commit(ctx)
+	}
+	rows, err := r.readShippingReturnCandidates(ctx, tx, oid, current, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	return current, rows, tx.Commit(ctx)
 }
 
 func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, oid, batchID int64, reasons map[int64]string) ([]d.Row, error) {

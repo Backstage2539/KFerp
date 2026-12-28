@@ -28,6 +28,7 @@ type FulfillmentSettings struct {
 	Modes      []FulfillmentModeSettings `json:"modes"`
 }
 type FulfillmentModeSettings struct {
+	*FulfillmentWarehouseDisplay
 	InheritedFields []string          `json:"inherited_fields"`
 	FieldSources    map[string]string `json:"field_sources,omitempty"`
 
@@ -40,6 +41,12 @@ type FulfillmentModeSettings struct {
 	ShippingFree       bool                       `json:"shipping_free"`
 	ShippingTemplateID int64                      `json:"shipping_template_id"`
 	ShippingPolicy     *FulfillmentShippingPolicy `json:"shipping_policy,omitempty"`
+}
+
+// FulfillmentWarehouseDisplay is projected on settings reads, never stored in modes_json.
+type FulfillmentWarehouseDisplay struct {
+	WarehouseName      string `json:"warehouse_name"`
+	WarehouseIsVirtual bool   `json:"warehouse_is_virtual"`
 }
 
 // FulfillmentShippingPolicy projects the authoritative scenario policy. The
@@ -124,6 +131,7 @@ type AdjustFulfillmentOrderFeesCommand struct {
 }
 type FulfillmentSettingsRepository interface {
 	LoadFulfillmentSettings(context.Context, int64) (FulfillmentSettings, error)
+	LoadFulfillmentWarehouseDisplay(context.Context, int64, string) (*FulfillmentWarehouseDisplay, error)
 	SaveFulfillmentSettings(context.Context, SaveFulfillmentSettingsCommand) (FulfillmentSettings, error)
 	ListShippingFeeTemplates(context.Context) ([]ShippingFeeTemplate, error)
 	SaveShippingFeeTemplate(context.Context, SaveShippingFeeTemplateCommand) (ShippingFeeTemplate, error)
@@ -144,7 +152,20 @@ func (s *Service) LoadFulfillmentSettings(ctx context.Context, id int64) (Fulfil
 	if e != nil {
 		return FulfillmentSettings{}, e
 	}
-	return r.LoadFulfillmentSettings(ctx, id)
+	settings, err := r.LoadFulfillmentSettings(ctx, id)
+	if err != nil {
+		return FulfillmentSettings{}, err
+	}
+	for i := range settings.Modes {
+		mode := &settings.Modes[i]
+		if mode.Mode == "stock" && mode.Enabled && strings.TrimSpace(mode.WarehouseCode) != "" {
+			mode.FulfillmentWarehouseDisplay, err = r.LoadFulfillmentWarehouseDisplay(ctx, id, mode.WarehouseCode)
+			if err != nil {
+				return FulfillmentSettings{}, err
+			}
+		}
+	}
+	return settings, nil
 }
 func (s *Service) SaveFulfillmentSettings(ctx context.Context, c SaveFulfillmentSettingsCommand) (FulfillmentSettings, error) {
 	if e := ValidateFulfillmentSettings(c.Settings); e != nil {

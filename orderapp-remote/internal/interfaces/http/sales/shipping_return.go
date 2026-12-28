@@ -54,6 +54,9 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 			return c.JSON(503, map[string]string{"error": err.Error()})
 		}
 		result, err := repo.RematchShippingReturn(c.Request().Context(), support.ActorOf(c), body.BatchID, body.RowIDs)
+		if errors.Is(err, app.StaleShippingReturnBatch) {
+			return staleShippingReturn(c)
+		}
 		if err != nil {
 			return c.JSON(400, map[string]string{"error": err.Error()})
 		}
@@ -107,11 +110,11 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		if err != nil {
 			return c.JSON(503, map[string]string{"error": err.Error()})
 		}
-		v, err := r.ShippingReturnCandidates(c.Request().Context(), 0)
+		current, rows, err := r.ShippingReturnCandidateSnapshot(c.Request().Context(), 0)
 		if err != nil {
 			return c.JSON(400, map[string]string{"error": err.Error()})
 		}
-		return c.JSON(200, map[string]any{"rows": v})
+		return c.JSON(200, map[string]any{"current_batch_id": current, "rows": rows})
 	})
 	e.POST("/api/orders/:id/shipping-return-selection", func(c echo.Context) error {
 		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
@@ -137,6 +140,9 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 			return c.JSON(503, map[string]string{"error": err.Error()})
 		}
 		v, err := r.SelectShippingReturns(c.Request().Context(), support.ActorOf(c), oid, body.CandidateIDs, body.Version)
+		if errors.Is(err, app.StaleShippingReturnBatch) {
+			return staleShippingReturn(c)
+		}
 		if err != nil {
 			return c.JSON(409, map[string]string{"error": err.Error()})
 		}
@@ -181,6 +187,10 @@ func importShippingReturn(c echo.Context, s *app.Service, data []byte, name stri
 		return c.JSON(400, map[string]string{"error": err.Error()})
 	}
 	return c.JSON(200, v)
+}
+
+func staleShippingReturn(c echo.Context) error {
+	return c.JSON(http.StatusConflict, map[string]string{"code": "shipping_return_batch_stale", "error": app.StaleShippingReturnBatch.Error()})
 }
 
 func shippingReturnReadError(c echo.Context, err error) error {

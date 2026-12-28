@@ -4,7 +4,7 @@ import {freightLabel} from '../lib/freight'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { readFormDraft, saveFormDraft, clearFormDraft } from '../lib/form-draft-cache'
-import { enabledFulfillmentModes, stockSupplySummary, stockPurchaseSummary, stockGroupShortage } from '../lib/customer-stock-entry'
+import { customerStockWarehouseLabel, enabledFulfillmentModes, stockSupplySummary, stockPurchaseSummary, stockGroupShortage } from '../lib/customer-stock-entry'
 import SearchableSelect from './SearchableSelect.vue'
 import CustomerRecipientPicker from './CustomerRecipientPicker.vue'
 import OrderEntryView from '../views/OrderEntryView.vue'
@@ -35,6 +35,7 @@ const settingsURL = computed(() => props.customerPortal ? `${baseURL.value}/dire
 const addressURL = computed(() => props.customerPortal ? `${baseURL.value}/recipient-addresses` : "")
 const modes = computed(() => enabledFulfillmentModes(settings.value))
 const activeMode = computed(() => modes.value.find(row => row.mode === mode.value))
+const warehouseLabel = computed(() => activeMode.value?.warehouse_code?.trim() ? customerStockWarehouseLabel(activeMode.value) : '尚未绑定客户仓库')
 const families = computed(() => catalog.value.product_families || [])
 const pendingSource = computed(() => props.processingProduct?.source_entitlement_id ? props.processingProduct : null)
 const selectedProductSpec = computed(() => {
@@ -101,6 +102,7 @@ async function loadCatalog() {
 async function load() {
   const cycle = ++loadCycle
   const customerID = Number(props.customerId)
+  settings.value = null
   loading.value = true; error.value = ''; preview.value = null; topup.value = null
   try { const value = await apiGet(settingsURL.value); if (cycle !== loadCycle || customerID !== Number(props.customerId)) return; settings.value = value; const restoredMode = readFormDraft(`customer-direct-ship:${customerID}:selection`)?.mode; const chosen = props.externalMode || mode.value || restoredMode; mode.value = modes.value.some(row => row.mode === chosen) ? chosen : props.externalMode ? '' : modes.value.length === 1 ? modes.value[0].mode : ''; restoreDraft(); await loadCatalog() }
   catch (cause) { if (cycle === loadCycle) error.value = cause.message || '履约设置加载失败' }
@@ -165,12 +167,13 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
   <div class="direct-ship-form">
     <div v-if="topup" class="topup-panel"><div class="form-head"><h4>{{ topup.kind === 'purchase' ? '下单到库存' : '补购留厂订单' }}</h4><button type="button" class="secondary" @click="topup = null">返回代发草稿</button></div><p>{{ topup.kind === 'purchase' ? '按正常销售价格表购买，商品入客户仓后可安排代发。' : '只带入超出已购权益的缺口，按正常销售价格表购买。' }}保存后返回原代发草稿。</p><OrderEntryView :key="`${customerId}:topup`" embedded :customer-portal="customerPortal" :fulfillment-mode="customerPortal" portal-service="product_order" :customer-context-id="customerId" :customer-context-label="customerLabel" :delivery-prefill="topup" @saved="topupSaved" /></div>
     <template v-else>
-      <div v-if="!externalMode" class="mode-choices"><button v-for="option in modes" :key="option.mode" type="button" :class="{ selected: mode === option.mode }" :disabled="loading || saving" @click="changeMode(option.mode)">{{ modeLabel(option.mode) }}</button><span v-if="!loading && !modes.length">请在门户客户配置的履约设置中启用库存代发或无库存代发。</span></div>
+      <div v-if="!externalMode" class="mode-choices"><button v-for="option in modes" :key="option.mode" type="button" :class="{ selected: mode === option.mode }" :disabled="loading || saving" @click="changeMode(option.mode)">{{ modeLabel(option.mode) }}</button><span v-if="!loading && !error && !modes.length">请在门户客户配置的履约设置中启用库存代发或无库存代发。</span></div>
       <button v-if="mode === 'stock' && allowStockPurchase && !processingProduct" type="button" class="secondary" :disabled="loading || saving" @click="startStockPurchase">下单到库存</button>
       <p v-if="mode === 'stock' && !processingProduct" class="explanation">从绑定客户仓选择已购商品。实物优先，待入库权益可预订；超权益先补购。商品货款不重复收取。</p>
       <p v-if="mode === 'on_demand'" class="explanation">每个商品规格使用代发价格表中的唯一固定单价，任意正数量均可下单，另计代发服务费和运费。</p>
       <fieldset v-if="mode" class="entry-grid" :disabled="saving">
-        <label>订单日期<input v-model="form.order_date" type="date" @change="invalidate" /></label><label v-if="mode === 'stock'">客户仓库<input :value="activeMode?.warehouse_code || '尚未绑定客户仓库'" readonly /></label>
+        <label>订单日期<input v-model="form.order_date" type="date" @change="invalidate" /></label>
+        <label v-if="mode === 'stock'" class="warehouse-field">客户仓库<output>{{ warehouseLabel }}</output></label>
         <div class="wide"><CustomerRecipientPicker ref="recipientPicker" :customer-id="customerId" :current-recipient="form" :api-base="addressURL" :require-saved="true" :require-valid-region="true" :customer-portal="customerPortal" @select="selectRecipient" /><p class="recipient-line" :title="recipientLine">{{ recipientSelected ? recipientLine : '请选择地址簿中的收件地址' }}</p></div>
         <div v-if="processingProduct" class="wide">
           <strong>{{ processingProduct.product_name }} · {{ processingProduct.spec_name }}</strong>
@@ -200,5 +203,9 @@ watch(() => props.customerId, async (next, previous) => { saveDraft(previous); v
 <style scoped>
 .direct-ship-form,.entry-grid{display:grid;gap:12px}.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:repeat(3,minmax(0,1fr))}.direct-ship-form label{display:grid;gap:6px;font-size:13px}.wide{grid-column:1/-1}.direct-ship-form input,.direct-ship-form select,.direct-ship-form textarea{width:100%;box-sizing:border-box;min-height:38px;padding:8px;border:1px solid #cbd8d0;border-radius:6px;background:#fff}.mode-choices,.form-actions,.form-head,.supply,.quote{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.mode-choices button,.direct-ship-form button{padding:9px 14px;border:1px solid #cbd9d0;border-radius:6px;cursor:pointer}.mode-choices .selected,.primary{background:#28624a;color:#fff}.secondary{background:#fff;color:#315844}.explanation{margin:0;padding:12px;border-radius:7px;background:#f0f7f2;color:#496453;font-size:13px;line-height:1.6}.line{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:10px;align-items:end;padding:12px;border:1px solid #dfe8e2;border-radius:8px}.supply{padding-top:10px;color:#65766c;font-size:12px}.quote{justify-content:space-between;padding:14px;background:#edf5f0;border-radius:8px}.quote strong{color:#1c6544}.shortage,.error{color:#b42318;background:#fff4f1;padding:10px;border-radius:6px}.notice{color:#28624a}.form-head{justify-content:space-between}.topup-panel>p{font-size:13px;color:#64756a}@media(max-width:900px){.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:1fr 1fr}.line{grid-template-columns:1fr 1fr}.line>label:first-child{grid-column:1/-1}}@media(max-width:560px){.entry-grid{border:0;padding:0;margin:0;min-width:0;grid-template-columns:1fr}.form-actions button{flex:1}}
 .direct-ship-form input[type=checkbox]{width:auto;min-height:0}
+.entry-grid>label{align-self:start;min-width:0}
+.warehouse-field{grid-column:2/-1}
+.warehouse-field output{box-sizing:border-box;min-width:0;min-height:38px;padding:8px;border:1px solid #cbd8d0;border-radius:6px;background:#f8faf9;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:560px){.warehouse-field{grid-column:1/-1}}
 .recipient-line{margin:10px 0 0;white-space:nowrap;overflow-x:auto;color:#315844}
 </style>

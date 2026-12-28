@@ -68,7 +68,7 @@
       <div class="shipping-bar">
         <div>
           <h3>顺丰发货</h3>
-          <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel。寄件列表按模板上传后先核对收件信息，再确认回填与发货。</p>
+          <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel。上传成功后仅处理本次寄件列表。请先核对收件信息，再确认回填与发货。</p>
           <button class="secondary" type="button" @click="openShippingReturnManual">回传使用说明</button>
         </div>
         <div class="shipping-actions">
@@ -92,7 +92,7 @@
               <option value="">旧格式：按备注订单号直接发货</option>
               <option v-for="t in returnTemplates.filter(t => t.active)" :key="t.id" :value="t.id">{{ t.name }}</option>
             </select>
-            <input type="file" accept=".xlsx,.xls" :disabled="trackingExcelLoading" @change="handleTrackingExcelFile" />
+            <input ref="trackingExcelInput" type="file" accept=".xlsx,.xls" :disabled="trackingExcelLoading" @change="handleTrackingExcelFile" />
           </label>
           <button class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
             {{ trackingExcelLoading ? '处理中' : returnTemplateID ? '上传核对' : '上传并发货' }}
@@ -111,6 +111,9 @@
         <button class="secondary" type="button" :disabled="trackingExcelLoading || !canManageShippingReturns" @click="rematchShippingReturn">重新匹配</button>
         <button class="primary" type="button" :disabled="trackingExcelLoading || !canManageShippingReturns" @click="refreshReturnReview">批量核对与回填</button>
       </div>
+      <div v-else-if="activeReturnID && canManageShippingReturns" class="return-batch-tools">
+        <button class="secondary" type="button" :disabled="trackingExcelLoading" @click="refreshReturnReview">核对本次回传</button>
+      </div>
       <details v-if="returnReport.length" class="return-report">
         <summary>本次回传明细（{{ returnReport.length }}）<span v-if="returnBatchID"> · {{ batchMatches.pendingCount }} 条待选择 · {{ batchMatches.orderCount }} 个匹配订单</span></summary>
         <ul>
@@ -128,16 +131,16 @@
               <span>候选订单 <button type="button" class="order-link" @click="openOrderDetailDrawer({ id: c.order_id, order_no: c.order_no, customer: c.customer_name })">{{ c.order_no || '#' + c.order_id }}</button></span>
               <span>{{ c.customer_name }}<template v-if="c.order_date"> · {{ c.order_date }}</template></span>
               <small :class="{ ready: c.can_select }">{{ c.can_select ? '可发货' : (c.block_reason || '尚未满足发货条件') }}</small>
-              <button type="button" class="pick-return" @click="openReturnPicker(c, true)">核对快递单</button>
+              <button type="button" class="pick-return" @click="openReturnPicker(c)">核对快递单</button>
             </div>
           </li>
         </ul>
       </details>
       <ShippingReturnReview v-if="returnReview" :key="returnReview.id" :rows="returnReview.rows" :batch-id="returnReview.id"
         :can-write="canManageShippingReturns" @close="returnReview = null" @finished="returnReviewFinished"
-        @refresh="refreshReturnReview" @pick="openReturnPicker($event, true)" />
-      <ShippingReturnPicker v-if="returnPicker" :rows="pickerRows" :order-id="returnPicker.id" :order-no="returnPicker.no"
-        :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" />
+        @refresh="refreshReturnReview" @pick="openReturnPicker($event)" />
+      <ShippingReturnPicker v-if="returnPicker" :rows="pickerRows" :batch-id="returnPicker.batchId" :order-id="returnPicker.id" :order-no="returnPicker.no"
+        :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" @stale="resetStaleReturn()" />
       <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
       <div class="bulk-order-bar">
         <button class="secondary" type="button" @click="openBatchStatus" :disabled="!selectedOrderIDs.length">批量修改状态（{{ selectedOrderIDs.length }}）</button>
@@ -234,7 +237,7 @@
                 <div v-if="isCustomerStockOrder(row)" class="shipping-summary">留厂库存 · 无需发货</div>
                 <div v-else class="shipping-summary">
                   <span>{{ senderDisplay(row) }}</span>
-                  <button v-if="visibleReturnCandidates.get(Number(row.id))?.length" type="button" class="pick-return" @click.stop="openReturnPicker(row, onlyReturnMatches)">
+                  <button v-if="visibleReturnCandidates.get(Number(row.id))?.length" type="button" class="pick-return" @click.stop="openReturnPicker(row)">
                     选择快递单（{{ visibleReturnCandidates.get(Number(row.id)).length }}）
                   </button>
                   <strong :title="row.ship_tracking_no || ''">{{ formatTrackingSummary(row.ship_tracking_no) }}</strong>
@@ -505,7 +508,7 @@ import OrderReceipts from '../components/OrderReceipts.vue'
 import { receiptActorIdentity } from '../lib/order-receipt.js'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
-import { shippingReturnBatchMatches, shippingReturnUploadMessage } from '../lib/shipping-return-upload.js'
+import { currentReturnRows, shippingReturnBatchMatches, shippingReturnUploadMessage } from '../lib/shipping-return-upload.js'
 import PaginationControls from '../components/PaginationControls.vue'
 import { combinedDocumentSelectionSummary, selectedOrdersShareSameCustomer } from '../lib/combined-order-documents'
 import { customerFulfillmentOrderFees } from '../lib/customer-fulfillment'
@@ -581,6 +584,7 @@ const senderProfiles = ref([])
 const selectedSenderID = ref(0)
 const orderSenderIDs = reactive({})
 const trackingExcelFile = ref(null)
+const trackingExcelInput = ref(null)
 const trackingExcelLoading = ref(false)
 const orderDetailDrawerOpen = ref(false)
 const activeOrderDetail = ref(null)
@@ -1145,7 +1149,7 @@ function handleTrackingExcelFile(event) {
 
 const returnTemplates = ref([])
 const returnTemplateID = ref('sf-recipient')
-const returnCandidates = ref([])
+const returnCandidates = ref(null)
 const returnReport = ref([])
 const returnBatchID = ref(0)
 const onlyReturnMatches = ref(false)
@@ -1153,45 +1157,75 @@ const returnPicker = ref(null)
 const returnReview = ref(null)
 const returnStatusLabels = { pending: '待选择', unmatched: '未匹配', applied: '已回填', skipped: '已跳过' }
 const batchMatches = computed(() => shippingReturnBatchMatches(returnReport.value, returnBatchID.value))
-const allReturnCandidates = computed(() => {
+// The order filter only changes which orders are listed. Both picker entry
+// points always use the same upload, including when it has zero matches.
+const activeReturnID = computed(() => returnBatchID.value || Number(returnCandidates.value?.current_batch_id || 0))
+const visibleReturnCandidates = computed(() => {
+  if (returnBatchID.value) return batchMatches.value.candidatesByOrder
   const byOrder = new Map()
-  for (const row of returnCandidates.value) {
+  for (const row of returnCandidates.value?.rows || []) {
+    if (!activeReturnID.value || Number(row.batch_id) !== activeReturnID.value) continue
     const id = Number(row.order_id)
     if (!byOrder.has(id)) byOrder.set(id, [])
     byOrder.get(id).push(row)
   }
   return byOrder
 })
-const visibleReturnCandidates = computed(() => onlyReturnMatches.value ? batchMatches.value.candidatesByOrder : allReturnCandidates.value)
-const pickerRows = computed(() => {
-  const byOrder = returnPicker.value?.batchOnly ? batchMatches.value.candidatesByOrder : allReturnCandidates.value
-  return byOrder.get(returnPicker.value?.id) || []
-})
+const pickerRows = computed(() => returnPicker.value?.batchId === activeReturnID.value
+  ? visibleReturnCandidates.value.get(returnPicker.value?.id) || []
+  : [])
 const canManageShippingReturns = computed(() => {
   const actor = props.actor
   return !props.customerAccountActor && actor?.account_type !== 'channel_customer'
     && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
 })
 
+function clearReturnSelection() {
+  returnPicker.value = null
+  returnReview.value = null
+  returnCandidates.value = null
+  returnReport.value = []
+  selectedOrderIDs.value = []
+}
+
+async function resetStaleReturn(message = '已有新的寄件列表，请重新核对本次回传。') {
+  clearReturnSelection()
+  returnBatchID.value = 0
+  onlyReturnMatches.value = false
+  shippingMessage.value = ''
+  shippingError.value = message
+  page.value = 1
+  updateBrowserUrl(1)
+  await load()
+}
+
+function staleReport(data, id) {
+  return Number(data.batch_id) !== id ||
+    (data.current_batch_id != null && Number(data.current_batch_id) !== id)
+}
+
 function previewReturnBatch(data) {
   const id = Number(data.batch_id)
-  if (!canManageShippingReturns.value || !id || id !== returnBatchID.value) return
-  returnReview.value = { id, rows:data.rows || [] }
+  if (!id || staleReport(data, id)) return false
+  returnBatchID.value = id
+  returnReport.value = currentReturnRows(data.rows || [], id)
+  if (canManageShippingReturns.value) returnReview.value = { id, rows: returnReport.value }
+  return true
 }
 
 async function refreshReturnReview() {
-  const id = returnBatchID.value
+  const id = activeReturnID.value
   if (!canManageShippingReturns.value || !id || trackingExcelLoading.value) return
   returnReview.value = null
   trackingExcelLoading.value = true
   shippingError.value = ''
   try {
     const data = await apiGet(`/api/orders/shipping-return-batches/${id}`)
-    if (id !== returnBatchID.value) return
-    if (Number(data.batch_id) !== id) throw new Error('回传批次已变化，请重新加载')
-    returnReport.value = data.rows || []
+    if (id !== activeReturnID.value) return
+    if (staleReport(data, id)) return await resetStaleReturn()
     previewReturnBatch(data)
   } catch (err) {
+    if (err.code === 'shipping_return_batch_stale') return await resetStaleReturn()
     shippingError.value = err.message || '回传核对表加载失败'
   } finally {
     trackingExcelLoading.value = false
@@ -1201,13 +1235,14 @@ async function refreshReturnReview() {
 function returnReviewFinished(confirmed, remaining) {
   shippingMessage.value = `已确认 ${confirmed} 单，需核实 ${remaining} 单。请核对本次回填结果。`
   returnReport.value = []
-  returnCandidates.value = []
+  returnCandidates.value = null
   load()
 }
 
-function openReturnPicker(order, batchOnly) {
+function openReturnPicker(order) {
+  if (!activeReturnID.value || trackingExcelLoading.value) return
   returnReview.value = null
-  returnPicker.value = { id: Number(order.order_id || order.id), no: order.order_no, batchOnly }
+  returnPicker.value = { id: Number(order.order_id || order.id), no: order.order_no, batchId: activeReturnID.value }
 }
 
 async function returnSelectionSaved() {
@@ -1221,17 +1256,27 @@ function openShippingReturnManual() {
 }
 
 async function rematchShippingReturn() {
- trackingExcelLoading.value = true; shippingError.value = ''
- try {
-  const data=await apiSend('/api/orders/shipping-return-rematch',{body:{batch_id:returnBatchID.value}})
-  returnReport.value=data.rows||[]
-  previewReturnBatch(data)
-  shippingMessage.value=`已重新匹配；待选择 ${Number(data.pending||0)} 条。本次未执行发货。`
-  await load()
- } catch(err) { shippingError.value=err.message||'重新匹配失败' }
- finally { trackingExcelLoading.value=false }
+  const id = returnBatchID.value
+  if (!id || trackingExcelLoading.value) return
+  trackingExcelLoading.value = true
+  shippingError.value = ''
+  try {
+    const data = await apiSend('/api/orders/shipping-return-rematch', { body:{ batch_id:id } })
+    if (id !== returnBatchID.value) return
+    if (staleReport(data, id)) return await resetStaleReturn()
+    previewReturnBatch(data)
+    shippingMessage.value = `已重新匹配，待选择 ${Number(data.pending || 0)} 条。本次未执行发货。`
+    await load()
+  } catch (err) {
+    if (err.code === 'shipping_return_batch_stale') return await resetStaleReturn()
+    shippingError.value = err.message || '重新匹配失败'
+  } finally {
+    trackingExcelLoading.value = false
+  }
 }
+
 async function uploadTrackingExcel() {
+  if (trackingExcelLoading.value) return
   if (!trackingExcelFile.value) {
     shippingError.value = '请选择回传 Excel'
     return
@@ -1244,13 +1289,18 @@ async function uploadTrackingExcel() {
     body.append('file', trackingExcelFile.value)
     if (returnTemplateID.value) body.append('template_id', returnTemplateID.value)
     const data = await apiSend('/api/orders/shipping-tracking-excel', { body })
-    returnReport.value = data.rows || []
-    returnBatchID.value = Number(data.batch_id || 0)
-    if (!returnBatchID.value) onlyReturnMatches.value = false
-    if (onlyReturnMatches.value) page.value = 1
-    shippingMessage.value = shippingReturnUploadMessage(data)
-    previewReturnBatch(data)
+    clearReturnSelection()
     trackingExcelFile.value = null
+    if (trackingExcelInput.value) trackingExcelInput.value.value = ''
+    if (data.batch_id) {
+      if (!previewReturnBatch(data)) return await resetStaleReturn()
+      if (onlyReturnMatches.value) page.value = 1
+    } else {
+      // The legacy tracking sheet ships by order number without a return report.
+      returnBatchID.value = 0
+      onlyReturnMatches.value = false
+    }
+    shippingMessage.value = shippingReturnUploadMessage(data)
     await load()
   } catch (err) {
     shippingError.value = err.message || 'Excel 上传失败'
@@ -1315,8 +1365,7 @@ async function load(silent = false) {
     const orders = apiGet(buildUrl(page.value))
     const extras = Promise.allSettled([
       readReturnData('/api/orders/shipping-return-templates'),
-      onlyReturnMatches.value ? {} : readReturnData('/api/orders/shipping-return-candidates'),
-      batchID ? readReturnData(`/api/orders/shipping-return-batches/${batchID}`) : null,
+      batchID ? apiGet(`/api/orders/shipping-return-batches/${batchID}`) : readReturnData('/api/orders/shipping-return-candidates'),
     ])
     const [ordersResult] = await Promise.allSettled([orders])
     if (token !== loadSequence) return
@@ -1325,26 +1374,26 @@ async function load(silent = false) {
       if (!silent) loading.value = false
     } else if (!batchID) throw ordersResult.reason
 
-    // The batch may have expired, even when its order filter also failed.
-    const [templates, candidates, batchResult] = await extras
+    const [templates, result] = await extras
     if (token !== loadSequence || batchID !== returnBatchID.value) return
-    if (batchResult.status === 'rejected' && batchResult.reason.status === 404) {
-      returnBatchID.value = 0
-      onlyReturnMatches.value = false
-      returnReport.value = []
-      returnPicker.value = null
-      shippingMessage.value = ''
-      shippingError.value = '回传批次不存在，已清除本次匹配筛选。'
-      page.value = 1
-      updateBrowserUrl(1)
-      await load(silent)
-      return
+    const data = result.value
+    if (batchID && [403, 404].includes(result.reason?.status)) {
+      return await resetStaleReturn(result.reason.status === 404
+        ? '回传批次不存在，已清除本次匹配筛选。' : '无法读取本次回传，已清除匹配筛选。')
+    }
+    if (batchID && (ordersResult.reason?.code === 'shipping_return_batch_stale'
+        || result.reason?.code === 'shipping_return_batch_stale' || (data && staleReport(data, batchID)))) {
+      return await resetStaleReturn()
     }
     if (ordersResult.status === 'rejected') throw ordersResult.reason
     returnTemplates.value = templates.value?.templates || []
-    returnCandidates.value = candidates.value?.rows || []
-    if (batchID) returnReport.value = batchResult.value?.rows || []
-    const failed = [templates, candidates, batchResult].find(result => result.status === 'rejected')
+    if (batchID) {
+      returnReport.value = currentReturnRows(data?.rows || [], batchID)
+    } else {
+      returnCandidates.value = data || null
+      if (returnPicker.value && returnPicker.value.batchId !== activeReturnID.value) returnPicker.value = null
+    }
+    const failed = [templates, result].find(item => item.status === 'rejected')
     if (failed && !silent) shippingError.value = failed.reason?.message || '快递回传信息加载失败'
   } catch (err) {
     if (!silent && token === loadSequence) error.value = err.message || '加载失败'

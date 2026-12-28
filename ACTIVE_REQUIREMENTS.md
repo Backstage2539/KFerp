@@ -1,3 +1,9 @@
+### PR-838-DIRECT-SHIP-CURRENT-RETURN
+
+- 分支 codex/ship-current-return-1228。目标 develop / 开发环境，Van 验收。
+- DEV-PR838-WAREHOUSE 代发订单展示所绑仓库真实名称及虚拟仓标识和代号。DEV-PR838-CURRENT 最新成功回传决定运单匹配、重匹配与发货确认范围。DEV-PR838-PICKER 订单和核对弹窗仅处理本次回传。
+- 检查仓库接口、回传事务和隔离数据库，Vue 组件、构建与交互，手册、回归和部署核验。
+
 ### PR-836-STOCK-ADJUST-WAREHOUSE
 
 - 分支 codex/stock-adjust-warehouse-1228，目标 develop 及开发环境，Van 验收。

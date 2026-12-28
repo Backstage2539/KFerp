@@ -20,12 +20,45 @@ func ensureShippingReturnSchema(ctx context.Context, p *pgxpool.Pool, s string) 
 	_, e := p.Exec(ctx, fmt.Sprintf(`
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_templates(singleton bool PRIMARY KEY DEFAULT true CHECK(singleton),templates jsonb NOT NULL);
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_batches(id bigserial PRIMARY KEY,file_key text UNIQUE NOT NULL,filename text NOT NULL,template jsonb NOT NULL,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_current(singleton bool PRIMARY KEY DEFAULT true CHECK(singleton),batch_id bigint NOT NULL REFERENCES %[1]s.shipping_return_batches(id),revision bigint NOT NULL DEFAULT 1);
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_rows(id bigserial PRIMARY KEY,batch_id bigint NOT NULL REFERENCES %[1]s.shipping_return_batches(id),payload jsonb NOT NULL,status text NOT NULL,selected_order_id bigint REFERENCES %[1]s.orders(id),result text NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS %[1]s.shipping_return_candidates(row_id bigint NOT NULL REFERENCES %[1]s.shipping_return_rows(id),order_id bigint NOT NULL REFERENCES %[1]s.orders(id),version text NOT NULL,PRIMARY KEY(row_id,order_id));
  CREATE INDEX IF NOT EXISTS shipping_return_candidates_order ON %[1]s.shipping_return_candidates(order_id);
+ CREATE INDEX IF NOT EXISTS shipping_return_rows_batch ON %[1]s.shipping_return_rows(batch_id,id);
  `, s))
 	return e
 }
+
+// The existing freight posting lock serializes uploads, rematches and confirmations.
+// Older installations have no pointer until their first successful new upload.
+func (r Repository) currentReturnBatchTx(ctx context.Context, tx pgx.Tx) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT COALESCE((SELECT batch_id FROM %[1]s.shipping_return_current),
+		                (SELECT max(id) FROM %[1]s.shipping_return_batches),0)`, r.schema)).Scan(&id)
+	return id, err
+}
+
+func (r Repository) requireCurrentReturnBatchTx(ctx context.Context, tx pgx.Tx, id int64) error {
+	current, err := r.currentReturnBatchTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if current != id {
+		return app.StaleShippingReturnBatch
+	}
+	return nil
+}
+
+// Re-uploading an existing file reuses the same rows. A fresh revision in the
+// selection version keeps an older tab from confirming them after A -> B -> A.
+func (r Repository) activateReturnBatchTx(ctx context.Context, tx pgx.Tx, id int64) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %s.shipping_return_current AS cur(batch_id) VALUES($1)
+		ON CONFLICT(singleton) DO UPDATE SET batch_id=excluded.batch_id,revision=cur.revision+1`, r.schema), id)
+	return err
+}
+
 func (r Repository) ShippingReturnTemplates(ctx context.Context) ([]d.Template, error) {
 	var raw []byte
 	e := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT templates FROM %s.shipping_return_templates WHERE singleton`, r.schema)).Scan(&raw)
@@ -132,7 +165,8 @@ func returnOrderSQL(s string) string {
 		"COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN ('closed','cancelled','canceled')",
 		fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s.ship_statuses ss WHERE ss.id=o.ship_status_id AND (ss.name LIKE '%%已发货%%' OR ss.name IN ('部分发货','已签收','已出库','已收货','已完成')))", s),
 	}
-	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,md5(to_jsonb(o)::text),
+	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,
+ md5(to_jsonb(o)::text || coalesce((SELECT ':'||revision::text FROM %[1]s.shipping_return_current),'')),
  coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(o.order_no,''),coalesce(c.name,''),coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
  FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE %[2]s AND coalesce(o.ship_tracking_no,'')='' AND NOT EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.order_id=o.id) AND coalesce(o.ship_method,'') NOT IN ('pickup','self_pickup','local_delivery')`, s, strings.Join(where, " AND "))
 }
@@ -149,6 +183,9 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 	key := fmt.Sprintf("%s:%s:%d", hash, t.ID, t.Revision)
 	e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.shipping_return_batches WHERE file_key=$1`, r.schema), key).Scan(&b.ID)
 	if e == nil {
+		if e = r.activateReturnBatchTx(ctx, tx, b.ID); e != nil {
+			return b, e
+		}
 		backfilled, skipped, err := r.backfillReturnWeightsTx(ctx, tx, actor, b.ID, items)
 		if err != nil {
 			return b, err
@@ -156,11 +193,8 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 		if err = r.rematchShippingReturnTx(ctx, tx, actor, b.ID, nil); err != nil {
 			return b, err
 		}
-		if err = tx.Commit(ctx); err != nil {
-			return b, err
-		}
-		out, err := r.returnBatch(ctx, b.ID)
-		out.Rematched, out.OrderIDs = true, nil
+		out, err := r.finishReturnBatchTx(ctx, tx, b.ID)
+		out.Rematched = true
 		out.WeightBackfilled, out.WeightSkipped = backfilled, skipped
 		return out, err
 	}
@@ -177,6 +211,9 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 	raw, _ := json.Marshal(t)
 	e = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.shipping_return_batches(file_key,filename,template,created_by)VALUES($1,$2,$3,$4)RETURNING id`, r.schema), key, name, raw, actor).Scan(&b.ID)
 	if e != nil {
+		return b, e
+	}
+	if e = r.activateReturnBatchTx(ctx, tx, b.ID); e != nil {
 		return b, e
 	}
 	targets, e := r.returnTargets(ctx, tx, 0, "")
@@ -226,11 +263,8 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 	if e = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", b.ID, "import", nil, map[string]any{"file": name, "hash": hash, "rows": len(items)}); e != nil {
 		return b, e
 	}
-	if e = tx.Commit(ctx); e != nil {
-		return b, e
-	}
 	// Upload only records the batch. All shipping requires explicit confirmation.
-	return r.ShippingReturnBatch(ctx, b.ID)
+	return r.finishReturnBatchTx(ctx, tx, b.ID)
 }
 
 // A repeated upload uses the same hash, template ID and revision. Only fill
@@ -421,6 +455,9 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	if group.replayed {
 		return out, nil
 	}
+	if e = r.requireCurrentReturnBatchTx(ctx, tx, group.items[0].BatchID); e != nil {
+		return out, e
+	}
 	var eligible returnOrder
 	e = eligible.scan(tx.QueryRow(ctx, returnOrderSQL(r.schema)+" AND o.id=$1 FOR UPDATE OF o", oid))
 	if e == pgx.ErrNoRows {
@@ -439,7 +476,7 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	}
 	if choice != nil {
 		// The upload lock serializes competing batches. Recompute both directions
-		// with the locked order, including other batches and not-yet-ready orders.
+		// for the current file, including not-yet-ready orders.
 		matches, err := r.matchShippingReturns(ctx, tx, 0, batchID, nil, &group.items[0])
 		if err != nil {
 			return out, err

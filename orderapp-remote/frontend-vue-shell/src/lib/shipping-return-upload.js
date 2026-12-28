@@ -8,11 +8,22 @@ export function shippingReturnUploadMessage(data) {
   return `已回填 ${Number(data.updated || 0)} 条；待选择 ${Number(data.pending || 0)} 条；跳过 ${Number(data.skipped || 0)} 条`
 }
 
+// Older report rows can inherit the enclosing report's identity. Explicit
+// mismatches must never be relabeled as part of the active upload.
+export function currentReturnRows(rows, batchID) {
+  if (!batchID) return []
+  const inBatch = row => row.batch_id == null || Number(row.batch_id) === batchID
+  return rows.filter(inBatch).map(row => {
+    if (!row.candidates?.some(candidate => !inBatch(candidate))) return row
+    return { ...row, candidates: row.candidates.filter(inBatch) }
+  })
+}
+
 export function shippingReturnBatchMatches(rows, batchID) {
   const orderIDs = new Set()
   const candidatesByOrder = new Map()
   let pendingCount = 0
-  for (const row of rows) {
+  for (const row of currentReturnRows(rows, batchID)) {
     if (row.status === 'applied' && row.order_id) orderIDs.add(row.order_id)
     if (row.status !== 'pending' || !row.candidates?.length) continue
     pendingCount++

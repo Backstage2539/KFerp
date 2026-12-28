@@ -56,8 +56,19 @@ VALUES('finished_product',910,'测试库存',501,0,7031,7032,'DEV-E2E-A1','produ
 		t.Fatal(err)
 	}
 	choices, err := r.ShippingReturnCandidates(ctx, orderID)
-	if err != nil || len(choices) != 3 || !choices[0].CanSelect {
+	if err != nil || len(choices) != 1 || choices[0].BatchID != other.ID || !choices[0].CanSelect {
 		t.Fatalf("choices %+v %v", choices, err)
+	}
+	// Explicitly uploading the first file again must reuse its group while
+	// replacing the current batch, even though its id is smaller.
+	repeated, err := r.ImportShippingReturn(ctx, "tester", "group.xlsx", "group-test", cfg, rows)
+	if err != nil || repeated.ID != batch.ID || repeated.Pending != 2 || !repeated.Rematched {
+		t.Fatalf("repeated group %+v %v", repeated, err)
+	}
+	staleVersion := choices[0].Version
+	choices, err = r.ShippingReturnCandidates(ctx, orderID)
+	if err != nil || len(choices) != 2 || choices[0].BatchID != batch.ID || choices[1].BatchID != batch.ID || !choices[0].CanSelect {
+		t.Fatalf("reactivated group %+v %v", choices, err)
 	}
 	e := echo.New()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -78,6 +89,9 @@ VALUES('finished_product',910,'测试库存',501,0,7031,7032,'DEV-E2E-A1','produ
 	}
 	a, b := batch.Rows[0].ID, batch.Rows[1].ID
 	version := choices[0].Version
+	if out := confirm([]int64{other.Rows[0].ID}, staleVersion); out.Code != 409 || !strings.Contains(out.Body.String(), "shipping_return_batch_stale") {
+		t.Fatalf("stale tab HTTP %d %s", out.Code, out.Body)
+	}
 	for _, bad := range []struct {
 		ids     []int64
 		version string
