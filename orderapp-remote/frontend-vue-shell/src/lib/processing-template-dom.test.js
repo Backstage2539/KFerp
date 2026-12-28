@@ -51,7 +51,7 @@ async function mount(t, initial = rows, status = 200) {
       return Response.json({ ok: true })
     }
     return Response.json({
-      rows: state.rows, operations: [{ id: 8, name: '烘焙' }], materials: [{ id: 24, name: '包装袋', unit: '个' }],
+      rows: state.rows, operations: [{ id: 8, name: '烘焙' }], materials: [{ id: 24, name: '包装袋', unit: '个' }, { id: 25, name: '生豆', unit: 'kg' }],
     }, { status: state.status })
   }
   const app = createApp(View)
@@ -141,4 +141,35 @@ test('无权限时仅提供重新检查，恢复后可新增', async t => {
   await click('重新检查')
   await click('新增模板')
   assert.ok(find('dialog[open]'))
+})
+
+test('切换到厂供净用量再切回，不丢失原工序、类型、单价和阶梯', async t => {
+  const state = await mount(t)
+  await click('编辑')
+  await fill('计费来源', 'factory_material_consumed')
+  await fill('工厂原料', '24')
+  await fill('单价', '1.25')
+  await fill('计费来源', rule.basis)
+  await click('保存并发布新版本')
+  const saved = state.posts[0].rules[0]
+  assert.equal(saved.fee_type, rule.fee_type)
+  assert.equal(saved.operation_id, rule.operation_id)
+  assert.deepEqual(saved.tiers, rule.tiers)
+  assert.equal(saved.material_id, undefined)
+})
+
+test('历史厂供物料保留按克计价，换料必须重新确认单价', async t => {
+  const material = { id: 88, basis: 'factory_material_consumed', fee_type: 'material', name: '原料费', material_id: 25, billing_unit: '克', unit_price: 0.03 }
+  const state = await mount(t, [{ ...rows[0], rules: [material] }])
+  await click('编辑')
+  assert.match(find('dialog[open]').textContent, /克/)
+  await fill('工厂原料', '24')
+  await click('保存并发布新版本')
+  assert.equal(state.posts.length, 0)
+  assert.match(find('dialog[open]').textContent, /单价/)
+  await click('取消')
+  await click('编辑')
+  await click('保存并发布新版本')
+  assert.equal(state.posts[0].rules[0].billing_unit, '克')
+  assert.equal(state.posts[0].rules[0].unit_price, 0.03)
 })

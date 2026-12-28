@@ -102,7 +102,8 @@
               </label>
               <label>
                 <span>费用类型</span>
-                <select v-model="rule.fee_type" :disabled="isMaterial(rule)">
+                <select v-if="isMaterial(rule)" disabled><option>物料费</option></select>
+                <select v-else v-model="rule.fee_type">
                   <option value="roasting">烘焙费</option>
                   <option value="labor">人工费</option>
                   <option value="material">物料费</option>
@@ -133,13 +134,14 @@
               </label>
               <label>
                 <span>计价单位</span>
-                <select v-model="rule.billing_unit">
+                <select v-if="isMaterial(rule)" disabled><option>{{ rule.material_unit || '先选物料' }}</option></select>
+                <select v-else v-model="rule.billing_unit">
                   <option v-for="unit in unitsFor(rule.basis, rule.material_id)" :key="unit">{{ unit }}</option>
                 </select>
               </label>
               <label v-if="isMaterial(rule)">
                 <span>单价（元）</span>
-                <input v-model.number="rule.tiers[0].unit_price" type="number" min="0" step="0.0001" />
+                <input v-model.number="rule.material_price" placeholder="填写约定单价" type="number" min="0" step="0.0001" />
               </label>
             </div>
             <div v-if="!isMaterial(rule)" class="tiers">
@@ -214,26 +216,25 @@ function ruleUnit(rule) {
   return rule.billing_unit || (rule.basis === 'actual_units' ? '件' : unitsFor(rule.basis, rule.material_id)[0]) || ''
 }
 function selectMaterial(rule) {
-  rule.billing_unit = unitsFor(rule.basis, rule.material_id)[0] || ''
+  rule.material_unit = unitsFor(rule.basis, rule.material_id)[0] || ''
+  rule.material_price = ''
   const material = materials.value.find(row => row.id === rule.material_id)
   if (material && (!rule.name || rule.name.startsWith('厂供材料费 · '))) rule.name = '厂供材料费 · ' + material.name
 }
 function changeBasis(rule) {
-  if (isMaterial(rule)) {
-    rule.fee_type = 'material'
-    rule.operation_id = 0
-    rule.tiers.splice(1)
-  } else {
-    rule.material_id = 0
-  }
-  rule.billing_unit = unitsFor(rule.basis, rule.material_id)[0] || ''
+  if (isMaterial(rule)) return
+  const units = unitsFor(rule.basis)
+  if (!units.includes(rule.billing_unit)) rule.billing_unit = units[0] || ''
 }
 
 function draftRule(rule = { name: '', fee_type: 'processing', basis: 'actual_output_kg', unit_price: 0 }) {
   return {
     local_id: nextRuleID++, name: rule.name, fee_type: rule.fee_type, basis: rule.basis,
-    operation_id: rule.operation_id || 0, material_id: rule.material_id || 0, billing_unit: ruleUnit(rule),
-    tiers: priceTiers(rule).map(tier => ({ ...tier })),
+    operation_id: rule.operation_id || 0, billing_unit: isMaterial(rule) ? '' : ruleUnit(rule),
+    tiers: isMaterial(rule) ? [{ min_quantity: 0, unit_price: 0 }] : priceTiers(rule).map(tier => ({ ...tier })),
+    // 厂供净用量使用独立的固定单价。切换来源时保留已填的工序和阶梯。
+    material_id: rule.material_id || 0, material_unit: isMaterial(rule) ? ruleUnit(rule) : '',
+    material_price: isMaterial(rule) ? rule.unit_price : '',
   }
 }
 async function openEditor(row) {
@@ -291,17 +292,27 @@ function validateDraft(draft) {
   }
   for (const [index, rule] of draft.rules.entries()) {
     if (!rule.name) return '请填写规则 ' + (index + 1) + ' 的费用名称。'
-    if (isMaterial(rule) && (!rule.material_id || !rule.billing_unit)) return '厂供物料实际净用量规则需选择工厂原料与计价单位。'
+    if (isMaterial(rule)) {
+      if (!rule.material_id || !rule.material_unit) return '请选择工厂原料并核对计价单位。'
+      if (rule.material_price === '') return '请填写厂供物料的约定单价。'
+      continue
+    }
     if (rule.tiers.some(tier => tier.min_quantity === '' || tier.unit_price === '')) return '请填写完整的起计量和单价或倍率。'
   }
   return ''
 }
 
 function rulePayload(rule, index) {
+  const base = { name: rule.name, basis: rule.basis, sort_order: (index + 1) * 10 }
+  if (isMaterial(rule)) {
+    return {
+      ...base, fee_type: 'material', operation_id: 0, material_id: rule.material_id,
+      billing_unit: rule.material_unit, unit_price: rule.material_price,
+    }
+  }
   return {
-    fee_type: rule.fee_type, name: rule.name, basis: rule.basis, billing_unit: rule.billing_unit,
-    operation_id: rule.operation_id, unit_price: rule.tiers[0].unit_price, sort_order: (index + 1) * 10,
-    ...(isMaterial(rule) ? { material_id: rule.material_id } : { tiers: rule.tiers }),
+    ...base, fee_type: rule.fee_type, operation_id: rule.operation_id, billing_unit: rule.billing_unit,
+    unit_price: rule.tiers[0].unit_price, tiers: rule.tiers,
   }
 }
 async function saveTemplate() {

@@ -10,7 +10,8 @@
 
 - 分支 codex/processing-template-list-1228，开发 Codex，验收 Van。目标 develop 与开发环境 ERP。
 - DEV-PR842-LIST 模板列表与规则展开。DEV-PR842-DIALOG 新增和编辑弹窗、校验及发布后刷新。
-- 正在验证。前端 DOM 交互、模板 GET/POST、权限和计价回归、Vite 构建、桌面与手机布局、生产手册和验收记录。
+- 已同步 develop 的工厂库存作业，scripts/verify_kferp.sh changed、backend、frontend 通过。Go 102 个测试包、Vue 2344 项、Vite 构建、隔离数据库和接口回归 20 项、Chrome 桌面和手机模拟通过。
+- 生产手册与财务手册已更新。见 orderapp-remote/docs/acceptance/2026-12-29-processing-template-list.md。待合并与部署开发环境 ERP，保留小程序。
 
 ### PR-841-OWNER-VIEW
 
