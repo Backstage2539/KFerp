@@ -1,3 +1,10 @@
+### PR-838-DIRECT-SHIP-CURRENT-RETURN
+
+- 分支 codex/ship-current-return-1228。目标 develop / 开发环境，Van 验收。
+- DEV-PR838-WAREHOUSE 代发订单展示所绑仓库真实名称及虚拟仓标识和代号。DEV-PR838-CURRENT 最新成功回传决定运单匹配、重匹配与发货确认范围。DEV-PR838-PICKER 订单和核对弹窗仅处理本次回传。
+- 合并 PR-837 后全量 Go 102 个测试包、隔离数据库与接口定向 47 项、Vue 2,269 项、Vite 构建及桌面和手机模拟通过。
+- 操作手册与验收记录见 orderapp-remote/docs/acceptance/2026-12-28-current-shipping-return.md。待合并并部署开发环境 ERP，未处理真实订单。
+
 ### PR-837-SHIPPING-CORRECTION
 
 - 分支 codex/order-shipping-correction，开发环境，Van 验收。

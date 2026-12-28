@@ -4,6 +4,17 @@ export function customerStockWarehouses(rows = [], customerID = 0) {
   return rows.filter(row => row.active && Number(row.customer_id) === id)
 }
 
+export function customerStockWarehouseLabel(binding, warehouseCode = binding?.warehouse_code) {
+  const code = String(warehouseCode || '').trim()
+  if (!code) return '客户仓'
+  // A historical order may have been delivered to a different warehouse.
+  const matching = code === binding?.warehouse_code?.trim() ? binding : null
+  const name = matching?.warehouse_name?.trim()
+  const isVirtual = matching?.warehouse_is_virtual
+  const type = isVirtual === false ? '实体仓' : isVirtual || code.startsWith('virtual_') ? '虚拟仓' : ''
+  return `${name && name !== code ? name : '客户仓库'}（${type ? type + ' · ' : ''}${code}）`
+}
+
 export function recipientAddressSnapshot(address) {
   return {
     receiver_name: String(address?.recipient_name || '').trim(),

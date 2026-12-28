@@ -5,6 +5,13 @@ import { buildOrderPayload } from './order-entry.js'
 import { customerStockWarehouses, recipientAddressSnapshot, stockSupplySummary, stockPurchaseSummary, stockGroupShortage } from './customer-stock-entry.js'
 import * as retained from './customer-stock-entry.js'
 
+test('历史留厂单仅在仓库代号匹配时显示当前绑定仓名', () => {
+  const stock = { warehouse_code: 'virtual_new', warehouse_name: '喜沁仓库', warehouse_is_virtual: true }
+  assert.equal(retained.customerStockWarehouseLabel(stock, 'virtual_old'), '客户仓库（虚拟仓 · virtual_old）')
+  assert.equal(retained.customerStockWarehouseLabel(stock, ''), '客户仓')
+  assert.equal(retained.customerStockWarehouseLabel({ warehouse_code: 'A1', warehouse_name: 'A1' }), '客户仓库（A1）')
+})
+
 test('累计购买和入库与可用数量分开，并合计同规格的补购缺口', () => {
   const spec = { purchased_qty: 20, received_qty: 8, physical_available_qty: 4, pending_inbound_qty: 12, pending_reserved_qty: 3 }
   assert.deepEqual(stockPurchaseSummary(spec), { purchased: 20, received: 8, returned: 0 })

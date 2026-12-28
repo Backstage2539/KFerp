@@ -35,6 +35,46 @@ async function loadComponent(relative) {
 const response = data => ({ok:true,status:200,json:async()=>data})
 async function flush(){for(let i=0;i<5;i++){await nextTick();await new Promise(r=>setImmediate(r))}}
 const button = text => [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text)
+test('库存代发显示客户绑定仓名称和类型，缺名时保留可辨认的仓库代号', async t => {
+  const { component } = await loadComponent('../components/CustomerDirectShipForm.vue')
+  const customerId = ref(8)
+  const modes = {
+    8: { warehouse_code: 'virtual_abc', warehouse_name: '喜沁仓库', warehouse_is_virtual: true },
+    9: { warehouse_code: 'virtual_old', warehouse_name: '新成品仓', warehouse_is_virtual: false },
+    10: { warehouse_code: 'virtual_legacy' },
+    11: { warehouse_code: 'WH-11', warehouse_name: '  ' },
+    12: {},
+  }
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname } = new URL(url, window.location.href)
+    calls.push(pathname)
+    if (pathname.endsWith('/13/settings')) throw new Error('客户配置加载失败')
+    if (pathname.endsWith('/settings')) return response({ modes: [{ mode: 'stock', enabled: true, ...modes[customerId.value] }] })
+    return response({ product_families: [] })
+  })
+  const app = createApp({ render: () => h(component, { customerId: customerId.value, customerPortal: customerId.value === 9 }) })
+  try {
+    app.mount(document.querySelector('#app'))
+    for (const [id, expected] of [[8, '喜沁仓库（虚拟仓 · virtual_abc）'], [9, '新成品仓（实体仓 · virtual_old）'], [10, '客户仓库（虚拟仓 · virtual_legacy）'], [11, '客户仓库（WH-11）'], [12, '尚未绑定客户仓库']]) {
+      customerId.value = id
+      await flush()
+      const field = [...document.querySelectorAll('.entry-grid label')].find(label => label.textContent.includes('客户仓库'))
+      assert.equal(field?.querySelector('output, input')?.value, expected)
+    }
+    customerId.value = 8
+    await flush()
+    customerId.value = 13
+    await flush()
+    assert.match(document.body.textContent, /客户配置加载失败/)
+    assert.equal(document.querySelector('.mode-choices button'), null, '切换客户后加载失败不能沿用旧客户的仓库配置')
+    assert.ok(calls.includes('/api/customer-processing/portal/direct-ship/settings'))
+    assert.ok(calls.every(path => path.endsWith('/settings') || path.endsWith('/direct-ship/catalog')))
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
 test('运费清单和历史账单显示运单号而非内部来源编号', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue');const original=globalThis.fetch
  const freight={id:15,charge_type:'shipping',source_type:'customer_fee_item',source_id:17,source_no:'SF1224903286779',description:'运费',occurred_at:'2026-10-10',receivable_cents:1810,amount_cents:1810,due_cents:1810,confirmation_status:'confirmed',detail:{order_id:190,order_no:'SO-20260922-000190',receiver_address:'云南省昆明市测试路1号',receiver_address_source:'出账时订单收货地址',shipments:[{tracking_no:'SF1224903286779',settlement_weight_kg:'1.25'}]}}
@@ -52,9 +92,9 @@ test('运费清单和历史账单显示运单号而非内部来源编号', async
 test('留厂订单主状态为生产进度，详情无收件与发货区域，库存代发仍可见', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
  const original=globalThis.fetch
- const retained={id:115,order_no:'SO-RETAINED-2',delivery_mode:'customer_stock',delivery_status:'pending_receipt',process_status:'待生产',ship_status:'待发货',portal_service_code:'product_order',fulfillment_progress:{label:'生产完成 · 已入库',can_ship:false}}
+ const retained={id:115,order_no:'SO-RETAINED-2',delivery_mode:'customer_stock',delivery_warehouse_code:'virtual_abc',delivery_status:'pending_receipt',process_status:'待生产',ship_status:'待发货',portal_service_code:'product_order',fulfillment_progress:{label:'生产完成 · 已入库',can_ship:false}}
  const dispatch={id:117,order_no:'SO-DISPATCH',delivery_mode:'ship',fulfillment_mode:'stock',ship_status:'待发货',receiver_name:'测试收件人',receiver_address:'测试地址'}
- globalThis.fetch=async url=>{const path=String(url);if(path.includes('/overview'))return response({customer_id:8,capabilities:[],operations:{},assets:[]});if(path.includes('/customers'))return response({customers:[{id:8,name:'测试客户'}]});if(path.includes('/detail'))return response({edit_data:{...retained,items:[]}});return response({rows:[retained,dispatch],summary:{orders:2}})}
+ globalThis.fetch=async url=>{const path=String(url);if(path.endsWith('/settings'))return response({modes:[{mode:'stock',enabled:true,warehouse_code:'virtual_abc',warehouse_name:'喜沁仓库',warehouse_is_virtual:true}]});if(path.includes('/overview'))return response({customer_id:8,capabilities:[],operations:{},assets:[]});if(path.includes('/customers'))return response({customers:[{id:8,name:'测试客户'}]});if(path.includes('/detail'))return response({edit_data:{...retained,items:[]}});return response({rows:[retained,dispatch],summary:{orders:2}})}
  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}});app.config.warnHandler=()=>{}
  try{app.mount(document.querySelector('#app'));await flush();button('订单').click();await flush()
   const rows=document.querySelectorAll('.fulfillment-orders-table tbody tr')
@@ -65,6 +105,7 @@ test('留厂订单主状态为生产进度，详情无收件与发货区域，�
   const drawer=document.querySelector('.order-detail-drawer')
   assert.doesNotMatch(drawer.textContent,/收件与快递|收件人：|发货：/)
   assert.match(drawer.textContent,/生产完成 · 已入库/)
+  assert.match(drawer.textContent,/购货留厂 · 喜沁仓库（虚拟仓 · virtual_abc）/)
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 test('operations opens on todos, keeps five historical modules and gates only new actions',async()=>{

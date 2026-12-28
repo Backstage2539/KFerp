@@ -20,14 +20,13 @@ func (r Repository) RematchShippingReturn(ctx context.Context, actor string, bat
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('freight-actual-posting'))`); err != nil {
 		return d.Batch{}, err
 	}
+	if err = r.requireCurrentReturnBatchTx(ctx, tx, batchID); err != nil {
+		return d.Batch{}, err
+	}
 	if err = r.rematchShippingReturnTx(ctx, tx, actor, batchID, rowIDs); err != nil {
 		return d.Batch{}, err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return d.Batch{}, err
-	}
-	out, err := r.returnBatch(ctx, batchID)
-	out.OrderIDs = nil
+	out, err := r.finishReturnBatchTx(ctx, tx, batchID)
 	out.Rematched = true
 	return out, err
 }

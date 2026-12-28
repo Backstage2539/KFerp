@@ -18,7 +18,7 @@ const ticket = (id, batch = 8, changes = {}) => ({
   id, batch_id: batch, order_id: 12, version: 'v1', can_select: true, actual_cents: 2010, settlement_weight_kg: '10.500', ...changes,
 })
 
-test('picker selects only explicitly checked tickets in the chosen batch and submits them together', async () => {
+test('picker selects only explicitly checked tickets from the latest successful upload and submits them together', async () => {
   const original = globalThis.fetch
   const requests = [], events = []
   globalThis.fetch = async (url, opts) => {
@@ -27,16 +27,15 @@ test('picker selects only explicitly checked tickets in the chosen batch and sub
   }
   try {
     const rows = [ticket(50), ticket(51), ticket(49, 7)]
-    const vm = await loadView('ShippingReturnPicker', { orderId: 12, orderNo: 'SO-TEST', rows }, (...args) => events.push(args))
+    const vm = await loadView('ShippingReturnPicker', { batchId: 8, orderId: 12, orderNo: 'SO-TEST', rows }, (...args) => events.push(args))
     assert.deepEqual(vm.selectedIDs.value, [])
     await vm.submit()
     assert.equal(requests.length, 0)
     vm.selectedIDs.value = [50, 51]
     assert.equal(vm.selectedCents.value, 4020)
     assert.equal(vm.weightLabel.value, '结算重量 21.000 kg')
-    vm.changeBatch(7)
-    assert.deepEqual(vm.selectedIDs.value, [])
-    vm.changeBatch(8)
+    assert.equal(vm.changeBatch, undefined)
+    assert.deepEqual(vm.batchRows.value.map(r => r.id), [50, 51])
     vm.selectedIDs.value = [50, 51]
     await vm.submit()
     assert.match(requests[0].url, /orders\/12\/shipping-return-selection$/)
@@ -47,7 +46,7 @@ test('picker selects only explicitly checked tickets in the chosen batch and sub
 
 test('picker reports missing parcel weights without treating them as zero', async () => {
   const rows = [ticket(50), ticket(51, 8, {settlement_weight_kg:''})]
-  const vm = await loadView('ShippingReturnPicker', {orderId:12, orderNo:'SO-TEST', rows}, ()=>{})
+  const vm = await loadView('ShippingReturnPicker', {batchId:8, orderId:12, orderNo:'SO-TEST', rows}, ()=>{})
   vm.selectedIDs.value = [50,51]
   assert.equal(vm.weightLabel.value, '已知结算重量 10.500 kg（1 票未记录）')
   vm.selectedIDs.value = [51]
@@ -62,7 +61,7 @@ test('single ticket preserves its original request and a conflict stays in the d
     return { ok: false, status: 409, json: async () => ({ error: '订单已变化' }) }
   }
   try {
-    const vm = await loadView('ShippingReturnPicker', { orderId: 12, orderNo: 'SO-TEST', rows: [ticket(44)] }, (...args) => events.push(args))
+    const vm = await loadView('ShippingReturnPicker', { batchId: 8, orderId: 12, orderNo: 'SO-TEST', rows: [ticket(44)] }, (...args) => events.push(args))
     vm.selectedIDs.value = [44]
     await vm.submit()
     assert.deepEqual(requests, [{ candidate_id: 44, version: 'v1' }])
@@ -93,7 +92,7 @@ test('blocked, mixed-batch or stale tickets cannot be submitted', async () => {
   globalThis.fetch = async () => { calls++; return {ok:true, status:200, json:async()=>({})} }
   try {
     const rows = [ticket(50), ticket(51, 8, { can_select:false }), ticket(48, 7)]
-    const vm = await loadView('ShippingReturnPicker', { orderId:12, orderNo:'SO-TEST', rows }, ()=>{})
+    const vm = await loadView('ShippingReturnPicker', { batchId:8, orderId:12, orderNo:'SO-TEST', rows }, ()=>{})
     for (const selection of [[50,51], [50,48], [50,999]]) {
       vm.selectedIDs.value = selection
       await vm.submit()
@@ -106,11 +105,45 @@ test('confirmed actual cost displays final customer freight and receipts for man
 
 test('order cards include the actual freight adjustment exactly once',async()=>{const {customerFulfillmentOrderFees}=await import('./customer-fulfillment.js');const {inlineOrderTotals}=await import('./order-list-inline.js');const {fulfillmentFeeSummary,fulfillmentListFeeLines}=await import('./fulfillment-order-edit.js');const order={total_amount:100,grand_total:120,shipping_amount:20,freight:{final_receivable_cents:1400,actual_cost_cents:1200,received_freight_cents:500,due_freight_cents:900}};assert.equal(customerFulfillmentOrderFees(order).at(-1).value,'114');assert.equal(inlineOrderTotals(order).at(-1).value,'¥114.00');assert.equal(fulfillmentFeeSummary({service_fee_cents:200},10000,order.freight).total,11600);assert.equal(fulfillmentListFeeLines(order).find(x=>x.label==='最终运费').value,'14.00')})
 
+test('重传较早文件只按服务端指定的本次文件显示，禁止按最大编号猜测或自动回退',async () => {
+  const source = fs.readFileSync(new URL('../components/ShippingReturnPicker.vue', import.meta.url),'utf8')
+  assert.doesNotMatch(source,/回传批次|批次 #|<select\b/)
+  const rows = [ticket(51,9),ticket(42,7),ticket(43,7,{order_id:11})]
+  for (const [batchId,ids] of [[7,[42]],[5,[]],[0,[]]]) {
+    const vm = await loadView('ShippingReturnPicker',{batchId,orderId:12,rows},()=>{})
+    assert.deepEqual(vm.batchRows.value.map(r=>r.id),ids)
+  }
+})
+
+test('回传汇总不把旧文件运单重新标记为本次候选',async () => {
+  const { shippingReturnBatchMatches } = await import('./shipping-return-upload.js')
+  const rows=[
+    { id:1,batch_id:4,status:'pending',candidates:[ticket(1,4)] },
+    { id:2,batch_id:4,status:'applied',order_id:500 },
+    { id:3,batch_id:3,status:'pending',candidates:[ticket(3,4)] },
+    { id:4,batch_id:3,status:'pending',candidates:[ticket(4,3)] },
+  ]
+  const data=shippingReturnBatchMatches(rows,3)
+  assert.equal(data.orderCount,1)
+  assert.equal(data.pendingCount,1)
+  assert.deepEqual(data.candidatesByOrder.get(12).map(r=>r.id),[4])
+})
+
+test('旧窗口确认发现本次文件已切换时清空勾选并通知列表刷新',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json({code:'shipping_return_batch_stale',error:'已有新文件'},{status:409}))
+  const events=[]
+  const vm=await loadView('ShippingReturnPicker',{batchId:8,orderId:12,rows:[ticket(11)]},name=>events.push(name))
+  vm.selectedIDs.value=[11]
+  await vm.submit()
+  assert.deepEqual(events,['stale'])
+  assert.deepEqual(vm.selectedIDs.value,[])
+})
+
 test('shipped correction candidates cannot use multi-waybill or bulk confirmation', async () => {
   const { reviewRows } = await import('./shipping-return-review.js')
   const candidate = ticket(50, 8, {correction:true, order_receiver:'李测试', order_phone:'13800000000'})
   const row = {id:50, batch_id:8, status:'pending', tracking_no:'SF50', actual_cents:900, receiver:'李测试', phone:'13800000000', bulk_eligible:true, candidates:[candidate]}
-  const vm = await loadView('ShippingReturnPicker', {orderId:12, rows:[candidate, ticket(51, 8, {correction:true})]}, ()=>{})
+  const vm = await loadView('ShippingReturnPicker', {batchId:8, orderId:12, rows:[candidate, ticket(51, 8, {correction:true})]}, ()=>{})
   vm.selectedIDs.value = [50,51]
   assert.equal(vm.validSelection.value, false)
   assert.equal(reviewRows([row],8)[0].group, 'manual')

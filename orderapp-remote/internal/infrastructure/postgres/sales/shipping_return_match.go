@@ -59,8 +59,8 @@ func (r Repository) returnTargets(ctx context.Context, q progresspg.Querier, oid
 	return targets, rows.Err()
 }
 
-// Count live matches across pending batches before narrowing the report to
-// the current batch. Inventory readiness must never resolve an ambiguity.
+// Restrict both duplicate-waybill and order ambiguity counts to the current
+// upload. Inventory readiness must never resolve an ambiguity within that file.
 func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Querier, oid, batchID int64, reasons map[int64]string, focus *d.Row) ([]d.Row, error) {
 	var suffix, tracking string
 	if focus != nil {
@@ -83,10 +83,10 @@ func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Queri
   SELECT id,batch_id,status,payload,upper(payload->>'tracking_no') tracking,
          count(*) OVER (PARTITION BY upper(payload->>'tracking_no')) AS copies
   FROM %[1]s.shipping_return_rows
-  WHERE $1='' OR right(regexp_replace(payload->>'phone','[^0-9]','','g'),4)=$1 OR upper(payload->>'tracking_no')=upper($2)
+  WHERE batch_id=$3 AND ($1='' OR right(regexp_replace(payload->>'phone','[^0-9]','','g'),4)=$1 OR upper(payload->>'tracking_no')=upper($2))
  )
  SELECT p.id,p.batch_id,p.payload,u.tracking IS NOT NULL,p.copies>1
- FROM parcels p LEFT JOIN used u ON u.tracking=p.tracking WHERE p.status='pending' ORDER BY p.id DESC`, r.schema), suffix, tracking)
+ FROM parcels p LEFT JOIN used u ON u.tracking=p.tracking WHERE p.status='pending' ORDER BY p.id DESC`, r.schema), suffix, tracking, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Queri
 		if err = rows.Scan(&id, &bid, &item, &occupied, &duplicate); err != nil {
 			return nil, err
 		}
-		include := (batchID == 0 || batchID == bid) && (focus == nil || focus.ID == id)
+		include := focus == nil || focus.ID == id
 		if occupied || item.Error != "" {
 			if include && reasons != nil {
 				reasons[id] = item.Error

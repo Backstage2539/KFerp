@@ -233,6 +233,92 @@ test('template upload opens a separate batch review and must not send a shipment
   assert.equal(vm.returnPicker.value.id,71)
 })
 
+async function returnListVM(t, respond) {
+  let view
+  await renderToString(createSSRApp({setup() {
+    view=View.setup({viewParams:{},customerContextId:0,actor:{permissions:['orders.write']}},{expose(){}})
+    return ()=>h('div')
+  }}))
+  const original=globalThis.window
+  t.after(()=>{globalThis.window=original})
+  const location=new URL('http://localhost/vue-shell/?view=orders')
+  globalThis.window={location,history:{replaceState(_state,_title,url){location.href=new URL(url,location).href}}}
+  t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+    const u=new URL(url,location)
+    const data=await respond(u.pathname,opts,u)
+    if(data instanceof Response) return data
+    return Response.json(data ?? {rows:[{id:135}],total:1,page:1,limit:20,summary:{}})
+  })
+  return view
+}
+
+const currentTicket=(id,batch_id)=>({id,batch_id,order_id:135,tracking_no:'SF'+id,version:'v1',can_select:true})
+const newReport=(id,rows)=>({batch_id:id,current_batch_id:id,rows})
+
+test('订单未启用匹配筛选也只看本次候选，空回传不回退，更换文件清除旧选择',async t=>{
+  let latest=7
+  const view=await returnListVM(t, path=>{
+    if(path.endsWith('/shipping-return-candidates')) return {current_batch_id:latest,rows:[currentTicket(9,9),currentTicket(7,7)]}
+    if(path.endsWith('/shipping-tracking-excel')) return newReport(8,[])
+    if(path.endsWith('/shipping-return-batches/8')) return newReport(8,[])
+  })
+  await view.load()
+  view.openReturnPicker({id:135})
+  assert.deepEqual(view.pickerRows.value.map(r=>r.id),[7])
+  latest=8
+  view.trackingExcelFile.value=new Blob(['new'])
+  await view.uploadTrackingExcel()
+  assert.equal(view.returnPicker.value,null)
+  assert.equal(view.returnReview.value.id,8)
+  assert.equal(view.visibleReturnCandidates.value.size,0)
+  assert.equal(view.batchMatches.value.orderCount,0)
+})
+
+test('一次成功回传只展示当前单号，导入失败不覆盖，取消本次筛选也不叠加旧运单',async t=>{
+  const report=newReport(7,[{...currentTicket(7,7),status:'pending',candidates:[currentTicket(7,7)]}])
+  let failed=false
+  const view=await returnListVM(t,path=>{
+    if(path.endsWith('/shipping-return-candidates')) return {current_batch_id:7,rows:[currentTicket(9,9),currentTicket(7,7)]}
+    if(path.endsWith('/shipping-tracking-excel') && failed) return Response.json({error:'上传失败'},{status:400})
+    if(path.includes('/shipping-')) return report
+  })
+  view.trackingExcelFile.value=new Blob(['test'])
+  await view.uploadTrackingExcel()
+  view.returnReview.value=null
+  view.onlyReturnMatches.value=true
+  await view.load()
+  view.onlyReturnMatches.value=false
+  await view.load()
+  assert.deepEqual(view.visibleReturnCandidates.value.get(135).map(r=>r.id),[7])
+  failed=true
+  view.trackingExcelFile.value=new Blob(['bad'])
+  await view.uploadTrackingExcel()
+  assert.equal(view.returnBatchID.value,7)
+  assert.deepEqual(view.visibleReturnCandidates.value.get(135).map(r=>r.id),[7])
+})
+
+test('旧链接即使仍能读取历史明细也必须恢复到当前文件，清除过期复选及弹窗', async t=>{
+  const view=await returnListVM(t,(path,opts,u)=>{
+    if(path.endsWith('/shipping-return-batches/9'))return {batch_id:9,current_batch_id:7,rows:[{id:9,status:'applied',order_id:135}]}
+    if(path==='/api/orders'&&u.searchParams.get('shipping_return_batch_id')==='9') return Response.json({error:'已切换',code:'shipping_return_batch_stale'},{status:409})
+    if(path.endsWith('/shipping-return-candidates'))return {current_batch_id:7,rows:[]}
+    if(path.endsWith('/shipping-return-batches/7'))return newReport(7,[])
+  })
+  window.location.search='?view=orders&shipping_return_batch_id=9&page=4'
+  view.applyUrlFilters()
+  view.returnPicker.value={id:135}
+  view.returnReview.value={id:9,rows:[]}
+  view.selectedOrderIDs.value=[135]
+  await view.load()
+  assert.equal(view.error.value,'')
+  assert.equal(view.returnReview.value,null)
+  assert.equal(view.returnPicker.value,null)
+  assert.deepEqual(view.selectedOrderIDs.value,[])
+  assert.notEqual(view.returnBatchID.value,9)
+  assert.notEqual(window.location.searchParams.get('shipping_return_batch_id'),'9')
+  assert.equal(view.batchMatches.value.orderCount,0)
+})
+
 test('寄件更正仅供内部可回填员工处理有效、已发货的单票代发，复制时仍可录入新单收件信息', async () => {
   const order = { id: 14, portal_service_code: 'direct_ship', fulfillment_mode: 'on_demand',
     ship_status: '已发货', confirmation_status: 'accepted', ship_tracking_no: 'SF-A', shipping_return_managed: true }

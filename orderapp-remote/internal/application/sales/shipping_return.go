@@ -26,6 +26,8 @@ type ShippingReturnOutcome struct {
 // ShippingReturnConflict is a business reason safe to display to the operator.
 type ShippingReturnConflict string
 
+const StaleShippingReturnBatch ShippingReturnConflict = "已有新的寄件列表，请刷新后核对本次回传。"
+
 func (e ShippingReturnConflict) Error() string { return string(e) }
 
 type ShippingReturnRepository interface {
@@ -35,7 +37,7 @@ type ShippingReturnRepository interface {
 	ShippingReturnTemplates(context.Context) ([]d.Template, error)
 	SaveShippingReturnTemplates(context.Context, string, []d.Template) error
 	ImportShippingReturn(context.Context, string, string, string, d.Template, []d.Row) (d.Batch, error)
-	ShippingReturnCandidates(context.Context, int64) ([]d.Row, error)
+	ShippingReturnCandidateSnapshot(context.Context, int64) (int64, []d.Row, error)
 	SelectShippingReturns(context.Context, string, int64, []int64, string) (FillShipmentTrackingResult, error)
 }
 

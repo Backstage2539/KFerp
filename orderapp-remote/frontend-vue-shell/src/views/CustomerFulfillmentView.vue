@@ -305,7 +305,7 @@
               <span v-if="!isCustomerStockOrder(activeOrderDetail || activeOrderSummary)">发货：{{ activeOrderSummary.ship_status || '-' }}</span>
               <span>履约：{{ orderProgressLabel({ ...activeOrderSummary, ...activeOrderDetail }) }}</span>
               <span>发票：{{ activeOrderSummary.invoice_status || '-' }}</span>
-              <span v-if="activeOrderDetail?.delivery_mode === 'customer_stock' || activeOrderSummary.delivery_mode === 'customer_stock'">交付：购货留厂 · {{ activeOrderDetail?.delivery_warehouse_code || activeOrderSummary.delivery_warehouse_code || '客户仓' }} · {{ customerStockProgressLabel({ ...activeOrderSummary, ...activeOrderDetail }) }} · 无需发货</span>
+              <span v-if="activeOrderDetail?.delivery_mode === 'customer_stock' || activeOrderSummary.delivery_mode === 'customer_stock'" class="wide-item delivery-warehouse">交付：购货留厂 · {{ deliveryWarehouseLabel }} · {{ customerStockProgressLabel({ ...activeOrderSummary, ...activeOrderDetail }) }} · 无需发货</span>
               <span v-if="activeOrderDetail?.fulfillment_mode || activeOrderSummary.fulfillment_mode">代发场景：{{ (activeOrderDetail?.fulfillment_mode || activeOrderSummary.fulfillment_mode) === 'stock' ? '库存代发（已购货款不重复收取）' : '无库存代发' }}</span>
             </div>
           </section>
@@ -491,7 +491,7 @@ import {
   customerFulfillmentOrderFees,
   customerFulfillmentWorkbenchSections,
 } from '../lib/customer-fulfillment'
-import { isCustomerStockOrder, customerStockProgressLabel, orderProgressLabel } from '../lib/customer-stock-entry'
+import { isCustomerStockOrder, customerStockProgressLabel, customerStockWarehouseLabel, orderProgressLabel } from '../lib/customer-stock-entry'
 import { workOrderTab } from '../lib/work-order-types.js'
 import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
@@ -539,6 +539,10 @@ const fromOrderRequest = ref(0)
 const processingParams = computed(() => fromOrderRequest.value ? {processing_request_id:fromOrderRequest.value} : props.viewParams)
 const activeTab = ref(workOrderTab(props.viewParams)), activeAction = ref(''), orderQueue = ref(''), orderSearch = ref('')
 const settingsDrawerOpen = ref(false), editingDefaults = ref(false), effectiveSettings = ref(null)
+const deliveryWarehouseLabel = computed(() => customerStockWarehouseLabel(
+  effectiveSettings.value?.modes?.find(mode => mode.enabled && mode.mode === 'stock'),
+  activeOrderDetail.value?.delivery_warehouse_code || activeOrderSummary.value?.delivery_warehouse_code || '',
+))
 const settingsDrawerElement=ref(null)
 useDialogFocus(settingsDrawerOpen,settingsDrawerElement,()=>{settingsDrawerOpen.value=false})
 const activeModule = computed(() => moduleTabs.value.find(tab => tab.key === activeTab.value) || moduleTabs.value[0])
@@ -1975,6 +1979,10 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 
 .wide-item {
   grid-column: 1 / -1;
+}
+
+.delivery-warehouse {
+  overflow-wrap: anywhere;
 }
 
 .drawer-actions {

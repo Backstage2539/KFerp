@@ -33,7 +33,7 @@ test('review uses the actual order and waybill contacts, never sender or account
   assert.equal(entry.tail, '4567')
   for (const overrides of [
     { receiver:'赵*' }, { receiver:'**' }, { phone:'' }, { phone:'130****1234' }, { phone:'131****4567' },
-    { phone:'13055554567' }, { batch_id:9 }, { bulk_eligible:false }, { actual_cents:null },
+    { phone:'13055554567' }, { bulk_eligible:false }, { actual_cents:null },
     { status:'applied' }, { status:'skipped' }, { candidates:[] },
     ...[{batch_id:7},{id:88},{order_phone:''},{order_receiver:''},{version:''},{can_select:false}].map(x=>({ candidates:[{...r.candidates[0], ...x}] })),
   ]) assert.notEqual(reviewRows([{ ...r, ...overrides }], 8)[0].group, 'ready')
@@ -112,4 +112,14 @@ test('permission, malformed response and network uncertainty prevent unsafe retr
     await vm.submit()
   }
   assert.equal(fetch.mock.callCount(),2)
+})
+
+test('旧回传的行和候选不进入本次批量核对，也不制造重复冲突', async () => {
+  const { reviewRows } = await import('./shipping-return-review.js')
+  const current = row(31)
+  const old = {...row(31), batch_id:9}
+  current.candidates.push({...current.candidates[0], batch_id:9})
+  const entries = reviewRows([old, current], 8)
+  assert.equal(entries.length,1)
+  assert.equal(entries[0].group,'ready')
 })

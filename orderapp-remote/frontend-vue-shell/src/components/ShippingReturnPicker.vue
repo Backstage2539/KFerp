@@ -5,18 +5,12 @@
         <header>
           <div>
             <h3 id="return-picker-title">{{ correction ? '更正快递单号' : '选择快递单' }} · {{ orderNo }}</h3>
-            <p>{{ rows[0]?.customer_name }}<span v-if="rows[0]?.order_date"> · 订单日期 {{ rows[0].order_date }}</span></p>
+            <p>{{ batchRows[0]?.customer_name }}<span v-if="batchRows[0]?.order_date"> · 订单日期 {{ batchRows[0].order_date }}</span></p>
           </div>
           <button ref="closeButton" type="button" :disabled="busy" @click="close">关闭</button>
         </header>
-        <label v-if="batches.length > 1" class="batch-select">
-          回传批次
-          <select :value="activeBatch" :disabled="busy" @change="changeBatch(Number($event.target.value))">
-            <option v-for="id in batches" :key="id" :value="id">批次 #{{ id }}</option>
-          </select>
-        </label>
         <p v-if="correction && batchRows.length">本单已发货，请核对收件人和电话，只能重选同一快递公司的一票运单。将按所选运单登记实际运费，不重复发货、扣库或发送通知。</p>
-        <p v-else-if="batchRows.length">请核对收寄信息，勾选属于本订单的运单。同批多票可一起确认发货。</p>
+        <p v-else-if="batchRows.length">仅显示本次回传的运单。请核对收寄信息，属于本订单的多票可一起勾选确认。</p>
         <p v-else role="status">当前已无可匹配的运单，请关闭并核对本次回传明细。</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <div v-if="batchRows.length" class="scroll">
@@ -47,7 +41,7 @@
         <footer v-if="batchRows.length">
           <div>
             <strong>已选 {{ selectedRows.length }} 票<span v-if="selectedRows.length"> · {{ weightLabel }}</span> · 实际物流成本 ¥{{ (selectedCents / 100).toFixed(2) }}</strong>
-            <small v-if="!correction && selectedRows.length && selectedRows.length < rows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
+            <small v-if="!correction && selectedRows.length && selectedRows.length < batchRows.length">确认发货后，未勾选的运单不能再通过回传归入本订单。</small>
           </div>
           <button type="button" class="confirm" :disabled="busy || !canWrite || !validSelection" @click="submit">
             {{ busy ? '确认中…' : correction ? '确认更正运单' : '确认发货' }}
@@ -64,13 +58,13 @@ import { apiSend } from '../api/client'
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
+  batchId: { type: Number, required: true },
   orderId: { type: Number, required: true },
   orderNo: { type: String, default: '' },
   canWrite: { type: Boolean, default: true },
 })
-const emit = defineEmits(['close', 'saved'])
+const emit = defineEmits(['close', 'saved', 'stale'])
 const selectedIDs = ref([])
-const selectedBatch = ref(0)
 const busy = ref(false)
 const error = ref('')
 const closeButton = ref(null)
@@ -78,10 +72,9 @@ let trigger
 onMounted(() => { trigger = document.activeElement; closeButton.value?.focus() })
 onUnmounted(() => { if (trigger?.isConnected) trigger.focus() })
 
-const correction = computed(() => props.rows.some(row => row.correction))
-const batches = computed(() => [...new Set(props.rows.map(r => Number(r.batch_id)))].sort((a, b) => b - a))
-const activeBatch = computed(() => batches.value.includes(selectedBatch.value) ? selectedBatch.value : batches.value[0])
-const batchRows = computed(() => props.rows.filter(r => Number(r.batch_id) === activeBatch.value))
+const batchRows = computed(() => props.rows.filter(row => props.batchId > 0
+  && Number(row.batch_id) === props.batchId && Number(row.order_id) === props.orderId))
+const correction = computed(() => batchRows.value.some(row => row.correction))
 const selectedRows = computed(() => batchRows.value.filter(r => selectedIDs.value.includes(r.id)))
 const validSelection = computed(() => selectedRows.value.length > 0
   && selectedIDs.value.length === selectedRows.value.length
@@ -103,14 +96,9 @@ const weightLabel = computed(() => {
 })
 
 
-watch(() => batchRows.value.map(r => [r.id, r.version, r.can_select, r.correction].join(':')).join('|'), () => {
+watch(() => batchRows.value.map(r => [r.batch_id, r.order_id, r.id, r.version, r.can_select, r.correction].join(':')).join('|'), () => {
   selectedIDs.value = []
 })
-function changeBatch(id) {
-  selectedBatch.value = id
-  selectedIDs.value = []
-  error.value = ''
-}
 function close() {
   if (!busy.value) emit('close')
 }
@@ -125,6 +113,11 @@ async function submit() {
     await apiSend(`/api/orders/${props.orderId}/shipping-return-selection`, { body })
     emit('saved')
   } catch (err) {
+    if (err.code === 'shipping_return_batch_stale') {
+      selectedIDs.value = []
+      emit('stale')
+      return
+    }
     error.value = err.message || (correction.value ? '更正运单失败' : '确认发货失败')
   } finally {
     busy.value = false
@@ -134,20 +127,20 @@ async function submit() {
 <style scoped>
 .return-mask { font-family: system-ui, sans-serif; position: fixed; inset: 0; z-index: 1200; background: #0006; display: grid; place-items: center; padding: 16px; }
 section { box-sizing: border-box; background: #fff; border-radius: 10px; width: min(100%, 1000px); max-height: 90vh; overflow: auto; padding: 22px; color: #202621; }
-header, footer, .batch-select { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-h3 { margin: 0; font-size: 18px; }
+header, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+header button { flex: none; white-space: nowrap; }
+h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 p, small { font-size: 13px; color: #526257; }
 mark { background: #def3e8; color: #136744; border-radius: 3px; }
 small { display: block; margin-top: 4px; }
 header p { margin: 4px 0 0; }
-.batch-select { justify-content: start; margin: 14px 0; font-size: 14px; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; min-width: 710px; }
 th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #dce5df; font-size: 13px; }
 th { background: #f3f6f4; white-space: nowrap; }
 input { width: 17px; height: 17px; accent-color: #286248; }
 footer { flex-wrap: wrap; margin-top: 15px; font-size: 14px; }
-button, select { cursor: pointer; border: 1px solid #cad3cb; background: white; border-radius: 5px; padding: 7px 12px; font: inherit; }
+button { cursor: pointer; border: 1px solid #cad3cb; background: white; border-radius: 5px; padding: 7px 12px; font: inherit; }
 .confirm { background: #266444; color: white; border-color: #266444; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 [role=alert], .blocked { color: #9c3826; }

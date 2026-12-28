@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	app "orderapp/internal/application/sales"
@@ -125,25 +126,125 @@ func TestShippingReturnNovemberReview(t *testing.T) {
 		t.Fatalf("explicit prior-month confirmation: %+v %v", result, err)
 	}
 
-	// A fresh competing waybill in another batch must invalidate an earlier preview.
-	later, err := repo.ImportShippingReturn(ctx, "tester", "later.xlsx", "new-candidate", cfg, []d.Row{row(6, "1234")})
-	if err != nil || later.Pending != 1 || later.Rows[0].BulkEligible {
-		t.Fatalf("new batch only looked at its own candidates: %+v %v", later, err)
+	// A new file can repeat an unconfirmed tracking number. Neither duplicates
+	// nor other order matches from earlier uploads compete with this batch.
+	later, err := repo.ImportShippingReturn(ctx, "tester", "later.xlsx", "new-candidate", cfg, []d.Row{row(2, "1234")})
+	if err != nil || later.Pending != 1 || !later.Rows[0].BulkEligible {
+		t.Fatalf("old batch shadowed the new file: %+v %v", later, err)
 	}
 	reject(b.ID, original)
-	refreshed, err := repo.ShippingReturnBatch(ctx, b.ID)
-	if err != nil || refreshed.Rows[0].BulkEligible || refreshed.Rows[0].BulkReason == "" || !refreshed.Rows[1].BulkEligible {
-		t.Fatalf("old batch no longer reports real conflicts: %+v %v", refreshed, err)
+	if options, err := repo.ShippingReturnCandidates(ctx, unique); err != nil || len(options) != 0 {
+		t.Fatalf("an order with no current match fell back to earlier uploads: %+v %v", options, err)
 	}
+	if _, err = repo.RematchShippingReturn(ctx, "tester", b.ID, nil); err == nil {
+		t.Fatal("rematched stale rows")
+	}
+	refreshed, err := repo.ShippingReturnBatch(ctx, b.ID)
+	if err != nil || refreshed.Pending != 0 || refreshed.Skipped != 2 || len(refreshed.MatchedOrderIDs()) != 0 || refreshed.Rows[0].Error == "" {
+		t.Fatalf("old batch exposed pending matches: %+v %v", refreshed, err)
+	}
+	applied, err := repo.ShippingReturnBatch(ctx, other.ID)
+	if err != nil || applied.Updated != 1 || applied.Rows[0].OrderID != october || applied.Pending != 0 {
+		t.Fatalf("applied history was lost: %+v %v", applied, err)
+	}
+	badTemplate := cfg
+	badTemplate.Revision++
+	if _, err = repo.ImportShippingReturn(ctx, "tester", "nov.xlsx", "nov-preview", badTemplate, []d.Row{row(2, "1234")}); err == nil {
+		t.Fatal("import succeeded under the wrong template revision")
+	}
+	if options, err := repo.ShippingReturnCandidates(ctx, 0); err != nil || len(options) != 1 || options[0].BatchID != later.ID {
+		t.Fatalf("failed upload changed the current file: %+v %v", options, err)
+	}
+	// Force a failure while constructing the report, after the rows and audit
+	// were inserted. The previous upload and the old selection version survive.
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`CREATE FUNCTION %[1]s.reject_preview() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.payload=jsonb_set(NEW.payload,'{actual_cents}','"invalid"'); RETURN NEW; END $$;
+CREATE TRIGGER reject_preview BEFORE INSERT ON %[1]s.shipping_return_rows FOR EACH ROW EXECUTE FUNCTION %[1]s.reject_preview()`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.ImportShippingReturn(ctx, "tester", "failed.xlsx", "bad-report", cfg, []d.Row{row(8, "1234")}); err == nil {
+		t.Fatal("failed report unexpectedly committed")
+	}
+	if options, err := repo.ShippingReturnCandidates(ctx, 0); err != nil || len(options) != 1 || options[0].BatchID != later.ID || options[0].Version != choice(later.Rows[0]).Version {
+		t.Fatalf("failed report changed the active upload %+v %v", options, err)
+	}
+	// Reactivating an old file may not revive the old tab's confirmation.
+	refreshed, err = repo.ImportShippingReturn(ctx, "tester", "nov.xlsx", "nov-preview", cfg, []d.Row{row(2, "1234"), row(3, "5678")})
+	if err != nil || refreshed.ID != b.ID || refreshed.Pending != 2 || !refreshed.Rows[0].BulkEligible {
+		t.Fatalf("restored batch %+v %v", refreshed, err)
+	}
+	reject(b.ID, original)
 	// Even without a second waybill a new, earlier matching order makes the match ambiguous.
 	order("2026-10-18", "5678")
-	reject(b.ID, choice(current.Rows[1]))
+	reject(b.ID, choice(refreshed.Rows[1]))
 	refreshed, err = repo.ShippingReturnBatch(ctx, b.ID)
 	if err != nil || len(refreshed.Rows[1].Candidates) != 2 || refreshed.Rows[1].BulkEligible {
 		t.Fatalf("prior month ambiguity not retained: %+v %v", refreshed, err)
 	}
 	if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s.order_shipping_trackings WHERE order_id IN ($1,$2,$3)", schema), nov, dec, unique).Scan(&shipped); err != nil || shipped != 0 {
 		t.Fatalf("invalid or stale review left %d tracking records, %v", shipped, err)
+	}
+	if result, err := repo.ConfirmShippingReturn(ctx, "tester", refreshed.ID, choice(refreshed.Rows[0])); err != nil || result.Updated != 1 {
+		t.Fatalf("fresh confirmation of a previously pending waybill: %+v %v", result, err)
+	}
+}
+
+func TestShippingReturnUploadFencesStaleConfirm(t *testing.T) {
+	f := newFulfillmentEditFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	repo := sp.NewRepository(f.pool, f.schema)
+	cfg := d.DefaultTemplate()
+	cfg.CarrierID = 1
+	if current, rows, err := repo.ShippingReturnCandidateSnapshot(ctx, 0); err != nil || current != 0 || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty installation: current=%d rows=%v err=%v", current, rows, err)
+	}
+	incoming := []d.Row{{RowNo: 2, TrackingNo: "SF-FENCE", Receiver: "测*", Phone: "138****0000", Status: "pending", ActualCents: 610}}
+	old, err := repo.ImportShippingReturn(ctx, "tester", "old.xlsx", "first", cfg, incoming)
+	if err != nil || old.Pending != 1 {
+		t.Fatalf("initial %+v %v", old, err)
+	}
+	// An upgraded installation has batches and no explicit pointer yet.
+	if _, err = f.pool.Exec(ctx, fmt.Sprintf("DELETE FROM %s.shipping_return_current", f.schema)); err != nil {
+		t.Fatal(err)
+	}
+	current, rows, err := repo.ShippingReturnCandidateSnapshot(ctx, 0)
+	if err != nil || current != old.ID || len(rows) != 1 {
+		t.Fatalf("legacy fallback %d %+v %v", current, rows, err)
+	}
+
+	// Pause the upload after acquiring the freight lock; a simultaneous request
+	// from the previous tab must re-check the active file after the lock wait.
+	barrier, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer barrier.Rollback(ctx)
+	if _, err = barrier.Exec(ctx, fmt.Sprintf("LOCK TABLE %s.shipping_return_batches IN SHARE MODE", f.schema)); err != nil {
+		t.Fatal(err)
+	}
+	pid := int(barrier.Conn().PgConn().PID())
+	uploaded := make(chan error, 1)
+	go func() {
+		_, err := repo.ImportShippingReturn(ctx, "tester", "next.xlsx", "next", cfg, incoming)
+		uploaded <- err
+	}()
+	waitFulfillmentEditLock(t, ctx, f.pool, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, pid)
+	selected := make(chan error, 1)
+	go func() {
+		c := rows[0]
+		_, err := repo.SelectShippingReturn(ctx, "tester", c.OrderID, c.ID, c.Version)
+		selected <- err
+	}()
+	waitFulfillmentEditLock(t, ctx, f.pool, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity u JOIN pg_stat_activity s ON u.pid=ANY(pg_blocking_pids(s.pid)) WHERE $1=ANY(pg_blocking_pids(u.pid)))`, pid)
+	if err = barrier.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-uploaded; err != nil {
+		t.Fatal(err)
+	}
+	if err = <-selected; err != app.StaleShippingReturnBatch {
+		t.Fatalf("stale confirmation after waiting: %v", err)
 	}
 }
 

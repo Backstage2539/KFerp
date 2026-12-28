@@ -762,6 +762,7 @@ test('已发货代发只更正本单收件信息，显式移除单票后可手�
       receiver_address: saved.receiver_address, actual_cents: 1380, billed_cents: 1500,
     })
     if (path.endsWith('/shipping-return-candidates')) return response({
+      current_batch_id: 9,
       rows: saved.ship_tracking_no ? [] : [41, 42].map(id => ({ order_id: 117, id, batch_id: 9, version: 'v3', tracking_no: id === 41 ? 'SF-C' : 'SF-B',
         can_select: true, correction: true, bulk_eligible: false, actual_cents: 1280, order_receiver: '张测试', order_phone: '13800000000' })),
     })

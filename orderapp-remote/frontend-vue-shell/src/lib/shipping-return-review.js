@@ -1,3 +1,4 @@
+import { currentReturnRows } from './shipping-return-upload.js'
 import { apiSend } from '../api/client.js'
 
 export function cleanReturnPhone(value) {
@@ -27,7 +28,8 @@ function sameRecipient(row, order) {
   return at < recipient.length - end.length
 }
 
-export function reviewRows(rows, batchId) {
+export function reviewRows(report, batchId) {
+  const rows = currentReturnRows(report, batchId)
   // Count before applying any display filter, including blocked candidates.
   const orders = new Map(), tracks = new Map(), ids = new Map()
   const trackingKey = row => String(row.tracking_no || '').trim().toUpperCase()

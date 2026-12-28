@@ -4,7 +4,7 @@
       <section role="dialog" aria-modal="true" aria-labelledby="sf-review-title">
         <header>
           <div>
-            <h2 id="sf-review-title">{{ results ? '回填结果' : '批量核对与回填' }} · 批次 #{{ batchId }}</h2>
+            <h2 id="sf-review-title">{{ results ? '本次回填结果' : '本次回传 · 批量核对与回填' }}</h2>
             <p v-if="results" role="status">已确认 {{ succeeded.length }} 单，实际运费 {{ cost(succeeded) }}，其余 {{ results.length - succeeded.length }} 单请核对结果。</p>
             <p v-else>共 {{ rows.length }} 行。按快递下单日排除后续订单。请核对两侧收件人和电话后四位，只有同月、双方唯一且可发货的订单可批量回填。</p>
           </div>
@@ -92,7 +92,7 @@
           </button>
         </footer>
         <footer v-else>
-          <p>已确认的运单无需重复操作。结果待核实或未提交时，请先刷新批次重新核对。</p>
+          <p>已确认的运单无需重复操作。结果待核实或未提交时，请先刷新核对表。</p>
           <button type="button" class="primary" @click="emit('refresh')">刷新核对表</button>
         </footer>
       </section>

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/labstack/echo/v4"
+	"net/http"
 	"net/http/httptest"
 	salesapp "orderapp/internal/application/sales"
 	d "orderapp/internal/domain/shippingreturn"
 	sp "orderapp/internal/infrastructure/postgres/sales"
 	saleshttp "orderapp/internal/interfaces/http/sales"
+	"strings"
 	"testing"
 )
 
@@ -126,4 +128,35 @@ func TestShippingReturnBatchFilteredOrdersHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	list("", 1)
+	// A successfully uploaded file with no candidates is still the current
+	// one. The previous order remains readable as history, never as a filter.
+	empty := importRows("no-matches", []d.Row{skipped})
+	var options struct {
+		Current int64 `json:"current_batch_id"`
+		Rows    []d.Row
+	}
+	get("/api/orders/shipping-return-candidates", &options)
+	if options.Current != empty.ID || options.Rows == nil || len(options.Rows) != 0 {
+		t.Fatalf("empty upload fell back to previous candidates: %+v", options)
+	}
+	var old struct {
+		Current          int64 `json:"current_batch_id"`
+		Updated, Pending int
+		Rows             []d.Row
+	}
+	get(path, &old)
+	if old.Current != empty.ID || old.Updated != 1 || old.Pending != 0 || old.Rows[0].OrderID != f.request.OrderID || old.Rows[1].Status != "skipped" {
+		t.Fatalf("wrong historical batch %+v", old)
+	}
+	for _, req := range []*http.Request{
+		httptest.NewRequest("GET", fmt.Sprintf("/api/orders?shipping_return_batch_id=%d", b.ID), nil),
+		httptest.NewRequest("POST", "/api/orders/shipping-return-rematch", strings.NewReader(fmt.Sprintf(`{"batch_id":%d}`, b.ID))),
+	} {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "shipping_return_batch_stale") {
+			t.Fatalf("stale %s returned %d %s", req.URL, w.Code, w.Body)
+		}
+	}
 }
