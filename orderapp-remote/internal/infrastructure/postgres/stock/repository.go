@@ -1809,32 +1809,34 @@ type finishedAdjustmentBatch struct {
 
 func finishedStockBatchesForAdjustmentTx(ctx context.Context, tx pgx.Tx, schema string, productID, bomSpecID, specG int64, warehouse string, ownerCustomerID int64) ([]finishedAdjustmentBatch, error) {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		WITH locked AS (
+			SELECT b.*,l.id ledger_id,l.owner_customer_id ledger_owner,l.source_doc_type ledger_source,l.qty_change_units ledger_units
+			FROM %[1]s.stock_batches b
+			LEFT JOIN LATERAL (
+				SELECT id,warehouse,owner_customer_id,source_doc_type,qty_change_units
+				FROM %[1]s.stock_ledger_entries l
+				WHERE l.source_batch_code=b.batch_code AND l.item_type=b.item_type AND l.item_id=b.item_id
+				  AND l.bom_spec_id=b.bom_spec_id AND l.spec_g=b.spec_g
+				ORDER BY id DESC LIMIT 1
+			) l ON true
+			WHERE b.item_type=$1 AND b.item_id=$2 AND b.bom_spec_id=$3 AND b.spec_g=$4
+			  AND COALESCE(l.warehouse,'finished_goods')=$5
+			ORDER BY b.created_at,b.id FOR UPDATE OF b
+		)
 		SELECT b.id,b.batch_code,b.remaining_g,b.remaining_units,COALESCE(b.unit_cost,0)::float8,
 		       b.qty_g,b.qty_units,COALESCE(b.source_doc_type,''),COALESCE(b.source_doc_id,0),COALESCE(b.source_batch_id,''),
 		       b.owner_customer_id,
 		       -- Some old shipment rows omitted the owner. Only a matching
 		       -- receipt of this lot in this warehouse can establish ownership.
-		       COALESCE(CASE WHEN b.owner_customer_id>0 AND last_ledger.owner_customer_id=0
-		                         AND last_ledger.source_doc_type='sales_order_shipment' AND last_ledger.qty_change_units<0
+		       COALESCE(CASE WHEN b.owner_customer_id>0 AND b.ledger_owner=0
+		                         AND b.ledger_source='sales_order_shipment' AND b.ledger_units<0
 		         THEN (SELECT l.owner_customer_id FROM %[1]s.stock_ledger_entries l
 		               WHERE l.source_batch_code=b.batch_code AND l.item_type=b.item_type AND l.item_id=b.item_id
 		                 AND l.bom_spec_id=b.bom_spec_id AND l.bom_variant_id=b.bom_variant_id AND l.spec_g=b.spec_g
-		                 AND l.warehouse=last_ledger.warehouse AND l.qty_change_units>0 AND l.id<last_ledger.id
+		                 AND l.warehouse=$5 AND l.qty_change_units>0 AND l.id<b.ledger_id
 		               ORDER BY l.id DESC LIMIT 1)
-		         ELSE last_ledger.owner_customer_id END,0)
-		FROM %[1]s.stock_batches b
-		LEFT JOIN LATERAL (
-			SELECT l.id,l.warehouse,l.owner_customer_id,l.source_doc_type,l.qty_change_units
-			FROM %[1]s.stock_ledger_entries l
-			WHERE l.source_batch_code=b.batch_code
-			  AND l.item_type=b.item_type AND l.item_id=b.item_id
-			  AND l.bom_spec_id=b.bom_spec_id AND l.spec_g=b.spec_g
-			ORDER BY l.id DESC LIMIT 1
-		) last_ledger ON true
-		WHERE b.item_type=$1 AND b.item_id=$2 AND b.bom_spec_id=$3 AND b.spec_g=$4
-		  AND COALESCE(last_ledger.warehouse,'finished_goods')=$5
-		ORDER BY b.created_at,b.id
-		FOR UPDATE OF b
+		         ELSE b.ledger_owner END,0)
+		FROM locked b ORDER BY b.created_at,b.id
 	`, schema), itemTypeFinishedProduct, productID, bomSpecID, specG, warehouse)
 	if err != nil {
 		return nil, err
