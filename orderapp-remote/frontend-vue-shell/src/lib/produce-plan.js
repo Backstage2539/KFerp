@@ -183,6 +183,12 @@ function productionSalesQuantity(row, kind) {
 }
 
 export function productionSalesQuantityLabel(rows, kind = 'need') {
+  // A closed plan with zero outstanding demand did not necessarily consume
+  // stock. Only unplanned demand contributes to the current stock/gap columns.
+  if (kind !== 'need' && rows?.length) {
+    rows = rows.filter(row => !row.demand_status || row.demand_status === 'unplanned')
+    if (!rows.length) return '—'
+  }
   const totals = new Map()
   let unknown = false
   for (const row of rows || []) {
@@ -201,7 +207,7 @@ export function groupProductionDemands(rows) {
     const key = String(row.parent_product_id || row.product_id)
     if (!groups.has(key)) groups.set(key, { key, product_id: Number(key), product: row.parent_product_name || row.product, rows: [], specs: [], specMap: new Map() })
     const group = groups.get(key)
-    const specKey = row.bom_spec_id ? `bom:${row.bom_spec_id}` : `legacy:${row.product_id}:${row.spec_label || row.spec_g}:${row.sales_unit}`
+    const specKey = row.bom_spec_id ? `bom:${row.bom_spec_id}:${row.bom_variant_id || 0}` : `legacy:${row.product_id}:${row.spec_label || row.spec_g}:${row.sales_unit}`
     if (!group.specMap.has(specKey)) {
       const spec = { key: `${key}:${specKey}`, label: row.spec_label || (row.spec_g > 0 ? `${row.spec_g}g` : '规格待确认'), rows: [] }
       group.specMap.set(specKey, spec)
@@ -212,6 +218,7 @@ export function groupProductionDemands(rows) {
   }
   for (const group of groups.values()) {
     for (const entry of [group, ...group.specs]) {
+      entry.plans = [...new Map(entry.rows.filter(row => row.production_plan_id).map(row => [row.production_plan_id, row])).values()]
       entry.need_label = productionSalesQuantityLabel(entry.rows)
       const weight = entry.rows.reduce((total, row) => total + Math.max(0, Number(row.need_g || 0)), 0)
       entry.need_weight_label = weight > 0 ? `${Number((weight / 1000).toFixed(6))} kg` : ''

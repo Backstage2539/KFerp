@@ -9,6 +9,7 @@ import (
 	productionapp "orderapp/internal/application/production"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
 	customerstock "orderapp/internal/infrastructure/postgres/customerstock"
+	"orderapp/internal/infrastructure/postgres/productioncredit"
 	"strings"
 	"time"
 
@@ -1170,39 +1171,25 @@ func completeOrderIfAllRunningDone(ctx context.Context, tx pgx.Tx, schema, order
 }
 
 func orderHasRemainingProductionGapTx(ctx context.Context, tx pgx.Tx, schema, orderNo string) (bool, error) {
-	// Canonical specs use inventory units; display names such as “袋” carry no weight.
-	// Shared output is apportioned across its linked orders, so it cannot complete
-	// every order independently with the same units.
-	var canonicalGap bool
-	err := tx.QueryRow(ctx, fmt.Sprintf(`
- WITH need AS (
-   SELECT oi.product_id,oi.bom_spec_id,SUM(oi.qty) AS units,
-     BOOL_OR(COALESCE(d.decision,'')='produce') AS force_produce
-   FROM %[1]s.orders o JOIN %[1]s.order_items oi ON oi.order_id=o.id
-   LEFT JOIN %[1]s.order_stock_decisions d ON d.order_id=o.id
-   WHERE o.order_no=$1 AND NOT o.is_void AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND COALESCE(oi.bom_spec_id,0)>0
-   GROUP BY oi.product_id,oi.bom_spec_id
- ), produced AS (
-   SELECT p.product_id,p.bom_spec_id,SUM(p.finished_units::numeric * n.units / NULLIF(peers.units,0)) AS units
-   FROM %[1]s.production_logs p JOIN need n USING(product_id,bom_spec_id)
-   CROSS JOIN LATERAL (
-     SELECT SUM(i.qty) AS units FROM %[1]s.orders o JOIN %[1]s.order_items i ON i.order_id=o.id
-     WHERE o.order_no=ANY(string_to_array(replace(p.order_nos,' ',''),','))
-       AND NOT o.is_void AND COALESCE(to_jsonb(o)->>'resolution_status','open') NOT IN('closed','cancelled') AND NOT COALESCE((to_jsonb(o)->>'fulfillment_paused')::boolean,false) AND i.product_id=p.product_id AND i.bom_spec_id=p.bom_spec_id
-   ) peers
-   WHERE $1=ANY(string_to_array(replace(p.order_nos,' ',''),','))
-   GROUP BY p.product_id,p.bom_spec_id
- ), allocated AS (
-   SELECT a.product_id,a.bom_spec_id,SUM(a.allocated_units) AS units
-   FROM %[1]s.order_stock_batch_allocations a JOIN %[1]s.orders o ON o.id=a.order_id
-   WHERE o.order_no=$1 GROUP BY a.product_id,a.bom_spec_id
- )
- SELECT EXISTS(SELECT 1 FROM need n LEFT JOIN produced p USING(product_id,bom_spec_id)
- LEFT JOIN allocated a USING(product_id,bom_spec_id)
- WHERE GREATEST(COALESCE(p.units,0),CASE WHEN n.force_produce THEN 0 ELSE COALESCE(a.units,0) END)<n.units)
- `, schema), orderNo).Scan(&canonicalGap)
-	if err != nil || canonicalGap {
-		return canonicalGap, err
+	// Replay canonical quantities in inventory units. Legacy display-weight
+	// rows retain their existing gram-based checks below.
+	var orderID int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT id FROM %s.orders WHERE order_no=$1", schema), orderNo).Scan(&orderID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true, nil
+		}
+		return false, err
+	}
+	credits, err := productioncredit.Load(ctx, tx, schema, []int64{orderID})
+	if err != nil {
+		return false, err
+	}
+	credit, ok := credits[orderID]
+	if !ok || credit.HasGap || credit.Running {
+		return true, nil
+	}
+	if !credit.HasLegacy {
+		return false, nil
 	}
 	q := fmt.Sprintf(`
 		WITH target_order AS (

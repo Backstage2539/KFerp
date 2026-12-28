@@ -22,7 +22,7 @@ func TestStoppedPlanDoesNotHideReopenedRemainingDemand(t *testing.T) {
  INSERT INTO %[1]s.production_plan_items VALUES(1,1,10,11,12,0,1,'REOPEN','active','[]');
  INSERT INTO %[1]s.work_orders VALUES(1,1,'STOPPED-REMAINDER','stopped'),(2,1,'PRESERVED-COMPLETED','completed');
  `, schema))
-	rows, err := splitStructuredProductionDemandRow(ctx, pool, schema, UnprodNeedRow{ProductID: 10, BomSpecID: 11, BomVariantID: 12, InventoryQtyPerSalesUnit: 1, InventoryUnit: "袋", OrderDetails: []app.ProductionDemandOrder{{OrderItemID: 1, OrderID: 1, OrderNo: "REOPEN", Quantity: 3}}})
+	rows, err := NewRepository(pool, schema).splitUnproducedNeedsByProductionPlan(ctx, []UnprodNeedRow{{ProductID: 10, BomSpecID: 11, BomVariantID: 12, InventoryQtyPerSalesUnit: 1, InventoryUnit: "袋", OrderDetails: []app.ProductionDemandOrder{{OrderItemID: 1, OrderID: 1, OrderNo: "REOPEN", Quantity: 3}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
