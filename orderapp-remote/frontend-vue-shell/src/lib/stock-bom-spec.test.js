@@ -81,15 +81,17 @@ test('legacy finished writes keep spec_g and loose gram compatibility', () => {
   })
 })
 
-test('finished transfer and adjustment views select BOM specs from current inventory catalog', () => {
+test('finished transfers use catalog specs and counts use warehouse stock specs', () => {
   for (const file of ['FinishedTransfersView.vue', 'StockAdjustmentsView.vue']) {
     const source = readFileSync(resolve(here, `../views/${file}`), 'utf8')
-    assert.match(source, /\/api\/products\/inventory\?limit=200/)
     assert.match(source, /BOM 规格/)
     assert.doesNotMatch(source, /bom_variant_id/)
   }
   const transfer = readFileSync(resolve(here, '../views/FinishedTransfersView.vue'), 'utf8')
   const adjustment = readFileSync(resolve(here, '../views/StockAdjustmentsView.vue'), 'utf8')
+  assert.match(transfer, /\/api\/products\/inventory\?limit=200/)
+  assert.match(adjustment, /\/api\/stock\/adjustment-options/)
+  assert.doesNotMatch(adjustment, /\/api\/products\/inventory/)
   assert.match(transfer, /buildFinishedTransferPayload/)
   assert.match(adjustment, /buildFinishedAdjustmentPayload/)
 })

@@ -39,10 +39,10 @@ test('PR-605 stock entries show refreshed source warehouse balances and retire o
 })
 
 test('PR-605 stock adjustment initializes warehouse quantity and supports discrete batch cost', () => {
-  assert.match(stockAdjustments, /\/api\/stock\/material-balances/)
+  assert.match(stockAdjustments, /\/api\/stock\/adjustment-options/)
   assert.match(stockAdjustments, /当前仓库账面库存/)
   assert.match(stockAdjustments, /initializeMaterialTargetFromBalance/)
-  assert.match(stockAdjustments, /request !== materialBalanceRequest/)
+  assert.match(stockAdjustments, /request !== stockRequest/)
   assert.doesNotMatch(stockAdjustments, /filter\(\(material\) => isMaterialWeight\(material\)\)/)
   assert.doesNotMatch(stockAdjustments, /当前只支持重量物料/)
   assert.doesNotMatch(stockAdjustments, /!isSelectedMaterialWeight/)
