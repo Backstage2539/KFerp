@@ -198,9 +198,10 @@
           </div>
           <div class="panel-head-actions">
             <span class="muted">已选 {{ insufficientSelection.selectedCount }} / {{ insufficientSelection.total }}</span>
-            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号" aria-label="搜索待计划需求" />
+            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号" aria-label="搜索当前状态下的生产需求" />
           </div>
         </div>
+        <p class="muted demand-lookup-note">查历史订单时，需求状态选“全部”后搜索订单号。计划完工后，请在订单履约进度中核对整单发货条件。</p>
         <div class="table-wrap drag-scroll-wrap" aria-label="待生产需求横向滚动表格">
           <table class="demand-table" data-auto-pagination="off">
             <thead>
@@ -238,6 +239,9 @@
                     <td>{{ spec.label }}</td><td>{{ spec.need_label }}<small v-if="spec.need_weight_label">{{ spec.need_weight_label }}</small></td><td>{{ spec.available_label }}</td><td><strong>{{ spec.gap_label }}</strong></td>
                     <td class="demand-status-cell">
                       <span v-for="status in [...new Set(spec.rows.map(row => row.blocking_reason ? '配置异常' : productionDemandStatusLabel(row.demand_status)))]" :key="status" class="status">{{ status }}</span>
+                      <button v-for="related in spec.plans"
+                        :key="related.production_plan_id" class="link-button plan-no-button" type="button"
+                        @click="openProductionPlanDetail({ id: related.production_plan_id })">{{ related.production_plan_no }}</button>
                       <p v-for="reason in productionDemandBlockingReasons(spec.rows)" :key="reason" class="demand-blocking-reason">{{ reason }}</p>
                     </td>
                   </tr>
@@ -949,9 +953,12 @@ const hasSelectedRows = computed(() => selectedKeys().length > 0)
 const stockInsufficientRows = computed(() => rows.value.filter((row) => String(row.blocking_reason || '').trim() || productionDemandGapQuantity(row) > 0 || String(row.demand_status || 'unplanned') !== 'unplanned'))
 const filteredStockInsufficientRows = computed(() => {
   const keyword = demandKeyword.value.trim().toLocaleLowerCase('zh-CN')
+  // Keep the default queue focused on shortages, but don't discard a covered
+  // order before an explicit lookup. Selection still requires a positive gap.
+  const visibleRows = keyword || !filters.demand_status ? rows.value : stockInsufficientRows.value
   const sourceRows = demandSourceFilter.value
-    ? stockInsufficientRows.value.filter((row) => demandSourceKey(row) === demandSourceFilter.value)
-    : stockInsufficientRows.value
+    ? visibleRows.filter((row) => demandSourceKey(row) === demandSourceFilter.value)
+    : visibleRows
   if (!keyword) return sourceRows
   return sourceRows.filter((row) => [
     row.product,
@@ -1536,7 +1543,7 @@ function toggleInsufficientRow(row, checked) {
 function startTableScrollDrag(event) {
   if (event.button !== 0) return
   const target = event.target
-  const interactive = target?.closest?.('button,input,select,textarea,a,label')
+  const interactive = target?.closest?.('button,input,select,textarea,a,label,summary')
   if (interactive) return
   const wrap = target?.closest?.('.drag-scroll-wrap')
   if (!wrap || (wrap.scrollWidth <= wrap.clientWidth && wrap.scrollHeight <= wrap.clientHeight)) return

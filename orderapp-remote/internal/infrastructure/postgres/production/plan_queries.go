@@ -272,17 +272,13 @@ func (r Repository) splitUnproducedNeedsByProductionPlanQuery(ctx context.Contex
 	if len(rows) == 0 {
 		return rows, nil
 	}
-	parts, err := r.fetchProductionDemandPartsQuery(ctx, queryer, rows)
+	states, err := structuredDemandPlanStates(ctx, queryer, r.schema, rows)
 	if err != nil {
 		return nil, err
 	}
-	if len(parts) == 0 {
-		for i := range rows {
-			rows[i].DemandStatus = "unplanned"
-			rows[i].DemandStatusLabel = productionDemandStatusLabel("unplanned")
-			rows[i].DemandSelectable = productionDemandHasGap(rows[i]) && strings.TrimSpace(rows[i].BlockingReason) == ""
-		}
-		return rows, nil
+	parts, err := r.fetchProductionDemandPartsQuery(ctx, queryer, rows)
+	if err != nil {
+		return nil, err
 	}
 	partsByKey := map[string][]productionDemandPart{}
 	for _, part := range parts {
@@ -292,11 +288,7 @@ func (r Repository) splitUnproducedNeedsByProductionPlanQuery(ctx context.Contex
 	out := make([]UnprodNeedRow, 0, len(rows))
 	for _, row := range rows {
 		if len(row.OrderDetails) > 0 {
-			structured, err := splitStructuredProductionDemandRow(ctx, queryer, r.schema, row)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, structured...)
+			out = append(out, splitStructuredProductionDemandRow(row, states)...)
 			continue
 		}
 		rowParts := filterProductionDemandPartsForRow(partsByKey[producePlanKey(row.ProductID, row.SpecG)], row.OrderNos)
@@ -309,6 +301,7 @@ func (r Repository) splitUnproducedNeedsByProductionPlanQuery(ctx context.Contex
 		}
 		out = append(out, splitProductionDemandRowByParts(row, rowParts)...)
 	}
+	applyFactoryDemandBudget(out)
 	return out, nil
 }
 
@@ -394,11 +387,7 @@ func splitProductionDemandRowByParts(row UnprodNeedRow, parts []productionDemand
 			}
 			group.row.DemandSelectable = productionDemandHasGap(group.row) && strings.TrimSpace(group.row.BlockingReason) == ""
 		} else {
-			group.row.GapG = group.row.NeedG
-			if group.row.InventoryQtyPerSalesUnit > 0 {
-				group.row.GapSalesSpecCount = group.row.SalesSpecCount
-				group.row.GapInventoryQty = group.row.NeedInventoryQty
-			}
+			group.row.GapG, group.row.GapSalesSpecCount, group.row.GapInventoryQty = 0, 0, 0
 			group.row.DemandSelectable = false
 		}
 		out = append(out, group.row)
@@ -564,7 +553,7 @@ func productionDemandPartRequestTuples(rows []UnprodNeedRow) ([]int64, []int64, 
 	specGs := make([]int64, 0)
 	orderNos := make([]string, 0)
 	for _, row := range rows {
-		if row.ProductID <= 0 || row.SpecG <= 0 {
+		if len(row.OrderDetails) > 0 || row.ProductID <= 0 || row.SpecG <= 0 {
 			continue
 		}
 		refs := make([]string, 0)

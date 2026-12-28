@@ -32,6 +32,11 @@ test('complete plan setup initializes real Vue watchers and keeps group paginati
   const scope = Vue.effectScope()
   try {
     const state = scope.run(() => component.setup({ embedded: true, viewParams: {}, customerContextId: 0 }, { expose() {} }))
+    const doc = new JSDOM('<div class="drag-scroll-wrap"><details><summary><span>历史订单</span></summary></details></div>').window.document
+    const wrap = doc.querySelector('.drag-scroll-wrap')
+    Object.defineProperty(wrap, 'scrollWidth', { value: 1000 })
+    state.startTableScrollDrag({ button: 0, pointerId: 1, target: doc.querySelector('summary span') })
+    assert.equal(wrap.classList.contains('is-dragging-scroll'), false)
     assert.deepEqual(state.pagedDemandGroups.value, [])
     state.rows.value = Array.from({ length: 21 }, (_, i) => demand({ product_id: i + 1, parent_product_id: i + 1, selection_key: `row-${i}` }))
     await Vue.nextTick()
@@ -50,6 +55,19 @@ test('complete plan setup initializes real Vue watchers and keeps group paginati
     await Vue.nextTick()
     assert.deepEqual(state.stockInsufficientRows.value.map(row => row.selection_key), ['needs-production', 'blocked'])
     assert.deepEqual(plan.buildProductionGroupSelection(state.rows.value, {}, true), { 'needs-production': true })
+    // The default work queue stays actionable. All and search must also find
+    // stock-covered orders without making them eligible for another plan.
+    state.rows.value = [
+      demand({ selection_key: 'covered', order_nos: 'SO-COVERED', gap_inventory_qty: 0, gap_sales_spec_count: 0 }),
+      demand({ selection_key: 'open', order_nos: 'SO-OPEN' }),
+    ]
+    state.demandKeyword.value = 'SO-COVERED'
+    assert.deepEqual(state.filteredStockInsufficientRows.value.map(row => row.selection_key), ['covered'])
+    assert.equal(state.insufficientSelection.value.total, 0)
+    state.demandKeyword.value = ''
+    state.demandStatusFilter.value = ''
+    assert.equal(state.filteredStockInsufficientRows.value.length, 2)
+    assert.equal(state.insufficientSelection.value.total, 1)
   } finally {
     scope.stop()
   }
@@ -127,6 +145,15 @@ test('BOM configuration errors preserve known sales quantities and frozen stock 
   assert.equal(plan.productionSalesQuantityLabel([legacy]), '件数待确认')
 })
 
+test('planned orders are not shown as current stock deductions or new shortages', () => {
+  const done = demand({ demand_status: 'completed', production_plan_id: 20, production_plan_no: 'PP-0000000020', gap_inventory_qty: 0, gap_sales_spec_count: 0 })
+  const active = demand({ demand_status: 'in_production', gap_inventory_qty: 1 })
+  assert.equal(plan.productionSalesQuantityLabel([done], 'available'), '—')
+  assert.equal(plan.productionSalesQuantityLabel([active], 'gap'), '—')
+  assert.equal(plan.productionSalesQuantityLabel([done, active]), '4 袋')
+  assert.equal(plan.productionSalesQuantityLabel([done, active, demand({ gap_inventory_qty: 1, gap_sales_spec_count: 1 })], 'available'), '1 袋')
+})
+
 test('configuration reasons are visible without expanding orders and known BOM errors explain the remedy', async () => {
   const source = fs.readFileSync(new URL('../views/ProducePlanView.vue', import.meta.url), 'utf8')
   const start = source.indexOf('<table class="demand-table"')
@@ -136,13 +163,15 @@ test('configuration reasons are visible without expanding orders and known BOM e
   const js = code.replace(/import \{([^}]+)\} from "vue"/g, (_, names) => `const {${names.replace(/ as /g, ':')}} = Vue`).replace('export function render', 'function render')
   const render = new Function('Vue', js + '\nreturn render')(Vue)
   const reason = 'BOM 缺少物料明细，请完善对应版本后刷新需求。'
-  const rows = [demand({ blocking_reason: reason }), demand({ selection_key: 'b', blocking_reason: reason })]
+  const rows = [demand({ blocking_reason: reason }), demand({ selection_key: 'b', blocking_reason: reason }),
+    demand({ selection_key: 'done', demand_status: 'completed', production_plan_id: 20, production_plan_no: 'PP-0000000020' })]
   const html = await renderToString(Vue.createSSRApp({ render, setup: () => ({ ...plan,
     stockInsufficientRows: rows, pagedDemandGroups: plan.groupProductionDemands(rows), collapsedDemandGroups: {}, selected: {},
     filteredStockInsufficientRows: rows, demandPanelEmptyText: '暂无待计划需求',
     productionDemandSelectionKey: row => row.selection_key, toggleDemandGroup() {},
   }) }))
   const outsideOrderDetails = html.replace(/<details>[\s\S]*?<\/details>/g, '')
+  assert.match(outsideOrderDetails, /PP-0000000020/)
   assert.ok(outsideOrderDetails.includes(reason), 'blocking reason must be visible outside collapsed order details')
   assert.equal(outsideOrderDetails.split(reason).length - 1, 1, 'duplicate reasons should be combined per specification')
   assert.match(html, /aria-label="选择规格 [^"]+"[^>]*disabled/)
@@ -209,3 +238,13 @@ test('actual demand table renders backend order quantities and customer traceabi
 })
 
 // Mounted refresh and selection revalidation are covered by production-plan-unified-draft.test.js.
+
+test('historical plans stay with their frozen variant and appear once per group', () => {
+  const history = { demand_status: 'completed', production_plan_id: 42, production_plan_no: 'PP-42', bom_variant_id: 21 }
+  const [group] = plan.groupProductionDemands([
+    demand(history), demand({ ...history, order_nos: 'SO-2' }), demand({ bom_variant_id: 22, order_nos: 'SO-3' }),
+  ])
+  assert.equal(group.specs.length, 2)
+  assert.deepEqual(group.specs[0].plans.map(row => row.production_plan_no), ['PP-42'])
+  assert.deepEqual(group.specs[1].plans, [])
+})

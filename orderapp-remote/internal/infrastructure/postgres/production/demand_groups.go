@@ -106,29 +106,35 @@ func (r Repository) attachProductionDemandBOMConfiguration(ctx context.Context, 
 	return nil
 }
 
-func splitStructuredProductionDemandRow(ctx context.Context, q productionDemandQueryer, schema string, row UnprodNeedRow) ([]UnprodNeedRow, error) {
-	ids := []int64{}
-	detailByID := map[int64]app.ProductionDemandOrder{}
-	for _, d := range row.OrderDetails {
-		ids = append(ids, d.OrderItemID)
-		detailByID[d.OrderItemID] = d
+// Look up all order lines in one round trip, including unit-based products
+// whose legacy gram key is zero. A plan with structured sources covers only
+// those source lines, even when order_nos also contains a different order.
+func structuredDemandPlanStates(ctx context.Context, q productionDemandQueryer, schema string, demands []UnprodNeedRow) (map[int64]productionDemandPlanState, error) {
+	var ids, specs []int64
+	for _, row := range demands {
+		for _, d := range row.OrderDetails {
+			ids = append(ids, d.OrderItemID)
+			specs = append(specs, row.SpecG)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
 	}
 	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT oi.id,COALESCE(plan.id,0),COALESCE(plan.plan_no,''),COALESCE(plan.status,''),COALESCE(plan.wo_id,0),COALESCE(plan.wo_no,''),COALESCE(plan.wo_status,'')
- FROM %[1]s.order_items oi JOIN %[1]s.orders o ON o.id=oi.order_id
+ FROM unnest($1::bigint[],$2::bigint[]) req(item_id,spec_g) JOIN %[1]s.order_items oi ON oi.id=req.item_id JOIN %[1]s.orders o ON o.id=oi.order_id
  LEFT JOIN LATERAL (
   SELECT pp.id,pp.plan_no,pp.status,wo.id wo_id,wo.work_order_no wo_no,wo.status wo_status
   FROM %[1]s.production_plan_items pi JOIN %[1]s.production_plans pp ON pp.id=pi.production_plan_id LEFT JOIN %[1]s.work_orders wo ON wo.production_plan_item_id=pi.id
   WHERE pp.status NOT IN('cancelled','stopped') AND pi.replan_status<>'withdrawn' AND COALESCE(wo.status,'') NOT IN('cancelled','stopped') AND pi.product_id=oi.product_id
    AND ((jsonb_array_length(pi.demand_sources_json)>0 AND EXISTS(SELECT 1 FROM jsonb_array_elements(pi.demand_sources_json) AS demand_source(value) WHERE (demand_source.value->>'order_item_id')::bigint=oi.id))
-    OR (jsonb_array_length(pi.demand_sources_json)=0 AND pi.bom_spec_id=COALESCE(oi.bom_spec_id,0) AND pi.bom_variant_id=COALESCE(oi.bom_variant_id,0) AND pi.spec_g=$2 AND pi.customer_id=COALESCE(o.customer_id,0) AND o.order_no=ANY(string_to_array(replace(pi.order_nos,' ',''),','))))
+    OR (jsonb_array_length(pi.demand_sources_json)=0 AND pi.bom_spec_id=COALESCE(oi.bom_spec_id,0) AND pi.bom_variant_id=COALESCE(oi.bom_variant_id,0) AND pi.spec_g=req.spec_g AND pi.customer_id=COALESCE(o.customer_id,0) AND o.order_no=ANY(string_to_array(replace(pi.order_nos,' ',''),','))))
   ORDER BY pp.id DESC,wo.id DESC LIMIT 1
- ) plan ON true WHERE oi.id=ANY($1::bigint[]) ORDER BY oi.id`, schema), ids, row.SpecG)
+ ) plan ON true`, schema), ids, specs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []UnprodNeedRow{}
-	groupIndex := map[string]int{}
+	states := make(map[int64]productionDemandPlanState, len(ids))
 	for rows.Next() {
 		var itemID int64
 		var state productionDemandPlanState
@@ -137,6 +143,16 @@ func splitStructuredProductionDemandRow(ctx context.Context, q productionDemandQ
 			return nil, err
 		}
 		state.Status = productionDemandStatusFromPlan(planStatus, woStatus)
+		states[itemID] = state
+	}
+	return states, rows.Err()
+}
+
+func splitStructuredProductionDemandRow(row UnprodNeedRow, states map[int64]productionDemandPlanState) []UnprodNeedRow {
+	out := []UnprodNeedRow{}
+	groupIndex := map[string]int{}
+	for _, d := range row.OrderDetails {
+		state := states[d.OrderItemID]
 		if state.Status == "" {
 			state.Status = "unplanned"
 		}
@@ -158,12 +174,8 @@ func splitStructuredProductionDemandRow(ctx context.Context, q productionDemandQ
 			out = append(out, n)
 		}
 		n := &out[i]
-		d := detailByID[itemID]
 		n.OrderDetails = append(n.OrderDetails, d)
 		n.SalesSpecCount += d.Quantity
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	for i := range out {
 		n := &out[i]
@@ -183,19 +195,19 @@ func splitStructuredProductionDemandRow(ctx context.Context, q productionDemandQ
 		}
 		n.NeedInventoryQty = domain.SalesSpecCountToInventoryQuantity(n.SalesSpecCount, conversion)
 		n.NeedG = domain.InventoryQuantityToLegacyGrams(n.NeedInventoryQty, n.InventoryUnit)
-		n.GapInventoryQty = n.NeedInventoryQty
+		n.GapInventoryQty, n.GapSalesSpecCount = 0, 0
 		if n.DemandStatus == "unplanned" {
+			n.GapSalesSpecCount = n.SalesSpecCount
 			forceQty := forced * conversion
 			n.GapInventoryQty = forceQty + math.Max(0, n.NeedInventoryQty-forceQty-row.AvailableInventoryQty)
 		}
-		n.GapSalesSpecCount = n.SalesSpecCount
 		if conversion > 0 {
 			n.GapSalesSpecCount = n.GapInventoryQty / conversion
 		}
 		n.GapG = domain.InventoryQuantityToLegacyGrams(n.GapInventoryQty, n.InventoryUnit)
 		n.DemandSelectable = n.DemandStatus == "unplanned" && strings.TrimSpace(n.BlockingReason) == "" && productionDemandHasGap(*n)
 	}
-	return out, nil
+	return out
 }
 
 func savePlanDemandSourcesTx(ctx context.Context, tx interface {
