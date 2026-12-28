@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -906,6 +907,28 @@ func (s *Service) ListProductionBomSpecTemplates(ctx context.Context) ([]Product
 		return nil, err
 	}
 	return repo.ListProductionBomSpecTemplates(ctx)
+}
+
+func (s *Service) ListProductionBomSpecTemplatesForOwners(ctx context.Context, owners []int64) ([]ProductionBomSpecTemplate, error) {
+	if owners == nil {
+		return s.ListProductionBomSpecTemplates(ctx)
+	}
+	if scoped, ok := s.repo.(interface {
+		ListProductionBomSpecTemplatesForOwners(context.Context, []int64) ([]ProductionBomSpecTemplate, error)
+	}); ok {
+		return scoped.ListProductionBomSpecTemplatesForOwners(ctx, owners)
+	}
+	rows, err := s.ListProductionBomSpecTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]ProductionBomSpecTemplate, 0)
+	for _, row := range rows {
+		if slices.Contains(owners, row.OwnerCustomerID) {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *Service) GetProductionBomSpecTemplate(ctx context.Context, id int64, versionID int64) (ProductionBomSpecTemplate, error) {

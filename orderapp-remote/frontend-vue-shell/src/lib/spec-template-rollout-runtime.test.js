@@ -22,3 +22,25 @@ test('rollout preview defaults only ready rows; deselection and partial retry pr
  assert.ok(events.some(e=>e[0]==='updated'))
  }finally{globalThis.fetch=original}
 })
+
+test('scoped template changes submit under the same customer as the preview, including factory-only', async t => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  for (const ownerCustomerId of [0, 42]) {
+    let editor
+    const calls = []
+    globalThis.fetch = async url => {
+      calls.push(url)
+      return new Response(JSON.stringify({ rows: [{ bom_id: 7, current_version_id: 11, status: 'ready' }] }))
+    }
+    await renderToString(createSSRApp({ setup() {
+      editor = View.setup({ versionId: 9, ownerCustomerId }, { expose() {}, emit() {} })
+      return () => h('div')
+    } }))
+    await editor.load()
+    await editor.apply()
+    assert.equal(calls.length, 2)
+    assert.ok(calls[0].endsWith('/rollout-preview?owner_customer_id=' + ownerCustomerId))
+    assert.ok(calls[1].endsWith('/rollout?owner_customer_id=' + ownerCustomerId))
+  }
+})

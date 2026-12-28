@@ -1760,6 +1760,16 @@ INSERT INTO %s.order_invoices(order_id,status) VALUES (22,'uploaded');
 	if row.PayStatus != "已付款" || row.ShipStatus != "已发货" || row.ProcessStatus != "无需生产" || row.InvoiceStatus != "uploaded" {
 		t.Fatalf("status fields = %+v", row)
 	}
+	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
+        INSERT INTO %[1]s.customers(id,name,company_name) VALUES (2,'上海门店','上海门店公司');
+        INSERT INTO %[1]s.orders(id,order_no,customer_id) VALUES (23,'SO-20260503-0002',2);
+        INSERT INTO %[1]s.delivery_note_documents(id,order_id,order_no,version_no,snapshot_json)
+            VALUES (12,23,'SO-20260503-0002',1,'{}');
+    `, schema))
+	scoped, err := repo.ListOutboundLogs(ctx, stockapp.OutboundLogQuery{CustomerID: 1, Q: "上海门店", Limit: 1})
+	if err != nil || scoped.Total != 1 || len(scoped.Rows) != 1 || scoped.Rows[0].OrderID != 22 {
+		t.Fatalf("outbound logs should filter by exact order customer before paging: %+v err=%v", scoped, err)
+	}
 }
 
 func TestFinishedProductAdjustmentReconcilesBatchesSummaryAndAudit(t *testing.T) {

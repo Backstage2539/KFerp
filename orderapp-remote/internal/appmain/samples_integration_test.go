@@ -952,3 +952,32 @@ func TestSamplesPostgresAuthenticatedEntryPreservesCustomerPermissions(t *testin
 		t.Fatalf("inaccessible price entries accepted %d applications", n)
 	}
 }
+
+func TestCustomerViewSamplesByConfirmedCustomer(t *testing.T) {
+	f := newSampleFixture(t)
+	first := f.assign(f.submit("sample-view-first"), f.sales.EmployeeID)
+	second := f.assign(f.submit("sample-view-second"), f.other.EmployeeID)
+	f.submit("sample-view-unassigned")
+	f.exec("UPDATE %s.sample_work_orders SET customer_id=CASE WHEN request_id=$1 THEN 18 ELSE 19 END", first.ID)
+	for _, tc := range []struct {
+		query string
+		total int
+		id    int64
+	}{
+		{"", 3, 0}, {"?customer_id=18&page_size=1", 1, first.ID}, {"?customer_id=19", 1, second.ID}, {"?customer_id=20", 0, 0},
+	} {
+		data := f.call("GET", "/api/sample-requests"+tc.query, nil, "basic-admin", 200)
+		var rows []app.Request
+		if err := json.Unmarshal(data["rows"], &rows); err != nil || string(data["total"]) != fmt.Sprint(tc.total) || len(rows) != tc.total || tc.id > 0 && rows[0].ID != tc.id {
+			t.Fatalf("scope=%q total=%s rows=%d err=%v", tc.query, data["total"], len(rows), err)
+		}
+	}
+	f.call("GET", "/api/sample-requests?customer_id=xx", nil, "basic-admin", 400)
+	notices := messages.NewService(messagepg.NewRepository(f.pool, f.schema))
+	for _, owner := range []int64{18, 19} {
+		rows, err := notices.ListNotifications(f.ctx, messages.NotificationQuery{EmployeeID: f.sales.EmployeeID, CustomerID: owner, Limit: 1})
+		if err != nil || (owner == 18 && (len(rows) != 1 || rows[0].SourceID != first.ID)) || (owner == 19 && len(rows) != 0) {
+			t.Fatalf("customer %d sample notifications %v %v", owner, rows, err)
+		}
+	}
+}

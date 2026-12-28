@@ -1,16 +1,17 @@
 <template>
   <div class="page">
+    <ProductionReturnLink :source="viewParams.return_navigation" />
     <section class="panel">
       <div class="panel-head">
         <h2>客户档案</h2>
         <div class="actions">
           <button class="secondary" type="button" @click="load" :disabled="loading">刷新</button>
-          <button class="primary" type="button" @click="startNew">新增客户</button>
+          <button v-if="!customerContextId" class="primary" type="button" @click="startNew">新增客户</button>
         </div>
       </div>
       <div v-if="error" class="error">{{ error }}</div>
       <div v-if="ok" class="ok">{{ ok }}</div>
-      <div class="filters">
+      <div v-if="!customerContextId" class="filters">
         <label>
           <span>搜索</span>
           <input v-model.trim="q" placeholder="客户/公司/联系人/联系电话/地址" @keyup.enter="loadPage(1)" />
@@ -242,7 +243,7 @@
           </tbody>
         </table>
       </div>
-      <PaginationControls
+      <PaginationControls v-if="!customerContextId"
         :page="page"
         :page-size="pageSize"
         :total="totalCustomers"
@@ -254,6 +255,7 @@
 </template>
 
 <script setup>
+import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import CustomerOperationNotesEditor from '../components/CustomerOperationNotesEditor.vue'
 import CustomerShippingPolicies from '../components/CustomerShippingPolicies.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -264,6 +266,10 @@ import { customerTypeLabel, customerTypeOptions, mergeCustomerTypeOptions, norma
 import { normalizePageSize, paginationFromApi } from '../lib/pagination'
 import { replaceHistoryURL } from '../lib/url-state'
 
+const props = defineProps({
+  customerContextId: { type: Number, default: 0 },
+  viewParams: { type: Object, default: () => ({}) },
+})
 const rows = ref([])
 const sources = ref([])
 const orderTypes = ref([])
@@ -475,6 +481,15 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
+    if (props.customerContextId) {
+      const data = await apiGet(`/api/customers/${props.customerContextId}`)
+      rows.value = Number(data.customer?.id) === props.customerContextId ? [data.customer] : []
+      assignCustomerTypeOptions(data)
+      sources.value = data.sources || []
+      orderTypes.value = data.order_types || []
+      employees.value = data.employees || []
+      return
+    }
     const url = new URL('/api/customers', window.location.origin)
     if (q.value) url.searchParams.set('q', q.value)
     if (customerTypeFilter.value) url.searchParams.set('customer_type', customerTypeFilter.value)
@@ -545,6 +560,7 @@ function closeCustomerDrawer() {
 }
 
 async function openCustomerDrawer(id) {
+  if (props.customerContextId && Number(id) !== props.customerContextId) return
   invalidateAddressParse()
   loading.value = true
   error.value = ''
@@ -821,7 +837,7 @@ onMounted(async () => {
   const newMode = params.get('mode') === 'new'
   await load()
   if (editID > 0) await openCustomerDrawer(editID)
-  else if (newMode) startNew()
+  else if (newMode && !props.customerContextId) startNew()
 })
 </script>
 

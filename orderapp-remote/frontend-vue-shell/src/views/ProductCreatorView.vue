@@ -219,13 +219,15 @@
                 </template>
                 <template v-else>
                   <label class="pc-field-label">默认归属</label>
-                  <select class="pc-control" :value="selectedNode.data.config.owner || 'factory'" @change="updateNodeConfig({ owner: $event.target.value })"><option value="factory">本公司</option><option value="customer">客户</option></select>
+                  <ProductCreatorCustomerPicker
+                    :key="selectedNode.id"
+                    :owner="selectedNode.data.config.owner || 'factory'"
+                    :model-value="Number(selectedNode.data.config.customer_id || 0)"
+                    :options="customerOptions"
+                    allow-deferred
+                    @owner-change="updateNodeConfig" />
                   <label v-if="templateWorkflowVersion < 3" class="pc-edit-toggle"><input type="checkbox" :checked="!isFieldFixed('owner')" @change="setFieldEditable('owner', $event.target.checked)" /> 使用时允许修改归属</label>
-                  <template v-if="selectedNode.data.config.owner === 'customer'">
-                    <label class="pc-field-label">默认归属客户</label>
-                    <select class="pc-control" :value="selectedNode.data.config.customer_id || 0" @change="updateNodeConfig({ customer_id: Number($event.target.value) })"><option :value="0">由使用者选择</option><option v-for="customer in customerOptions" :key="customer.id" :value="customer.id">{{ customer.name }}</option></select>
-                    <label v-if="templateWorkflowVersion < 3" class="pc-edit-toggle"><input type="checkbox" :checked="!isFieldFixed('customer_id')" @change="setFieldEditable('customer_id', $event.target.checked)" /> 使用时允许更换客户</label>
-                  </template>
+                  <label v-if="templateWorkflowVersion < 3 && selectedNode.data.config.owner === 'customer'" class="pc-edit-toggle"><input type="checkbox" :checked="!isFieldFixed('customer_id')" @change="setFieldEditable('customer_id', $event.target.checked)" /> 使用时允许更换客户</label>
                   <p class="pc-muted">商品规格与默认规格由连接的 BOM 一处维护，并随 BOM 一起发布。</p>
                 </template>
               </template>
@@ -437,6 +439,7 @@ import {
 } from '@tabler/icons-vue'
 import ProductCreatorNode from './ProductCreatorNode.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
+import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
 import ProductCreatorNameEditor from '../components/ProductCreatorNameEditor.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import ProductCreatorRunView from './ProductCreatorRunView.vue'

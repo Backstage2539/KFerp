@@ -7,7 +7,7 @@
       </div>
       <div class="toolbar">
         <input v-model="month" type="month" @change="load" />
-        <button v-if="!customerAccountActor" type="button" @click="reviewsOpen = true">订单对账</button>
+        <button v-if="!customerAccountActor && !customerContextId" type="button" @click="reviewsOpen = true">订单对账</button>
         <button class="secondary" type="button" @click="load" :disabled="loading">刷新</button>
       </div>
     </section>
@@ -45,16 +45,16 @@
       </div>
     </section>
 
-    <FinanceDailyPanel :month="month" :daily="daily" :initial-date="initialReturnDate" @return-date-consumed="initialReturnDate = ''" />
+    <FinanceDailyPanel :customer-context-id="customerContextId" :month="month" :daily="daily" :initial-date="initialReturnDate" @return-date-consumed="initialReturnDate = ''" />
     </template>
 
     <section class="panel actions">
       <button type="button" @click="go('financeExpenses')">费用管理</button>
       <button type="button" @click="go('financeClosing')">月度结账</button>
       <button type="button" @click="go('financeReport')">经营报告</button>
-      <button type="button" @click="go('financeSettings')">财务设置</button>
+      <button v-if="!customerContextId" type="button" @click="go('financeSettings')">财务设置</button>
     </section>
-    <FinanceOrderReviews v-if="reviewsOpen && !customerAccountActor" :month="month" @close="reviewsOpen = false" @updated="load" />
+    <FinanceOrderReviews v-if="reviewsOpen && !customerAccountActor && !customerContextId" :month="month" @close="reviewsOpen = false" @updated="load" />
   </div>
 </template>
 
@@ -74,7 +74,7 @@ import {
 } from '../lib/finance.js'
 
 const reviewsOpen = ref(false)
-const props = defineProps({ customerAccountActor:Boolean, viewParams: { type: Object, default: () => ({}) } })
+const props = defineProps({ customerAccountActor:Boolean, customerContextId: { type: Number, default: 0 }, viewParams: { type: Object, default: () => ({}) } })
 const returnMonth = String(props.viewParams?.month || '')
 const month = ref(/^\d{4}-(0[1-9]|1[0-2])$/.test(returnMonth) ? returnMonth : currentMonth())
 const initialReturnDate = ref(String(props.viewParams?.date || ''))
@@ -95,7 +95,7 @@ async function load() {
   error.value = ''
   daily.value = null
   try {
-    const data = await fetchFinanceDashboard(month.value)
+    const data = await fetchFinanceDashboard(month.value, props.customerContextId)
     if (version !== loadVersion) return
     settings.value = data.settings || {}
     report.value = data.report || {}

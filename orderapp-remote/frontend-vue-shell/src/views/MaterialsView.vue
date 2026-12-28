@@ -191,27 +191,21 @@
             <div class="section-title">物料归属</div>
             <div class="form-grid">
               <template v-if="draftMode || materialOwnerEditMode">
-                <label>
+                <label class="material-owner-customer-field">
                   <span>归属方</span>
-                  <select v-model="materialOwnerType" required @change="handleMaterialOwnerTypeChange">
-                    <option value="" disabled>请选择物料归属</option>
-                    <option value="factory">本公司</option>
-                    <option value="customer">客户</option>
-                  </select>
+                  <SearchableSelect
+                    v-model="ownerSelection"
+                    :options="ownerOptions"
+                    :option-label="ownershipFilterOptionLabel"
+                    :option-meta="customerOptionMeta"
+                    option-value="value"
+                    empty-value=""
+                    placeholder="本公司或搜索客户名称"
+                    empty-text="没有匹配的客户" />
                 </label>
                 <label v-if="materialOwnerType === 'factory'">
                   <span>公司名称</span>
                   <output class="readonly-cost-value">{{ companyName }}</output>
-                </label>
-                <label v-if="materialOwnerType === 'customer'" class="material-owner-customer-field">
-                  <span>归属客户</span>
-                  <SearchableSelect
-                    v-model="materialOwnerCustomerID"
-                    :options="customerOptions"
-                    option-value="id"
-                    :option-meta="customerOptionMeta"
-                    placeholder="搜索并选择一个客户"
-                    empty-text="没有匹配的客户" />
                 </label>
               </template>
               <template v-else>
@@ -425,6 +419,7 @@ import {
   customerCatalogCustomerID, fetchMaterialCustomerClassifications, materialClassificationGroups,
   materialClassificationReference, saveMaterialCustomerClassificationMode,
 } from '../lib/customer-catalog.js'
+import { ownershipFilterOptions, ownershipFilterOptionLabel } from '../lib/ownership-filter.js'
 import { fetchAllCustomerOptions } from '../api/view-context'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import MaterialBatchDrawer from '../components/MaterialBatchDrawer.vue'
@@ -445,6 +440,7 @@ import {
   buildMaterialCreatePayload,
   filterMaterialsByOwnership,
   materialOwnerLabel,
+  customerOptionMeta, materialOwnerOptions, materialOwnerSelection, materialOwnerFromSelection,
 } from '../lib/material-ownership'
 
 const props = defineProps({
@@ -531,17 +527,7 @@ const canSaveCustomerGroupMode = computed(() => {
   if (customerClassificationCatalog.configured && drawer.mode === customerClassificationCatalog.mode) return false
   return customerGroupChoices.value.some(choice => choice.mode === drawer.mode && choice.groups.length)
 })
-const materialOwnershipFilterOptions = computed(() => [
-  { value: 'all', label: '全部' },
-  { value: 'factory', label: '仅工厂' },
-  ...customerOptions.value.map((customer) => ({
-    value: `customer:${Number(customer.id || 0)}`,
-    label: String(customer.name || `客户 #${customer.id}`),
-  })),
-])
-function ownershipFilterOptionLabel(option = {}) {
-  return String(option.label || '').trim()
-}
+const materialOwnershipFilterOptions = computed(() => ownershipFilterOptions(customerOptions.value))
 const filteredMaterialRows = computed(() => {
   let visible = materialContextCustomerID.value > 0
     ? rows.value.filter((row) => Number(row.owner_customer_id || 0) === materialContextCustomerID.value)
@@ -832,14 +818,18 @@ function copyMaterial(row) {
   ok.value = ''
 }
 
-function customerOptionMeta(customer = {}) {
-  return [customer.contact, customer.phone].map((value) => String(value || '').trim()).filter(Boolean).join(' · ')
-}
-
-function handleMaterialOwnerTypeChange() {
-  if (materialOwnerType.value !== 'customer') materialOwnerCustomerID.value = 0
-  if (draftMode.value) draft.value.supply_mode = materialOwnerType.value === 'customer' ? 'customer_supplied' : 'purchase'
-}
+const ownerOptions = computed(() => materialOwnerOptions(customerOptions.value))
+const ownerSelection = computed({
+  get: () => materialOwnerSelection(materialOwnerType.value, materialOwnerCustomerID.value),
+  set(value) {
+    const { ownerType, customerID } = materialOwnerFromSelection(value, materialOwnerType.value)
+    if (draftMode.value && ownerType !== materialOwnerType.value) {
+      draft.value.supply_mode = ownerType === 'customer' ? 'customer_supplied' : 'purchase'
+    }
+    materialOwnerType.value = ownerType
+    materialOwnerCustomerID.value = customerID
+  },
+})
 
 function startMaterialOwnerEdit() {
   materialOwnerType.value = draft.value?.owner_type || 'factory'
@@ -934,10 +924,12 @@ async function loadMaterialBomReferences(materialID) {
   if (!id) return
   materialBomReferencesLoading.value = true
   try {
+    const scope = materialContextCustomerID.value ? `&owner_customer_id=${materialContextCustomerID.value}` : ''
     const [produced, used] = await Promise.all([
-      apiGet(`/api/production-boms?status=all&output_type=material&output_id=${id}`),
-      apiGet(`/api/production-boms?status=all&component_type=material&component_id=${id}`),
+      apiGet(`/api/production-boms?status=all&output_type=material&output_id=${id}${scope}`),
+      apiGet(`/api/production-boms?status=all&component_type=material&component_id=${id}${scope}`),
     ])
+    if (Number(selected.value?.id) !== id) return
     producedByBoms.value = (produced?.rows || produced || []).map(normalizeMaterialBomReference)
     usedByBoms.value = (used?.rows || used || []).map(normalizeMaterialBomReference)
   } catch (err) {
@@ -980,7 +972,7 @@ function openMaterialFromViewParams(params = props.viewParams) {
   const id = Number(params?.open_material_id || 0)
   if (!id) return
   const row = rows.value.find((item) => Number(item.id || 0) === id)
-  if (row) selectMaterial(row, { quiet: true })
+  if (row && (!materialContextCustomerID.value || Number(row.owner_customer_id) === materialContextCustomerID.value)) selectMaterial(row, { quiet: true })
 }
 
 function toggleMaterialSelection(id) {

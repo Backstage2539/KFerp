@@ -308,3 +308,18 @@ test('stock documents receive customer materials in the selected employee worksp
   assert.ok(reads.some(url => new URL(url, window.location.origin).searchParams.get('q') === doc.entry_no))
   assert.equal(writes.length, 0)
 })
+
+test('customer stock details only read the scoped document, including drafts linked by ID', async () => {
+  const linkedDocument = document({ id: 352 })
+  const { state, props, html, reads, writes } = await harness({ linkedDocument })
+  Object.assign(props, { workspaceMode: 'customer', customerContextId: 47, customerContextLabel: '甲客户' })
+  await state.load()
+  await state.applyViewParams({ stock_entry_id: 352, tab: 'stockEntries' })
+  assert.ok(reads.some(value => value.includes('/api/stock-documents/352?customer_id=47')))
+  for (const value of reads) assert.equal(new URL(value, window.location.origin).searchParams.get('customer_id'), '47', value)
+  assert.equal(writes.length, 0)
+  const content = await html()
+  assert.match(content, /测试生豆/)
+  assert.match(content, /QA-85/)
+  assert.doesNotMatch(content, /提交并过账|保存草稿|新建库存单据/)
+})

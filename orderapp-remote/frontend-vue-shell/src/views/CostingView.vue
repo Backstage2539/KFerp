@@ -27,7 +27,7 @@
       </div>
     </section>
 
-    <div v-if="specPricingGroupManagerOpen" class="drawer-mask" @click.self="specPricingGroupManagerOpen = false"><aside class="drawer" aria-label="管理规格计价组"><button class="secondary" type="button" @click="specPricingGroupManagerOpen = false">关闭</button><SpecPricingGroupManager :view-params="viewParams" return-view="costing" @saved="loadSpecPricingGroups" /></aside></div>
+    <div v-if="specPricingGroupManagerOpen" class="drawer-mask" @click.self="specPricingGroupManagerOpen = false"><aside class="drawer" aria-label="管理规格计价组"><button class="secondary" type="button" @click="specPricingGroupManagerOpen = false">关闭</button><SpecPricingGroupManager :view-params="viewParams" :customer-context-id="isWorkspaceCustomerLocked ? normalizedCustomerContextID : 0" return-view="costing" @saved="loadSpecPricingGroups" /></aside></div>
     <section class="panel bean-list-version-panel">
       <div class="section-bar bean-list-version-head">
         <div class="bean-list-version-title-row">
@@ -334,10 +334,9 @@
           </select>
         </label>
         <label v-if="publicationCopySourceKind === 'customer'"><span>来源客户</span>
-          <select v-model.number="publicationCopySourceCustomerID" @change="changePublicationCopySourceKind()">
-            <option :value="0">请选择客户</option>
-            <option v-for="customer in customers" :key="`copy-customer-${customer.id}`" :value="Number(customer.id)">{{ customerOptionLabel(customer) }}</option>
-          </select>
+          <strong v-if="isWorkspaceCustomerLocked">{{ publicationScopeLabel(versionListScope) }}</strong>
+          <SearchableSelect v-else v-model="publicationCopySourceCustomerID" :options="customers" :option-meta="customerOptionMeta"
+            placeholder="搜索来源客户" @update:model-value="changePublicationCopySourceKind()" />
         </label>
         <label><span>来源价格表及版本</span>
           <select v-model="publicationCopySourceID" :disabled="publicationCopySourceLoading || !publicationCopySources.length" @change="publicationCopyStats = null; publicationCopyConfirmed = false">
@@ -1633,7 +1632,10 @@ const productPickerCollapsedCategories = ref({})
 const priceListRulesDialogOpen = ref(false)
 const tierTemplateDrawerOpen = ref(false)
 const publicationProductPickerOpen = ref(false)
-const specPricingGroups = ref([])
+const allSpecPricingGroups = ref([])
+const specPricingGroups = computed(() => allSpecPricingGroups.value.filter(group =>
+  !activeBeanListCustomerID.value || group.owner_customer_id === 0 || group.owner_customer_id === activeBeanListCustomerID.value,
+))
 const specPricingGroupManagerOpen = ref(false)
 watch(() => props.viewParams?.spec_pricing_group_return_key, (key) => { if (key) specPricingGroupManagerOpen.value = true }, { immediate: true })
 const tierTemplateSaving = ref(false)
@@ -2264,7 +2266,7 @@ function tierUnit(tier) {
   return '包'
 }
 
-const priceOwnershipOptions = computed(() => [{value:'official',label:'公共价格表'},...customers.value.map(customer=>({value:`customer:${customer.id}`,label:customerOptionLabel(customer)}))])
+const priceOwnershipOptions = computed(() => [{value:'official',label:'公共价格表'},...customers.value.map(customer=>({...customer,value:`customer:${customer.id}`,label:customerOptionLabel(customer)}))])
 function priceOwnershipLabel(row) { return row.label }
 function priceOwnershipValue(row) { return row.value }
 function customerOptionLabel(customer) {
@@ -5497,16 +5499,16 @@ let priceListTemplateOptionsRevision = 0
 async function loadSpecPricingGroups() {
   try {
     const [data, options] = await Promise.all([apiGet('/api/spec-pricing-groups'), apiGet('/api/spec-pricing-groups/options')])
-    specPricingGroups.value = (data.groups || []).filter((group) => group.active !== false).map((group) => {
+    allSpecPricingGroups.value = (data.groups || []).filter((group) => group.active !== false).map((group) => {
       const template = (options.templates || []).find((row) => Number(row.id) === Number(group.spec_template_id))
       const version = (template?.versions || []).find((row) => Number(row.id) === Number(group.spec_template_version_id))
-      return { ...group, template_available: Boolean(template && version), items: (group.items || []).map((item) => {
+      return { ...group, owner_customer_id: Number(template?.owner_customer_id), template_available: Boolean(template && version), items: (group.items || []).map((item) => {
         const variant = (version?.variants || []).find((row) => String(row.spec_key || '').toLowerCase() === String(item.spec_key || '').toLowerCase() && String(row.inventory_unit || '').toLowerCase() === String(item.inventory_unit || '').toLowerCase())
         return { ...item, spec_name: variant?.name || item.spec_key }
       }) }
     })
   }
-  catch { specPricingGroups.value = [] }
+  catch { allSpecPricingGroups.value = [] }
 }
 async function loadPriceListTemplateOptions() {
   await loadSpecPricingGroups()

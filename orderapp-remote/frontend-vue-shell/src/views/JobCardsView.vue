@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ProductionTopNav v-if="!props.embedded" active-key="jobCards" />
+    <ProductionTopNav v-if="!props.embedded && !props.customerContextId" active-key="jobCards" />
 
     <section class="panel">
       <div class="panel-head">
@@ -65,6 +65,7 @@
     </section>
 
     <ProductionExecutionHubDrawer
+      :customer-context-id="props.customerContextId"
       :open="executionHub.open"
       :work-order-id="executionHub.workOrderId"
       :focus="executionHub.focus"
@@ -84,6 +85,7 @@ import { jobCardStatusLabel, jobCardStatusOptions } from '../lib/manufacturing-e
 import { formatPercent } from '../lib/manufacturing-loss'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   embedded: { type: Boolean, default: false },
   viewParams: { type: Object, default: () => ({}) },
 })
@@ -174,6 +176,7 @@ async function load() {
   try {
     const url = new URL('/api/produce/job-cards', window.location.origin)
     if (status.value) url.searchParams.set('status', status.value)
+    if (props.customerContextId) url.searchParams.set('customer_id', String(props.customerContextId))
     const data = await apiGet(url)
     rows.value = data.rows || []
   } catch (err) {

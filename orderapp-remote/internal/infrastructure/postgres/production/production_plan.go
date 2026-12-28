@@ -991,6 +991,12 @@ func productionPlanTimeFieldColumn(field string) string {
 func (r Repository) ListProductionPlans(ctx context.Context, query productionapp.ProductionPlanQuery) ([]productionapp.ProductionPlanRow, error) {
 	args := []any{}
 	where := "1=1"
+	partialView := "false"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += " AND pi.customer_id=$1"
+		partialView = fmt.Sprintf("EXISTS (SELECT 1 FROM %s.production_plan_items other WHERE other.production_plan_id=pp.id AND other.customer_id IS DISTINCT FROM $1)", r.schema)
+	}
 	if strings.TrimSpace(query.Status) != "" {
 		args = append(args, strings.TrimSpace(query.Status))
 		where += fmt.Sprintf(" AND pp.status=$%d", len(args))
@@ -1007,7 +1013,7 @@ func (r Repository) ListProductionPlans(ctx context.Context, query productionapp
 	args = append(args, query.Limit)
 	limitArg := len(args)
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT pp.id,pp.plan_no,pp.source_type,pp.status,COUNT(pi.id)::bigint,
+		SELECT pp.id,pp.plan_no,pp.source_type,pp.status,COUNT(pi.id)::bigint,%s,
 		       pp.created_by,to_char(pp.created_at,'YYYY-MM-DD HH24:MI'),
 		       pp.submitted_by,COALESCE(to_char(pp.submitted_at,'YYYY-MM-DD HH24:MI'),''),
 		       COALESCE(to_char(pp.completed_at,'YYYY-MM-DD HH24:MI'),''),
@@ -1018,7 +1024,7 @@ func (r Repository) ListProductionPlans(ctx context.Context, query productionapp
 		GROUP BY pp.id
 		ORDER BY pp.created_at DESC, pp.id DESC
 		LIMIT $%d
-	`, r.schema, r.schema, where, limitArg), args...)
+	`, partialView, r.schema, r.schema, where, limitArg), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1027,7 +1033,7 @@ func (r Repository) ListProductionPlans(ctx context.Context, query productionapp
 	for rows.Next() {
 		var row productionapp.ProductionPlanRow
 		if err := rows.Scan(
-			&row.ID, &row.PlanNo, &row.SourceType, &row.Status, &row.ItemCount,
+			&row.ID, &row.PlanNo, &row.SourceType, &row.Status, &row.ItemCount, &row.PartialView,
 			&row.CreatedBy, &row.CreatedAt, &row.SubmittedBy, &row.SubmittedAt,
 			&row.CompletedAt, &row.CancelledAt,
 		); err != nil {

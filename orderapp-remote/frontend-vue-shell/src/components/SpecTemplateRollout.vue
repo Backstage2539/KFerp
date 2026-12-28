@@ -1,7 +1,11 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client.js'
-const props = defineProps({ versionId: { type: Number, required: true } })
+const props = defineProps({ versionId: { type: Number, required: true }, ownerCustomerId: { type: Number, default: null } })
+function rolloutURL(action) {
+  const suffix = props.ownerCustomerId == null ? '' : '?owner_customer_id=' + props.ownerCustomerId
+  return `/api/production-bom-spec-template-versions/${props.versionId}/${action}${suffix}`
+}
 const emit = defineEmits(['close', 'updated'])
 const rows = ref([])
 const selected = ref([])
@@ -19,7 +23,7 @@ async function load() {
   if (busy.value) return
   busy.value = true; error.value = ''; resultNote.value = ''
   try {
-    const data = await apiGet(`/api/production-bom-spec-template-versions/${props.versionId}/rollout-preview`)
+    const data = await apiGet(rolloutURL('rollout-preview'))
     rows.value = data.rows || []; versionNo.value = data.template_version_no || ''
     selected.value = rows.value.filter(row => row.status === 'ready').map(row => row.bom_id)
   } catch (err) { error.value = err.message || '清单加载失败' }
@@ -32,7 +36,7 @@ async function apply() {
   const completed = []
   try {
     for (let offset = 0; offset < targets.length; offset += 100) {
-      const data = await apiSend(`/api/production-bom-spec-template-versions/${props.versionId}/rollout`, { body: { targets: targets.slice(offset, offset + 100) } })
+      const data = await apiSend(rolloutURL('rollout'), { body: { targets: targets.slice(offset, offset + 100) } })
       for (const result of data.rows || []) {
         const row = rows.value.find(row => row.bom_id === result.bom_id)
         if (row) Object.assign(row, Object.fromEntries(Object.entries(result).filter(([key, value]) => !['current_version_id', 'current_version_no', 'bom_name', 'product_name', 'source_template_version_no'].includes(key) || value)))

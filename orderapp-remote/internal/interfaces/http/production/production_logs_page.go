@@ -44,7 +44,12 @@ func registerProductionLogPages(e *echo.Echo, productionSvc *productionapp.Servi
 	})
 
 	e.GET("/api/produce/logs", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		query := parseProductionLogsQuery(c)
+		query.CustomerID = customerID
 		if err := productionapp.ValidateProductionLogsQuery(query); err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}

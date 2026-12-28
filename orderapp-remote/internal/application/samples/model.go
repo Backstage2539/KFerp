@@ -137,6 +137,7 @@ type Query struct {
 	Search, Status string
 	Page, PageSize int
 	MiniUserID     int64
+	CustomerID     int64
 }
 type ListResult struct {
 	Rows    []Request `json:"rows"`

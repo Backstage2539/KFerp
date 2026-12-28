@@ -1325,7 +1325,7 @@ test('draft production plan items choose and freeze a target warehouse through t
   assert.deepEqual(producePlan.buildProductionPlanItemTargetWarehousePayload(' wip '), { target_warehouse: 'wip' })
 
   const source = fs.readFileSync(new URL('../views/ProducePlanView.vue', import.meta.url), 'utf8')
-  assert.match(source, /apiGet\('\/api\/stock\/warehouses'\)/)
+  assert.match(source, /apiGet\(productionCustomerPath\('\/api\/stock\/warehouses', props.customerContextId\)\)/)
   assert.match(source, /v-model="item\.target_warehouse"/)
   assert.match(source, /saveProductionPlanItemTargetWarehouse\(item\)/)
   assert.match(source, /productionPlanItemTargetWarehouseEndpoint\(productionPlanDetail\.value, item\)/)

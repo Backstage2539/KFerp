@@ -106,6 +106,7 @@ type ChannelAdapter interface {
 }
 
 type NotificationQuery struct {
+	CustomerID int64
 	EmployeeID int64
 	Channel    string
 	Status     string

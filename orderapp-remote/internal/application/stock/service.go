@@ -9,6 +9,7 @@ import (
 )
 
 type LedgerQuery struct {
+	CustomerID    int64
 	Q             string
 	ItemType      string
 	Warehouse     string
@@ -54,10 +55,11 @@ type LedgerResult struct {
 }
 
 type BatchQuery struct {
-	Q        string
-	ItemType string
-	Limit    int
-	Offset   int
+	CustomerID int64
+	Q          string
+	ItemType   string
+	Limit      int
+	Offset     int
 }
 
 type BatchRow struct {
@@ -94,6 +96,7 @@ type BatchResult struct {
 }
 
 type MaterialBatchQuery struct {
+	CustomerID int64
 	Q          string
 	MaterialID int64
 	ActiveOnly bool
@@ -389,11 +392,12 @@ func (s *Service) ListTransferOptions(ctx context.Context, q TransferOptionsQuer
 }
 
 type OutboundLogQuery struct {
-	Q      string
-	From   string
-	To     string
-	Limit  int
-	Offset int
+	CustomerID int64
+	Q          string
+	From       string
+	To         string
+	Limit      int
+	Offset     int
 }
 
 type OutboundLogRow struct {
@@ -632,6 +636,7 @@ type StockDocumentCommand struct {
 }
 
 type StockDocumentQuery struct {
+	CustomerID  int64
 	Q           string
 	Purpose     string
 	Status      string
@@ -893,6 +898,32 @@ func (s *Service) GetStockDocument(ctx context.Context, id int64) (StockDocument
 		return StockDocumentDetail{}, err
 	}
 	return repo.GetStockDocument(ctx, id)
+}
+
+// GetStockDocumentForCustomer returns a read-only view of a potentially mixed-owner document.
+// Keep totals consistent with ListStockDocuments and include transfers into customer ownership.
+func (s *Service) GetStockDocumentForCustomer(ctx context.Context, id, customerID int64) (StockDocumentDetail, error) {
+	detail, err := s.GetStockDocument(ctx, id)
+	if err != nil || customerID == 0 {
+		return detail, err
+	}
+	out := StockDocumentDetail{StockDocumentRow: detail.StockDocumentRow}
+	out.TotalQtyG, out.TotalQtyUnits, out.TotalCost, out.CostUnavailable = 0, 0, 0, false
+	for _, item := range detail.Items {
+		if item.OwnerCustomerID != customerID && item.TargetOwnerCustomerID != customerID {
+			continue
+		}
+		out.Items = append(out.Items, item)
+		out.TotalQtyG += item.QtyG
+		out.TotalQtyUnits += item.QtyUnits
+		out.TotalCost += item.TotalCost
+		out.CostUnavailable = out.CostUnavailable || item.CostUnavailable
+	}
+	out.ItemCount = int64(len(out.Items))
+	if out.ItemCount == 0 {
+		return StockDocumentDetail{}, fmt.Errorf("当前客户没有该库存单据")
+	}
+	return out, nil
 }
 
 func (s *Service) CreateAndSubmitStockDocument(ctx context.Context, cmd StockDocumentCommand) (StockDocumentDetail, error) {

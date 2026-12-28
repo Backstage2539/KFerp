@@ -47,8 +47,14 @@ type ProduceRunRow struct {
 	Outputs             []ProduceRunOutputRow
 }
 
-func listRunningItems(ctx context.Context, pool *pgxpool.Pool, schema string) ([]ProduceRunRow, error) {
-	rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT id,batch_id,product_name,product_id,bom_spec_id,bom_variant_id,spec_g,need_g,COALESCE(input_g,0),COALESCE(bom_yield_rate,0.8),COALESCE(planned_units,0),COALESCE(planned_loose_g,0),order_nos,COALESCE(started_by,''),started_at,to_char(started_at,'YYYY-MM-DD HH24:MI'),COALESCE(material_snapshot,'[]'::jsonb)::text,COALESCE(operation_template_id,0) FROM %s.produce_running_items WHERE status='running' ORDER BY started_at DESC,id DESC`, schema))
+func listRunningItems(ctx context.Context, pool *pgxpool.Pool, schema string, customerID int64) ([]ProduceRunRow, error) {
+	filter := ""
+	var args []any
+	if customerID > 0 {
+		filter = fmt.Sprintf(" AND EXISTS (SELECT 1 FROM %s.work_orders wo WHERE wo.running_item_id=run.id AND wo.customer_id=$1)", schema)
+		args = append(args, customerID)
+	}
+	rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT id,batch_id,product_name,product_id,bom_spec_id,bom_variant_id,spec_g,need_g,COALESCE(input_g,0),COALESCE(bom_yield_rate,0.8),COALESCE(planned_units,0),COALESCE(planned_loose_g,0),order_nos,COALESCE(started_by,''),started_at,to_char(started_at,'YYYY-MM-DD HH24:MI'),COALESCE(material_snapshot,'[]'::jsonb)::text,COALESCE(operation_template_id,0) FROM %s.produce_running_items run WHERE status='running'%s ORDER BY started_at DESC,id DESC`, schema, filter), args...)
 	if err != nil {
 		return nil, err
 	}

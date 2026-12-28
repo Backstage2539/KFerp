@@ -22,8 +22,10 @@ export function switchFinanceClosingMode(mode) {
   return apiSend('/api/finance/settings/closing-mode', { body: { mode } })
 }
 
-export function fetchFinanceDashboard(month) {
-  return apiGet(`/api/finance/dashboard?month=${monthValue(month)}`)
+export function fetchFinanceDashboard(month, customerId = 0) {
+  const params = new URLSearchParams({ month: month || currentMonth() })
+  if (Number(customerId) > 0) params.set('customer_id', String(customerId))
+  return apiGet(`/api/finance/dashboard?${params}`)
 }
 
 export function fetchFinanceExpenses(month, employeeId = 0, customerId = 0) {
@@ -69,8 +71,9 @@ export function createFinanceAdjustment(payload) {
   return apiSend('/api/finance/adjustments', { body: payload })
 }
 
-export function fetchFinanceDailyLedger({ month, date = '', section = '', unavailable = false, page = 1, pageSize = 20 } = {}) {
+export function fetchFinanceDailyLedger({ month, customerId = 0, date = '', section = '', unavailable = false, page = 1, pageSize = 20 } = {}) {
   const params = new URLSearchParams({ month: month || currentMonth(), group_by: 'order', page: String(page), page_size: String(pageSize) })
+  if (Number(customerId) > 0) params.set('customer_id', String(customerId))
   if (date) params.set('date', date)
   if (section) params.set('section', section)
   if (unavailable) params.set('unavailable', 'true')

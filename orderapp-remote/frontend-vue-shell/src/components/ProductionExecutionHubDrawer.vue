@@ -122,6 +122,7 @@
 </template>
 
 <script setup>
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { inputCorrectionText } from '../lib/operation-completion.js'
 import CustomerOperationNote from './CustomerOperationNote.vue'
 import { optionalProcessingRequest, processingRequestDestination } from '../lib/customer-processing-workflow'
@@ -131,7 +132,9 @@ import { executionHubOutputLabel } from '../lib/production-execution-hub'
 import { frozenWorkOrderDetails, workstationTodoTarget, executionBatchProgress, workOrderCostDetails, snapshotMaterialQuantity, operationExecutionStatus } from '../lib/work-order-detail-card'
 import { canReconcileProcessingOutput, customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 
-const props = defineProps({ open: { type: Boolean, default: false }, workOrderId: { type: Number, default: 0 }, focus: { type: String, default: '' }, viewParams: { type: Object, default: () => ({}) } })
+const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
+  open: { type: Boolean, default: false }, workOrderId: { type: Number, default: 0 }, focus: { type: String, default: '' }, viewParams: { type: Object, default: () => ({}) } })
 const emit = defineEmits(['close', 'updated'])
 const loading = ref(false)
 const error = ref('')
@@ -242,7 +245,7 @@ async function load() {
   const workOrderId = props.workOrderId
   loading.value = true; error.value = ''; batchProgress.value = {}
   try {
-    const result = await apiGet(`/api/produce/work-orders/${workOrderId}`)
+    const result = await apiGet(productionCustomerPath(`/api/produce/work-orders/${workOrderId}`, props.customerContextId))
     if (revision !== loadRevision) return
     detail.value = result
     if (result.work_order?.status === 'completed' && result.work_order?.processing_request_item_id > 0) {

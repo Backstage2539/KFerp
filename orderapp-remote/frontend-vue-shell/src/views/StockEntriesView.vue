@@ -5,12 +5,13 @@
       <div class="panel-head">
         <div>
           <h2>库存单据</h2>
-          <p>发料、转仓和生产库存动作统一形成 SE 单据；采购收货请前往采购入库，草稿不会改变库存。</p>
+          <p v-if="customerStockView">数量和明细按当前客户的货主或转入货主统计。</p>
+          <p v-else>发料、转仓和生产库存动作统一形成 SE 单据；采购收货请前往采购入库，草稿不会改变库存。</p>
         </div>
         <div class="head-actions">
           <button class="secondary" type="button" @click="openWipInventory">查看 WIP 库存</button>
           <button v-if="canReceiveCustomerMaterial" class="secondary" type="button" @click="openCustomerReceipt">客户来料入库</button>
-          <button class="primary" type="button" @click="openNewDrawer()">新建库存单据</button>
+          <button v-if="!customerStockView" class="primary" type="button" @click="openNewDrawer()">新建库存单据</button>
         </div>
       </div>
       <div v-if="error" class="error">{{ error }}</div>
@@ -51,15 +52,16 @@
             <td>{{ row.created_at || '-' }}</td>
             <td>{{ row.note || '-' }}</td>
             <td class="row-actions">
-              <button class="link" type="button" @click="openExisting(row)">{{ row.purpose === 'manufacture' ? '查看结果' : '查看' }}</button>
-              <span v-if="row.legacy" class="legacy-readonly">只读</span>
-              <button v-if="row.status === 'cancelled'" class="link disabled" type="button" disabled>已取消</button>
+              <button class="link" type="button" @click="openExisting(row)">{{ !customerStockView && row.purpose === 'manufacture' ? '查看结果' : '查看' }}</button>
+              <span v-if="row.legacy || customerStockView" class="legacy-readonly">只读</span>
+              <button v-else-if="row.status === 'cancelled'" class="link disabled" type="button" disabled>已取消</button>
               <button v-else-if="(row.status === 'submitted' && !row.legacy && row.purpose !== 'material_receipt') || (row.status === 'draft' && row.source_type === 'production_plan_material_transfer')" class="danger-link" type="button" :disabled="saving" @click="cancelDocument(row)">取消</button>
             </td>
           </tr>
           <tr v-if="!rows.length"><td colspan="9" class="muted">暂无库存单据</td></tr>
         </tbody>
       </table>
+      <PaginationControls v-if="customerStockView" :page="page" :page-size="limit" :total="total" :disabled="loading" @change="changePage" />
     </section>
 
     <div v-if="customerReceiptOpen && canReceiveCustomerMaterial" class="drawer-mask" @click.self="closeCustomerReceipt">
@@ -146,6 +148,25 @@
             <div><small>实收数量</small><strong>{{ numberLabel(item.quantity) }} {{ item.inventory_unit }}</strong></div>
             <div><small>系统批次</small><strong>{{ item.batch_code || '未记录' }}</strong></div>
           </div>
+        </section>
+        <section v-else-if="customerStockView" class="item-card">
+          <h4>{{ documentPurposeLabel(form) }} · 当前客户明细</h4>
+          <p>{{ form.note }}</p>
+          <article v-for="item in form.items" :key="item.id" class="item-card">
+            <div class="item-grid">
+              <div><small>物品</small><strong>{{ item.item_name || '-' }}</strong></div>
+              <div><small>数量</small><strong>{{ allocationQuantityLabel(item, item.inventory_unit) }}</strong></div>
+              <div><small>出库仓</small><strong>{{ warehouseName(item.from_warehouse) }}</strong></div>
+              <div><small>入库仓</small><strong>{{ warehouseName(item.to_warehouse) }}</strong></div>
+              <div><small>批次</small><strong>{{ item.batch_code || '-' }}</strong></div>
+            </div>
+            <div v-if="item.allocations?.length" class="allocations">
+              <span v-for="line in item.allocations" :key="line.material_batch_id">{{ line.batch_code }}：{{ allocationQuantityLabel(line, item.inventory_unit) }}</span>
+            </div>
+            <div v-if="item.transfer_batch_moves?.length" class="allocations">
+              <span v-for="move in item.transfer_batch_moves" :key="move.source_batch_code">来源批次 {{ move.source_batch_code }} → 目标批次 {{ move.target_batch_code }}</span>
+            </div>
+          </article>
         </section>
         <fieldset v-else-if="isPlanMaterialTransfer" disabled class="plan-transfer-readonly">
           <p class="production-issue-hint">此调拨单由生产计划生成。若需修改，请取消草稿后返回生产计划重新生成。</p>
@@ -351,6 +372,8 @@
 </template>
 
 <script setup>
+import { scopedStockURL } from '../lib/customer-stock-view'
+import PaginationControls from '../components/PaginationControls.vue'
 import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
 import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
@@ -379,6 +402,10 @@ const props = defineProps({
   viewParams: { type: Object, default: () => ({}) },
 })
 
+const customerStockView = computed(() => props.workspaceMode === 'customer')
+const page = ref(1)
+const limit = ref(50)
+const total = ref(0)
 const canReceiveCustomerMaterial = computed(() => !props.customerAccountActor &&
   (actorHasFullViewAccess(props.actor) || props.actor?.permissions?.includes('stock.write')) &&
   (props.workspaceMode !== 'customer' || Number(props.customerContextId) > 0))
@@ -401,11 +428,16 @@ async function openCustomerReceipt() {
   receiptWarehouseError.value = ''
   customerReceiptOpen.value = true
   try {
-    const data = await apiGet('/api/stock/warehouses')
-    warehouses.value = data.rows || []
+    await loadReceiptWarehouses()
   } catch (err) {
     receiptWarehouseError.value = err.message || '读取客户仓库失败'
   }
+}
+
+async function loadReceiptWarehouses() {
+  const warehouseURL = new URL('/api/stock/warehouses', window.location.origin)
+  const data = await apiGet(scopedStockURL(warehouseURL, props))
+  warehouses.value = data.rows || []
 }
 
 function closeCustomerReceipt() {
@@ -471,7 +503,7 @@ const returnDialog = ref(null)
 const pendingReturnNavigation = ref(null)
 let returnFocusElement = null
 const isMaterialProductionReceipt = computed(() => isBoundProductionDocument.value && form.purpose_key === 'manufacture' && form.items.length === 1 && form.items[0].item_type === 'material')
-const isDraft = computed(() => !form.id || form.status === 'draft')
+const isDraft = computed(() => !customerStockView.value && (!form.id || form.status === 'draft'))
 const isPlanMaterialTransfer = computed(() => String(form.source_type || '') === 'production_plan_material_transfer')
 const hasUnsavedDraft = computed(() => isDraft.value && (
   draftFingerprint() !== savedDraftFingerprint.value
@@ -1036,6 +1068,7 @@ function applyDocument(data = {}, warnings = [], previewState = {}) {
   drawerWarnings.value = Array.isArray(warnings) ? warnings.filter(Boolean) : []
   Object.assign(stockPreviewState, { availability: previewState.availability || 'actionable', message: previewState.message || '' })
   drawerOpen.value = true
+  if (customerStockView.value) return
   for (const item of form.items) {
     if (isPlanMaterialTransfer.value) continue
     if (isOrdinaryTransfer()) { if (data.status === 'draft') void ensureChoiceInventory(item); continue }
@@ -1048,6 +1081,7 @@ function applyDocument(data = {}, warnings = [], previewState = {}) {
 }
 
 async function loadMaterialBalances() {
+  if (customerStockView.value) return
   const request = ++materialBalanceRequest
   const groups = new Map()
   for (const item of form.items) {
@@ -1078,6 +1112,12 @@ async function loadMaterialBalances() {
 async function openExisting(row) {
   drawerError.value = ''
   try {
+    if (customerStockView.value) {
+      const detailURL = new URL(`${stockEntryEndpoint()}/${row.id}`, window.location.origin)
+      const [detail] = await Promise.all([apiGet(scopedStockURL(detailURL, props)), loadReceiptWarehouses()])
+      applyDocument(detail)
+      return
+    }
     await loadOptions()
     const action = productionStockDocumentPreviewAction(row)
     const workOrderID = Number(row.work_order_id || 0)
@@ -1107,15 +1147,26 @@ function queryURL() {
   if (filters.purpose) url.searchParams.set('purpose', filters.purpose)
   if (filters.status) url.searchParams.set('status', filters.status)
   if (Number(filters.work_order_id || 0) > 0) url.searchParams.set('work_order_id', String(filters.work_order_id))
-  return url
+  if (customerStockView.value) {
+    url.searchParams.set('limit', String(limit.value))
+    url.searchParams.set('offset', String((page.value - 1) * limit.value))
+  }
+  return scopedStockURL(url, props)
 }
 
-async function load() {
+function changePage({ page: nextPage, pageSize }) {
+  limit.value = pageSize
+  load(nextPage)
+}
+
+async function load(nextPage = 1) {
+  page.value = Number.isSafeInteger(nextPage) && nextPage > 0 ? nextPage : 1
   loading.value = true
   error.value = ''
   try {
     const data = await apiGet(queryURL())
     rows.value = data.rows || []
+    total.value = Number(data.total || 0)
   } catch (err) {
     error.value = err.message || '加载失败'
   } finally {
@@ -1371,6 +1422,14 @@ async function applyViewParams(params = {}) {
   receiptInputKg.value = 0
   const workOrderID = Number(params.work_order_id || 0)
   const stockEntryID = Number(params.stock_entry_id || 0)
+  if (customerStockView.value) {
+    if (filters.work_order_id !== workOrderID) {
+      filters.work_order_id = workOrderID
+      await load()
+    }
+    if (stockEntryID > 0) await openExisting({ id: stockEntryID })
+    return
+  }
   filters.work_order_id = workOrderID
   if (stockEntryID > 0) {
     const row = rows.value.find((candidate) => Number(candidate.id || 0) === stockEntryID) || { id: stockEntryID }

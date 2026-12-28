@@ -82,6 +82,11 @@ func (r Repository) productionCostVariance(ctx context.Context, query production
 	where, args := productionTraceWhere(query)
 	args = append(args, query.Limit)
 	limitArg := len(args)
+	costJoin := "pbc.running_item_id=wo.running_item_id OR (pbc.batch_id <> '' AND pbc.batch_id=wo.batch_id)"
+	if query.CustomerID > 0 {
+		// The same batch label may be reused by another customer's work order.
+		costJoin = "wo.running_item_id>0 AND pbc.running_item_id=wo.running_item_id"
+	}
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT wo.id,wo.work_order_no,COALESCE(NULLIF(pbc.batch_id,''), wo.batch_id, ''),wo.product_name,
 		       COALESCE(pbc.unit_cost_per_kg * (NULLIF(wo.planned_g,0)::float8 / 1000.0), 0)::float8 AS planned_cost,
@@ -102,11 +107,11 @@ func (r Repository) productionCostVariance(ctx context.Context, query production
 		       EXISTS(SELECT 1 FROM %s.job_cards jc WHERE jc.work_order_id=wo.id AND jc.scheduling_mode='quantity' AND jc.cost_method<>'piece' AND jc.throughput_per_hour<=0),
 		       EXISTS(SELECT 1 FROM %s.job_cards jc WHERE jc.work_order_id=wo.id AND jc.scheduling_mode='quantity' AND jc.cost_method<>'piece' AND ((jc.throughput_per_hour<=0 AND NOT EXISTS(SELECT 1 FROM %s.production_operation_events prior WHERE prior.job_card_id=jc.id AND prior.kind='complete' AND prior.status='posted')) OR EXISTS(SELECT 1 FROM %s.production_operation_events e WHERE e.job_card_id=jc.id AND e.kind='complete' AND e.status='posted' AND COALESCE((e.payload->>'cost_unavailable')::boolean,false))))
 		FROM %s.work_orders wo
-		LEFT JOIN %s.production_batch_costs pbc ON pbc.running_item_id=wo.running_item_id OR (pbc.batch_id <> '' AND pbc.batch_id=wo.batch_id)
+		LEFT JOIN %s.production_batch_costs pbc ON %s
 		WHERE %s
 		ORDER BY wo.completed_at DESC NULLS LAST, wo.created_at DESC, wo.id DESC
 		LIMIT $%d
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, where, limitArg), args...)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, costJoin, where, limitArg), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +165,10 @@ func (r Repository) productionAbnormalLosses(ctx context.Context, query producti
 func productionTraceWhere(query productionapp.ProductionTraceAnalyticsQuery) (string, []any) {
 	where := []string{"1=1"}
 	args := []any{}
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where = append(where, fmt.Sprintf("wo.customer_id=$%d", len(args)))
+	}
 	if query.WorkOrderID > 0 {
 		args = append(args, query.WorkOrderID)
 		where = append(where, fmt.Sprintf("wo.id=$%d", len(args)))

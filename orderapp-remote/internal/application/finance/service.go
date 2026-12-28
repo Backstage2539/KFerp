@@ -338,23 +338,28 @@ func (s *Service) SwitchClosingMode(ctx context.Context, cmd SwitchClosingModeCo
 }
 
 func (s *Service) Dashboard(ctx context.Context, month string) (Dashboard, error) {
-	if err := validateMonth(month); err != nil {
+	return s.DashboardForScope(ctx, ReportFilter{Month: month})
+}
+
+func (s *Service) DashboardForScope(ctx context.Context, filter ReportFilter) (Dashboard, error) {
+	filter, err := normalizeReportFilter(filter)
+	if err != nil {
 		return Dashboard{}, err
 	}
 	settings, err := s.loadSettings(ctx)
 	if err != nil {
 		return Dashboard{}, err
 	}
-	if report, found, err := s.closedReportSnapshot(ctx, ReportFilter{Month: month}); err != nil {
+	if report, found, err := s.closedReportSnapshot(ctx, filter); err != nil {
 		return Dashboard{}, err
 	} else if found {
-		daily, err := s.dailyData(ctx, ReportFilter{Month: month}, report)
+		daily, err := s.dailyData(ctx, filter, report)
 		if err != nil {
 			return Dashboard{}, err
 		}
 		// The report itself must remain readable if current source records
 		// become unavailable. Preserve live late-cost warnings when possible.
-		_, exceptions, sourceErr := s.loadTotals(ctx, ReportFilter{Month: month})
+		_, exceptions, sourceErr := s.loadTotals(ctx, filter)
 		if sourceErr != nil {
 			exceptions = []Exception{{Code: "closed_source_check_unavailable", Message: "已结账快照可查看，但当前来源异常检查暂不可用"}}
 		} else if !report.CostUnavailable {
@@ -368,11 +373,11 @@ func (s *Service) Dashboard(ctx context.Context, month string) (Dashboard, error
 		}
 		return Dashboard{Settings: settings, Report: report, Exceptions: exceptions, Daily: daily.Summary}, nil
 	}
-	totals, exceptions, err := s.loadTotals(ctx, ReportFilter{Month: month})
+	totals, exceptions, err := s.loadTotals(ctx, filter)
 	if err != nil {
 		return Dashboard{}, err
 	}
-	report, err := s.reportFromTotals(ctx, settings.Settings, totals, ReportFilter{Month: month})
+	report, err := s.reportFromTotals(ctx, settings.Settings, totals, filter)
 	if err != nil {
 		return Dashboard{}, err
 	}
@@ -385,7 +390,7 @@ func (s *Service) Dashboard(ctx context.Context, month string) (Dashboard, error
 		}
 		exceptions = filtered
 	}
-	daily, err := s.dailyData(ctx, ReportFilter{Month: month}, report)
+	daily, err := s.dailyData(ctx, filter, report)
 	if err != nil {
 		return Dashboard{}, err
 	}

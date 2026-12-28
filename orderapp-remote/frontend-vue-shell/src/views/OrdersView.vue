@@ -86,7 +86,8 @@
           <button class="primary" type="button" @click="generateShippingExcel" :disabled="shippingLoading || !selectedOrderIDs.length || !allSelectedOrdersShipReady">
             {{ shippingLoading ? '生成中' : `生成顺丰发货 Excel(${selectedShipReadyOrderIDs.length})` }}
           </button>
-          <label class="tracking-upload">
+          <span v-if="customerContextId" class="muted">批量回传寄件列表请切回工厂总览。</span>
+          <label v-else class="tracking-upload">
             <span>回传 Excel</span>
             <select v-model="returnTemplateID" :disabled="trackingExcelLoading" aria-label="回传模板">
               <option value="">旧格式：按备注订单号直接发货</option>
@@ -94,7 +95,7 @@
             </select>
             <input ref="trackingExcelInput" type="file" accept=".xlsx,.xls" :disabled="trackingExcelLoading" @change="handleTrackingExcelFile" />
           </label>
-          <button class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
+          <button v-if="!customerContextId" class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
             {{ trackingExcelLoading ? '处理中' : returnTemplateID ? '上传核对' : '上传并发货' }}
           </button>
         </div>
@@ -436,6 +437,9 @@
           <section v-if="editorOpen" class="drawer-section order-edit-panel">
             <OrderEntryView
               :key="orderEntryPanelKey()"
+              :workspace-mode="workspaceMode"
+              :customer-context-id="customerContextId"
+              :customer-context-label="customerContextLabel"
               :edit-id="activeOrderEditID()"
               :copy-id="activeOrderCopyID()"
               :recipient-target="`#order-recipient-${activeOrderDetail.id}`"
@@ -565,7 +569,10 @@ const canWriteReceipts = computed(() => {
 const receiptIdentity = computed(() => receiptActorIdentity(props.actor))
 
 const inlineDetail = reactive({})
-const inlineOrders = createOrderInlineDetails((id, generation) => apiGet(`/api/orders/${id}/detail?inline_generation=${generation}&lightweight=1`), inlineDetail)
+function customerDetailQuery() {
+  return props.customerContextId ? `&customer_id=${Number(props.customerContextId)}` : ''
+}
+const inlineOrders = createOrderInlineDetails((id, generation) => apiGet(`/api/orders/${id}/detail?inline_generation=${generation}&lightweight=1${customerDetailQuery()}`), inlineDetail)
 function handleInlineRowClick(row, event) {
   const selection = typeof window !== 'undefined' ? String(window.getSelection?.() || '') : ''
   if (shouldToggleOrderRow(event, selection)) return inlineOrders.toggle(row.id)
@@ -744,7 +751,7 @@ function applyUrlFilters() {
   filters.scope = orderListScopeForRequest(props.viewParams?.scope || params.get('scope') || 'all')
   filters.order_id = Number(props.viewParams?.order_id || params.get('order_id') || 0)
   filters.highlight_order_id = Number(props.viewParams?.highlight_order_id || props.viewParams?.order_id || params.get('highlight_order_id') || 0)
-  filters.customer_id = Number(props.viewParams?.customer_id || params.get('customer_id') || props.customerContextId || 0)
+  filters.customer_id = Number(props.customerContextId || props.viewParams?.customer_id || params.get('customer_id') || 0)
   filters.q = params.get('q') || ''
   filters.from = params.get('from') || ''
   filters.to = params.get('to') || ''
@@ -754,7 +761,7 @@ function applyUrlFilters() {
   filters.process_status_id = Number(params.get('process_status_id') || 0)
   filters.ship_ready = params.get('ship_ready') === '1'
   const batchID = Number(params.get('shipping_return_batch_id'))
-  if (Number.isSafeInteger(batchID) && batchID > 0) {
+  if (!props.customerContextId && Number.isSafeInteger(batchID) && batchID > 0) {
     returnBatchID.value = batchID
     onlyReturnMatches.value = true
   }
@@ -943,7 +950,7 @@ async function loadOrderDetail(id, editDate = false) {
   const sequence = ++detailSequence
   const current = () => sequence === detailSequence && Number(activeOrderDetail.value?.id) === Number(id)
   try {
-    const data = await apiGet(`/api/orders/${id}/detail?lightweight=1`)
+    const data = await apiGet(`/api/orders/${id}/detail?lightweight=1${customerDetailQuery()}`)
     const editData = data?.edit_data || {}
     if (!current()) return
     activeOrderDetail.value = {
@@ -1475,7 +1482,7 @@ async function load(silent = false) {
     })
     const batchID = returnBatchID.value
     const orders = apiGet(buildUrl(page.value))
-    const extras = Promise.allSettled([
+    const extras = Promise.allSettled(props.customerContextId ? [] : [
       readReturnData('/api/orders/shipping-return-templates'),
       batchID ? apiGet(`/api/orders/shipping-return-batches/${batchID}`) : readReturnData('/api/orders/shipping-return-candidates'),
     ])
@@ -1486,6 +1493,7 @@ async function load(silent = false) {
       if (!silent) loading.value = false
     } else if (!batchID) throw ordersResult.reason
 
+    if (props.customerContextId) return
     const [templates, result] = await extras
     if (token !== loadSequence || batchID !== returnBatchID.value) return
     const data = result.value
@@ -1524,7 +1532,7 @@ watch(() => props.viewParams, async () => {
   const nextScope = orderListScopeForRequest(props.viewParams?.scope || 'all')
   const nextHighlightID = Number(props.viewParams?.highlight_order_id || props.viewParams?.order_id || 0)
   const nextOrderID = Number(props.viewParams?.order_id || 0)
-  const nextCustomerID = Number(props.viewParams?.customer_id || props.customerContextId || 0)
+  const nextCustomerID = Number(props.customerContextId || props.viewParams?.customer_id || 0)
   if (
     filters.scope === nextScope
     && Number(filters.highlight_order_id || 0) === nextHighlightID
@@ -1541,7 +1549,7 @@ watch(() => props.viewParams, async () => {
 async function refreshConfirmationOrder() { const id=activeOrderDetail.value?.id; await load(); if(id) await loadOrderDetail(id) }
 let stopConfirmationRefresh
 onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || returnPicker.value || returnReview.value || trackingExcelLoading.value ? undefined : load(true)) })
-onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() })
+onConfirmationUnmount(() => { loadSequence++; detailSequence++; inlineOrders.reset(); stopConfirmationRefresh?.() })
 </script>
 
 <style scoped>

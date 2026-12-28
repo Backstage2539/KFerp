@@ -10,16 +10,9 @@ import (
 )
 
 func (r Repository) ListProductionLogs(ctx context.Context, query productionapp.ProductionLogsQuery) (productionapp.ProductionLogsResult, error) {
-	products, err := postgresinfra.FetchProducts(ctx, r.pool, r.schema)
+	productOptions, err := r.productionLogProductOptions(ctx, query.CustomerID)
 	if err != nil {
 		return productionapp.ProductionLogsResult{}, err
-	}
-	productOptions := make([]productionapp.ProductionLogProductOption, 0, len(products))
-	for _, product := range products {
-		if skipTemplateRemovedDerivedProductOption(product) {
-			continue
-		}
-		productOptions = append(productOptions, productionapp.ProductionLogProductOption{ID: product.ID, Name: product.Name})
 	}
 	if query.Limit <= 0 || query.Limit > 500 {
 		query.Limit = 200
@@ -118,6 +111,10 @@ func (r Repository) listProductionLogs(ctx context.Context, query productionapp.
 func (r Repository) productionLogsScope(query productionapp.ProductionLogsQuery) (string, []any) {
 	args := []any{}
 	where := "WHERE 1=1"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += " AND EXISTS (SELECT 1 FROM " + r.schema + ".work_orders wo WHERE wo.running_item_id>0 AND wo.running_item_id=pl.running_item_id AND wo.customer_id=$" + strconv.Itoa(len(args)) + ")"
+	}
 	if query.ProductID > 0 {
 		args = append(args, query.ProductID)
 		where += " AND pl.product_id=$" + strconv.Itoa(len(args))
@@ -153,4 +150,36 @@ func (r Repository) productionLogsScope(query productionapp.ProductionLogsQuery)
 		where += " AND (pl.product_name ILIKE " + bind + " OR pl.order_nos ILIKE " + bind + " OR pl.batch_id ILIKE " + bind + " OR EXISTS (SELECT 1 FROM " + r.schema + ".stock_batches sb WHERE sb.source_doc_type='production_run' AND sb.source_doc_id=pl.running_item_id AND sb.item_type='finished_product' AND sb.item_id=pl.product_id AND sb.spec_g=pl.spec_g AND sb.batch_code ILIKE " + bind + "))"
 	}
 	return where, args
+}
+
+func (r Repository) productionLogProductOptions(ctx context.Context, customerID int64) ([]productionapp.ProductionLogProductOption, error) {
+	if customerID > 0 {
+		where, args := r.productionLogsScope(productionapp.ProductionLogsQuery{CustomerID: customerID})
+		rows, err := r.pool.Query(ctx, "SELECT pl.product_id, MAX(pl.product_name) FROM "+r.schema+".production_logs pl "+where+" AND pl.product_id>0 GROUP BY pl.product_id ORDER BY 2,1", args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []productionapp.ProductionLogProductOption{}
+		for rows.Next() {
+			var option productionapp.ProductionLogProductOption
+			if err := rows.Scan(&option.ID, &option.Name); err != nil {
+				return nil, err
+			}
+			out = append(out, option)
+		}
+		return out, rows.Err()
+	}
+	products, err := postgresinfra.FetchProducts(ctx, r.pool, r.schema)
+	if err != nil {
+		return nil, err
+	}
+	productOptions := make([]productionapp.ProductionLogProductOption, 0, len(products))
+	for _, product := range products {
+		if skipTemplateRemovedDerivedProductOption(product) {
+			continue
+		}
+		productOptions = append(productOptions, productionapp.ProductionLogProductOption{ID: product.ID, Name: product.Name})
+	}
+	return productOptions, nil
 }

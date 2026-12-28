@@ -261,12 +261,17 @@ func registerProductionPlanAPI(e *echo.Echo, productionSvc *productionapp.Servic
 	})
 
 	e.GET("/api/production-plans", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ListProductionPlans(c.Request().Context(), productionapp.ProductionPlanQuery{
-			Status:    strings.TrimSpace(c.QueryParam("status")),
-			TimeField: strings.TrimSpace(c.QueryParam("time_field")),
-			From:      strings.TrimSpace(c.QueryParam("from")),
-			To:        strings.TrimSpace(c.QueryParam("to")),
-			Limit:     support.IntParam(c, "limit", 50),
+			CustomerID: customerID,
+			Status:     strings.TrimSpace(c.QueryParam("status")),
+			TimeField:  strings.TrimSpace(c.QueryParam("time_field")),
+			From:       strings.TrimSpace(c.QueryParam("from")),
+			To:         strings.TrimSpace(c.QueryParam("to")),
+			Limit:      support.IntParam(c, "limit", 50),
 		})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
@@ -345,11 +350,19 @@ func registerProductionPlanAPI(e *echo.Echo, productionSvc *productionapp.Servic
 		if err != nil || id <= 0 {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid production_plan_id"})
 		}
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		plan, err := productionSvc.GetProductionPlan(c.Request().Context(), id)
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
-		return c.JSON(http.StatusOK, plan)
+		scoped, ok := plan.ForCustomer(customerID)
+		if !ok {
+			return c.JSON(http.StatusNotFound, ErrorResponse{Error: "当前客户下没有此生产计划"})
+		}
+		return c.JSON(http.StatusOK, scoped)
 	})
 	e.POST("/api/production-plans/:id/replan/preview", func(c echo.Context) error {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)

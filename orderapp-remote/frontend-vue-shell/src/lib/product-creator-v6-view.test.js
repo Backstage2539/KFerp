@@ -41,3 +41,18 @@ test('creator shows customer material source and defaults customer owned new inp
   assert.match(source, /value="customer_supplied">客户物料/)
   assert.match(source, /customerID > 0 && \(!values\.supply_mode \|\| values\.supply_mode === 'purchase'\).*customer_supplied/)
 })
+
+test('模板和运行默认归属共用可搜索选择，保留模板字段锁定及运行档案继承', () => {
+  const templateOwner = designer.slice(designer.indexOf('默认归属'), designer.indexOf('商品规格与默认规格'))
+  const runOwner = runtime.slice(runtime.indexOf('本次建品归属'), runtime.indexOf('</section>', runtime.indexOf('本次建品归属')))
+  for (const section of [templateOwner, runOwner]) {
+    assert.match(section, /<ProductCreatorCustomerPicker/)
+    assert.doesNotMatch(section, /<select\b/)
+    assert.match(section, /@owner-change=/)
+  }
+  assert.match(templateOwner, /allow-deferred/)
+  assert.match(templateOwner, /isFieldFixed\('owner'\)/)
+  assert.match(templateOwner, /isFieldFixed\('customer_id'\)/)
+  assert.doesNotMatch(runOwner, /allow-deferred/)
+  assert.match(runtime, /values.action !== 'reuse' && !values.owner_override/)
+})

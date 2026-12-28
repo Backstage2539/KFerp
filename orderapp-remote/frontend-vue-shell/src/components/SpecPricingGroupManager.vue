@@ -34,7 +34,7 @@ import { apiGet, apiSend } from '../api/client.js'
 import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
 import { buildSpecPricingGroupPayload, validateSpecPricingGroup, canDisableUnchangedSpecPricingGroup, saveSpecPricingGroupReturnDraft, consumeSpecPricingGroupReturnDraft } from '../lib/spec-pricing-groups.js'
 
-const props = defineProps({ viewParams: { type: Object, default: () => ({}) }, returnView: { type: String, default: 'productPriceManagement' } })
+const props = defineProps({ customerContextId: { type: Number, default: 0 }, viewParams: { type: Object, default: () => ({}) }, returnView: { type: String, default: 'productPriceManagement' } })
 const emit = defineEmits(['saved'])
 const groups = ref([]), templates = ref([]), pricingRules = ref([]), query = ref(''), error = ref(''), notice = ref(''), editorError = ref('')
 const loading = ref(false), saving = ref(false), editing = ref(false), canWrite = ref(false)
@@ -58,10 +58,25 @@ function changeVersion() { form.value.items = [] }
 function toggleVariant(variant, checked) { if (checked && !selectedItem(variant)) form.value.items.push({ spec_key: variant.spec_key, inventory_unit: variant.inventory_unit, pricing_rule_id: 0 }); else if (!checked) form.value.items = form.value.items.filter((item) => variantKey(item) !== variantKey(variant)) }
 function selectAll(checked) { for (const variant of variants.value) toggleVariant(variant, checked) }
 function setRule(variant, id) { const item = selectedItem(variant); if (item) item.pricing_rule_id = Number(id || 0) }
-async function load() { loading.value = true; error.value = ''; try { const [result, options] = await Promise.all([apiGet('/api/spec-pricing-groups'), apiGet('/api/spec-pricing-groups/options')]); groups.value = result.groups || []; templates.value = options.templates || []; pricingRules.value = options.pricing_rules || [] } catch (err) { error.value = err.message || '加载计价组失败' } finally { loading.value = false } }
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [result, options] = await Promise.all([apiGet('/api/spec-pricing-groups'), apiGet('/api/spec-pricing-groups/options')])
+    const customerID = props.customerContextId
+    templates.value = (options.templates || []).filter(row => !customerID || Number(row.owner_customer_id) === customerID)
+    const templateIDs = new Set(templates.value.map(row => Number(row.id)))
+    groups.value = (result.groups || []).filter(row => !customerID || templateIDs.has(Number(row.spec_template_id)))
+    pricingRules.value = options.pricing_rules || []
+  } catch (err) {
+    error.value = err.message || '加载计价组失败'
+  } finally {
+    loading.value = false
+  }
+}
 async function save() { const previous = groups.value.find((group) => Number(group.id) === Number(form.value.id)); editorError.value = canDisableUnchangedSpecPricingGroup(form.value, previous) ? '' : validateSpecPricingGroup(form.value, templates.value, pricingRules.value); if (editorError.value) return; saving.value = true; try { const payload = buildSpecPricingGroupPayload(form.value); const result = await apiSend(payload.id ? `/api/spec-pricing-groups/${payload.id}` : '/api/spec-pricing-groups', { method: payload.id ? 'PUT' : 'POST', body: payload }); editing.value = false; notice.value = '计价组已保存'; await load(); emit('saved', result.group) } catch (err) { editorError.value = err.message || '保存计价组失败' } finally { saving.value = false } }
 function viewTemplate() { const key = saveSpecPricingGroupReturnDraft(form.value); const params = Object.fromEntries(Object.entries(props.viewParams || {}).filter(([name, value]) => name !== 'return_navigation' && value != null && ['string', 'number', 'boolean'].includes(typeof value))); window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail: { key: 'productSpecTemplates', params: { spec_template_id: form.value.spec_template_id, spec_template_version_id: form.value.spec_template_version_id }, returnNavigation: { key: props.returnView, label: '返回规格计价组', params: { ...params, spec_pricing_group_return_key: key, price_management_tab: 'spec-pricing-groups' } } } })) }
-onMounted(async () => { try { const actor = await apiGet('/api/auth/me'); canWrite.value = Boolean(actorHasFullViewAccess(actor) || actor.permissions?.includes('*') || actor.permissions?.includes('products.write')) } catch { canWrite.value = false }; await load(); const returnKey = props.viewParams.spec_pricing_group_return_key; const restored = consumeSpecPricingGroupReturnDraft(returnKey); if (returnKey && typeof window !== 'undefined') { const url = new URL(window.location.href); url.searchParams.delete('spec_pricing_group_return_key'); url.searchParams.delete('price_management_tab'); window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`) }; if (restored) { form.value = restored; editing.value = true } })
+onMounted(async () => { try { const actor = await apiGet('/api/auth/me'); canWrite.value = Boolean(actorHasFullViewAccess(actor) || actor.permissions?.includes('*') || actor.permissions?.includes('products.write')) } catch { canWrite.value = false }; await load(); const returnKey = props.viewParams.spec_pricing_group_return_key; const restored = consumeSpecPricingGroupReturnDraft(returnKey); if (returnKey && typeof window !== 'undefined') { const url = new URL(window.location.href); url.searchParams.delete('spec_pricing_group_return_key'); url.searchParams.delete('price_management_tab'); window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`) }; if (restored && (!props.customerContextId || !restored.spec_template_id || templates.value.some(row => Number(row.id) === Number(restored.spec_template_id)))) { form.value = restored; editing.value = true } })
 </script>
 
 <style scoped>

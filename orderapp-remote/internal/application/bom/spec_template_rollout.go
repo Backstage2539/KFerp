@@ -48,10 +48,21 @@ type TemplateRolloutPreview struct {
 	TemplateVersionNo string               `json:"template_version_no"`
 	Rows              []TemplateRolloutRow `json:"rows"`
 }
+
+func (s *Service) RolloutBomIDsForOwner(ctx context.Context, owner int64) (map[int64]bool, error) {
+	if repo, ok := s.repo.(interface {
+		RolloutBomIDsForOwner(context.Context, int64) (map[int64]bool, error)
+	}); ok {
+		return repo.RolloutBomIDsForOwner(ctx, owner)
+	}
+	return nil, fmt.Errorf("无法核对下发目标归属")
+}
+
 type TemplateRolloutCommand struct {
-	VersionID int64                   `json:"-"`
-	Targets   []TemplateRolloutTarget `json:"targets"`
-	Actor     string                  `json:"-"`
+	OwnerCustomerID *int64                  `json:"-"`
+	VersionID       int64                   `json:"-"`
+	Targets         []TemplateRolloutTarget `json:"targets"`
+	Actor           string                  `json:"-"`
 }
 type TemplateRolloutResult struct {
 	BatchID string               `json:"batch_id"`

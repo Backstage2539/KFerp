@@ -164,7 +164,12 @@ func registerProductionWorkstationAPI(e *echo.Echo, productionSvc *productionapp
 		return c.Blob(200, img.ContentType, img.Data)
 	})
 	e.GET("/api/production/workstation-overview", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ProductionWorkstationOverview(c.Request().Context(), productionapp.ProductionWorkstationOverviewQuery{
+			CustomerID: customerID,
 			Limit:      support.IntParam(c, "limit", 500),
 			EmployeeID: support.CurrentEmployeeID(c),
 			Scope:      strings.TrimSpace(c.QueryParam("scope")),

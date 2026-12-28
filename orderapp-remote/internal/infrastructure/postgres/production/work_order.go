@@ -1659,6 +1659,14 @@ func legacyRunCostUnavailableTx(ctx context.Context, tx pgx.Tx, schema string, r
 func (r Repository) ListWorkOrders(ctx context.Context, query productionapp.WorkOrderQuery) ([]productionapp.WorkOrderRow, error) {
 	args := []any{}
 	where := "1=1"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += fmt.Sprintf(" AND wo.customer_id=$%d", len(args))
+	}
+	if query.ProductionPlanID > 0 {
+		args = append(args, query.ProductionPlanID)
+		where += fmt.Sprintf(" AND wo.production_plan_id=$%d", len(args))
+	}
 	if query.ID > 0 {
 		args = append(args, query.ID)
 		where += fmt.Sprintf(" AND wo.id=$%d", len(args))
@@ -2156,6 +2164,10 @@ func formatWorkOrderBatchPlan(batches []int64, fallbackG int64) string {
 func (r Repository) ListJobCards(ctx context.Context, query productionapp.JobCardQuery) ([]productionapp.JobCardRow, error) {
 	args := []any{}
 	where := "1=1"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += fmt.Sprintf(" AND wo.customer_id=$%d", len(args))
+	}
 	if query.WorkOrderID > 0 {
 		args = append(args, query.WorkOrderID)
 		where += fmt.Sprintf(" AND jc.work_order_id=$%d", len(args))
@@ -2351,6 +2363,10 @@ func (r Repository) UpdateJobCardActuals(ctx context.Context, cmd productionapp.
 func (r Repository) ListBatchCosts(ctx context.Context, query productionapp.BatchCostQuery) ([]productionapp.BatchCostRow, error) {
 	args := []any{}
 	where := "1=1"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM %s.work_orders wo WHERE wo.running_item_id>0 AND wo.running_item_id=production_batch_costs.running_item_id AND wo.customer_id=$%d)", r.schema, len(args))
+	}
 	if query.RunningItemID > 0 {
 		args = append(args, query.RunningItemID)
 		where += fmt.Sprintf(" AND running_item_id=$%d", len(args))

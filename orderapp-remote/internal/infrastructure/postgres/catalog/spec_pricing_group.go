@@ -144,17 +144,17 @@ func (r Repository) SaveSpecPricingGroup(ctx context.Context, g app.SpecPricingG
 }
 func (r Repository) SpecPricingGroupOptions(ctx context.Context) (app.SpecPricingOptions, error) {
 	out := app.SpecPricingOptions{Templates: []app.SpecPricingOptionTemplate{}, PricingRules: []app.SpecPricingOptionRule{}}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT t.id,t.name,v.id,v.version_no,s.spec_key,s.name,s.inventory_unit FROM %s.production_bom_spec_templates t JOIN %s.production_bom_spec_template_versions v ON v.template_id=t.id AND v.status='published' JOIN %s.production_bom_spec_template_variants s ON s.version_id=v.id WHERE t.active ORDER BY t.name,t.id,v.id DESC,s.sort_order,s.id`, r.schema, r.schema, r.schema))
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT t.id,t.name,t.owner_customer_id,v.id,v.version_no,s.spec_key,s.name,s.inventory_unit FROM %s.production_bom_spec_templates t JOIN %s.production_bom_spec_template_versions v ON v.template_id=t.id AND v.status='published' JOIN %s.production_bom_spec_template_variants s ON s.version_id=v.id WHERE t.active ORDER BY t.name,t.id,v.id DESC,s.sort_order,s.id`, r.schema, r.schema, r.schema))
 	if err != nil {
 		return out, err
 	}
 	tids := map[int64]int{}
 	vids := map[int64]int{}
 	for rows.Next() {
-		var tid, vid int64
+		var tid, vid, ownerID int64
 		var tn, vn string
 		var s app.SpecPricingOptionVariant
-		if err = rows.Scan(&tid, &tn, &vid, &vn, &s.SpecKey, &s.Name, &s.InventoryUnit); err != nil {
+		if err = rows.Scan(&tid, &tn, &ownerID, &vid, &vn, &s.SpecKey, &s.Name, &s.InventoryUnit); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -162,7 +162,7 @@ func (r Repository) SpecPricingGroupOptions(ctx context.Context) (app.SpecPricin
 		if !ok {
 			ti = len(out.Templates)
 			tids[tid] = ti
-			out.Templates = append(out.Templates, app.SpecPricingOptionTemplate{ID: tid, Name: tn, Versions: []app.SpecPricingOptionVersion{}})
+			out.Templates = append(out.Templates, app.SpecPricingOptionTemplate{ID: tid, Name: tn, OwnerCustomerID: ownerID, Versions: []app.SpecPricingOptionVersion{}})
 		}
 		vi, ok := vids[vid]
 		if !ok {

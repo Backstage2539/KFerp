@@ -106,9 +106,15 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		return c.Redirect(http.StatusFound, support.PrefixRelativeLocation(c, "/vue-shell?view=productionCosts"))
 	})
 	e.GET("/api/produce/work-orders", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ListWorkOrders(c.Request().Context(), productionapp.WorkOrderQuery{
-			Status: strings.TrimSpace(c.QueryParam("status")),
-			Limit:  support.IntParam(c, "limit", 200),
+			CustomerID:       customerID,
+			ProductionPlanID: parseInt64(c.QueryParam("production_plan_id")),
+			Status:           strings.TrimSpace(c.QueryParam("status")),
+			Limit:            support.IntParam(c, "limit", 200),
 		})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
@@ -232,7 +238,11 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
-		detail, err := productionSvc.GetWorkOrderDetail(c.Request().Context(), id)
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
+		detail, err := productionSvc.GetWorkOrderDetailForCustomer(c.Request().Context(), id, customerID)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, ErrorResponse{Error: err.Error()})
 		}
@@ -427,9 +437,14 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		return c.JSON(http.StatusOK, map[string]any{"ok": true, "work_order": res.WorkOrder, "job_cards": res.JobCards})
 	})
 	e.GET("/api/produce/job-cards", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ListJobCards(c.Request().Context(), productionapp.JobCardQuery{
-			Status: strings.TrimSpace(c.QueryParam("status")),
-			Limit:  support.IntParam(c, "limit", 200),
+			CustomerID: customerID,
+			Status:     strings.TrimSpace(c.QueryParam("status")),
+			Limit:      support.IntParam(c, "limit", 200),
 		})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
@@ -742,7 +757,11 @@ func registerWorkOrderAPI(e *echo.Echo, productionSvc *productionapp.Service, st
 		return c.JSON(200, result)
 	})
 	e.GET("/api/produce/costs", func(c echo.Context) error {
-		rows, err := productionSvc.ListBatchCosts(c.Request().Context(), productionapp.BatchCostQuery{Limit: support.IntParam(c, "limit", 200)})
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
+		rows, err := productionSvc.ListBatchCosts(c.Request().Context(), productionapp.BatchCostQuery{CustomerID: customerID, Limit: support.IntParam(c, "limit", 200)})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		}

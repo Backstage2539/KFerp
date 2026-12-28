@@ -100,10 +100,15 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { apiGet } from '../api/client'
+import { scopedStockURL } from '../lib/customer-stock-view'
 import PaginationControls from '../components/PaginationControls.vue'
 import { normalizePageSize, paginationFromApi } from '../lib/pagination'
 import DeliveryNoteView from './DeliveryNoteView.vue'
 
+const props = defineProps({
+  workspaceMode: { type: String, default: '' },
+  customerContextId: { type: [Number, String], default: 0 },
+})
 const rows = ref([])
 const loading = ref(false)
 const error = ref('')
@@ -135,7 +140,7 @@ async function load() {
     for (const [key, val] of Object.entries(filters)) {
       if (val) url.searchParams.set(key, val)
     }
-    const data = await apiGet(url)
+    const data = await apiGet(scopedStockURL(url, props))
     rows.value = data.rows || []
     const pagination = paginationFromApi(data)
     total.value = pagination.total

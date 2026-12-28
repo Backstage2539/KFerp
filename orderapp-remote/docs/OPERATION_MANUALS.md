@@ -68,7 +68,7 @@ PR-671：客户价格表完整复制到当前草稿、员工录单手动选档�
 - [客户购货寄存与代发手册](OP_MANUAL_CUSTOMER_STOCK_DROPSHIP.md)：销售留厂权益、库存与无库存代发、地址簿、服务费和运费模板。
 - 手册入口必须直接放在对应大功能菜单内，不单独建立“手册”或“文档”菜单。
 - `OP_MANUAL_REQUIREMENTS.md`：需求管理 5 张表和证据闭环。
-- `OP_MANUAL_WORKSPACE_MODE.md`：顶部“当前视图”/视图上下文、客户视图、订单视图、保存视图和旧工作台 URL 兼容。
+- `OP_MANUAL_WORKSPACE_MODE.md`：工厂总览与客户视图切换，按客户查询档案、订单、配方、库存、生产和财务，以及订单视图、保存视图和旧链接兼容。
 - `OP_MANUAL_ORDER_SALES.md`：录单、订单列表、客户档案、销售单、合同盖章和出库单。
 - `OP_MANUAL_PRODUCTION.md`：生产配置四个 Tab（含生产 BOM）、生产流程五个 Tab、生产中、BOM 版本/多层展开快照、WIP 覆盖、工位产能按工时/按计件成本、生产日志、分配批次和工单成本追溯。
 - `OP_MANUAL_STOCK.md`：库存作业手册，覆盖 Stock Entry 单据、WIP 领退、工单消耗、物料工单目标仓库与批次完工入库、报废/损耗和库存操作日志。

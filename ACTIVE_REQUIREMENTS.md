@@ -1,3 +1,10 @@
+### PR-841-OWNER-VIEW
+
+- 分支 codex/owner-view-1228，开发 Codex，验收 Van。目标 develop 与开发环境。
+- DEV-PR841-PICKER 商品建档、复制、物料、BOM 及创建器归属直接搜索，按选中的客户编号提交。DEV-PR841-VIEW 菜单、视图切换和客户业务过滤。DEV-PR841-STOCK 库存与批次。DEV-PR841-PRODUCTION 生产业务归属。
+- 已整合 develop 的 BOM 新建抽屉与草稿反馈。Go 102 个测试包、Vue 2,335 项、Vite 构建、隔离数据库与浏览器模拟通过。额外旧样品转单用例受物流重量与运费协议影响，未修改转单流程。
+- 验收记录见 orderapp-remote/docs/acceptance/2026-12-28-owner-view.md。待合并并部署开发环境 ERP，保留小程序。
+
 ### PR-840-BILL-ORDER-DATE
 
 - 分支 codex/bill-order-date-1228，目标 develop 及开发环境，Van 验收。

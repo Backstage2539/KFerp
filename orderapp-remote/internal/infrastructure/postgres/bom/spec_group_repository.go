@@ -14,14 +14,18 @@ import (
 )
 
 func (r Repository) ListProductionBomSpecTemplates(ctx context.Context) ([]bomapp.ProductionBomSpecTemplate, error) {
+	return r.ListProductionBomSpecTemplatesForOwners(ctx, nil)
+}
+
+func (r Repository) ListProductionBomSpecTemplatesForOwners(ctx context.Context, owners []int64) ([]bomapp.ProductionBomSpecTemplate, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, code, name, active, owner_customer_id,
 		       to_char(created_at,'YYYY-MM-DD HH24:MI'),
 		       to_char(updated_at,'YYYY-MM-DD HH24:MI')
 		FROM %s.production_bom_spec_templates
-		WHERE active=true
+		WHERE active=true AND ($1::bigint[] IS NULL OR owner_customer_id=ANY($1))
 		ORDER BY name,id
-	`, r.schema))
+	`, r.schema), owners)
 	if err != nil {
 		return nil, err
 	}

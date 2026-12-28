@@ -115,7 +115,14 @@ func (h handler) list(c echo.Context) error {
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	size, _ := strconv.Atoi(c.QueryParam("page_size"))
 	user, _ := strconv.ParseInt(c.QueryParam("mini_user_id"), 10, 64)
-	v, err := h.Service.List(c.Request().Context(), p, app.Query{Search: c.QueryParam("q"), Status: c.QueryParam("status"), Page: page, PageSize: size, MiniUserID: user})
+	customerID, valid := support.OptionalCustomerID(c)
+	if !valid {
+		return echo.NewHTTPError(http.StatusBadRequest, "客户编号无效")
+	}
+	if customerID > 0 && !p.Staff() {
+		return echo.NewHTTPError(http.StatusForbidden, "仅员工可按客户筛选")
+	}
+	v, err := h.Service.List(c.Request().Context(), p, app.Query{CustomerID: customerID, Search: c.QueryParam("q"), Status: c.QueryParam("status"), Page: page, PageSize: size, MiniUserID: user})
 	return h.result(c, v, err, 200)
 }
 func (h handler) get(c echo.Context) error {

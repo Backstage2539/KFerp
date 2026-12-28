@@ -64,7 +64,7 @@
             :option-value="optionNumericValue"
             placeholder="选择客户"
             empty-text="没有匹配客户"
-            @focus="loadWorkspaceCustomers" />
+            @open="loadWorkspaceCustomers" />
         </label>
         <label v-if="showWorkspaceOrderSelector" class="workspace-customer view-context-order">
           <span>订单</span>
@@ -76,7 +76,7 @@
             :option-value="optionNumericValue"
             placeholder="选择订单"
             empty-text="没有匹配订单"
-            @focus="loadWorkspaceOrders" />
+            @open="loadWorkspaceOrders" />
         </label>
         <div v-if="currentViewContextLabel" class="view-context-label">当前视图：{{ currentViewContextLabel }}</div>
         <div v-if="showViewContextSelector" class="view-context-presets" aria-label="保存视图">
@@ -133,6 +133,10 @@
       <div v-if="authLoading" class="status">加载中</div>
       <div v-else-if="authError" class="status">{{ authError }}</div>
       <div v-else-if="!isCurrentAllowed" class="status">无权访问</div>
+      <div v-else-if="needsCustomerSelection(currentViewContext)" class="status" role="status">请先在顶部选择客户，再查看该客户的业务。</div>
+      <div v-else-if="currentViewContext.type === CUSTOMER_VIEW_CONTEXT && !supportsCustomerView(currentKey)" class="status" role="status">
+        此页面包含工厂全局数据，请切换到工厂总览查看。
+      </div>
       <ProductSettingsView
         v-else-if="isProductSettingsView"
         :key="currentViewIdentity"
@@ -276,7 +280,7 @@ import { clearStoredAuthToken, fetchCurrentActor, hasStoredAuthToken, logoutCurr
 import { appURL } from './api/client.js'
 import { sampleNotificationNavigation, actorCanUseSamples } from './lib/samples.js'
 import { fetchCustomerProcessingPortalOverview } from './api/customer-fulfillment.js'
-import { fetchERPNotifications, markNotificationRead } from './api/message-center.js'
+import { fetchERPNotifications, fetchScopedERPNotifications, markNotificationRead } from './api/message-center.js'
 import { fetchUISettings } from './api/ui-settings.js'
 import {
   disableViewContextPreset as disableViewContextPresetAPI,
@@ -326,6 +330,9 @@ import {
   externalCustomerViewContext,
   legacyWorkspaceModeForViewContext,
   menuGroupsForViewContext,
+  needsCustomerSelection,
+  supportsCustomerView,
+  switchedViewParams,
   normalizeViewContext,
   orderIDForViewContext,
   orderViewContextFromOption,
@@ -360,8 +367,8 @@ const freshLogin = requestedURLParams.get('fresh_login') === '1'
 const initialViewContext = initialViewContextFromRequest()
 const currentViewContext = ref(initialViewContext)
 const workspaceMode = ref(legacyWorkspaceModeForViewContext(initialViewContext))
-const workspaceCustomerId = ref(customerIDForViewContext(initialViewContext) || Number(readStorage(workspaceCustomerStorageKey) || 0))
-const workspaceOrderId = ref(orderIDForViewContext(initialViewContext) || Number(readStorage(workspaceOrderStorageKey) || 0))
+const workspaceCustomerId = ref(customerIDForViewContext(initialViewContext))
+const workspaceOrderId = ref(orderIDForViewContext(initialViewContext))
 const workspaceCustomerOptions = ref([])
 const workspaceOrderOptions = ref([])
 const viewContextPresets = ref([])
@@ -711,6 +718,17 @@ function open(key, params = {}, options = {}) {
 function setCurrentViewContext(context, { reopen = true } = {}) {
   if (isCustomerActor.value) return
   const next = normalizeViewContext(context)
+  const previous = currentViewContext.value
+  const params = switchedViewParams(currentViewParams.value, previous, next)
+  if (previous.type !== next.type || customerIDForViewContext(previous) !== customerIDForViewContext(next)
+      || orderIDForViewContext(previous) !== orderIDForViewContext(next)) {
+    if (reopen && !window.dispatchEvent(new CustomEvent('kferp:before-navigate', { cancelable: true, detail: { key: currentKey.value, params } }))) {
+      workspaceCustomerId.value = customerIDForViewContext(previous)
+      workspaceOrderId.value = orderIDForViewContext(previous)
+      return
+    }
+    transientReturnNavigation.value = null
+  }
   currentViewContext.value = next
   workspaceMode.value = legacyWorkspaceModeForViewContext(next)
   const customerID = customerIDForViewContext(next)
@@ -721,12 +739,12 @@ function setCurrentViewContext(context, { reopen = true } = {}) {
   if (customerID > 0) writeStorage(workspaceCustomerStorageKey, customerID)
   if (workspaceOrderId.value > 0) writeStorage(workspaceOrderStorageKey, workspaceOrderId.value)
   expandedGroups.value = defaultExpandedGroups(availableMenuGroups.value, currentKey.value)
-  if (reopen && !groupForView(availableMenuGroups.value, currentKey.value)) {
+  if (reopen && !groupForView(availableMenuGroups.value, currentKey.value)
+      && !(next.type === CUSTOMER_VIEW_CONTEXT && supportsCustomerView(currentKey.value) && isViewAllowed(currentKey.value, allowedViewKeys.value))) {
     const first = firstAllowedMenuKey()
-    if (first) open(first)
-    return
+    if (first) { open(first); return }
   }
-  currentViewParams.value = viewContextViewParams(currentViewParams.value, next)
+  currentViewParams.value = params
   applyKeyToUrl(currentKey.value, currentViewParams.value)
   scrollCurrentViewToTop()
 }
@@ -983,10 +1001,23 @@ async function loadCustomerAccountContext() {
   ]
 }
 
+let notificationRequest = 0
+watch(() => [currentViewContext.value.type, customerIDForViewContext(currentViewContext.value)], () => {
+  notifications.value = []
+  localNotifications.value = []
+  notificationWindowStart.value = 0
+  void loadNotifications()
+}, { flush: 'sync' })
+
 async function loadNotifications() {
+  const request = ++notificationRequest
+  if (needsCustomerSelection(currentViewContext.value)) return
   if (!currentActor.value || !isViewAllowed('orders', allowedViewKeys.value)) return
   try {
-    const data = await fetchERPNotifications(notificationFetchLimit)
+    const data = currentViewContext.value.type === CUSTOMER_VIEW_CONTEXT
+      ? await fetchScopedERPNotifications(notificationFetchLimit, customerIDForViewContext(currentViewContext.value))
+      : await fetchERPNotifications(notificationFetchLimit)
+    if (notificationRequest !== request) return
     notifications.value = dedupeNotifications(filterDismissedNotifications(data.notifications || [], dismissedNotificationIDs.value))
   } catch {
     // Notification polling must not block the main ERP workspace.
@@ -1196,7 +1227,7 @@ onMounted(async () => {
     currentKey.value,
   )
   await loadActor()
-  if (workspaceCustomerId.value > 0) void loadWorkspaceCustomers()
+  if (!isCustomerActor.value && workspaceCustomerId.value > 0) void loadWorkspaceCustomers()
   if (workspaceOrderId.value > 0) void loadWorkspaceOrders()
   window.addEventListener('resize', handleResize)
   window.addEventListener('touchstart', handleTouchStart, { passive: true })
@@ -1308,25 +1339,13 @@ const workspaceCustomerContextId = computed(() => (
 const currentViewContextLabel = computed(() => currentViewLabel(currentViewContext.value, workspaceCustomerOptions.value))
 
 watch(workspaceCustomerId, (next) => {
-  writeStorage(workspaceCustomerStorageKey, Number(next || 0))
-  if (currentViewContext.value.type !== CUSTOMER_VIEW_CONTEXT) return
-  const option = workspaceCustomerOptions.value.find((item) => Number(item.id || 0) === Number(next || 0))
-  currentViewContext.value = option ? customerViewContextFromOption(option) : normalizeViewContext({ type: CUSTOMER_VIEW_CONTEXT, customerID: next })
-  writeStorage(viewContextStorageKey, JSON.stringify(currentViewContext.value))
-  currentViewParams.value = viewContextViewParams(currentViewParams.value, currentViewContext.value)
-  applyKeyToUrl(currentKey.value, currentViewParams.value)
+  if (currentViewContext.value.type !== CUSTOMER_VIEW_CONTEXT || customerIDForViewContext(currentViewContext.value) === Number(next || 0)) return
+  setViewContextType(CUSTOMER_VIEW_CONTEXT)
 })
 
 watch(workspaceOrderId, (next) => {
-  writeStorage(workspaceOrderStorageKey, Number(next || 0))
-  if (currentViewContext.value.type !== ORDER_VIEW_CONTEXT) return
-  const option = workspaceOrderOptions.value.find((item) => Number(item.id || item.order_id || 0) === Number(next || 0))
-  currentViewContext.value = option ? orderViewContextFromOption(option) : normalizeViewContext({ type: ORDER_VIEW_CONTEXT, orderID: next })
-  workspaceMode.value = legacyWorkspaceModeForViewContext(currentViewContext.value)
-  workspaceCustomerId.value = customerIDForViewContext(currentViewContext.value)
-  writeStorage(viewContextStorageKey, JSON.stringify(currentViewContext.value))
-  currentViewParams.value = viewContextViewParams(currentViewParams.value, currentViewContext.value)
-  applyKeyToUrl(currentKey.value, currentViewParams.value)
+  if (currentViewContext.value.type !== ORDER_VIEW_CONTEXT || orderIDForViewContext(currentViewContext.value) === Number(next || 0)) return
+  setViewContextType(ORDER_VIEW_CONTEXT)
 })
 
 watch(allNotifications, (rows) => {

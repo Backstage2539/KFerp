@@ -76,8 +76,15 @@
         <section class="pc-run-variables pc-run-ownership">
           <header><div><strong>本次建品归属</strong><small>新建档案默认沿用，可在对应档案改为本公司。</small></div></header>
           <div class="pc-run-field-pair">
-            <label><span>默认归属</span><select :value="ownershipMode" @change="changeOwnershipMode($event.target.value)"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-            <label v-if="ownershipMode === 'customer'"><span>归属客户 *</span><ProductCreatorCustomerPicker :model-value="defaultCustomerID" :options="customerOptions" @update:model-value="setRunCustomer" @select="rememberCustomer" /></label>
+            <label>
+              <span>默认归属</span>
+              <ProductCreatorCustomerPicker
+                :owner="ownershipMode"
+                :model-value="defaultCustomerID"
+                :options="customerOptions"
+                @owner-change="setRunCustomer($event.customer_id)"
+                @select="rememberCustomer" />
+            </label>
           </div>
         </section>
         <section v-for="(node, index) in orderedNodes" :key="node.id" class="pc-run-step" :class="{ 'has-issue': issueForNode(node.id), 'is-inactive': isInactive(node.id) }">
@@ -1826,11 +1833,6 @@ function inheritArchiveOwner(values, product, nodeID = '') {
   if (values.action !== 'reuse' && !values.owner_override) assignArchiveOwner(values, product, defaultCustomerID.value, nodeID)
 }
 
-function changeOwnershipMode(mode) {
-  ownershipMode.value = mode
-  if (mode === 'factory') setRunCustomer(0)
-}
-
 function inferLegacyRunOwner(inputs, nodes) {
   const customers = new Set()
   const explicitFactory = []
@@ -1858,7 +1860,7 @@ function inferLegacyRunOwner(inputs, nodes) {
 function setRunCustomer(id) {
   const customerID = Number(id || 0)
   inputValues.value.__run_settings = { default_customer_id: customerID }
-  if (customerID > 0) ownershipMode.value = 'customer'
+  ownershipMode.value = customerID > 0 ? 'customer' : 'factory'
   for (const node of graph.value.nodes) {
     const kind = node.data.module.kind
     if (kind === 'material' && node.data.config.data_role !== 'output') {
@@ -2377,7 +2379,6 @@ function cloneInputs() {
 .pc-run-field-pair label.pc-processing-choice, .pc-processing-choice { display: flex; gap: 6px; align-items: center; font-size: 13px; align-self: end; min-height: 35px; }
 .pc-bom-run-fields .pc-processing-choice input { width: 16px; min-height: 16px; accent-color: #257651; }
 .pc-run-ownership .pc-run-field-pair { grid-column: 1 / -1; }
-.pc-run-ownership select { min-height: 35px; border: 1px solid #dce4ed; border-radius: 6px; padding: 7px 9px; color: #26364b; background: white; }
 .pc-stage-category { display: grid; gap: 5px; }
 .pc-run-preview-processing { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #b9dec6; }
 </style>

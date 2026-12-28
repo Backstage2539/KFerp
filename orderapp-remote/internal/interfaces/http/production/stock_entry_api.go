@@ -186,7 +186,12 @@ func registerStockEntryAPI(e *echo.Echo, productionSvc *productionapp.Service, s
 		return c.JSON(http.StatusOK, detail)
 	}
 	listStockDocuments := func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效"})
+		}
 		result, err := stockSvc.ListStockDocuments(c.Request().Context(), stockapp.StockDocumentQuery{
+			CustomerID:  customerID,
 			Q:           strings.TrimSpace(c.QueryParam("q")),
 			Purpose:     strings.TrimSpace(c.QueryParam("purpose")),
 			Status:      strings.TrimSpace(c.QueryParam("status")),
@@ -201,11 +206,15 @@ func registerStockEntryAPI(e *echo.Echo, productionSvc *productionapp.Service, s
 		return c.JSON(http.StatusOK, result)
 	}
 	getStockDocument := func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效"})
+		}
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id <= 0 {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid stock_entry_id"})
 		}
-		detail, err := stockSvc.GetStockDocument(c.Request().Context(), id)
+		detail, err := stockSvc.GetStockDocumentForCustomer(c.Request().Context(), id, customerID)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, ErrorResponse{Error: err.Error()})
 		}

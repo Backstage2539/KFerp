@@ -1,7 +1,7 @@
 <template>
   <div class="page">
     <ProductionReturnLink :source="viewParams.return_navigation" />
- <RegisteredVisitors />
+    <RegisteredVisitors v-if="!customerContextId" />
     <section class="panel">
       <div class="panel-head">
         <h2>客户门户配置</h2>
@@ -9,7 +9,7 @@
           <button class="secondary" type="button" @click="loadCustomers" :disabled="loading">刷新</button>
         </div>
       </div>
-      <div class="filters">
+      <div v-if="!customerContextId" class="filters">
         <label>
           <span>客户搜索</span>
           <input v-model.trim="q" placeholder="客户名/手机号/公司名" @keyup.enter="loadCustomers" />
@@ -17,6 +17,7 @@
         <button class="primary" type="button" @click="loadCustomers" :disabled="loading">查询</button>
         <button class="secondary" type="button" @click="openCustomerDossier">去客户档案开通</button>
       </div>
+      <button v-else-if="!loading && !portalRows.length" type="button" class="secondary" @click="openCustomerDossier">去客户档案开通</button>
       <div v-if="error" class="error">{{ error }}</div>
       <div v-if="ok" class="ok">{{ ok }}</div>
     </section>
@@ -237,7 +238,7 @@
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import CustomerFulfillmentSettings from '../components/CustomerFulfillmentSettings.vue'
 import RegisteredVisitors from '../components/RegisteredVisitors.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import {
   createCustomerFulfillmentExternalUser,
@@ -291,6 +292,16 @@ async function loadCustomers() {
   error.value = ''
   ok.value = ''
   try {
+    if (props.customerContextId) {
+      const data = await apiGet(`/api/customer-portal/admin/customers/${props.customerContextId}`)
+      portalRows.value = []
+      if (Number(data.customer?.id) !== Number(props.customerContextId) || !data.customer.portal_enabled) return
+      const row = createPortalRow(data.customer)
+      assignRowDetail(row, data)
+      portalRows.value = [row]
+      await loadRowExternalUsers(portalRows.value[0])
+      return
+    }
     const url = new URL('/api/customer-portal/admin/customers', window.location.origin)
     if (q.value) url.searchParams.set('q', q.value)
     const data = await apiGet(url)
@@ -335,10 +346,13 @@ function customerTypeLabel(value) {
 }
 
 function openCustomerDossier() {
-  const url = new URL(window.location.href)
-  url.searchParams.set('view', 'customers')
-  if (q.value) url.searchParams.set('q', q.value)
-  window.location.href = `${url.pathname}${url.search}${url.hash}`
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
+    detail: {
+      key: 'customers',
+      params: props.customerContextId ? { edit_id: props.customerContextId } : { q: q.value },
+      returnNavigation: { key: 'customerPortalSettings', params: { search: q.value }, label: '返回客户门户配置' },
+    },
+  }))
 }
 
 function createPortalRow(customer) {
@@ -583,6 +597,7 @@ function updateRowWarehouses(row, data) {
 
 function openCustomerWarehouse(customer, warehouse) {
   const detail = customerWarehouseDestination(customer, warehouse)
+  if (detail && props.customerContextId) delete detail.returnNavigation.viewContext
   if (detail && canOpenWarehouse.value) window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail }))
 }
 
@@ -594,7 +609,7 @@ function openCustomerProfile(row) {
       key: 'customerFulfillment',
       params: { customer_id: customerID },
       customerContext: { customerID, customerName: row.customer.name },
-      returnNavigation: { key: 'customerPortalSettings', params: {}, label: '返回门户客户配置', viewContext: { type: 'factory' } },
+      returnNavigation: { key: 'customerPortalSettings', params: {}, label: '返回门户客户配置', viewContext: props.customerContextId ? undefined : { type: 'factory' } },
     },
   }))
 }
@@ -675,16 +690,11 @@ async function toggleExternalUserLogin(row, user) {
 }
 
 onMounted(async () => {
-  q.value = props.viewParams.search || props.customerContextLabel || ''
+  q.value = props.viewParams.search || ''
   await Promise.all([loadCapabilityTemplates(), loadSenderProfiles()])
   loadCustomers()
 })
 
-watch(() => props.customerContextId, () => {
-  if (!props.customerContextLabel) return
-  q.value = props.customerContextLabel
-  loadCustomers()
-})
 </script>
 
 <style scoped>

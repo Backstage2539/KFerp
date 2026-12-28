@@ -12,6 +12,7 @@
         :aria-expanded="open"
         :aria-controls="listboxId"
         @focus="openMenu"
+        @click="!open && openMenu($event)"
         @input="handleInput"
         @keydown="handleKeydown"
       />
@@ -88,9 +89,11 @@ const selectedOption = computed(() => {
   return (props.options || []).find((option) => String(valueOf(option)) === current) || null
 })
 
-const filteredOptions = computed(() => (
-  (props.remote ? (props.options || []) : filterSearchableOptions(props.options, query.value, labelOf)).slice(0, props.maxOptions)
-))
+const filteredOptions = computed(() => {
+  // A selected label is not a typed search. Reopening should offer the other choices too.
+  const typed = selectedOption.value && query.value === labelOf(selectedOption.value) ? '' : query.value
+  return (props.remote ? (props.options || []) : filterSearchableOptions(props.options, typed, labelOf)).slice(0, props.maxOptions)
+})
 
 const showClear = computed(() => !props.disabled && String(query.value || '').length > 0)
 
@@ -122,6 +125,7 @@ function syncQueryToSelection() {
 function openMenu(event) {
   if (props.disabled) return
   open.value = true
+  if (selectedOption.value) activeIndex.value = filteredOptions.value.findIndex(isSelected)
   emit('focus')
   emit('open')
   if (event?.target?.select) event.target.select()

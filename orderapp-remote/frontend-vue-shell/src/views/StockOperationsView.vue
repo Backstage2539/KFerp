@@ -4,12 +4,13 @@
       <div class="panel-head">
         <div>
           <h2>库存作业</h2>
-          <p>库存移动统一使用库存单据；实物盘点和成本修正独立处理。</p>
+          <p v-if="customerStockView">只显示当前客户的库存明细。整单操作和盘点调整请切回工厂总览。</p>
+          <p v-else>库存移动统一使用库存单据；实物盘点和成本修正独立处理。</p>
         </div>
       </div>
       <div class="tabs" role="tablist" aria-label="库存作业">
         <button
-          v-for="tab in tabs"
+          v-for="tab in visibleTabs"
           :key="tab.key"
           type="button"
           role="tab"
@@ -51,15 +52,19 @@ const tabs = [
   { key: 'adjustments', label: '盘点调整', component: StockAdjustmentsView },
 ]
 
+const customerStockView = computed(() => props.workspaceMode === 'customer')
+const visibleTabs = computed(() => customerStockView.value ? tabs.filter(tab => tab.key === 'stockEntries') : tabs)
+
 function normalizedTab(key) {
   if (['receipts', 'wip', 'finishedTransfers'].includes(key)) return 'stockEntries'
-  return tabs.some((tab) => tab.key === key) ? key : 'stockEntries'
+  return visibleTabs.value.some((tab) => tab.key === key) ? key : 'stockEntries'
 }
 
 const initialActiveTab = computed(() => normalizedTab(props.viewParams?.tab || props.initialTab))
 const activeTab = ref(initialActiveTab.value)
-const activeComponent = computed(() => tabs.find((tab) => tab.key === activeTab.value)?.component || StockEntriesView)
+const activeComponent = computed(() => visibleTabs.value.find((tab) => tab.key === activeTab.value)?.component || StockEntriesView)
 const contextBadges = computed(() => {
+  if (customerStockView.value) return []
   const params = props.viewParams || {}
   const actionLabel = ({
     issue: '生产领料',

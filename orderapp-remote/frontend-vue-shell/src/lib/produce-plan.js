@@ -339,7 +339,7 @@ export function productionPlanStatusTone(status) {
 }
 
 export function productionPlanSelectable(plan) {
-  return Number(plan?.id || 0) > 0 && String(plan?.status || '').trim() === 'draft'
+  return !plan?.partial_view && Number(plan?.id || 0) > 0 && String(plan?.status || '').trim() === 'draft'
 }
 
 function productionPlanSelectionKeys(plans) {

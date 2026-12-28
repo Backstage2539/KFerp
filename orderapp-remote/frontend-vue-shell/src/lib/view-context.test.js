@@ -106,7 +106,7 @@ test('view context reuses existing permission-filtered menus without introducing
   const order = menuGroupsForViewContext(menuGroups, { type: ORDER_VIEW_CONTEXT, orderID: 99, customerID: 18 })
 
   assert.equal(primaryMenuKeys(factory).includes('customerFulfillment'), false)
-  assert.deepEqual(customer.map((group) => group.name), ['客户账户', '客户商品与配方', '客户财务'])
+  assert.deepEqual(customer.map((group) => group.name), ['客户账户', '客户商品与配方', '客户库存', '客户生产', '客户财务'])
   assert.deepEqual(order.map((group) => group.name), ['客户账户', '客户商品与配方', '客户财务'])
   assert.equal(primaryMenuKeys(customer).includes('producePlan'), false)
   assert.equal(primaryMenuKeys(order).includes('producePlan'), false)
@@ -145,4 +145,35 @@ test('vue shell exposes current view selector and passes view context to pages',
   ]) {
     assert.ok(apiSource.includes(endpoint), `view-context API adapter should include ${endpoint}`)
   }
+})
+
+test('switching customers clears document IDs, warehouse, pagination and return state', async () => {
+  const { switchedViewParams, needsCustomerSelection } = await import('./view-context.js')
+  const previous = { type: 'customer', customerID: 7 }
+  const params = { customer_id: 7, order_id: 8, tab: 'bom', warehouse: 'A', page: 9, edit_id: 2, return_navigation: {}, batch_id: 3 }
+  assert.deepEqual(switchedViewParams(params, previous, { type: 'customer', customerID: 9 }), { tab: 'bom', customer_id: '9' })
+  assert.deepEqual(switchedViewParams(params, previous, { type: 'factory' }), { tab: 'bom' })
+  assert.equal(needsCustomerSelection({ type: 'customer' }), true)
+  assert.equal(needsCustomerSelection({ type: 'customer', customerID: 9 }), false)
+  assert.equal(needsCustomerSelection({ type: 'factory' }), false)
+  assert.equal(viewContextFromURL('https://example.com/?view_context=factory', previous).type, 'factory')
+  assert.equal(viewContextFromURL('https://example.com/?view_context=customer&customer_id=9&order_id=17').type, 'customer')
+})
+
+test('customer routes are limited to registered scopes and original permissions', async () => {
+  const { filterMenuGroups } = await import('./menu-permissions.js')
+  const groups = menuGroupsForViewContext(menuGroups, {type:'customer',customerID:9})
+  const keys = primaryMenuKeys(filterMenuGroups(groups, ['customers','productionConfig','financeReport','employees']))
+  assert.deepEqual(keys.sort(), ['customers', 'financeReport', 'productionConfig'])
+  assert.equal(new Set(primaryMenuKeys(groups)).size, primaryMenuKeys(groups).length)
+})
+
+test('only customer-filterable pages and their detail links mount in the internal customer workspace', async () => {
+  const { supportsCustomerView } = await import('./view-context.js')
+  const groups = menuGroupsForViewContext(menuGroups, { type: 'customer' })
+  for (const key of [...primaryMenuKeys(groups), 'workOrders', 'stockLedger', 'materialBatches', 'productionManual']) {
+    assert.equal(supportsCustomerView(key), true, key)
+  }
+  for (const key of ['employees', 'productionSchedule', 'financeSettings']) assert.equal(supportsCustomerView(key), false, key)
+  assert.equal(groups.flatMap(g => g.items).find(item => item.key === 'productionConfig').label, '生产 BOM')
 })

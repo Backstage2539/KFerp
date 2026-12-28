@@ -102,7 +102,12 @@ func registerProductionScheduleAPI(e *echo.Echo, productionSvc *productionapp.Se
 
 	e.GET("/api/production-trace/analytics", func(c echo.Context) error {
 		limit := support.IntParam(c, "limit", 50)
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ProductionTraceAnalytics(c.Request().Context(), productionapp.ProductionTraceAnalyticsQuery{
+			CustomerID:  customerID,
 			WorkOrderID: parseInt64(c.QueryParam("work_order_id")),
 			BatchID:     strings.TrimSpace(c.QueryParam("batch_id")),
 			Limit:       limit,

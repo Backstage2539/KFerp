@@ -1,7 +1,8 @@
 import { apiGet, apiSend } from './client'
+import { productionCustomerPath } from '../lib/production-customer.js'
 
-export async function fetchRunningProduction() {
-  return apiGet('/api/produce/running')
+export async function fetchRunningProduction(customerID = 0) {
+  return apiGet(productionCustomerPath('/api/produce/running', customerID))
 }
 
 export async function finishRunningProduction(payload) {
@@ -14,6 +15,7 @@ export async function cancelRunningProduction(id) {
 
 export async function fetchProductionWorkstationOverview(params = {}) {
   const query = new URLSearchParams()
+  if (params.customer_id) query.set('customer_id', String(params.customer_id))
   if (params.limit) query.set('limit', String(params.limit))
   if (params.scope) query.set('scope', String(params.scope))
   const suffix = query.toString()

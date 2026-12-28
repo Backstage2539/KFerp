@@ -1,3 +1,6 @@
+import { customerWorkspacePages } from './customer-workspace.js'
+import { hiddenViewTitles, menuGroups as factoryMenuGroups } from './menu-ia.js'
+
 export const FACTORY_VIEW_CONTEXT = 'factory'
 export const CUSTOMER_VIEW_CONTEXT = 'customer'
 export const ORDER_VIEW_CONTEXT = 'order'
@@ -6,7 +9,7 @@ export const EXTERNAL_CUSTOMER_VIEW_CONTEXT = 'external_customer'
 export const FACTORY_WORKSPACE_MODE = FACTORY_VIEW_CONTEXT
 export const CUSTOMER_WORKSPACE_MODE = CUSTOMER_VIEW_CONTEXT
 
-const customerWorkspaceSpec = [
+const orderWorkspaceSpec = [
   {
     id: 'customerAccount',
     name: '客户账户',
@@ -25,18 +28,36 @@ const customerWorkspaceSpec = [
 ]
 
 const factoryHiddenKeys = new Set(['customerFulfillment'])
-const customerWorkspaceHiddenKeys = new Set([
-  'workspaceModeManual',
-  'productionManual',
-  'productionAcceptance',
-  'producePlan',
-  'produceRunning',
-  'workOrders',
-  'jobCards',
-  'qualityInspections',
-  'produceLogs',
-  'productionCosts',
+// Staff-only pages with a customer filter. Channel accounts use customerWorkspaceMenu.
+const customerWorkspaceSpec = [
+  { id: 'customerAccount', name: '客户账户', keys: ['customerFulfillment', 'customers', 'customerPortalSettings', 'order', 'orders', 'sampleRequests'] },
+  { id: 'customerGoods', name: '客户商品与配方', keys: ['productMaster', 'productSpecTemplates', 'productPriceManagement', 'costing', 'productionConfig'] },
+  { id: 'customerStock', name: '客户库存', keys: ['materials', 'warehouseInventory', 'stockOperations', 'stockOutboundLogs'] },
+  { id: 'customerProduction', name: '客户生产', keys: ['productionFlow', 'workstationView', 'produceLogs', 'productionCosts'] },
+  { id: 'customerFinance', name: '客户财务', keys: ['financeDashboard', 'financeExpenses', 'processingBilling', 'financeClosing', 'financeReport'] },
+]
+
+// Deep links entered from a filtered page must also support the current customer.
+const customerViewKeys = new Set([
+  ...customerWorkspaceSpec.flatMap(group => group.keys),
+  'productSettings', 'products', 'bom', 'producePlan', 'workOrders', 'produceRunning', 'jobCards',
+  'qualityInspections', 'materialBatches', 'stockLedger', 'stockBatches', 'customerProcessingPortal',
+  ...customerWorkspacePages.map(([key]) => key),
 ])
+export function supportsCustomerView(key) {
+  return customerViewKeys.has(key) || String(key).endsWith('Manual')
+}
+
+export function needsCustomerSelection(context) {
+  return context?.type === CUSTOMER_VIEW_CONTEXT && !customerIDForViewContext(context)
+}
+
+export function switchedViewParams(params, previous, next) {
+  const changed = previous.type !== next.type || customerIDForViewContext(previous) !== customerIDForViewContext(next)
+    || orderIDForViewContext(previous) !== orderIDForViewContext(next)
+  // Only the selected section is portable. Document IDs, filters and return targets belong to the old view.
+  return viewContextViewParams(changed ? (params?.tab ? { tab: params.tab } : {}) : params, next)
+}
 
 export function normalizeViewContextType(value) {
   switch (String(value || '').trim()) {
@@ -54,7 +75,7 @@ export function normalizeViewContextType(value) {
 function numberValue(...values) {
   for (const value of values) {
     const next = Number(value || 0)
-    if (Number.isFinite(next) && next > 0) return next
+    if (Number.isSafeInteger(next) && next > 0) return next
   }
   return 0
 }
@@ -102,7 +123,8 @@ function contextFromSearchParams(params, fallback = null) {
   const orderNo = stringValue(params.get('order_no'))
   const customerID = numberValue(params.get('customer_id'))
   const customerName = stringValue(params.get('customer_name'))
-  if (canonicalType === ORDER_VIEW_CONTEXT || orderID || orderNo) {
+  if (canonicalType === FACTORY_VIEW_CONTEXT) return { type: FACTORY_VIEW_CONTEXT }
+  if (canonicalType === ORDER_VIEW_CONTEXT || (!canonicalType && legacyWorkspace !== CUSTOMER_WORKSPACE_MODE && (orderID || orderNo))) {
     return normalizeViewContext({
       type: ORDER_VIEW_CONTEXT,
       orderID,
@@ -111,7 +133,7 @@ function contextFromSearchParams(params, fallback = null) {
       customerName,
     })
   }
-  if (canonicalType === CUSTOMER_VIEW_CONTEXT || legacyWorkspace === CUSTOMER_WORKSPACE_MODE) {
+  if (canonicalType === CUSTOMER_VIEW_CONTEXT || (!canonicalType && legacyWorkspace === CUSTOMER_WORKSPACE_MODE)) {
     return normalizeViewContext({
       type: CUSTOMER_VIEW_CONTEXT,
       customerID,
@@ -195,6 +217,10 @@ function itemByKey(groups, key) {
     const item = (group.items || []).find((row) => row.key === key)
     if (item) return { ...item }
   }
+  // This route is hidden in the factory sidebar. Never add it to a pre-filtered menu.
+  if (groups === factoryMenuGroups && key === 'productionCosts') {
+    return { key, label: hiddenViewTitles[key], title: hiddenViewTitles[key] }
+  }
   return null
 }
 
@@ -207,13 +233,17 @@ export function menuGroupsForViewContext(groups, context = { type: FACTORY_VIEW_
       }))
       .filter((group) => group.items.length > 0)
   }
-  return customerWorkspaceSpec
+  const spec = normalizeViewContext(context).type === CUSTOMER_VIEW_CONTEXT ? customerWorkspaceSpec : orderWorkspaceSpec
+  return spec
     .map((group) => ({
       id: group.id,
       name: group.name,
       items: group.keys
-        .filter((key) => !customerWorkspaceHiddenKeys.has(key))
-        .map((key) => itemByKey(groups, key))
+        .map((key) => {
+          const item = itemByKey(groups, key)
+          if (item && spec === customerWorkspaceSpec && key === 'productionConfig') item.label = '生产 BOM'
+          return item
+        })
         .filter(Boolean),
     }))
     .filter((group) => group.items.length > 0)

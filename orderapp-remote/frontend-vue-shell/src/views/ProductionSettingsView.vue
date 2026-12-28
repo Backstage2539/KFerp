@@ -4,7 +4,8 @@
     <header class="page-head">
       <div>
         <h2>生产配置</h2>
-        <p>集中维护工艺路线、工序、工位设备和生产 BOM 等制造主数据。</p>
+        <p v-if="customerOnly">查看当前客户的生产 BOM 和分类。</p>
+        <p v-else>集中维护工艺路线、工序、工位设备和生产 BOM 等制造主数据。</p>
       </div>
     </header>
 
@@ -35,7 +36,7 @@
 
 <script setup>
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
-import { computed, markRaw, ref, watch } from 'vue'
+import { computed, markRaw } from 'vue'
 import BomView from './BomView.vue'
 import ManufacturingOperationsView from './ManufacturingOperationsView.vue'
 import ManufacturingWorkstationsView from './ManufacturingWorkstationsView.vue'
@@ -48,20 +49,23 @@ const props = defineProps({
   customerContextLabel: { type: String, default: '' },
 })
 
-const tabs = [
+const allTabs = [
   { key: 'routes', label: '工艺路线', component: markRaw(ProcessTemplatesView) },
   { key: 'operations', label: '工序', component: markRaw(ManufacturingOperationsView) },
   { key: 'workstations', label: '工位设备', component: markRaw(ManufacturingWorkstationsView) },
   { key: 'bom', label: '生产 BOM', component: markRaw(BomView) },
 ]
 
+const customerOnly = computed(() => props.workspaceMode === 'customer' && Number(props.customerContextId) > 0)
+const tabs = computed(() => customerOnly.value ? allTabs.filter(tab => tab.key === 'bom') : allTabs)
+
 function normalizeTab(value) {
   const key = String(value || '').trim()
-  return tabs.some((tab) => tab.key === key) ? key : tabs[0].key
+  return tabs.value.some((tab) => tab.key === key) ? key : tabs.value[0].key
 }
 
-const activeTab = ref(normalizeTab(props.viewParams?.tab))
-const activeComponent = computed(() => tabs.find((tab) => tab.key === activeTab.value)?.component || tabs[0].component)
+const activeTab = computed(() => normalizeTab(props.viewParams?.tab))
+const activeComponent = computed(() => tabs.value.find((tab) => tab.key === activeTab.value)?.component || tabs.value[0].component)
 
 function selectTab(key) {
   const next = normalizeTab(key)
@@ -70,14 +74,10 @@ function selectTab(key) {
     detail: {
       key: 'productionConfig',
       returnNavigation: props.viewParams.return_navigation,
-      params: next === tabs[0].key ? {} : { tab: next },
+      params: next === tabs.value[0].key ? {} : { tab: next },
     },
   }))
 }
-
-watch(() => props.viewParams?.tab, (value) => {
-  activeTab.value = normalizeTab(value)
-})
 </script>
 
 <style scoped>

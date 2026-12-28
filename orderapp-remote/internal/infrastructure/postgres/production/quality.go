@@ -237,6 +237,21 @@ func backfillQualityStatusesFromInspections(ctx context.Context, pool *pgxpool.P
 func (r Repository) ListQualityInspections(ctx context.Context, query productionapp.QualityInspectionQuery) ([]productionapp.QualityInspectionRow, error) {
 	args := []any{}
 	where := "1=1"
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where += fmt.Sprintf(` AND CASE
+    WHEN COALESCE(NULLIF(q.reference_type,''),q.scope) IN ('material_batch','raw_material') THEN
+      EXISTS (SELECT 1 FROM %[1]s.material_batches mb WHERE mb.batch_code=q.reference_no AND mb.owner_customer_id=$1)
+    WHEN COALESCE(NULLIF(q.reference_type,''),q.scope)='finished_batch' THEN
+      EXISTS (SELECT 1 FROM %[1]s.stock_batches b WHERE b.batch_code=q.reference_no AND b.item_type='finished_product' AND b.owner_customer_id=$1)
+    WHEN q.work_order_id>0 THEN
+      EXISTS (SELECT 1 FROM %[1]s.work_orders wo WHERE wo.id=q.work_order_id AND wo.customer_id=$1)
+    WHEN q.job_card_id>0 THEN
+      EXISTS (SELECT 1 FROM %[1]s.job_cards jc JOIN %[1]s.work_orders wo ON wo.id=jc.work_order_id WHERE jc.id=q.job_card_id AND wo.customer_id=$1)
+    ELSE
+      EXISTS (SELECT 1 FROM %[1]s.work_orders wo WHERE wo.work_order_no=q.reference_no AND wo.customer_id=$1)
+  END`, r.schema)
+	}
 	if strings.TrimSpace(query.Scope) != "" {
 		args = append(args, query.Scope)
 		where += fmt.Sprintf(" AND scope=$%d", len(args))
@@ -249,7 +264,7 @@ func (r Repository) ListQualityInspections(ctx context.Context, query production
 	limitArg := len(args)
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id,work_order_id,job_card_id,scope,reference_type,reference_no,item_name,result,metrics_json::text,note,operator,to_char(created_at,'YYYY-MM-DD HH24:MI')
-		FROM %s.quality_inspections
+		FROM %s.quality_inspections q
 		WHERE %s
 		ORDER BY created_at DESC,id DESC
 		LIMIT $%d

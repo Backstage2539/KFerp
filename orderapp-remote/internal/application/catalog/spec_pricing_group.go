@@ -32,9 +32,10 @@ type SpecPricingOptionVersion struct {
 	Variants  []SpecPricingOptionVariant `json:"variants"`
 }
 type SpecPricingOptionTemplate struct {
-	ID       int64                      `json:"id"`
-	Name     string                     `json:"name"`
-	Versions []SpecPricingOptionVersion `json:"versions"`
+	OwnerCustomerID int64                      `json:"owner_customer_id"`
+	ID              int64                      `json:"id"`
+	Name            string                     `json:"name"`
+	Versions        []SpecPricingOptionVersion `json:"versions"`
 }
 type SpecPricingOptionRule struct {
 	ID     int64  `json:"id"`

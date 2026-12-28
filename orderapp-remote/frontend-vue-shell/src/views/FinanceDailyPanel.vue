@@ -81,7 +81,7 @@ import { fetchFinanceDailyLedger } from '../api/finance.js'
 import PaginationControls from '../components/PaginationControls.vue'
 import { money } from '../lib/finance.js'
 import { buildDailyChart, ledgerEntry, ledgerRoute, shanghaiToday } from '../lib/finance-daily.js'
-const props = defineProps({ month: { type: String, required: true }, daily: { type: Object, default: null }, initialDate: { type: String, default: '' } })
+const props = defineProps({ customerContextId: { type: Number, default: 0 }, month: { type: String, required: true }, daily: { type: Object, default: null }, initialDate: { type: String, default: '' } })
 const emit = defineEmits(['return-date-consumed'])
 const fields = [{ key: 'revenue', color: '#228357' }, { key: 'cost_expenses', color: '#c87b23' }, { key: 'profit', color: '#466ac8' }]
 const days = computed(() => (props.daily?.days || []).filter(day => day.date?.startsWith(`${props.month}-`) && day.date <= shanghaiToday()))
@@ -111,7 +111,7 @@ async function loadLedger() {
   if (!props.month || !props.daily || props.daily.available === false) { rows.value = []; total.value = 0; loading.value = false; return }
   loading.value = true; error.value = ''
   try {
-    const data = await fetchFinanceDailyLedger({ month: props.month, date: date.value, section: section.value, unavailable: unavailable.value, page: page.value, pageSize: pageSize.value })
+    const data = await fetchFinanceDailyLedger({ customerId: props.customerContextId, month: props.month, date: date.value, section: section.value, unavailable: unavailable.value, page: page.value, pageSize: pageSize.value })
     if (version !== requestVersion) return
     rows.value = (data.entries || []).map(ledgerEntry); total.value = Number(data.total || 0)
     if (data.available === false) { rows.value = []; error.value = '历史月结未保存每日明细' }
@@ -121,7 +121,15 @@ async function loadLedger() {
 function filterChanged() { page.value = 1; loadLedger() }
 function selectDate(value) { date.value = date.value === value ? '' : value; filterChanged() }
 function clearFilters() { date.value = ''; section.value = ''; unavailable.value = false; filterChanged() }
-function openSource(row) { const detail = ledgerRoute(row.link, { month: props.month, date: date.value }, row); if (detail) window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail })) }
+function openSource(row) {
+  const detail = ledgerRoute(row.link, { month: props.month, date: date.value }, row)
+  if (!detail) return
+  if (props.customerContextId && detail.customerContext) {
+    if (detail.customerContext.customerID !== props.customerContextId) return
+    delete detail.returnNavigation.viewContext
+  }
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail }))
+}
 watch(() => [props.month, props.daily], () => {
   const restored = props.initialDate && props.initialDate.startsWith(`${props.month}-`) && props.initialDate <= dateMax.value && days.value.some(day => day.date === props.initialDate)
   date.value = restored ? props.initialDate : ''

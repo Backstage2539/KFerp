@@ -67,6 +67,7 @@ export function workspaceCustomersRefreshEvent() {
 
 export function isCustomerAccountActor(actor = {}) {
   if (!actor || actor.basic_auth_admin) return false
+  if (actor.account_type === 'channel_customer' || actor.customer_account_mode === true) return true
   const roles = Array.isArray(actor.roles) ? actor.roles : []
   if (roles.some((role) => String(role?.code || '').trim().toLowerCase() === 'admin')) return false
   if (roles.some((role) => customerActorRoleCodes.has(String(role?.code || '').trim().toLowerCase()))) return true

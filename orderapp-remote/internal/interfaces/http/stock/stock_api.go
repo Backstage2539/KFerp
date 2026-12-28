@@ -56,9 +56,14 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 		return c.JSON(http.StatusOK, receipt)
 	})
 	e.GET("/api/stock/ledger", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "客户编号无效"})
+		}
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)
 		result, err := stockSvc.ListLedger(c.Request().Context(), stockapp.LedgerQuery{
+			CustomerID:    customerID,
 			Q:             strings.TrimSpace(c.QueryParam("q")),
 			ItemType:      strings.TrimSpace(c.QueryParam("item_type")),
 			Warehouse:     strings.TrimSpace(c.QueryParam("warehouse")),
@@ -79,13 +84,18 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	})
 
 	e.GET("/api/stock/batches", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "客户编号无效"})
+		}
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)
 		result, err := stockSvc.ListBatches(c.Request().Context(), stockapp.BatchQuery{
-			Q:        strings.TrimSpace(c.QueryParam("q")),
-			ItemType: strings.TrimSpace(c.QueryParam("item_type")),
-			Limit:    limit,
-			Offset:   offset,
+			CustomerID: customerID,
+			Q:          strings.TrimSpace(c.QueryParam("q")),
+			ItemType:   strings.TrimSpace(c.QueryParam("item_type")),
+			Limit:      limit,
+			Offset:     offset,
 		})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, errorResponse{Error: err.Error()})
@@ -97,9 +107,14 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	})
 
 	e.GET("/api/stock/material-batches", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "客户编号无效"})
+		}
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)
 		result, err := stockSvc.ListMaterialBatches(c.Request().Context(), stockapp.MaterialBatchQuery{
+			CustomerID: customerID,
 			Q:          strings.TrimSpace(c.QueryParam("q")),
 			MaterialID: int64(support.IntParam(c, "material_id", 0)),
 			ActiveOnly: strings.TrimSpace(c.QueryParam("active_only")) == "1",
@@ -237,13 +252,17 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	})
 
 	e.GET("/api/stock/warehouse-inventory", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "客户编号无效"})
+		}
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)
 		result, err := stockSvc.ListWarehouseInventory(c.Request().Context(), stockapp.WarehouseInventoryQuery{
 			Q:           strings.TrimSpace(c.QueryParam("q")),
 			Warehouse:   strings.TrimSpace(c.QueryParam("warehouse")),
 			ItemType:    strings.TrimSpace(c.QueryParam("item_type")),
-			CustomerID:  int64(support.IntParam(c, "customer_id", 0)),
+			CustomerID:  customerID,
 			GroupID:     int64(support.IntParam(c, "group_id", 0)),
 			GroupItemID: int64(support.IntParam(c, "group_item_id", 0)),
 			Limit:       limit,
@@ -273,14 +292,19 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 	})
 
 	e.GET("/api/stock/outbound-logs", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "客户编号无效"})
+		}
 		limit := stockLimit(c)
 		offset := stockOffsetForLimit(c, limit)
 		result, err := stockSvc.ListOutboundLogs(c.Request().Context(), stockapp.OutboundLogQuery{
-			Q:      strings.TrimSpace(c.QueryParam("q")),
-			From:   strings.TrimSpace(c.QueryParam("from")),
-			To:     strings.TrimSpace(c.QueryParam("to")),
-			Limit:  limit,
-			Offset: offset,
+			CustomerID: customerID,
+			Q:          strings.TrimSpace(c.QueryParam("q")),
+			From:       strings.TrimSpace(c.QueryParam("from")),
+			To:         strings.TrimSpace(c.QueryParam("to")),
+			Limit:      limit,
+			Offset:     offset,
 		})
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, errorResponse{Error: err.Error()})

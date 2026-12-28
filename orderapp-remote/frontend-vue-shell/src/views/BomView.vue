@@ -183,7 +183,7 @@
     </div>
 
     </div>
-    <SpecTemplateRollout v-if="rolloutVersionID" :version-id="rolloutVersionID" @close="rolloutVersionID = 0" @updated="refreshAfterTemplateRollout" />
+    <SpecTemplateRollout v-if="rolloutVersionID" :key="ownerScope" :owner-customer-id="ownerScope" :version-id="rolloutVersionID" @close="rolloutVersionID = 0" @updated="refreshAfterTemplateRollout" />
     <div v-if="specTemplateDrawerOpen || specTemplatePage" :class="specTemplatePage ? 'spec-template-page-container' : 'drawer-mask'" @click.self="closeSpecTemplateDrawer">
       <aside :class="['drawer', 'spec-template-drawer', { 'spec-template-page-drawer': specTemplatePage }]" aria-label="BOM 规格模板管理">
         <div class="drawer-head">
@@ -195,6 +195,7 @@
         </div>
         <div class="spec-template-workspace">
           <section class="spec-template-list">
+            <strong v-if="isWorkspaceCustomerLocked">模板归属 · {{ customerContextLabel || '当前客户' }}</strong>
             <form class="inline-form" @submit.prevent="createSpecTemplate">
               <label class="wide-field">
                 <span>新模板名称</span>
@@ -235,9 +236,13 @@
               <button class="secondary" type="button" @click="openTemplateCopy">复制模板</button>
               <form v-if="templateCopyOpen" class="inline-form" @submit.prevent="copySpecTemplate">
                 <label><span>新模板名称 *</span><input v-model.trim="templateCopyName" required /></label>
-                <label><span>归属</span><select v-model="templateCopyOwnerMode"><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-                <label v-if="templateCopyOwnerMode === 'customer'"><span>选择客户 *</span><ProductCreatorCustomerPicker v-model="templateCopyCustomerID" /></label>
-                <button class="primary" type="submit" :disabled="loading || !templateCopyName || (templateCopyOwnerMode === 'customer' && !templateCopyCustomerID)">确认复制</button>
+                <label><span>归属 *</span>
+                  <strong v-if="isWorkspaceCustomerLocked">{{ customerContextLabel || '当前客户' }}</strong>
+                  <SearchableSelect v-else v-model="templateCopyOwner" :options="templateOwnerOptions"
+                    :option-label="ownershipFilterOptionLabel" option-value="value" empty-value=""
+                    placeholder="仅工厂或搜索客户名称" empty-text="没有匹配的客户" />
+                </label>
+                <button class="primary" type="submit" :disabled="loading || !templateCopyName || templateCopyOwnerID === null">确认复制</button>
                 <button class="secondary" type="button" @click="templateCopyOpen = false">取消</button>
               </form>
               <div class="section-title-row">
@@ -332,16 +337,20 @@
           <div class="bom-owner-filters">
             <label><span>BOM 归属</span>
               <strong v-if="isWorkspaceCustomerLocked">{{ customerContextLabel || '当前客户' }}</strong>
-              <select v-else v-model="ownerMode" aria-label="BOM 归属">
-                <option value="all">全部</option><option value="factory">本公司</option><option value="customer">指定客户</option>
-              </select>
+              <SearchableSelect
+                v-else
+                v-model="ownerFilter"
+                :options="bomOwnershipFilterOptions"
+                :option-label="ownershipFilterOptionLabel"
+                option-value="value"
+                placeholder="全部或搜索客户名称"
+                empty-value="all"
+                empty-text="没有匹配的客户" />
             </label>
-            <ProductCreatorCustomerPicker v-if="!isWorkspaceCustomerLocked && ownerMode === 'customer'" v-model="localCustomerID" />
           </div>
         </div>
-        <p v-if="ownerScope === -2" class="muted">选择客户后可查看其分类和 BOM。</p>
-        <p v-else-if="productionBomClassificationCustomerID && !loading && !error && !productionBoms.length" class="muted">该客户暂无 BOM</p>
-        <BusinessGroupInlineWorkspace v-if="ownerScope !== -2"
+        <p v-if="productionBomClassificationCustomerID && !loading && !error && !productionBoms.length" class="muted">该客户暂无 BOM</p>
+        <BusinessGroupInlineWorkspace
           v-model:collapsed-keys="collapsedProductionBomGroups"
           class="bom-business-group-inline-workspace"
           :groups="productionBomDisplayGroups"
@@ -854,7 +863,8 @@ import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { restoreTemplateSpecSelection } from '../lib/product-creator-spec-selection.js'
-import ProductCreatorCustomerPicker from '../components/ProductCreatorCustomerPicker.vue'
+import { fetchAllCustomerOptions } from '../api/view-context.js'
+import { ownershipFilterOptions, ownershipFilterOptionLabel, ownershipFilterValue, ownerIDForFilter } from '../lib/ownership-filter.js'
 import { customerClassificationNodeID, fetchCustomerCatalogProjection } from '../lib/customer-catalog.js'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import PaginationControls from '../components/PaginationControls.vue'
@@ -914,8 +924,8 @@ const specTemplateDrawerOpen = ref(false)
 const specTemplateNewName = ref('')
 const templateCopyOpen = ref(false)
 const templateCopyName = ref('')
-const templateCopyOwnerMode = ref('factory')
-const templateCopyCustomerID = ref(0)
+const templateCopyOwner = ref('factory')
+const templateCopyOwnerID = computed(() => isWorkspaceCustomerLocked.value ? ownerScope.value : ownerIDForFilter(templateCopyOwner.value))
 const selectedSpecTemplateID = ref(0)
 const selectedSpecTemplateDetail = ref(null)
 const selectedSpecTemplateVersionID = ref(0)
@@ -1004,13 +1014,13 @@ const recipeConsumeModeLabel = computed(() => ({
   mixed_legacy: '历史混合配方，需拆分后才能保存或发布',
 })[recipeConsumeMode.value] || '尚未选择')
 const isWorkspaceCustomerLocked = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE && Number(props.customerContextId || 0) > 0)
-const localCustomerID = ref(Number(props.viewParams.owner_customer_id) || 0)
-const ownerMode = ref(localCustomerID.value ? 'customer' : 'all')
-const ownerScope = computed(() => {
-  if (isWorkspaceCustomerLocked.value) return Number(props.customerContextId)
-  if (ownerMode.value === 'customer') return localCustomerID.value || -2
-  return ownerMode.value === 'factory' ? 0 : null
-})
+const ownerCustomers = ref([])
+const bomOwnershipFilterOptions = computed(() => ownershipFilterOptions(ownerCustomers.value))
+const templateOwnerOptions = computed(() => ownershipFilterOptions(ownerCustomers.value, { includeAll: false }))
+const ownerFilter = ref(ownershipFilterValue(props.specTemplatePage ? null : props.viewParams?.owner_customer_id))
+const ownerScope = computed(() => isWorkspaceCustomerLocked.value
+  ? Number(props.customerContextId)
+  : ownerIDForFilter(ownerFilter.value))
 const productionBomClassificationCustomerID = computed(() => ownerScope.value > 0 ? ownerScope.value : 0)
 let scopeRevision = 0
 function scopedBomURL(url) {
@@ -1018,7 +1028,7 @@ function scopedBomURL(url) {
   return url + (url.includes('?') ? '&' : '?') + 'owner_customer_id=' + ownerScope.value
 }
 function ownerMatches(row) {
-  return ownerScope.value === null || Number(row.customer_id ?? row.owner_customer_id ?? 0) === ownerScope.value
+  return ownerScope.value === null || Number(row.owner_customer_id ?? row.customer_id ?? 0) === ownerScope.value
 }
 const customerClassificationCatalog = reactive({ customerID: 0, groups: [] })
 const selectableProductionBomGroupTemplates = computed(() => businessGroupControlOptions(productionBomBusinessGroups.value).templateOptions)
@@ -1150,13 +1160,14 @@ const canEditBomFormOutputBasis = computed(() => bomForm.mode !== 'edit' || canE
 const outputProductOptions = computed(() => products.value.filter(isProductionBomOutputProductCandidate).filter(ownerMatches))
 const outputMaterialOptions = computed(() => materials.value.filter((row) => ownerMatches(row) && !isInactiveMarker(row.active) && !isInactiveMarker(row.status) && !row.deprecated_at))
 const outputTargetOptions = computed(() => bomForm.output_type === 'material' ? outputMaterialOptions.value : outputProductOptions.value)
-const productComponentOptions = computed(() => products.value.filter((product) => isBomProductCandidate(product) && product.bom_spec_authoritative === true && productSpecIdentityMode(product) === 'bom_spec'))
+const productComponentOptions = computed(() => products.value.filter((product) => isBomProductCandidate(product) && product.bom_spec_authoritative === true && productSpecIdentityMode(product) === 'bom_spec')
+  .filter(product => !Number(product.owner_customer_id ?? product.customer_id) || ownerMatches(product)))
 const currentOutputOwnerCustomerID = computed(() => {
   const identity = currentOutputIdentity.value
   const option = identity.type === 'material'
     ? materials.value.find((row) => Number(row.id || 0) === identity.id)
     : products.value.find((row) => Number(row.id || 0) === identity.id)
-  return Number(option?.owner_customer_id ?? option?.customer_id ?? 0)
+  return Number(option?.owner_customer_id ?? option?.customer_id ?? ownerScope.value ?? 0)
 })
 const materialComponentOptions = computed(() => materials.value.filter((material) => {
   if (currentOutputIdentity.value.type === 'material' && Number(material.id || 0) === currentOutputIdentity.value.id) return false
@@ -2486,12 +2497,15 @@ async function refreshAfterTemplateRollout() {
 }
 
 async function loadProductionBomSpecTemplates() {
-  const response = await apiGet('/api/production-bom-spec-templates')
+  const ownerID = ownerScope.value
+  const includeFactory = !props.specTemplatePage && ownerID > 0
+  const url = scopedBomURL('/api/production-bom-spec-templates') + (includeFactory ? '&include_factory=true' : '')
+  const response = await apiGet(url)
   const rows = response?.rows || response || []
-  return Promise.all((Array.isArray(rows) ? rows : []).map(async (row) => {
-    const detail = await apiGet(`/api/production-bom-spec-templates/${Number(row.id || 0)}`)
-    return { ...row, ...detail }
-  }))
+  // The list already carries version summaries. Fetch only the selected detail.
+  return (Array.isArray(rows) ? rows : []).filter(row => ownerID === null
+    || Number(row.owner_customer_id) === ownerID
+    || (includeFactory && Number(row.owner_customer_id) === 0))
 }
 
 function specTemplateSummary(row = {}) {
@@ -2847,7 +2861,11 @@ function openSpecTemplateDrawer() {
       params: { ...(templateID ? { spec_template_id: templateID } : {}), ...(versionID ? { spec_template_version_id: versionID } : {}) },
       returnNavigation: {
         key: 'productionConfig', targetKey: 'productSpecTemplates', label: '返回生产 BOM',
-        params: bomID ? { tab: 'bom', production_bom_id: bomID } : { tab: 'bom' },
+        params: {
+          tab: 'bom',
+          ...(bomID ? { production_bom_id: bomID } : {}),
+          ...(ownerScope.value === null ? {} : { owner_customer_id: ownerScope.value }),
+        },
       },
     },
   }))
@@ -2861,7 +2879,9 @@ async function createSpecTemplate() {
   const name = String(specTemplateNewName.value || '').trim()
   if (!name) return
   await mutate(async () => {
-    const created = await apiSend('/api/production-bom-spec-templates', { body: { name } })
+    const created = await apiSend('/api/production-bom-spec-templates', {
+      body: { name, owner_customer_id: isWorkspaceCustomerLocked.value ? ownerScope.value : 0 },
+    })
     specTemplateNewName.value = ''
     productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
     await selectSpecTemplate(created?.id || created?.template_id)
@@ -2873,28 +2893,29 @@ async function selectSpecTemplate(templateID) {
   const id = Number(templateID || 0)
   if (!id) return
   selectedSpecTemplateID.value = id
-  const response = await apiGet(`/api/production-bom-spec-templates/${id}`)
-  setTemplateDetail(response)
+  error.value = ''
+  const response = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${id}`))
+  if (id === selectedSpecTemplateID.value) setTemplateDetail(response)
 }
 
 async function selectSpecTemplateVersion(versionID) {
   const id = Number(versionID || 0)
   if (!selectedSpecTemplateID.value || !id) return
-  const response = await apiGet(`/api/production-bom-spec-templates/${selectedSpecTemplateID.value}?version_id=${id}`)
-  setTemplateDetail(response, id)
+  const templateID = selectedSpecTemplateID.value
+  const response = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${templateID}?version_id=${id}`))
+  if (templateID === selectedSpecTemplateID.value) setTemplateDetail(response, id)
 }
 
 function openTemplateCopy() {
   templateCopyName.value = `${selectedSpecTemplateDetail.value?.name || '规格模板'} - 副本`
-  templateCopyOwnerMode.value = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0) ? 'customer' : 'factory'
-  templateCopyCustomerID.value = Number(selectedSpecTemplateDetail.value?.owner_customer_id || 0)
+  templateCopyOwner.value = ownershipFilterValue(selectedSpecTemplateDetail.value?.owner_customer_id ?? 0)
   templateCopyOpen.value = true
 }
 
 async function copySpecTemplate() {
   const name = templateCopyName.value.trim()
-  const ownerCustomerID = templateCopyOwnerMode.value === 'customer' ? Number(templateCopyCustomerID.value || 0) : 0
-  if (!name || (templateCopyOwnerMode.value === 'customer' && !ownerCustomerID)) return
+  const ownerCustomerID = templateCopyOwnerID.value
+  if (!name || ownerCustomerID === null) return
   await mutate(async () => {
     const created = await apiSend(`/api/production-bom-spec-templates/${selectedSpecTemplateID.value}/copy`, {
       body: { source_version_id: Number(selectedSpecTemplateVersionID.value), name, owner_customer_id: ownerCustomerID },
@@ -3015,8 +3036,14 @@ async function loadSpecTemplatePageData() {
     materials.value = (materialData || []).map(normalizeBomMaterial)
     productUnitDefinitions.value = unitData || []
     processRoutes.value = routeData?.rows || routeData || []
-    const templateID = Number(props.viewParams?.spec_template_id || 0) || Number(productionBomSpecTemplates.value[0]?.id || 0)
-    const versionID = Number(props.viewParams?.spec_template_version_id || 0)
+    const requestedID = Number(props.viewParams?.spec_template_id || 0)
+    const requested = productionBomSpecTemplates.value.find(row => Number(row.id) === requestedID)
+    if (requestedID && !requested) {
+      error.value = isWorkspaceCustomerLocked.value ? '当前客户下找不到指定的规格模板，请从列表中重新选择。' : '找不到指定的规格模板，请从列表中重新选择。'
+      return
+    }
+    const templateID = Number(requested?.id || productionBomSpecTemplates.value[0]?.id || 0)
+    const versionID = requested ? Number(props.viewParams?.spec_template_version_id || 0) : 0
     if (templateID) {
       await selectSpecTemplate(templateID)
       if (versionID) await selectSpecTemplateVersion(versionID)
@@ -3030,7 +3057,6 @@ async function loadSpecTemplatePageData() {
 
 async function loadAll({ strict = false } = {}) {
   const revision = scopeRevision
-  if (ownerScope.value === -2) return
   loading.value = true
   error.value = ''
   ok.value = ''
@@ -3552,6 +3578,9 @@ async function mutate(action) {
 }
 
 onMounted(async () => {
+  if (!isWorkspaceCustomerLocked.value) {
+    void fetchAllCustomerOptions().then(rows => { ownerCustomers.value = rows })
+  }
   const params = new URL(window.location.href).searchParams
   pendingProductionBomID.value = Number(props.viewParams?.production_bom_id || props.viewParams?.bom_id || params.get('production_bom_id') || params.get('bom_id') || 0)
   if (props.specTemplatePage) {
@@ -3570,6 +3599,7 @@ watch([() => filters.status, productionBomSearchQuery], () => {
 })
 watch(ownerScope, () => {
   ++scopeRevision
+  rolloutVersionID.value = 0
   productionBoms.value = []
   selectedBomRowKeys.value = []
   productionBomCategoryMoveActive.value = false
@@ -3627,8 +3657,8 @@ function outputProductLabel(row = {}) {
 </script>
 
 <style scoped>
-.bom-owner-filters { display:flex; flex-wrap:wrap; align-items:end; gap:12px }
-.bom-owner-filters label {display:grid; gap:4px}
+.bom-owner-filters { width: 258px; max-width: 100%; }
+.bom-owner-filters label { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .bom-classification-path {display:block; color:#55677b}
 * { box-sizing: border-box; }
 .page { padding: 18px; color: #171717; }
