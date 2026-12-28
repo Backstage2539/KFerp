@@ -4,6 +4,14 @@
 - DEV-PR841-PICKER 归属搜索和档案锁定。DEV-PR841-VIEW 菜单、视图切换和客户业务过滤。DEV-PR841-STOCK 库存与批次。DEV-PR841-PRODUCTION 生产业务归属。
 - 开发中。验证 Vue 单测和接口请求、Go 接口、构建、本地交互、手册及部署检查。
 
+### PR-840-BILL-ORDER-DATE
+
+- 分支 codex/bill-order-date-1228，目标 develop 及开发环境，Van 验收。
+- DEV-PR840-SOURCE 核对客户归属和原订单日期，使未出账筛选、预览和出账期间一致，验证旧预览失效及历史快照。
+- DEV-PR840-DISPLAY 客户履约费用列表、出账预览、账单详情及 Excel、PDF、图片使用订单日期。
+- scripts/verify_kferp.sh changed、backend、frontend，Go 102 个测试包、Vue 2,274 项及构建，隔离数据库与日期、出账、导出等相关回归 59 项通过。
+- 已核对桌面和手机视口，Excel、PDF 和图片。见 orderapp-remote/docs/acceptance/2026-12-28-bill-order-date.md。待合并及开发环境 ERP 部署，未操作真实账单。
+
 ### PR-839-ORDER-DETAIL-DATE
 
 - 分支 codex/order-detail-date-1228，目标 develop 和开发环境，Van 验收。

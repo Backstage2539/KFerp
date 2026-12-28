@@ -5298,18 +5298,17 @@ func (r *Repository) CreateSettlement(ctx context.Context, cmd app.CreateSettlem
 	}
 
 	fees, err := tx.Query(ctx, fmt.Sprintf(`
+		WITH fees AS (%s)
 		SELECT f.id,COALESCE(f.source_type,''),COALESCE(f.source_id,0),f.fee_type,COALESCE(f.note,''),
-			(round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)), to_char(f.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD'),
-			COALESCE(o.order_no,'')
-		FROM %s.customer_fee_items f
-		LEFT JOIN %s.orders o ON f.source_type='order' AND o.id=f.source_id AND o.customer_id=f.customer_id
-		WHERE f.customer_id=$1
-		  AND (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN $2 AND $3
+			f.net_cents, to_char(f.billing_date,'YYYY-MM-DD'),
+			f.billing_source_no
+		FROM fees f
+		WHERE f.billing_date BETWEEN $2 AND $3
 		  AND f.status NOT IN ('reversed','void')
 		  AND (f.settlement_batch_id=0 OR f.settlement_batch_id=$4)
 		  AND (f.status='unsettled' OR f.settlement_batch_id=$4)
-		ORDER BY f.occurred_at,f.id
-	`, r.schema, r.schema), cmd.CustomerID, periodFrom, periodTo, batchID)
+		ORDER BY f.billing_date,f.id
+	`, r.billingFeeSourcesSQL(ctx, tx)), cmd.CustomerID, periodFrom, periodTo, batchID)
 	if err != nil {
 		return app.SettlementResult{}, err
 	}

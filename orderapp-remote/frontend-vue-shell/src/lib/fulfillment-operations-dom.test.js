@@ -79,7 +79,7 @@ test('运费清单和历史账单显示运单号而非内部来源编号', async
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue');const original=globalThis.fetch
  const freight={id:15,charge_type:'shipping',source_type:'customer_fee_item',source_id:17,source_no:'SF1224903286779',description:'运费',occurred_at:'2026-10-10',receivable_cents:1810,amount_cents:1810,due_cents:1810,confirmation_status:'confirmed',detail:{order_id:190,order_no:'SO-20260922-000190',receiver_address:'云南省昆明市测试路1号',receiver_address_source:'出账时订单收货地址',shipments:[{tracking_no:'SF1224903286779',settlement_weight_kg:'1.25'}]}}
  const missing={...freight,id:16,source_id:18,source_no:'SF-NO-WEIGHT',detail:{order_id:191,order_no:'SO-191',information_source:'出账快照',shipments:[{tracking_no:'SF-NO-WEIGHT'}]}}
- const bill={batch_id:9,customer_id:8,settlement_no:'CB-9',customer_name:'测试客户',period_from:'2026-10-01',period_to:'2026-10-31',status:'confirmed',total_amount_cents:1810,current_due_amount_cents:1810,lines:[freight,missing]}
+ const bill={batch_id:9,customer_id:8,settlement_no:'CB-9',customer_name:'测试客户',period_from:'2026-10-01',period_to:'2026-10-31',issued_at:'2026-11-01',status:'confirmed',total_amount_cents:1810,current_due_amount_cents:1810,lines:[{...freight,occurred_at:'2026-10-21'},missing]}
  globalThis.fetch=async url=>{const path=String(url);if(path.includes('/overview'))return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement'],operations:{},assets:[]});if(path.includes('/customers'))return response({customers:[{id:8,name:'测试客户'}]});if(path.endsWith('/billing/bills/9'))return response(bill);if(path.includes('/billing/bills'))return response({rows:[bill],total:1});if(path.includes('/billing/unbilled'))return response({rows:[freight],total:1});return response({rows:[],summary:{orders:0},modes:[]})}
  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}});app.config.warnHandler=()=>{}
  try{app.mount(document.querySelector('#app'));await flush();button('费用').click();await flush()
@@ -87,6 +87,10 @@ test('运费清单和历史账单显示运单号而非内部来源编号', async
   button('已出账').click();await flush();button('费用明细').click();await flush()
   const drawer=document.querySelector('.billing-bill-drawer');const first=drawer.querySelector('tbody tr');assert.match(drawer.textContent,/单号/);assert.match(first.textContent,/SF1224903286779/);assert.doesNotMatch(first.textContent,/SO-20260922-000190/);assert.match(drawer.textContent,/云南省昆明市测试路1号/);assert.match(drawer.textContent,/出账时订单收货地址/);assert.match(drawer.textContent,/寄件重量：1\.25 kg/)
   assert.match(drawer.textContent,/订单收货地址：未记录/);assert.match(drawer.textContent,/寄件重量：未记录/)
+  assert.equal(drawer.querySelector('th').textContent, '订单日期')
+  assert.equal(first.querySelector('td').textContent, '2026-10-21')
+  assert.match(drawer.textContent, /历史账单.*出账时记录的日期/)
+  assert.match(drawer.textContent, /费用发生日/)
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 test('留厂订单主状态为生产进度，详情无收件与发货区域，库存代发仍可见', async () => {
@@ -138,6 +142,57 @@ test('费用页默认打开未出账流水，提供日期快捷方式且不渲�
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 
+for (const customerAccountActor of [false, true]) test(`${customerAccountActor ? '客户门户' : '履约运营台'}按订单日期筛选未出账费用，已出账列表保留出账日期`, async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const requests = []
+  const root = customerAccountActor ? '/api/customer-processing/portal/fulfillment/billing' : '/api/customer-fulfillment/8/billing'
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input, window.location.origin)
+    requests.push(url)
+    if (url.pathname.endsWith('/overview')) return response({ customer_id: 8, customer_name: '测试客户', capabilities: ['settlement'], operations: {}, assets: [] })
+    if (url.pathname.endsWith('/customers')) return response({ customers: [{ id: 8, name: '测试客户' }] })
+    if (url.pathname === root + '/unbilled') return response({ rows: [
+      { id: 41, source_type: 'customer_fee_item', charge_type: 'shipping', occurred_at: '2026-11-04', detail: { order_id: 91, shipments: [{ shipped_at: '2026-12-30' }] } },
+      { id: 42, source_type: 'customer_fee_item', charge_type: 'other', occurred_at: '2026-11-15' },
+    ], total: 2 })
+    if (url.pathname === root + '/bills') return response({ rows: [{ batch_id: 9, settlement_no: 'CB-9', issued_at: '2026-12-19' }], total: 1 })
+    return response({ rows: [], modes: [] })
+  })
+  const actor = customerAccountActor ? { account_type: 'channel_customer', permissions: ['customer_processing.read'] } : { basic_auth_admin: true }
+  const app = createApp(component, { customerContextId: 8, customerAccountActor, actor })
+  app.config.warnHandler = () => {}
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('费用').click()
+    await flush()
+    const workspace = document.querySelector('.billing-workspace')
+    assert.equal(workspace.querySelector('th:not(:has(input))').textContent, '订单日期')
+    assert.ok(workspace.querySelector('[role="group"][aria-label="订单日期"]'))
+    assert.match(workspace.textContent, /无关联订单.*费用发生日/)
+    button('自定义').click()
+    await flush()
+    const [start, end] = workspace.querySelectorAll('input[type=date]')
+    start.value = '2026-11-01'
+    end.value = '2026-11-30'
+    for (const field of [start, end]) field.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const query = requests.findLast(url => url.pathname === root + '/unbilled').searchParams
+    assert.equal(query.get('date_from'), '2026-11-01')
+    assert.equal(query.get('date_to'), '2026-11-30')
+    assert.deepEqual([...workspace.querySelectorAll('tbody tr')].map(row => row.querySelector('td:not(:has(input))').textContent), ['2026-11-04', '2026-11-15'])
+    button('已出账').click()
+    await flush()
+    const issued = requests.findLast(url => url.pathname === root + '/bills').searchParams
+    assert.ok(!issued.has('date_from') && !issued.has('date_to'))
+    assert.equal(workspace.querySelector('th:nth-child(2)').textContent, '出账日期')
+    assert.equal(workspace.querySelector('td:nth-child(2)').textContent, '2026-12-19')
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
 test('费用页按选择来源预览出账并生成已出账账单', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
  const original=globalThis.fetch;let previewRequest=null;let issueRequest=null
@@ -149,6 +204,8 @@ test('费用页按选择来源预览出账并生成已出账账单', async () =>
  try{app.mount(document.querySelector('#app'));await flush();button('费用').click();await flush()
   const sourceCheckbox=document.querySelector('input[aria-label="选择SO-FEE-61"]');assert.ok(sourceCheckbox);sourceCheckbox.checked=true;sourceCheckbox.dispatchEvent(new Event('change',{bubbles:true}));await flush()
   button('出账（1）').click();await flush()
+  assert.equal(document.querySelector('.billing-preview th').textContent, '订单日期')
+  assert.equal(document.querySelector('.billing-preview tbody td').textContent, today)
   assert.match(document.querySelector('.billing-preview').textContent,/SO-FEE-61/)
   assert.match(document.querySelector('.billing-preview').textContent,/订单当前地址/)
   assert.match(document.querySelector('.billing-preview').textContent,/订单当前收货地址/)

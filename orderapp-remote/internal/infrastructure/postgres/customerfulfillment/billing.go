@@ -84,6 +84,32 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 	return page, nil
 }
 
+// billingFeeSourcesSQL supplies both the unbilled picker and period-based
+// settlement drafts. A fee's posting timestamp stays on the original ledger.
+// The order must belong to the same customer, including for actual freight
+// where source_id identifies an entry, not the shipment or the order.
+func (r *Repository) billingFeeSourcesSQL(ctx context.Context, q queryRower) string {
+	freightJoin, freightOrder := "", ""
+	sourceNo := "COALESCE(o.order_no,'')"
+	if relationExists(ctx, q, r.schema+".freight_actual_entries") && relationExists(ctx, q, r.schema+".freight_actual_shipments") {
+		freightJoin = fmt.Sprintf(`LEFT JOIN %[1]s.freight_actual_entries fe ON f.source_type='freight_actual' AND fe.id=f.source_id
+		LEFT JOIN %[1]s.freight_actual_shipments fs ON fs.id=fe.shipment_id AND fs.customer_id=f.customer_id`, r.schema)
+		freightOrder = "WHEN f.source_type='freight_actual' THEN fs.order_id"
+		sourceNo = "CASE WHEN f.fee_type='shipping' AND f.source_type='freight_actual' THEN " + freightSourceTrackingSQL(r.schema) + " ELSE COALESCE(o.order_no,'') END"
+	}
+	return fmt.Sprintf(`
+		SELECT f.id,f.customer_id,f.source_type,f.source_id,f.fee_type,f.note,f.status,f.settlement_batch_id,
+		       (round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)) AS net_cents,
+		       COALESCE(o.order_date, (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date) AS billing_date,
+		       %[2]s AS billing_source_no
+		FROM %[1]s.customer_fee_items f
+		%[3]s
+		LEFT JOIN %[1]s.orders o ON o.customer_id=f.customer_id AND o.id=CASE
+			WHEN f.source_type IN ('order','direct_ship_order') THEN f.source_id
+			%[4]s END
+		WHERE f.customer_id=$1`, r.schema, sourceNo, freightJoin, freightOrder)
+}
+
 func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, query app.BillingQuery) ([]app.BillingCharge, error) {
 	from, to := query.DateFrom, query.DateTo
 	if from == "" {
@@ -107,28 +133,21 @@ func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, q
 		}
 		out = append(out, app.BillingCharge{ID: billingSourceID(line.ChargeType, line.SourceType, line.SourceID), BillingSource: app.BillingSource{ChargeType: line.ChargeType, SourceType: line.SourceType, SourceID: line.SourceID}, SourceNo: line.SourceNo, Description: line.Description, OccurredAt: line.OccurredAt, ReceivableCents: line.ReceivableCents, ReceivedCents: line.ReceivedCents, DueCents: line.DueCents, ConfirmationStatus: line.ConfirmationStatus, SettlementStatus: "unsettled"})
 	}
-	freightJoin, sourceNo := "", "COALESCE(o.order_no,'')"
-	if relationExists(ctx, q, r.schema+".freight_actual_entries") && relationExists(ctx, q, r.schema+".freight_actual_shipments") {
-		freightJoin = fmt.Sprintf(`LEFT JOIN %[1]s.freight_actual_entries fe ON f.source_type='freight_actual' AND fe.id=f.source_id
-		LEFT JOIN %[1]s.freight_actual_shipments fs ON fs.id=fe.shipment_id AND fs.customer_id=f.customer_id`, r.schema)
-		sourceNo = "CASE WHEN f.fee_type='shipping' AND f.source_type='freight_actual' THEN " + freightSourceTrackingSQL(r.schema) + " ELSE COALESCE(o.order_no,'') END"
-	}
 	fees, err := q.Query(ctx, fmt.Sprintf(`
+		WITH fees AS (%s)
 		SELECT f.id,coalesce(f.source_type,''),coalesce(f.source_id,0),f.fee_type,coalesce(f.note,''),
-		       (round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)),to_char(f.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD'),
-		       %s,CASE WHEN f.fee_type='shipping' AND f.source_type<>'freight_actual' THEN 'pending_billing' ELSE 'confirmed' END,
+		       f.net_cents,to_char(f.billing_date,'YYYY-MM-DD'),
+		       f.billing_source_no,CASE WHEN f.fee_type='shipping' AND f.source_type<>'freight_actual' THEN 'pending_billing' ELSE 'confirmed' END,
 		       CASE WHEN b.status='draft' THEN 'draft' ELSE 'unsettled' END
-		FROM %s.customer_fee_items f
-		LEFT JOIN %s.orders o ON f.source_type='order' AND o.id=f.source_id AND o.customer_id=f.customer_id
-		%s
+		FROM fees f
 		LEFT JOIN %s.customer_settlement_batches b ON b.id=f.settlement_batch_id AND b.customer_id=f.customer_id
-		WHERE f.customer_id=$1 AND f.fee_type<>'order_goods'
+		WHERE f.fee_type<>'order_goods'
 		  AND (f.status='unsettled' OR (f.status='settled' AND b.status='draft' AND COALESCE(b.processing_billing_run_id,0)=0))
-		  AND (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN $2::date AND $3::date
+		  AND f.billing_date BETWEEN $2::date AND $3::date
 		  AND ($4='' OR f.fee_type=$4)
 		  AND NOT (f.fee_type='shipping' AND f.source_type<>'freight_actual')
-		ORDER BY f.occurred_at DESC,f.id DESC
-	`, sourceNo, r.schema, r.schema, freightJoin, r.schema), query.CustomerID, from, to, query.FeeType)
+		ORDER BY f.billing_date DESC,f.id DESC
+	`, r.billingFeeSourcesSQL(ctx, q), r.schema), query.CustomerID, from, to, query.FeeType)
 	if err != nil {
 		return nil, err
 	}
