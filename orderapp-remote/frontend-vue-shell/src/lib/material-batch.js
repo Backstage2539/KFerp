@@ -6,8 +6,10 @@ export function buildMaterialBatch(defaults, rows, groups = [], fields = []) {
   function classification(key, prefix) {
     const target = groups.find(option => option.key === key)
     if (key && key !== 'unclassified' && !target) throw new Error(prefix + '请重新选择当前归属的分组')
-    if (target && defaults.ownerType === 'customer' && !target.customer_catalog_node_id) throw new Error(prefix + '请重新选择客户分组')
+    const useDefault = defaults.ownerType === 'customer' && target?.use_default_material_group
+    if (target && defaults.ownerType === 'customer' && !useDefault && !target.customer_catalog_node_id) throw new Error(prefix + '请重新选择客户分组')
     return {
+      ...(useDefault ? { use_default_material_group: true } : {}),
       group_id: Number(target?.group_id || 0),
       group_item_id: Number(target?.group_item_id || 0),
       customer_catalog_node_id: Number(target?.customer_catalog_node_id || 0),

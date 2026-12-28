@@ -27,7 +27,7 @@
           :move-active="materialCategoryMoveActive"
           :selected-count="selectedMaterialRowsForMove.length"
           :can-move="canMoveSelectedMaterialsToBusinessGroup"
-          :loading="loading"
+          :loading="loading || customerGroupsLoading"
           count-unit="个"
           all-label="全部物料"
           :manage-label="materialClassificationCustomerID ? '维护客户分组' : '前往分组模板'"
@@ -324,6 +324,40 @@
       </aside>
     </div>
 
+    <div v-if="customerGroupDrawer" class="drawer-mask" @click.self="closeCustomerGroupDrawer">
+      <aside class="drawer material-group-feature-drawer" role="dialog" aria-modal="true" aria-label="维护客户分组">
+        <div class="drawer-head">
+          <div>
+            <h3>维护客户分组</h3>
+            <p>仅对「{{ customerGroupDrawer.name }}」的物料档案生效。</p>
+          </div>
+          <button class="secondary compact-action" type="button" :disabled="customerGroupDrawer.saving" @click="closeCustomerGroupDrawer">关闭</button>
+        </div>
+        <form class="customer-group-form" @submit.prevent="saveCustomerGroupMode">
+          <label v-for="choice in customerGroupChoices" :key="choice.mode" class="customer-group-choice"
+            :class="{ chosen: customerGroupDrawer.mode === choice.mode }">
+            <input v-model="customerGroupDrawer.mode" type="radio" name="materialGroupSource" :value="choice.mode"
+              :disabled="customerGroupDrawer.saving || !choice.groups.length" />
+            <span>
+              <strong>{{ choice.label }}</strong>
+              <small>{{ choice.description }}</small>
+              <small>{{ choice.groups.map(group => group.name).join('、') || choice.empty }}</small>
+            </span>
+          </label>
+          <p v-if="!customerClassificationCatalog.configured">当前按已有归类自动选择，保存后将固定使用所选来源。</p>
+          <p>切换后，列表、新建和移动使用所选分组。原归类保留，未匹配的物料显示在「未分类」。</p>
+          <div v-if="customerGroupDrawer.error" class="error" role="alert">{{ customerGroupDrawer.error }}</div>
+          <div class="feature-group-selection-actions">
+            <button class="secondary compact-action" type="button" :disabled="customerGroupDrawer.saving" @click="closeCustomerGroupDrawer">取消</button>
+            <button class="primary compact-action" type="submit"
+              :disabled="!canSaveCustomerGroupMode">
+              {{ customerGroupDrawer.saving ? '保存中' : '保存' }}
+            </button>
+          </div>
+        </form>
+      </aside>
+    </div>
+
     <div v-if="materialGroupFeatureDrawerOpen" class="drawer-mask" @click.self="materialGroupFeatureDrawerOpen = false">
       <aside class="drawer material-group-feature-drawer" aria-label="物料档案分组模板设置">
         <div class="drawer-head">
@@ -387,7 +421,10 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
-import { customerCatalogCustomerID, customerClassificationNodeID, fetchMaterialCustomerClassifications } from '../lib/customer-catalog.js'
+import {
+  customerCatalogCustomerID, fetchMaterialCustomerClassifications, materialClassificationGroups,
+  materialClassificationReference, saveMaterialCustomerClassificationMode,
+} from '../lib/customer-catalog.js'
 import { fetchAllCustomerOptions } from '../api/view-context'
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import MaterialBatchDrawer from '../components/MaterialBatchDrawer.vue'
@@ -460,7 +497,9 @@ const materialReturnNavigation = computed(() => props.viewParams?.return_navigat
 const materialReturnLabel = computed(() => String(materialReturnNavigation.value?.label || '返回来源操作'))
 const materialContextCustomerID = computed(() => props.workspaceMode === 'customer' ? Number(props.customerContextId || 0) : 0)
 const materialClassificationCustomerID = computed(() => customerCatalogCustomerID(materialAssociationFilter.value, materialContextCustomerID.value))
-const customerClassificationCatalog = reactive({ customerID: 0, groups: [] })
+const customerClassificationCatalog = reactive({ customerID: 0, groups: [], mode: '', configured: false })
+const customerGroupDrawer = ref(null)
+const customerGroupsLoading = ref(false)
 const materialContextLabel = computed(() => materialContextCustomerID.value > 0
   ? (customerOptions.value.find((customer) => Number(customer.id || 0) === materialContextCustomerID.value)?.name || String(props.customerContextLabel || '').trim() || `客户 #${materialContextCustomerID.value}`)
   : '')
@@ -477,7 +516,20 @@ const materialCatalogBusinessGroups = computed(() => businessGroupRowsForFeature
 ))
 const materialDisplayClassifications = computed(() => {
   if (!materialClassificationCustomerID.value) return materialCatalogBusinessGroups.value
-  return customerClassificationCatalog.customerID === materialClassificationCustomerID.value ? customerClassificationCatalog.groups : []
+  return customerClassificationCatalog.customerID === materialClassificationCustomerID.value
+    ? materialClassificationGroups(customerClassificationCatalog, materialCatalogBusinessGroups.value) : []
+})
+const customerGroupChoices = computed(() => [
+  { mode: 'default', label: '使用默认物料分组', description: '跟随物料档案中已启用的分组模板。', groups: materialCatalogBusinessGroups.value,
+    empty: '暂无默认分组，请先在全部物料下设置分组模板。' },
+  { mode: 'customer', label: '使用客户目录分组', description: '沿用该客户商品目录中的分类名称和层级。', groups: customerClassificationCatalog.groups,
+    empty: '该客户还没有目录分组。' },
+])
+const canSaveCustomerGroupMode = computed(() => {
+  const drawer = customerGroupDrawer.value
+  if (!drawer || drawer.saving) return false
+  if (customerClassificationCatalog.configured && drawer.mode === customerClassificationCatalog.mode) return false
+  return customerGroupChoices.value.some(choice => choice.mode === drawer.mode && choice.groups.length)
 })
 const materialOwnershipFilterOptions = computed(() => [
   { value: 'all', label: '全部' },
@@ -642,6 +694,7 @@ async function loadAll() {
   const results = await Promise.allSettled([
     loadMaterials(),
     loadMaterialBusinessGroupConfiguration(),
+    loadCustomerMaterialGroups(),
     loadMaterialBusinessGroupAssignments(),
     apiGet('/api/product-settings').then(settings => {
       productUnitDefinitions.value = (settings.product_unit_definitions || []).map(normalizeUnit).filter(row => row.code)
@@ -821,21 +874,30 @@ watch([materialAssociationFilter, materialContextCustomerID], () => {
   resetMaterialGroupPages()
   void loadMaterials()
 })
-watch(materialClassificationCustomerID, async (customerID, _, onCleanup) => {
-  let current = true
-  onCleanup(() => { current = false })
+watch(materialClassificationCustomerID, () => {
+  customerGroupDrawer.value = null
   selectedMaterialIDs.value = []
   materialCategoryMoveActive.value = false
   collapsedMaterialCategoryKeys.value = []
-  Object.assign(customerClassificationCatalog, { customerID: 0, groups: [] })
+  void loadCustomerMaterialGroups()
+})
+
+let groupReadRevision = 0
+async function loadCustomerMaterialGroups() {
+  const customerID = materialClassificationCustomerID.value
+  const revision = ++groupReadRevision
+  Object.assign(customerClassificationCatalog, { customerID: 0, groups: [], mode: '', configured: false })
+  customerGroupsLoading.value = Boolean(customerID)
   if (!customerID) return
   try {
-    const catalog = await fetchMaterialCustomerClassifications(customerID)
-    if (current) Object.assign(customerClassificationCatalog, { customerID, groups: catalog.groups })
+    const { groups, mode, configured } = await fetchMaterialCustomerClassifications(customerID)
+    if (revision === groupReadRevision) Object.assign(customerClassificationCatalog, { customerID, groups, mode, configured })
   } catch (err) {
-    if (current) error.value = err.message || '读取客户分类失败'
+    if (revision === groupReadRevision) error.value = err.message || '读取客户物料分组失败，请刷新重试'
+  } finally {
+    if (revision === groupReadRevision) customerGroupsLoading.value = false
   }
-}, { immediate: true })
+}
 
 function selectMaterial(row, options = {}) {
   selected.value = row
@@ -1082,7 +1144,7 @@ async function handleMaterialCategoryMoveTarget(target = {}) {
       await apiSend('/api/business-group-assignments', {
         body: {
           owner_customer_id: row.owner_customer_id,
-          customer_catalog_node_id: customerClassificationNodeID(materialDisplayClassifications.value, targetGroupID, targetGroupItemID),
+          ...(row.owner_customer_id ? materialClassificationReference(customerClassificationCatalog, targetGroupID, targetGroupItemID) : {}),
           ...businessGroupMoveAssignmentPayload({
             usageKey: MATERIAL_CATALOG_USAGE,
             objectKey: MATERIAL_OBJECT_KEY,
@@ -1107,11 +1169,19 @@ async function handleMaterialCategoryMoveTarget(target = {}) {
 }
 
 function openMaterialBusinessGroupManagement() {
+  const customerID = materialClassificationCustomerID.value
+  if (customerID) {
+    if (customerClassificationCatalog.customerID !== customerID) {
+      error.value = '未能读取当前客户分组，请刷新后重试'
+      return
+    }
+    const name = materialContextLabel.value || customerOptions.value.find(row => Number(row.id) === customerID)?.name
+    customerGroupDrawer.value = { customerID, name: name || `客户 #${customerID}`, mode: customerClassificationCatalog.mode, saving: false, error: '' }
+    return
+  }
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
     detail: {
-      ...(materialClassificationCustomerID.value ? { key: 'productSettings' } : { key: 'groupTemplates' }),
-      params: materialClassificationCustomerID.value ? { customer_id: materialClassificationCustomerID.value, open_customer_categories: true } : {},
-      customerContext: materialClassificationCustomerID.value ? { customerID: materialClassificationCustomerID.value } : undefined,
+      key: 'groupTemplates',
       returnNavigation: {
         key: 'materials',
         label: '返回物料档案',
@@ -1119,6 +1189,34 @@ function openMaterialBusinessGroupManagement() {
     },
   }))
 }
+
+function closeCustomerGroupDrawer() {
+  if (!customerGroupDrawer.value?.saving) customerGroupDrawer.value = null
+}
+
+async function saveCustomerGroupMode() {
+  const drawer = customerGroupDrawer.value
+  if (!canSaveCustomerGroupMode.value || drawer.customerID !== materialClassificationCustomerID.value) return
+  drawer.saving = true
+  drawer.error = ''
+  try {
+    const { mode } = await saveMaterialCustomerClassificationMode(drawer.customerID, drawer.mode)
+    if (customerGroupDrawer.value !== drawer || drawer.customerID !== materialClassificationCustomerID.value) return
+    customerClassificationCatalog.mode = mode
+    customerClassificationCatalog.configured = true
+    selectedMaterialIDs.value = []
+    collapsedMaterialCategoryKeys.value = []
+    resetMaterialGroupPages()
+    customerGroupDrawer.value = null
+    error.value = ''
+    ok.value = `「${drawer.name}」已使用${mode === 'default' ? '默认物料分组' : '客户目录分组'}`
+  } catch (err) {
+    drawer.error = err.message || '保存客户物料分组失败，请重试'
+  } finally {
+    drawer.saving = false
+  }
+}
+
 const materialInventoryUnitLocked = computed(() => Boolean(!draftMode.value && selected.value?.id))
 
 function payloadFromDraft() {
@@ -1168,14 +1266,14 @@ async function saveMaterial() {
     if (creating && pendingCopyClassification.value?.group_id > 0 && pendingCopyClassification.value.owner_customer_id === row.owner_customer_id) {
       try {
         const source = pendingCopyClassification.value
-        const groups = row.owner_customer_id ? (await fetchMaterialCustomerClassifications(row.owner_customer_id)).groups : []
+        const catalog = row.owner_customer_id ? await fetchMaterialCustomerClassifications(row.owner_customer_id) : null
         await apiSend('/api/business-group-assignments', { body: {
           ...businessGroupMoveAssignmentPayload({
             usageKey: MATERIAL_CATALOG_USAGE, objectKey: MATERIAL_OBJECT_KEY,
             objectID: row.id, option: source, sortOrder: 100,
           }),
           owner_customer_id: row.owner_customer_id,
-          customer_catalog_node_id: customerClassificationNodeID(groups, source.group_id, source.group_item_id),
+          ...(catalog ? materialClassificationReference(catalog, source.group_id, source.group_item_id) : {}),
         } })
       } catch (err) {
         copyGroupError = '物料已创建，复制分组失败，请从列表移动到分组。' + (err.message || '')
@@ -1426,6 +1524,12 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .drawer-head h3 { margin: 0; font-size: 18px; }
 .drawer-head p { margin: 4px 0 0; color: #666; font-size: 12px; }
 .material-detail-drawer { width: min(760px, 100vw); }
+.customer-group-form { display: grid; gap: 12px; }
+.customer-group-choice { display: flex; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid #d9e2ec; border-radius: 8px; cursor: pointer; }
+.customer-group-choice.chosen { background: #f3f8ff; border-color: #52769b; }
+.customer-group-choice input { width: auto; min-height: 0; margin: 3px 0; }
+.customer-group-choice span { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.customer-group-choice small, .customer-group-form p { margin: 0; font-size: 13px; line-height: 1.6; color: #53667d; }
 .material-group-feature-drawer .feature-group-selection { grid-template-columns: 1fr; align-items: stretch; }
 .material-group-feature-drawer .feature-group-selection-options { display: grid; gap: 8px; }
 .material-group-feature-drawer .feature-group-selection-actions { justify-content: flex-end; padding-top: 8px; border-top: 1px solid #d9e2ec; }

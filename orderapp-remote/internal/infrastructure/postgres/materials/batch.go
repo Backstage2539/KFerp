@@ -79,7 +79,7 @@ func (r Repository) createBatchRow(ctx context.Context, tx pgx.Tx, cmd materials
 		_, err := postgrescatalog.NewRepository(r.pool, r.schema).SaveBusinessGroupAssignment(ctx, catalogapp.BusinessGroupAssignment{
 			Actor: cmd.Actor, UsageKey: catalogapp.BusinessGroupUsageMaterialCatalog, ObjectKey: "material", ObjectID: created.ID,
 			GroupID: row.GroupID, GroupItemID: row.GroupItemID, CustomerCatalogNodeID: row.CustomerCatalogNodeID,
-			OwnerCustomerID: &cmd.Input.OwnerCustomerID, SortOrder: 100,
+			OwnerCustomerID: &cmd.Input.OwnerCustomerID, UseDefaultMaterialGroup: row.UseDefaultMaterialGroup, SortOrder: 100,
 		})
 		if err != nil {
 			return materialsapp.Material{}, err

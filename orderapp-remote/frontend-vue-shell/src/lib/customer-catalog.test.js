@@ -73,3 +73,44 @@ test('reopening an owned product uses the renamed archive even with an older cus
   assert.equal(row.name, '已保存的新档案名')
   assert.equal(row.customer_reference.customer_display_name, '原客户显示名')
 })
+
+test('material groups use the selected material templates even with existing customer product categories', async () => {
+  const { materialClassificationGroups, materialClassificationReference } = await import('./customer-catalog.js')
+  const templates = [{ id: 21, name: '生豆', items: [{ id: 31, name: '水洗' }] }]
+  const catalog = { mode: 'default', groups: [{ id: 9, name: '烘焙豆', customer_catalog_node_id: 50 }] }
+  assert.deepEqual(materialClassificationGroups(catalog, templates), templates)
+  assert.deepEqual(materialClassificationGroups(catalog, []), [])
+  assert.deepEqual(materialClassificationReference(catalog, 21, 31), { use_default_material_group: true })
+  const custom = { ...catalog, mode: 'customer' }
+  assert.deepEqual(materialClassificationGroups(custom, templates), custom.groups)
+  assert.deepEqual(materialClassificationReference(custom, 9, 0), { customer_catalog_node_id: 50 })
+  assert.throws(() => materialClassificationReference(custom, 21, 31), /客户分组/)
+  assert.deepEqual(materialClassificationGroups(null, templates), [])
+})
+
+test('maintenance opens a customer-specific choice on the material page and does not change global template settings', () => {
+  const page = readFileSync(new URL('../views/MaterialsView.vue', import.meta.url), 'utf8')
+  assert.ok(page.includes('使用默认物料分组') && page.includes('使用客户目录分组'))
+  assert.ok(!page.includes('open_customer_categories'))
+  assert.ok(page.includes('saveMaterialCustomerClassificationMode'))
+  assert.ok(page.includes('materialClassificationReference'))
+})
+
+test('the material source picker hides reserved groups and only saves the current customer', async (t) => {
+  const { fetchMaterialCustomerClassifications, saveMaterialCustomerClassificationMode } = await import('./customer-catalog.js')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init.method || 'GET', init.body])
+    return Response.json({ mode: 'default', configured: false, nodes: [
+      {id: 1, source_group_id: 3, name: '仓库库存默认分组'},
+      {id: 2, source_group_id: 10, name: '烘焙咖啡豆'},
+    ] })
+  })
+  const data = await fetchMaterialCustomerClassifications(52)
+  assert.equal(data.mode, 'default')
+  assert.equal(data.configured, false)
+  assert.deepEqual(data.groups.map(g => g.id), [10])
+  await saveMaterialCustomerClassificationMode(52, 'customer')
+  const url = '/api/materials/customer-classifications?customer_id=52'
+  assert.deepEqual(calls, [[url, 'GET', undefined], [url, 'PUT', '{"mode":"customer"}']])
+})

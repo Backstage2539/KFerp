@@ -3,6 +3,7 @@ package materials
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -205,7 +206,14 @@ type AssignClassificationCommand struct {
 	CategoryID  int64
 }
 
+var (
+	ErrClassificationCustomer = errors.New("客户不存在或已停用")
+	ErrClassificationMode     = errors.New("请选择默认物料分组或客户分组")
+)
+
 type Repository interface {
+	CustomerClassificationMode(ctx context.Context, customerID int64) (string, bool, error)
+	SaveCustomerClassificationMode(ctx context.Context, customerID int64, mode, actor string) error
 	CustomerCatalogNodes(context.Context, int64) ([]catalogapp.CustomerCatalogNode, error)
 	CreateBatch(ctx context.Context, cmd CreateBatchCommand) ([]Material, error)
 	List(ctx context.Context, cmd ListCommand) ([]Material, error)
@@ -262,6 +270,17 @@ func (s *Service) ChangeOwner(ctx context.Context, cmd ChangeOwnerCommand) (Mate
 	cmd.OwnerType = ownerType
 	cmd.OwnerCustomerID = ownerCustomerID
 	return s.repo.ChangeOwner(ctx, cmd)
+}
+
+func (s *Service) CustomerClassificationMode(ctx context.Context, customerID int64) (string, bool, error) {
+	return s.repo.CustomerClassificationMode(ctx, customerID)
+}
+
+func (s *Service) SaveCustomerClassificationMode(ctx context.Context, customerID int64, mode, actor string) error {
+	if mode != "default" && mode != "customer" {
+		return ErrClassificationMode
+	}
+	return s.repo.SaveCustomerClassificationMode(ctx, customerID, mode, actor)
 }
 
 func (s *Service) CustomerCatalogNodes(ctx context.Context, customerID int64) ([]catalogapp.CustomerCatalogNode, error) {

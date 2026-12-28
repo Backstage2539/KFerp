@@ -31,6 +31,8 @@ func TestCustomerCatalogMiddlewareDeniesCustomersAndEnforcesStaffPermissions(t *
 		{AccountTypeChannelCustomer, "products.write", http.MethodPost, "/api/product-settings/customer-catalog/remove", 403},
 		{AccountTypeChannelCustomer, "products.write", http.MethodPost, "/api/product-settings/customer-catalog/move", 403},
 		{"employee", "products.read", http.MethodPost, "/api/product-settings/customer-catalog/remove", 403},
+		{"employee", "materials.read", http.MethodPut, "/api/materials/customer-classifications?customer_id=42", 403},
+		{"employee", "materials.write", http.MethodPut, "/api/materials/customer-classifications?customer_id=42", 200},
 		{"employee", "materials.read", http.MethodGet, "/api/materials/customer-classifications?customer_id=42", 200},
 		{"employee", "materials.read", http.MethodGet, "/api/product-settings/customer-catalog?customer_id=42", 403},
 		{"employee", "products.read", http.MethodGet, "/api/materials/customer-classifications?customer_id=42", 403},

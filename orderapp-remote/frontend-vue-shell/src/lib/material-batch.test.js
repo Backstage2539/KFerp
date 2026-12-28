@@ -27,3 +27,16 @@ test('batch rejects an unnamed row and an unavailable customer classification wi
   assert.throws(() => buildMaterialBatch(defaults, [{name:'豆 A'}, {batchNo:'LOT'}], groups, fields), /第 2 行.*名称/)
   assert.throws(() => buildMaterialBatch(defaults, [{name:'豆 A', groupKey:'99:9'}], groups, fields), /第 1 行.*分组/)
 })
+
+test('a customer can use an enabled default material group without a product catalog node', () => {
+  const option = { key: '11:6', group_id: 11, group_item_id: 6, use_default_material_group: true }
+  const body = buildMaterialBatch(defaults, [{ name: '生豆' }, { name: '其他', groupKey: 'unclassified' }], [option])
+  assert.equal(body.owner_customer_id, 17)
+  assert.equal(body.rows[0].group_id, 11)
+  assert.equal(body.rows[0].group_item_id, 6)
+  assert.equal(body.rows[0].use_default_material_group, true)
+  assert.equal(body.rows[0].customer_catalog_node_id, 0)
+  assert.equal(body.rows[1].group_id, 0)
+  assert.ok(!body.rows[1].use_default_material_group)
+  assert.throws(() => buildMaterialBatch(defaults, [{ name: '失效分类' }], [{ ...option, use_default_material_group: false }]), /客户分组/)
+})

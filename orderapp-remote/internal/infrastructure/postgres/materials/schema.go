@@ -35,6 +35,11 @@ func EnsureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 		return err
 	}
 	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS %[1]s.customer_material_classification_settings (
+			customer_id BIGINT PRIMARY KEY CHECK(customer_id>0),
+			mode TEXT NOT NULL CHECK(mode IN ('default','customer')),
+			updated_by TEXT NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 		`CREATE TABLE IF NOT EXISTS %[1]s.material_batch_requests (
 			actor_key TEXT NOT NULL, request_key TEXT NOT NULL, payload_hash TEXT NOT NULL, response JSONB NOT NULL,
 			PRIMARY KEY(actor_key,request_key))`,

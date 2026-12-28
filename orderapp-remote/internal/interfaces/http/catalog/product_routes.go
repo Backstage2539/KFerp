@@ -14,11 +14,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-func registerProductRoutes(e *echo.Echo, catalogSvc *catalogapp.Service) {
-	h := productHandler{
-		catalog: catalogSvc,
-	}
-
+func (h productHandler) registerProductRoutes(e *echo.Echo) {
 	e.GET("/products", h.index)
 	e.GET("/api/products", h.listAPI)
 	e.GET("/api/products/options", h.optionsAPI)
@@ -92,7 +88,9 @@ func (o *optionalNullableFloat64) UnmarshalJSON(data []byte) error {
 }
 
 type productHandler struct {
-	catalog *catalogapp.Service
+	authz     support.AuthzService
+	materials MaterialCustomerScope
+	catalog   *catalogapp.Service
 }
 
 func (h productHandler) retiredSalesSpecWriteAPI(c echo.Context) error {
@@ -1346,6 +1344,24 @@ func (h productHandler) saveBusinessGroupAssignmentAPI(c echo.Context) error {
 	var req catalogapp.BusinessGroupAssignment
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]any{"error": "bad request"})
+	}
+	if strings.EqualFold(strings.TrimSpace(req.UsageKey), catalogapp.BusinessGroupUsageMaterialCatalog) {
+		actor, ok, err := support.CurrentActor(c, h.authz)
+		if !ok {
+			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "请先登录"})
+		}
+		if err != nil || !actor.Can("materials.write") {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "需要物料写入权限"})
+		}
+		if actor.AccountType == support.AccountTypeChannelCustomer {
+			if h.materials == nil || req.OwnerCustomerID == nil {
+				return c.JSON(http.StatusForbidden, map[string]string{"error": "请选择已绑定的物料归属客户"})
+			}
+			bound, err := h.materials.ResolveBoundCustomerID(c.Request().Context(), support.CurrentEmployeeID(c))
+			if err != nil || bound <= 0 || *req.OwnerCustomerID != bound {
+				return c.JSON(http.StatusForbidden, map[string]string{"error": "只能调整当前客户的物料分类"})
+			}
+		}
 	}
 	id, err := parseOptionalInt64(c.Param("id"))
 	if err != nil {

@@ -45,7 +45,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { apiSend } from '../api/client'
 import { buildMaterialBatch } from '../lib/material-batch'
 import { businessGroupClassificationOptions } from '../lib/business-grouping'
-import { customerClassificationNodeID, fetchMaterialCustomerClassifications } from '../lib/customer-catalog'
+import { fetchMaterialCustomerClassifications, materialClassificationGroups, materialClassificationReference } from '../lib/customer-catalog'
 import SearchableSelect from './SearchableSelect.vue'
 
 const props = defineProps({
@@ -61,7 +61,7 @@ const saving = ref(false)
 const error = ref('')
 const catalogError = ref('')
 const catalogLoading = ref(false)
-const customerGroups = ref([])
+const customerCatalog = ref(null)
 const rows = ref([])
 let nextKey = 1
 let lastBody = ''
@@ -78,11 +78,11 @@ const supplyModes = computed(() => [
 const fields = computed(() => (props.templates.find(t => t.id === defaults.templateID)?.fields || []).slice().sort((a, b) => a.sort_order - b.sort_order))
 const groupOptions = computed(() => {
   const customer = defaults.ownerType === 'customer'
-  const groups = customer ? customerGroups.value : props.factoryGroups
-  return businessGroupClassificationOptions(groups, { selectedTemplateIDs: groups.map(g => g.id), usageKey: customer ? '' : 'material_catalog' }).map(opt => ({
+  const groups = customer ? materialClassificationGroups(customerCatalog.value, props.factoryGroups) : props.factoryGroups
+  return businessGroupClassificationOptions(groups, { selectedTemplateIDs: groups.map(g => g.id), usageKey: customer && customerCatalog.value?.mode === 'customer' ? '' : 'material_catalog' }).map(opt => ({
     ...opt,
     label: [opt.group_name, opt.path_label].filter(Boolean).join(' / '),
-    customer_catalog_node_id: customer ? customerClassificationNodeID(groups, opt.group_id, opt.group_item_id) : 0,
+    ...(customer ? materialClassificationReference(customerCatalog.value, opt.group_id, opt.group_item_id) : {}),
   }))
 })
 const defaultGroupLabel = computed(() => groupOptions.value.find(option => option.key === defaults.groupKey)?.label || '未分类')
@@ -97,13 +97,13 @@ watch(() => [defaults.ownerType, defaults.customerID], async ([owner, id], _, on
   onCleanup(() => { active = false })
   defaults.groupKey = ''
   for (const row of rows.value) row.groupKey = ''
-  customerGroups.value = []
+  customerCatalog.value = null
   catalogError.value = ''
   catalogLoading.value = owner === 'customer' && Boolean(id)
   if (!catalogLoading.value) return
   try {
     const result = await fetchMaterialCustomerClassifications(id)
-    if (active) customerGroups.value = result.groups
+    if (active) customerCatalog.value = result
   } catch (err) {
     if (active) catalogError.value = err.message || '读取客户分组失败'
   } finally {
