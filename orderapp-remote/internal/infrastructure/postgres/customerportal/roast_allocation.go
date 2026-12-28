@@ -27,14 +27,12 @@ func allocateRoast(b *app.RoastPreview, first int64, choices []app.RoastChoice) 
 		case c.Qty < 0 || (l.Qty == 0 && (c.Fill || i != 0 || c.BoxTypeID != 0)):
 			l.Error = "余料不足或数量无效，请调整生产数量"
 		case l.Qty == 0: // The first bag may be skipped when all beans go to another specification.
-		case o.MinimumQty <= 0:
-			l.Error = "此规格暂不可生产，请联系工厂"
+		case o.Unavailable:
+			l.Error = "此规格暂无可用的生产工位，请联系工厂"
 		case l.Qty > 100000000:
 			l.Error = "生产数量过大，请调整"
 		case l.Qty > l.MaximumQty:
 			l.Error = fmt.Sprintf("最多能做 %d 袋，还差 %d g 熟豆", l.MaximumQty, app.RoastCost(l.Qty, o.ConsumptionG)-b.RemainingG)
-		case l.Qty < o.MinimumQty:
-			l.Error = fmt.Sprintf("最低生产量为 %d 袋，请调整数量", o.MinimumQty)
 		default:
 			l.UsedG = app.RoastCost(l.Qty, o.ConsumptionG)
 			b.RemainingG -= l.UsedG
@@ -43,12 +41,14 @@ func allocateRoast(b *app.RoastPreview, first int64, choices []app.RoastChoice) 
 			}
 			if c.BoxTypeID != 0 {
 				box := index[c.BoxTypeID]
-				if o.Kind != "filter" || box.Kind != "carton" || box.ParentTypeID != c.TypeID || box.BagsPerBox <= 0 || box.MinimumQty <= 0 {
+				if o.Kind != "filter" || box.Kind != "carton" || box.ParentTypeID != c.TypeID || box.BagsPerBox <= 0 {
 					l.Error = "此装盒规格不适用于当前挂耳"
+				} else if box.Unavailable {
+					l.Error = "暂无可用的装盒工位，请取消装盒或联系工厂"
 				} else {
 					l.BoxQty, l.LooseQty = l.Qty/box.BagsPerBox, l.Qty%box.BagsPerBox
-					if l.BoxQty < box.MinimumQty {
-						l.Error = fmt.Sprintf("装盒至少需要 %d 盒，请调整装盒规格", box.MinimumQty)
+					if l.BoxQty == 0 {
+						l.Error = fmt.Sprintf("每盒 %d 袋，当前袋数不足一盒，请调整或取消装盒", box.BagsPerBox)
 					}
 				}
 			}

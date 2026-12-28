@@ -10,7 +10,7 @@ const Vue = await import('vue')
 
 async function component(file, stubs) {
   const { descriptor } = parse(fs.readFileSync(file, 'utf8'), { filename: file.pathname })
-  const compiled = compileScript(descriptor, { id: 'station-minimums', inlineTemplate: true })
+  const compiled = compileScript(descriptor, { id: 'station-editor', inlineTemplate: true })
   const bindings = {}
   for (const [, imports] of compiled.content.matchAll(/import\s+\{([^}]+)\}\s+from\s+"vue"/g)) {
     for (const part of imports.split(',')) {
@@ -34,20 +34,23 @@ async function settle() {
   await Vue.nextTick()
 }
 
-test('工位设置共用工位保存，保留版本、校验、继承和权限', async () => {
+test('工位只维护适用工序，不请求加工规格或保存旧规则，保留版本和权限', async () => {
   let station = { id: 5, name: '制袋台', primary_employee_id: 7, applicable_operation_ids: [8,9], workstation_revision: 4,
     minimum_rules: [{ operation_id: 8, unit: '袋', minimum_qty: 100 }] }
   const posts = []
+  const reads = []
   let writable = true
   const editor = await component(new URL('../components/ManufacturingWorkstationEditor.vue', import.meta.url), {
     fetchCurrentActor: async () => ({ permissions: writable ? ['bom.write'] : ['bom.read'] }),
     actorHasFullViewAccess: () => false,
-    apiGet: async path => ({ rows: {
-      '/api/manufacturing-workstations': [station],
-      '/api/manufacturing-operations': [{ id: 8, name: '挂耳制袋' }, { id: 9, name: '烘焙' }],
-      '/api/company/employees': [{ id: 7, name: '甲' }],
-      '/api/manufacturing-workstations/processing-specs': [{ operation_id: 8, unit: '袋', kind: 'filter', weight_g: 12, bom_spec_id: 17, label: '普咖一号' }],
-    }[path] || [] }),
+    apiGet: async path => {
+      reads.push(path)
+      return {rows: {
+        '/api/manufacturing-workstations': [station],
+        '/api/manufacturing-operations': [{ id: 8, name: '挂耳制袋' }, { id: 9, name: '烘焙' }],
+        '/api/company/employees': [{ id: 7, name: '甲' }],
+      }[path] || [] }
+    },
     apiSend: async (path, { body }) => {
       posts.push({ path, body })
       station = { ...body, workstation_revision: body.workstation_revision + 1 }
@@ -58,38 +61,27 @@ test('工位设置共用工位保存，保留版本、校验、继承和权限',
   const app = mount()
   const view = app.mount('#app')
   await settle()
-  assert.equal(document.querySelectorAll('details.minimums').length, 1)
-  const panel = document.querySelector('.minimums')
-  assert.match(panel.textContent, /最低 100 袋/)
-  panel.open = true
-  const input = () => document.querySelector('input[aria-label*="12 g"]')
+  assert.equal(reads.includes('/api/manufacturing-workstations/processing-specs'),false)
+  assert.doesNotMatch(document.body.textContent, /最低生产量|按规格调整|工序默认/)
+  assert.match(document.body.textContent,/挂耳制袋/)
+  const input = () => document.querySelector('.operation-checkbox input')
   const save = () => [...document.querySelectorAll('button')].find(row => row.textContent === '保存工位/设备').click()
-  const type = async value => {
-    input().value = value
-    input().dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-  }
-  assert.equal(input().placeholder, '100')
   assert.equal(view.hasUnsavedChanges, false)
-  await type('0')
-  save()
+  input().click()
   await settle()
-  assert.match(document.querySelector('.error').textContent, /正整数/)
-  assert.equal(posts.length, 0)
-  await type('150')
   assert.equal(view.hasUnsavedChanges, true)
   save()
   await settle()
   assert.equal(posts[0].path, '/api/manufacturing-workstations')
   assert.equal(posts[0].body.workstation_revision, 4)
-  assert.deepEqual(posts[0].body.minimum_rules[1], { operation_id:8, kind:'filter', unit:'袋', weight_g:12, minimum_qty:150 })
+  assert.deepEqual(posts[0].body.applicable_operation_ids,[9])
+  assert.equal('minimum_rules' in posts[0].body,false)
   assert.equal(view.hasUnsavedChanges, false)
-  await type('')
+  input().click()
+  await settle()
   save()
   await settle()
-  assert.equal(posts[1].body.minimum_rules.length, 1)
   assert.equal(posts[1].body.workstation_revision, 5)
-  assert.equal(input().placeholder, '100')
   app.unmount()
   writable = false
   const reader = mount()

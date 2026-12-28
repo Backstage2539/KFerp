@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	manufacturingapp "orderapp/internal/application/manufacturing"
 	"orderapp/internal/domain/operationnote"
 	productiondomain "orderapp/internal/domain/production"
 	stockdomain "orderapp/internal/domain/stock"
@@ -457,8 +456,6 @@ type ProductionPlanRow struct {
 }
 
 type ProductionPlanItem struct {
-	ProcessingMinimums []manufacturingapp.ProcessingMinimum `json:"processing_minimums,omitempty"`
-
 	DemandSources                []ProductionDemandOrder `json:"demand_sources"`
 	ID                           int64                   `json:"id"`
 	PlanID                       int64                   `json:"plan_id"`
@@ -981,8 +978,6 @@ type WorkOrderDependencyRow struct {
 }
 
 type WorkOrderRow struct {
-	ProcessingMinimums []manufacturingapp.ProcessingMinimum `json:"processing_minimums,omitempty"`
-
 	FrozenBomVersionID        int64                    `json:"-"`
 	MaterialSnapshot          string                   `json:"-"`
 	RelatedOrders             []ProductionDemandOrder  `json:"related_orders"`

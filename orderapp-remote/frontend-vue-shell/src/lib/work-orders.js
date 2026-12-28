@@ -38,8 +38,7 @@ export function roastShortfall(row) {
   }
   if (!info || typeof info !== 'object') return null
   const downstream = Array.isArray(info.downstream) ? info.downstream : []
-  const producible = entry => Number.isFinite(entry?.suggested) && entry.suggested > 0 &&
-    Number.isFinite(entry.minimum) && entry.minimum >= 0 && entry.suggested >= entry.minimum
+  const producible = entry => Number.isFinite(entry?.suggested) && entry.suggested > 0
   const canConfirm = canCancelWorkOrder(row) && producible(info) && info.suggested < info.planned && downstream.every(producible)
   return {
     ...info,

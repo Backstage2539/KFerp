@@ -1227,7 +1227,7 @@ func loadProductionPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, pl
 		       COALESCE(production_config_snapshot_json,'{}'::jsonb)::text,
 		       COALESCE(customer_product_snapshot_json,'[]'::jsonb)::text,
 		       customer_id,target_warehouse,processing_request_item_id,demand_sources_json,
-		       replan_status,replaced_by_plan_id,replan_reason,processing_minimums_json
+		       replan_status,replaced_by_plan_id,replan_reason
 		FROM %s.production_plan_items
 		WHERE production_plan_id=$1
 		ORDER BY id
@@ -1250,7 +1250,7 @@ func loadProductionPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, pl
 			&item.OperationTemplateID, &item.ProcessRouteID, &item.MaterialSnapshot, &item.ProcessSnapshotJSON,
 			&item.ProductionConfigSnapshotJSON, &item.CustomerProductSnapshotJSON,
 			&item.CustomerID, &item.TargetWarehouse, &item.ProcessingRequestItemID, &sources,
-			&item.ReplanStatus, &item.ReplacedByPlanID, &item.ReplanReason, &item.ProcessingMinimums,
+			&item.ReplanStatus, &item.ReplacedByPlanID, &item.ReplanReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1517,10 +1517,10 @@ func (r Repository) SaveWorkOrderOperationSplits(ctx context.Context, cmd produc
 		ProcessSnapshotJSON: wo.ProcessSnapshotJSON,
 	}
 	if basis.ID > 0 {
-		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT processing_minimums_json,sales_spec_snapshot_json::text FROM %s.production_plan_items WHERE id=$1", r.schema), basis.ID).Scan(&basis.ProcessingMinimums, &basis.SalesSpecSnapshotJSON); err != nil {
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT output_type,inventory_unit,sales_spec_snapshot_json::text FROM %s.production_plan_items WHERE id=$1", r.schema), basis.ID).Scan(&basis.OutputType, &basis.InventoryUnit, &basis.SalesSpecSnapshotJSON); err != nil {
 			return productionapp.WorkOrderOperationSplitsResult{}, err
 		}
-		wo.ProcessingMinimums, wo.SalesSpecSnapshotJSON = basis.ProcessingMinimums, basis.SalesSpecSnapshotJSON
+		wo.OutputType, wo.InventoryUnit, wo.SalesSpecSnapshotJSON = basis.OutputType, basis.InventoryUnit, basis.SalesSpecSnapshotJSON
 	}
 	if err := validateProductionPlanOperationSplitCoverage(basis, splits); err != nil {
 		return productionapp.WorkOrderOperationSplitsResult{}, err

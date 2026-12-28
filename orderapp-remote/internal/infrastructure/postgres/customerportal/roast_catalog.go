@@ -150,7 +150,6 @@ type roastProduct struct {
 	Identity portalProcessingOutputIdentity
 	Option   app.RoastOption
 	Grind    roastMaterial
-	Minimums []pgm.ProcessingMinimum
 	DirectG  float64
 }
 type roastWork struct {
@@ -251,14 +250,13 @@ func (r Repository) roastOptionsTx(ctx context.Context, tx pgx.Tx, cmd app.Creat
 			if err != nil {
 				return nil, err
 			}
-			if op > 0 && o.WeightG > 0 {
-				p.Minimums, err = pgm.ProcessingMinimums(ctx, tx, r.schema, op, pgm.ProcessingSpec{Kind: kind, WeightG: o.WeightG, Unit: identity.InventoryUnit, BagsPerBox: e.Bags, BomSpecID: identity.BomSpecID})
+			o.Unavailable = op <= 0 || o.WeightG <= 0
+			if !o.Unavailable {
+				available, err := pgm.HasProcessingCapacity(ctx, tx, r.schema, op, identity.InventoryUnit)
 				if err != nil {
 					return nil, err
 				}
-				if len(p.Minimums) > 0 {
-					o.MinimumQty = p.Minimums[0].MinimumQty
-				}
+				o.Unavailable = !available
 			}
 			p.Option = o
 			w.Products[id] = p

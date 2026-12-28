@@ -100,7 +100,7 @@ async function submit() {
         <text>袋</text>
       </view>
       <text v-if="row.error" class="alert">{{ row.error }}</text>
-      <text v-else-if="order.plan" class="note">最低 {{ row.minimum }} 袋 · 最多 {{ row.maximum }} 袋 · 用豆 {{ row.used }} g</text>
+      <text v-else-if="order.plan" class="note">最多 {{ row.maximum }} 袋 · 用豆 {{ row.used }} g</text>
       <view v-if="row.boxes.length && order.plan" class="boxing">
         <view class="group">
           <text>装盒规格</text>
@@ -115,11 +115,10 @@ async function submit() {
       <text class="name">还可生产</text>
       <view class="group">
         <button v-for="offer in order.offers" :key="offer.id" :disabled="saving" @tap="order.add(offer.id)">
-          ＋ {{ offer.label }}<text class="note">最多 {{ offer.maximum }} 袋 · 最低 {{ offer.minimum }} 袋</text>
+          ＋ {{ offer.label }}<text class="note">最多 {{ offer.maximum }} 袋</text>
         </button>
       </view>
     </view>
-    <text v-for="notice in order.notices" :key="notice" class="note">{{ notice }}</text>
     <text v-if="order.pending" class="note">正在试算…</text>
     <text v-if="order.problem" class="alert">{{ order.problem }}</text>
     <button v-if="order.error || (order.problem && !order.capacities.length)" :disabled="saving" @tap="order.refresh()">重新试算</button>

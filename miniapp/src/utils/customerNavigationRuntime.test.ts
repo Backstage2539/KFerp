@@ -486,7 +486,7 @@ it('selects a batch, shares beans with compatible filters, confirms one PJ witho
   api.quote.mockImplementation(async (_token, { roast_batch: { input_g, lines } }) => {
     const filter = lines?.length > 1
     return {can_submit:!!input_g,roast_batch:{input_g,revision:'r5',capacity_g:[4000],output_g:3200,remaining_g:filter?0:2200,
-      options:[{work_order_type_id:42,kind:'bean',minimum_qty:1,spec_name:'500 g'},{work_order_type_id:80,kind:'filter',product_name:'挂耳',spec_name:'10 g',minimum_qty:100,maximum_qty:filter?0:220},{work_order_type_id:81,kind:'carton',spec_name:'10 袋/盒',parent_type_id:80,minimum_qty:1,bags_per_box:10}],
+      options:[{work_order_type_id:42,kind:'bean',spec_name:'500 g'},{work_order_type_id:80,kind:'filter',product_name:'挂耳',spec_name:'10 g',maximum_qty:filter?0:220},{work_order_type_id:81,kind:'carton',spec_name:'10 袋/盒',parent_type_id:80,bags_per_box:10}],
       lines:lines?.map((line:{box_type_id?:number},i:number)=>({...line,qty:i?220:2,maximum_qty:i?220:6,box_qty:line.box_type_id?22:0,loose_qty:0}))}}
   })
   api.create.mockResolvedValue({id:444,request_no:'PJ-444',status:'awaiting_schedule'})
@@ -497,6 +497,8 @@ it('selects a batch, shares beans with compatible filters, confirms one PJ witho
     await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
     expect(text(view.root)).not.toMatch(/目标数量|留厂|带走|散袋去向/)
     click(button('4 kg'));await settle()
+    expect(text(view.root)).toContain('最多 220 袋')
+    expect(text(view.root)).not.toContain('最低')
     click(button('挂耳'));await settle()
     click(button('10 袋/盒'));await settle()
     expect(text(view.root)).toContain('22 盒')
@@ -547,7 +549,7 @@ it('shows the exact packaging gap and disables submission without requiring date
   api.types.mockResolvedValue({rows:[{...privateCatalogProduct,roast_required:true}]})
   api.quote.mockImplementation(async (_token, { roast_batch: { input_g, lines } }) => ({
     can_submit:false,materials:[{material_name:'咖啡豆铝膜袋',unit:'个',owner_type:'customer',required_units:6,shortage_units:2}],
-    roast_batch:{input_g,revision:'rv',capacity_g:[4000],output_g:3200,remaining_g:200,options:[{work_order_type_id:42,kind:'bean',minimum_qty:1,spec_name:'500 g'}],
+    roast_batch:{input_g,revision:'rv',capacity_g:[4000],output_g:3200,remaining_g:200,options:[{work_order_type_id:42,kind:'bean',spec_name:'500 g'}],
       lines:lines?.map((line:{fill:boolean})=>({...line,qty:6,maximum_qty:6}))}
   }))
   const view=mount(ProcessingCreate,{},['processing'])

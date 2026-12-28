@@ -11,10 +11,10 @@ import (
 
 func TestRoastFillReviewProtectsFixedAndFollowsOriginalOrder(t *testing.T) {
 	batch := app.RoastPreview{Options: []app.RoastOption{
-		{TypeID: 1, Kind: "bean", ConsumptionG: 500, MinimumQty: 1},
-		{TypeID: 2, Kind: "bean", ConsumptionG: 227, MinimumQty: 1},
-		{TypeID: 3, Kind: "filter", ConsumptionG: 10, MinimumQty: 100},
-		{TypeID: 4, Kind: "carton", BagsPerBox: 10, MinimumQty: 1, ParentTypeID: 3},
+		{TypeID: 1, Kind: "bean", ConsumptionG: 500},
+		{TypeID: 2, Kind: "bean", ConsumptionG: 227},
+		{TypeID: 3, Kind: "filter", ConsumptionG: 10},
+		{TypeID: 4, Kind: "carton", BagsPerBox: 10, ParentTypeID: 3},
 	}, Lines: []app.RoastLine{
 		{RoastChoice: app.RoastChoice{TypeID: 1, Qty: 2}, UsedG: 1000},
 		{RoastChoice: app.RoastChoice{TypeID: 3, Fill: true, Qty: 120, BoxTypeID: 4}, UsedG: 1200},
@@ -25,16 +25,13 @@ func TestRoastFillReviewProtectsFixedAndFollowsOriginalOrder(t *testing.T) {
 		t.Fatalf("surplus %+v", rows)
 	}
 	low := roastFillReviews(batch, 2207)[1]
-	if low.Qty != 0 || low.MaxQty != 98 || low.RemainingG != 980 || !strings.Contains(low.Message, "100") {
-		t.Fatalf("minimum %+v", low)
+	if low.Qty != 98 || low.MaxQty != 98 || low.RemainingG != 0 || low.BoxQty != 9 || low.LooseQty != 8 {
+		t.Fatalf("shortfall %+v", low)
 	}
-	batch.Options[3].MinimumQty = 15
-	if box := roastFillReviews(batch, 2500)[1]; box.Qty != 0 || !strings.Contains(box.Message, "15 盒") {
-		t.Fatalf("box minimum %+v", box)
+	if one := roastFillReviews(batch, 1237)[1]; one.Qty != 1 || one.BoxQty != 0 || one.LooseQty != 1 {
+		t.Fatalf("single loose bag %+v", one)
 	}
 	batch.Lines[0].Fill = true
-	batch.Options[3].MinimumQty = 1
-	batch.Options[2].MinimumQty = 1
 	rows = roastFillReviews(batch, 3491)
 	if rows[0].Qty != 6 || rows[1].Qty != 26 || rows[1].RemainingG != 4 {
 		t.Fatalf("order %+v", rows)
@@ -55,7 +52,7 @@ func TestRoastFillReviewStoredSeparately(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	_, err = tx.Exec(ctx, fmt.Sprintf(`CREATE TABLE %[1]s.processing_job_requests(id bigint PRIMARY KEY,roast_batch jsonb);
- INSERT INTO %[1]s.processing_job_requests VALUES(2,'{"actual_output_g":3525,"revision":"rev","lines":[{"work_order_type_id":1,"qty":6,"fill":true,"used_g":3000,"extra":"keep"}],"options":[{"work_order_type_id":1,"consumption_g":500,"minimum_qty":1,"kind":"bean"}]}'),(3,'{}')`, schema))
+ INSERT INTO %[1]s.processing_job_requests VALUES(2,'{"actual_output_g":3525,"revision":"rev","lines":[{"work_order_type_id":1,"qty":6,"fill":true,"used_g":3000,"extra":"keep"}],"options":[{"work_order_type_id":1,"consumption_g":500,"minimum_qty":999,"kind":"bean"}]}'),(3,'{}')`, schema))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func (w *roastWork) build() []app.ProcessingRequestItemCommand {
 		v := p.Identity
 		items = append(items, app.ProcessingRequestItemCommand{ProductID: v.ProductID, BomSpecID: v.BomSpecID, BomVariantID: v.BomVariantID, Qty: float64(qty)})
 		w.Ordered = append(w.Ordered, p)
-		w.Plan.Nodes = append(w.Plan.Nodes, prod.RoastBatchNode{RequestItemID: i, OutputType: "product", OutputID: v.ProductID, BomVersionID: v.BomVersionID, BomSpecID: v.BomSpecID, BomVariantID: v.BomVariantID, Unit: v.InventoryUnit, Qty: float64(qty), Fill: fill, Minimums: p.Minimums})
+		w.Plan.Nodes = append(w.Plan.Nodes, prod.RoastBatchNode{RequestItemID: i, OutputType: "product", OutputID: v.ProductID, BomVersionID: v.BomVersionID, BomSpecID: v.BomSpecID, BomVariantID: v.BomVariantID, Unit: v.InventoryUnit, Qty: float64(qty), Fill: fill})
 	}
 	addMaterial(w.Raw, float64(w.Batch.OutputG), 1, false)
 	for _, l := range w.Batch.Lines {

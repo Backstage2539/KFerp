@@ -33,18 +33,14 @@ func roastFillReviews(batch app.RoastPreview, actualG int64) map[int]app.RoastFi
 		review := app.RoastFillReview{MaxQty: limit, Qty: limit, ShortageG: max(0, line.UsedG-free)}
 		note := ""
 		switch {
-		case o.ConsumptionG <= 0 || o.MinimumQty <= 0:
+		case o.ConsumptionG <= 0:
 			note = "请核对原加工规格"
 		case free < 0:
 			note = fmt.Sprintf("指定数量尚缺 %d g 熟豆，请先核对差额", -free)
-		case limit < o.MinimumQty:
-			note = fmt.Sprintf("不足最低生产量 %d 袋", o.MinimumQty)
 		case line.BoxTypeID > 0:
 			box := opts[line.BoxTypeID]
-			if box.ParentTypeID != line.TypeID || box.BagsPerBox <= 0 || box.MinimumQty <= 0 {
+			if box.ParentTypeID != line.TypeID || box.BagsPerBox <= 0 {
 				note = "请核对原装盒规格"
-			} else if limit/box.BagsPerBox < box.MinimumQty {
-				note = fmt.Sprintf("不足最低装盒量 %d 盒", box.MinimumQty)
 			} else {
 				review.BoxQty, review.LooseQty = limit/box.BagsPerBox, limit%box.BagsPerBox
 			}

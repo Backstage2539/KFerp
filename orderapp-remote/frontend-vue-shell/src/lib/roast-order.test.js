@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { RoastOrder, roastSummary } from './roast-order.js'
 
 const product = { id: 41, version_id: 14, product_id: 88, bom_spec_id: 19, spec_name: '500 g', roast_required: true }
-const bean = { work_order_type_id: 41, product_name: '豆', spec_name: '500 g', kind: 'bean', minimum_qty: 1, maximum_qty: 1 }
-const filter = { ...bean, work_order_type_id: 54, product_name: '挂耳', spec_name: '10 g', kind: 'filter', minimum_qty: 100, maximum_qty: 90 }
+const bean = { work_order_type_id: 41, product_name: '豆', spec_name: '500 g', kind: 'bean', maximum_qty: 1 }
+const filter = { ...bean, work_order_type_id: 54, product_name: '挂耳', spec_name: '10 g', kind: 'filter', maximum_qty: 90 }
 const carton = { ...bean, kind: 'carton', work_order_type_id: 55, parent_type_id: 54, spec_name: '10 袋', bags_per_box: 10 }
-const options = [bean, filter, carton, {...carton, work_order_type_id: 56, parent_type_id: 57}, {...filter, work_order_type_id: 57, spec_name: '12 g', minimum_qty: 150, maximum_qty: 0}]
+const options = [bean, filter, carton, {...carton, work_order_type_id: 56, parent_type_id: 57}, {...filter, work_order_type_id: 57, spec_name: '12 g', maximum_qty: 0}]
 const batch = { capacity_g: [4000, 3000, 3000], options, revision:'r1' }
 const quote = (input, overrides={}) => ({ can_submit: true, roast_batch: { ...batch, input_g: input.input_g, output_g: 2400, remaining_g: 900, lines: input.lines?.map(line=>({...line,qty:line.fill ? 4 : line.qty, maximum_qty: 4})), ...overrides } })
 
-test('one batch uses server choices and preserves an explicit zero, automatic fill, minimum and unit distinctions', async () => {
+test('one batch uses server choices and preserves an explicit zero, automatic fill and unit distinctions', async () => {
   const seen = []
   const order = new RoastOrder(async payload => {
     seen.push(payload)
@@ -24,8 +24,8 @@ test('one batch uses server choices and preserves an explicit zero, automatic fi
   assert.equal(order.rows[0].amount, 4)
   assert.deepEqual(seen.at(-1).roast_batch.lines,[{work_order_type_id:41,fill:true,qty:0}])
   await order.setQuantity(0,'3')
-  assert.deepEqual(order.notices, [])
-  assert.deepEqual(order.offers, [])
+  assert.deepEqual(order.offers, [{id:54,label:'挂耳 10 g',maximum:90}])
+  assert.ok(!('minimum' in order.rows[0]))
   assert.equal(order.ready, true)
   assert.equal(order.payload().roast_batch.revision,'r1')
   await order.setQuantity(0,'0')
@@ -93,22 +93,37 @@ test('available balance and unfinished output remain separate from actual produc
   const order = new RoastOrder(async ({roast_batch:b})=>quote(b,{options:[bean,{...bean,work_order_type_id:42,spec_name:'227 g',maximum_qty:3},{...filter,consumption_g:10}]}))
   await order.start(product)
   await order.chooseBatch(3000)
-  assert.match(order.notices[0],/100 g/)
+  assert.deepEqual(order.offers.map(o=>o.id),[42,54])
 })
 
-test('no remaining production options or form prompts at 16 g; 900 g offers a second bag size but cannot start 100 filters',async()=>{
+test('even one bag fits when enough beans remain, unavailable stations and zero output do not qualify',async()=>{
   const order=new RoastOrder(async ({roast_batch:b})=>{
     const low=b.input_g===4000
     return quote(b,{remaining_g:low ? 16 : 900,options:[bean,{...bean,work_order_type_id:42,spec_name:'227 g',maximum_qty:low ? 0 : 3},
-      {...filter,weight_g:10,maximum_qty:low ? 1 : 90}]})
+      {...filter,weight_g:10,minimum_qty:100,maximum_qty:low ? 1 : 90}, {...filter,work_order_type_id:58,unavailable:true}]})
   })
   await order.start(product)
   await order.chooseBatch(4000)
-  assert.deepEqual(order.offers,[])
-  assert.deepEqual(order.notices,[])
+  assert.deepEqual(order.offers.map(o=>o.id),[54])
+  assert.equal(order.offers[0].maximum,1)
   await order.chooseBatch(3000)
-  assert.deepEqual(order.offers.map(o=>o.id),[42])
-  assert.match(order.notices[0],/挂耳.*最多 90 袋.*最低 100 袋.*100 g/)
+  assert.deepEqual(order.offers.map(o=>o.id),[42,54])
+  await order.add(54)
+  assert.deepEqual(order.rows[1].variants,[])
+})
+
+test('boxing requires one complete box and an available station', async () => {
+  const order=new RoastOrder(async ({roast_batch:b})=>quote(b,{options:[bean,filter,carton,
+    {...carton,work_order_type_id:56,unavailable:true}]}))
+  await order.start(product)
+  await order.chooseBatch(3000)
+  await order.add(54)
+  await order.setQuantity(1,'9')
+  assert.equal(order.rows[1].boxes[0].fits,false)
+  assert.match(order.rows[1].boxes[0].hint,/10 袋/)
+  await order.setQuantity(1,'10')
+  assert.equal(order.rows[1].boxes[0].fits,true)
+  assert.equal(order.rows[1].boxes[1].fits,false)
 })
 
 test('a retired batch refreshes capacity choices and preserves the entered rows without substituting a machine',async()=>{

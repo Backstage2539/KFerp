@@ -113,7 +113,7 @@ func resizeProcessingPlanTx(ctx context.Context, tx pgx.Tx, schema string, planI
 		itemSplits = append(itemSplits, s)
 	}
 	if newQty < oldQty {
-		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT processing_minimums_json,process_route_snapshot_json::text,planned_inventory_qty::float8,inventory_unit FROM %s.production_plan_items WHERE id=$1`, schema), item.ID).Scan(&item.ProcessingMinimums, &item.ProcessSnapshotJSON, &item.PlannedInventoryQty, &item.InventoryUnit); err != nil {
+		if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT output_type,sales_spec_snapshot_json::text,process_route_snapshot_json::text,planned_inventory_qty::float8,inventory_unit FROM %s.production_plan_items WHERE id=$1`, schema), item.ID).Scan(&item.OutputType, &item.SalesSpecSnapshotJSON, &item.ProcessSnapshotJSON, &item.PlannedInventoryQty, &item.InventoryUnit); err != nil {
 			return err
 		}
 		if err = validateProcessingAllocations(item, itemSplits, true); err != nil {

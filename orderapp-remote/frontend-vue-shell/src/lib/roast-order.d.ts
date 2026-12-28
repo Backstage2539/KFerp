@@ -1,7 +1,7 @@
 type Product = { id:number, product_id:number, bom_spec_id:number, version_id:number }
 type Line = { work_order_type_id:number, qty:number, fill:boolean, box_type_id?:number }
 type Option = {
-  work_order_type_id:number, product_id:number, bom_spec_id:number, product_name:string, spec_name:string, minimum_qty:number,
+  work_order_type_id:number, product_id:number, bom_spec_id:number, product_name:string, spec_name:string, unavailable?:boolean,
   weight_g?:number, consumption_g?:number, maximum_qty:number, kind:'bean'|'filter'|'carton', parent_type_id?:number, bags_per_box?:number
 }
 export type RoastBatch = {
@@ -34,10 +34,9 @@ export class RoastOrder<T extends {roast_batch?:RoastBatch}> {
   pending:boolean
   ready:boolean
   capacities:number[]
-  offers:Array<Choice & {minimum:number, maximum:number}>
-  notices:string[]
+  offers:Array<Choice & {maximum:number}>
   rows:Array<Choice & {
-    index:number,amount:number|string,fill:boolean,minimum:number,maximum:number,used:number,
+    index:number,amount:number|string,fill:boolean,maximum:number,used:number,
     share:string,color:string,error:string,variants:Choice[],box?:number,packing:string,
     boxes:Array<Choice & {selected:boolean, fits:boolean, hint:string}>
   }>
