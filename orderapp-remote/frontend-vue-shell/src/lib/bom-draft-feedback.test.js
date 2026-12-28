@@ -11,6 +11,88 @@ test('changed output and template create a replacement from the selected draft',
 })
 
 const source = fs.readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
+
+function saveSetup(mode = 'create') {
+  const calls = [], prompts = []
+  const row = { id: 88, name: '袋装', output_type: 'product', output_id: 2 }
+  const state = {
+    bomForm: { ...row, mode, id: 0, source_id: 7 }, bomDrawerOpen: ref(true),
+    bomWorkspaceDirty: ref(true), bomWorkspaceSaveFailed: ref(false), window: { confirm: msg => { prompts.push(msg); return false } },
+    loading: ref(false), ok: ref(''), error: ref(''), scopeRevision: 0, ownerScope: ref(0),
+    pendingProductionBomID: ref(0), currentProductionBomID: ref(0), mainInputProductBomSpecOptions: ref([]),
+    selectedProductionBomDraftVersion: ref({ id: 11 }), selectedProductionBomVersion: ref({ output_unit: '袋' }),
+    currentRecipeTarget: ref(null), selectedVersionMaterialLossRate: ref(0), outputUnitCode: ref('袋'),
+    productionBomOutputPayload, validatedProductionBomDraftVariantPayloads: () => [{ name: '227g', inventory_unit: '袋', is_default: true }],
+    clearSelectedProductionBom() {}, bomRecordFromRow: item => item, selectUnboundProductionBom: async item => { state.currentProductionBomID.value = item.id },
+    products: ref([]), materials: ref([]), productUnitDefinitions: ref([]), processRoutes: ref([]), productionBomBusinessGroups: ref([]),
+    productionBomGroupFeatureSelectionTemplateIDs: ref([]), productionBomGroupFeatureSelectionDraft: ref([]), productionBoms: ref([]), productionBomSpecTemplates: ref([]),
+    scopedBomURL: url => url, loadProductUnitDefinitions: async () => [], loadProductionBomSpecTemplates: async () => [],
+    businessGroupFeatureSelectionIDs: () => [], normalizeBomProduct: item => item, normalizeBomMaterial: item => item, normalizeProductionBomRecord: item => item,
+    apiGet: async url => url.includes('/production-boms?') ? [row] : [],
+    apiSend: async (url, { method = 'POST' }) => { calls.push([method, url]); return row },
+  }
+  const context = vm.createContext(state)
+  for (const name of ['saveProductionBomRecord', 'mutate', 'normalizeSpecificationMode', 'resetBomForm', 'confirmDiscardBomWorkspaceChanges', 'closeBomDrawer', 'loadAll', 'openEditProductionBomRecord']) {
+    const fn = source.match(new RegExp('(?:async )?function ' + name + '\\([\\s\\S]*?\\n\\}'))[0]
+    vm.runInContext(fn, context)
+  }
+  return { state, calls, prompts, save: context.saveProductionBomRecord, close: context.closeBomDrawer }
+}
+
+test('cancelling a manual close still protects unsaved BOM fields', () => {
+  const { state, prompts, close } = saveSetup()
+  close()
+  assert.equal(prompts.length, 1)
+  assert.equal(state.bomDrawerOpen.value, true)
+  assert.equal(state.bomForm.name, '袋装')
+})
+
+for (const mode of ['create', 'copy']) {
+  test('BOM ' + mode + ' reopens the saved record without discard prompts and saves subsequent edits via PUT', async () => {
+    const { state, calls, prompts, save } = saveSetup(mode)
+    await save()
+    assert.deepEqual(prompts, [])
+    assert.equal(state.bomDrawerOpen.value, true)
+    assert.equal(state.bomForm.mode, 'edit')
+    assert.equal(state.bomForm.id, 88)
+    assert.equal(state.bomWorkspaceDirty.value, false)
+    assert.match(state.ok.value, mode === 'copy' ? /已复制/ : /已新建/)
+    state.bomWorkspaceDirty.value = true
+    await save()
+    assert.deepEqual(calls, [
+      ['POST', mode === 'copy' ? '/api/production-boms/7/copy' : '/api/production-boms'],
+      ['PUT', '/api/production-boms/88/draft-workspace'],
+    ])
+  })
+}
+
+test('simultaneous BOM submissions send one create request', async () => {
+  const { calls, save } = saveSetup()
+  await Promise.all([save(), save()])
+  assert.deepEqual(calls, [['POST', '/api/production-boms']])
+})
+
+test('rejected BOM creation keeps the unsaved form open', async () => {
+  const { state, save } = saveSetup()
+  state.apiSend = async () => { throw new Error('规格无效') }
+  await save()
+  assert.equal(state.error.value, '规格无效')
+  assert.equal(state.ok.value, '')
+  assert.equal(state.bomDrawerOpen.value, true)
+  assert.equal(state.bomForm.name, '袋装')
+  assert.equal(state.bomWorkspaceDirty.value, true)
+})
+
+test('failed list refresh after BOM creation preserves success and the pending record ID', async () => {
+  const { state, save } = saveSetup()
+  state.apiGet = async () => { throw new Error('刷新失败') }
+  await save()
+  assert.equal(state.error.value, '刷新失败')
+  assert.match(state.ok.value, /已新建/)
+  assert.equal(state.bomDrawerOpen.value, false)
+  assert.equal(state.pendingProductionBomID.value, 88)
+})
+
 test('one in-flight copy selects and loads the returned draft', async () => {
   const calls = []; let complete
   const state = {
