@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as bomLib from './bom.js'
@@ -374,11 +375,25 @@ test('BOM drawer exposes copied spec groups and uses a responsive aligned header
   assert.match(source, /barcode:\s*String\(variant\.barcode/)
   assert.match(source, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/)
   assert.match(source, /\.bom-record-form\s*\{[^}]*align-items:\s*start/)
-  assert.match(form, /class="bom-record-form-action"[\s\S]*class="bom-record-form-action-spacer"[\s\S]*保存 BOM/)
-  assert.match(source, /\.bom-record-form-action-spacer\s*\{[^}]*visibility:\s*hidden/)
+  assert.match(form, /class="bom-create-spec-draft"[\s\S]*class="bom-create-spec-row"[\s\S]*class="bom-record-form-action"[\s\S]*保存 BOM/)
+  assert.match(form, /:inert="loading && bomForm\.mode !== 'edit'"/)
+  assert.match(source, /\.bom-create-spec-draft\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/)
+  assert.match(source, /\.bom-record-form-action\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/)
   assert.match(source, /@media \(max-width: 900px\)[\s\S]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
-  assert.match(source, /@media \(max-width: 600px\)[\s\S]*grid-template-columns:\s*1fr[\s\S]*\.bom-record-form-action-spacer\s*\{\s*display:\s*none/)
+  assert.match(source, /@media \(max-width: 600px\)[\s\S]*\.bom-create-spec-row\s*\{[^}]*grid-template-columns:/)
   assert.match(searchable, /box-sizing:\s*border-box/)
+})
+
+test('manual BOM specification rows label their fields and keep unit, weight and actions separate', () => {
+  const source = readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
+  const row = source.split('class="bom-create-spec-row"')[1]?.split('class="bom-record-form-action"')[0] || ''
+  for (const [label, field] of [['规格名称', 'name'], ['条码', 'barcode'], ['库存单位', 'inventory_unit']]) {
+    assert.ok(row.split('</label>').some(part => part.includes('<span>' + label) && part.includes('"variant.' + field + '"')), label)
+  }
+  assert.match(row, /LogisticsWeightEditor[\s\S]*unitLabel\(variant\.inventory_unit\)/)
+  assert.match(row, /class="bom-create-spec-actions"[\s\S]*create-bom-default-spec[\s\S]*removeCreateBomVariant/)
+  assert.match(source, /\.bom-create-spec-row [^{]+\{[^}]*min-width:\s*0/)
+  assert.match(source, /\.bom-create-spec-actions\s*\{[^}]*white-space:\s*nowrap/)
 })
 
 test('spec template and BOM spec group forms align selectors with hidden spacers', async () => {
@@ -425,7 +440,8 @@ test('product BOM creation always uses BOM specification groups', async () => {
   assert.doesNotMatch(form, /单一产出|多规格产出/)
   assert.match(form, /规格模板（可选）[\s\S]*bomForm\.spec_template_version_id/)
   assert.match(form, /Number\(bomForm\.spec_template_version_id \|\| 0\) > 0[\s\S]*bomForm\.main_input_component_type/)
-  assert.match(form, /Number\(bomForm\.spec_template_version_id \|\| 0\) === 0[\s\S]*商品 BOM 规格/)
+  assert.match(form, /商品 BOM 规格[\s\S]*bomForm\.mode === 'create' && !bomForm\.spec_template_version_id[\s\S]*添加规格/)
+  assert.match(form, /v-else-if="bomForm\.mode === 'create'">\s*<div v-for="\(variant, index\) in bomVariants"/)
   assert.match(source, /specification_mode:\s*normalizeSpecificationMode\(bomForm\.specification_mode/)
   assert.match(source, /spec_template_version_id:\s*Number\(bomForm\.spec_template_version_id/)
   assert.match(source, /main_input_material_id:\s*Number\(bomForm\.main_input_material_id/)

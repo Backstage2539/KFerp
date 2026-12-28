@@ -21,20 +21,24 @@
       <p class="muted left" data-product-packaging-bom-help>咖啡豆采用两级 BOM：半成品 BOM 负责烘焙并产出 kg 物料，商品 BOM 负责按规格消耗对应半成品和包装物料。</p>
     </section>
 
-    <div v-if="bomDrawerOpen" class="drawer-mask" @click.self="closeBomDrawer">
+    <div v-if="bomDrawerOpen" class="drawer-mask" @click.self="!loading && closeBomDrawer()">
       <aside class="drawer bom-settings-drawer" data-bom-settings-drawer>
         <div class="drawer-head">
           <div>
             <h3>{{ bomFormTitle }}</h3>
-            <p class="muted left">声明商品或物料产出，并在同一设置抽屉中维护版本、配方、工艺和损耗。</p>
+            <p v-if="bomForm.mode === 'create'" class="muted left">保存草稿后，可继续设置配方、工艺和损耗。</p>
+            <p v-else class="muted left">声明商品或物料产出，并在同一设置抽屉中维护版本、配方、工艺和损耗。</p>
           </div>
-          <button class="secondary compact-action" type="button" @click="closeBomDrawer">关闭</button>
+          <button class="secondary compact-action" type="button" :disabled="loading" @click="closeBomDrawer">关闭</button>
         </div>
         <div data-bom-workspace-feedback aria-live="polite">
           <div v-if="error" class="error">{{ error }}</div>
           <div v-if="ok" class="ok">{{ ok }}</div>
         </div>
-        <form class="inline-form bom-record-form" @submit.prevent="saveProductionBomRecord">
+        <form class="inline-form bom-record-form"
+          :class="{ 'bom-create-form': bomForm.mode !== 'edit', 'bom-material-form': bomForm.output_type === 'material' }"
+          :inert="loading && bomForm.mode !== 'edit'"
+          @submit.prevent="saveProductionBomRecord">
           <label>
             <span>BOM名称</span>
             <input v-model.trim="bomForm.name" placeholder="例如 精品拼配" @input="markBomWorkspaceDirty" />
@@ -46,7 +50,7 @@
               <option value="material">物料</option>
             </select>
           </label>
-          <label>
+          <label :title="selectedBomOutput ? outputTargetOptionLabel(selectedBomOutput) : ''">
             <span>产出对象</span>
             <SearchableSelect
               v-model="bomForm.output_id"
@@ -61,7 +65,7 @@
           <label v-if="bomForm.output_type === 'product'">
             <span>产出结构</span>
             <input value="BOM 规格组" disabled />
-            <small>商品的规格、条码和库存单位全部由当前 BOM 维护。</small>
+            <small v-if="bomForm.mode === 'edit'">商品的规格、条码和库存单位全部由当前 BOM 维护。</small>
           </label>
           <label v-if="bomForm.output_type === 'material'">
             <span>产出数量</span>
@@ -73,64 +77,91 @@
             <small>{{ outputUnitSourceHint }}</small>
             <small v-if="outputUnitMismatchWarning" class="warn">{{ outputUnitMismatchWarning }}</small>
           </label>
-          <label v-if="bomForm.output_type === 'product' && bomForm.mode !== 'edit'" class="bom-spec-template-field">
-            <span>规格模板（可选）</span>
-            <select v-model.number="bomForm.spec_template_version_id" @change="syncCreateSpecTemplateSelection">
-              <option :value="0">不使用模板，手工维护规格</option>
-              <option v-for="row in specTemplateVersionOptions" :key="row.version_id" :value="row.version_id">{{ row.label }}</option>
-            </select>
-            <small>创建时复制为 BOM 专属规格组；后续模板修改不影响本 BOM。</small>
-          </label>
-          <label v-if="bomForm.output_type === 'product' && bomForm.mode !== 'edit' && Number(bomForm.spec_template_version_id || 0) > 0">
-            <span>规格主体组件</span>
-            <select v-model="bomForm.main_input_component_type" @change="syncMainInputComponentType">
-              <option value="material">物料</option>
-              <option value="product">商品（已发布 BOM 规格）</option>
-            </select>
-            <SearchableSelect
-              v-if="bomForm.main_input_component_type === 'material'"
-              v-model="bomForm.main_input_material_id"
-              :options="materialComponentOptions"
-              :option-label="materialOptionLabel"
-              :option-value="optionNumericValue"
-              placeholder="选择规格主体物料"
-              empty-text="没有匹配物料"
-              @update:model-value="markBomWorkspaceDirty" />
-            <SearchableSelect
-              v-else
-              v-model="bomForm.main_input_product_id"
-              :options="productComponentOptions"
-              :option-label="optionLabel"
-              :option-value="optionNumericValue"
-              placeholder="选择规格主体商品"
-              empty-text="没有可用商品"
-              @update:model-value="loadMainInputProductSpecs" />
-            <select v-if="bomForm.main_input_component_type === 'product'" v-model.number="bomForm.main_input_bom_spec_id" @change="markBomWorkspaceDirty">
-              <option :value="0">选择已发布 BOM 规格</option>
-              <option v-for="spec in mainInputProductBomSpecOptions" :key="spec.bom_spec_id" :value="spec.bom_spec_id">{{ componentBomSpecOptionLabel(spec) }}</option>
-            </select>
-            <small>模板中的主体占位符会复制为所选组件；商品主体只能使用固定用量，比例或损耗模板请选择物料。</small>
-          </label>
-          <div v-if="bomForm.output_type === 'product' && bomForm.mode === 'create' && Number(bomForm.spec_template_version_id || 0) === 0" class="bom-create-spec-draft span-2">
-            <div class="section-title-row">
+          <section v-if="bomForm.output_type === 'product' && bomForm.mode !== 'edit'" class="bom-create-spec-draft" aria-label="商品 BOM 规格">
+            <div class="bom-create-spec-head">
               <div>
                 <strong>商品 BOM 规格</strong>
-                <small>名称、条码和库存单位直接保存在 BOM；库存单位从全局单位字典选择。</small>
+                <small v-if="Number(bomForm.spec_template_version_id || 0) > 0">模板会复制到当前 BOM，后续修改模板不影响这里的规格。</small>
+                <small v-else-if="bomForm.mode === 'create'">名称和库存单位必填。物流重量用于运费核算，发布前填好即可。</small>
               </div>
-              <button class="secondary compact-action" type="button" @click="addProductionBomDraftVariant">添加规格</button>
+              <label class="bom-spec-template-field">
+                <span>规格模板（可选）</span>
+                <select v-model.number="bomForm.spec_template_version_id" @change="syncCreateSpecTemplateSelection">
+                  <option :value="0">不使用模板，手工维护规格</option>
+                  <option v-for="row in specTemplateVersionOptions" :key="row.version_id" :value="row.version_id">{{ row.label }}</option>
+                </select>
+              </label>
+              <button v-if="bomForm.mode === 'create' && !bomForm.spec_template_version_id" class="secondary" type="button" @click="addProductionBomDraftVariant">添加规格</button>
             </div>
-            <div v-for="variant in bomVariants" :key="variant.local_key || variant.bom_variant_id" class="bom-create-spec-row">
-              <input v-model.trim="variant.name" placeholder="规格名称，例如 454g 袋装" @input="markBomWorkspaceDirty" />
-              <input v-model.trim="variant.barcode" placeholder="条码（可选）" @input="markBomWorkspaceDirty" />
-              <select v-model="variant.inventory_unit" @change="markBomWorkspaceDirty">
-                <option value="">选择库存单位</option>
-                <option v-for="unit in activeUnitDefinitions" :key="unit.code" :value="unit.code">{{ unit.name || unit.code }}</option>
-              </select>
-              <LogisticsWeightEditor v-model="variant.logistics_weight_g" :inventory-unit="variant.inventory_unit" @update:model-value="markBomWorkspaceDirty" />
-              <label class="checkbox-row compact-checkbox"><input type="radio" name="create-bom-default-spec" :checked="variant.is_default === true" @change="makeCreateBomVariantDefault(variant)" />默认规格</label>
-              <button class="text-button danger-text" type="button" :disabled="bomVariants.length <= 1" @click="removeCreateBomVariant(variant)">删除</button>
+            <div v-if="Number(bomForm.spec_template_version_id || 0) > 0" class="bom-create-main-input">
+              <label>
+                <span>规格主体组件</span>
+                <select v-model="bomForm.main_input_component_type" @change="syncMainInputComponentType">
+                  <option value="material">物料</option>
+                  <option value="product">商品（已发布 BOM 规格）</option>
+                </select>
+              </label>
+              <label v-if="bomForm.main_input_component_type === 'material'">
+                <span>主体物料</span>
+                <SearchableSelect
+                  v-model="bomForm.main_input_material_id"
+                  :options="materialComponentOptions"
+                  :option-label="materialOptionLabel"
+                  :option-value="optionNumericValue"
+                  placeholder="选择规格主体物料"
+                  empty-text="没有匹配物料"
+                  @update:model-value="markBomWorkspaceDirty" />
+              </label>
+              <template v-else>
+                <label>
+                  <span>主体商品</span>
+                  <SearchableSelect
+                    v-model="bomForm.main_input_product_id"
+                    :options="productComponentOptions"
+                    :option-label="optionLabel"
+                    :option-value="optionNumericValue"
+                    placeholder="选择规格主体商品"
+                    empty-text="没有可用商品"
+                    @update:model-value="loadMainInputProductSpecs" />
+                </label>
+                <label>
+                  <span>已发布 BOM 规格</span>
+                  <select v-model.number="bomForm.main_input_bom_spec_id" @change="markBomWorkspaceDirty">
+                    <option :value="0">选择已发布 BOM 规格</option>
+                    <option v-for="spec in mainInputProductBomSpecOptions" :key="spec.bom_spec_id" :value="spec.bom_spec_id">{{ componentBomSpecOptionLabel(spec) }}</option>
+                  </select>
+                </label>
+              </template>
+              <small>所选组件将替换模板中的主体占位符。商品只能使用固定用量，比例或损耗模板请选择物料。</small>
             </div>
-          </div>
+            <template v-else-if="bomForm.mode === 'create'">
+              <div v-for="(variant, index) in bomVariants" :key="variant.local_key || variant.bom_variant_id" class="bom-create-spec-row" role="group" :aria-label="`规格 ${index + 1}`">
+                <label>
+                  <span>规格名称</span>
+                  <input v-model.trim="variant.name" placeholder="例如 454g 袋装" @input="markBomWorkspaceDirty" />
+                </label>
+                <label>
+                  <span>条码（可选）</span>
+                  <input v-model.trim="variant.barcode" placeholder="输入条码" @input="markBomWorkspaceDirty" />
+                </label>
+                <label>
+                  <span>库存单位</span>
+                  <select v-model="variant.inventory_unit" @change="markBomWorkspaceDirty">
+                    <option value="">选择库存单位</option>
+                    <option v-for="unit in activeUnitDefinitions" :key="unit.code" :value="unit.code">{{ unit.name || unit.code }}</option>
+                  </select>
+                </label>
+                <LogisticsWeightEditor v-model="variant.logistics_weight_g" :inventory-unit="variant.inventory_unit ? unitLabel(variant.inventory_unit) : ''" @update:model-value="markBomWorkspaceDirty" />
+                <div class="bom-create-spec-actions">
+                  <label class="checkbox-row compact-checkbox">
+                    <input type="radio" name="create-bom-default-spec" :checked="variant.is_default === true" @change="makeCreateBomVariantDefault(variant)" />
+                    默认规格
+                  </label>
+                  <button class="text-button danger-text" type="button" :disabled="bomVariants.length <= 1" @click="removeCreateBomVariant(variant)">删除</button>
+                </div>
+              </div>
+            </template>
+          </section>
           <label v-if="bomForm.mode === 'edit'">
             <span>状态</span>
             <select v-model="bomForm.status" @change="markBomWorkspaceDirty">
@@ -138,12 +169,12 @@
               <option value="inactive">已失效</option>
             </select>
           </label>
-          <div class="bom-record-form-action">
-            <span class="bom-record-form-action-spacer" aria-hidden="true">操作</span>
-            <button v-if="['create', 'copy'].includes(bomForm.mode)" class="primary" type="submit" :disabled="loading || !bomForm.name || !Number(bomForm.output_id || 0) || !canSubmitProductBomCreate">{{ bomForm.mode === 'copy' ? '复制 BOM' : '保存 BOM 草稿' }}</button>
+          <div v-if="['create', 'copy'].includes(bomForm.mode)" class="bom-record-form-action">
+            <span v-if="bomWorkspaceDirty" class="warn">未保存改动</span>
+            <button class="primary" type="submit" :disabled="loading || !bomForm.name || !Number(bomForm.output_id || 0) || !canSubmitProductBomCreate">{{ loading ? '保存中…' : bomForm.mode === 'copy' ? '复制 BOM' : '保存 BOM 草稿' }}</button>
           </div>
         </form>
-        <div id="bom-settings-detail-target" class="bom-settings-detail-target" aria-label="BOM 明细、BOM版本、配方明细"></div>
+        <div v-if="bomForm.mode === 'edit'" id="bom-settings-detail-target" class="bom-settings-detail-target" aria-label="BOM 明细、BOM版本、配方明细"></div>
         <div v-if="bomForm.mode === 'edit'" class="bom-draft-footer">
           <span :class="bomWorkspaceDirty ? 'warn' : 'muted'">{{ bomWorkspaceDirty ? '未保存改动' : '草稿已保存' }}</span>
           <button class="primary" type="button" :disabled="loading || !bomWorkspaceDirty" @click="saveProductionBomRecord">保存 BOM 草稿</button>
@@ -2131,7 +2162,7 @@ async function saveProductionBomDraftItems(items, basis = {}) {
 
 function markBomWorkspaceDirty() {
   bomWorkspaceDirty.value = true
-  ok.value = '已修改本地 BOM 草稿；点击“保存 BOM 草稿”后生效'
+  ok.value = bomForm.mode === 'edit' ? '已修改本地 BOM 草稿，点击“保存 BOM 草稿”后生效' : ''
 }
 
 function setSelectedProductionBomRouteID(routeID) {
@@ -2244,10 +2275,12 @@ function resetBomForm() {
 
 function openNewProductionBomRecord() {
   resetBomForm()
+  ok.value = ''
   bomForm.mode = 'create'
   productionBomDetail.value = { variants: [], items: [] }
   bomDrawerOpen.value = true
   addProductionBomDraftVariant()
+  bomWorkspaceDirty.value = false
 }
 
 async function openEditProductionBomRecord(bom) {
@@ -2273,6 +2306,7 @@ async function openEditProductionBomRecord(bom) {
 
 function copyProductionBomRecord(bom) {
   resetBomForm()
+  ok.value = ''
   bomForm.mode = 'copy'
   bomForm.source_id = Number(bom?.id || 0)
   bomForm.name = `${bom?.name || '生产 BOM'} 副本`
@@ -2289,7 +2323,7 @@ function copyProductionBomRecord(bom) {
 }
 
 function syncBomOutputType() {
-  if (bomForm.mode === 'edit') bomWorkspaceDirty.value = true
+  bomWorkspaceDirty.value = true
   const outputChangedToMaterial = bomForm.mode === 'edit'
     && bomForm.output_type === 'material'
     && String(selectedProductionBomRecord.value?.output_type || '').toLowerCase() === 'product'
@@ -3329,6 +3363,7 @@ async function deactivateSelectedProductionBoms() {
 }
 
 async function saveProductionBomRecord() {
+  if (loading.value) return
   const name = String(bomForm.name || '').trim()
   const outputID = Number(bomForm.output_id || 0)
   if (!name || outputID <= 0) return
@@ -3403,19 +3438,21 @@ async function saveProductionBomRecord() {
           main_input_component: payload.main_input_component,
         },
       })
-      ok.value = '已复制生产 BOM'
       pendingProductionBomID.value = Number(copied?.id || 0)
     } else {
       const createVariants = binding.output_type === 'product' && Number(payload.spec_template_version_id || 0) === 0
         ? validatedProductionBomDraftVariantPayloads()
         : undefined
       const created = await apiSend('/api/production-boms', { body: { name: payload.name, owner_customer_id: ownerScope.value, ...binding, specification_mode: payload.specification_mode, output_qty: payload.output_qty, output_unit: payload.output_unit, spec_template_version_id: payload.spec_template_version_id, main_input_material_id: payload.main_input_material_id, main_input_component: payload.main_input_component, variants: createVariants } })
-      ok.value = '已新建生产 BOM'
       pendingProductionBomID.value = Number(created?.id || 0)
     }
     if (!editing) {
+      const message = bomForm.mode === 'copy' ? '已复制生产 BOM' : '已新建生产 BOM 草稿'
+      // The POST has committed. Closing and reopening must not prompt to discard a saved form.
+      bomWorkspaceDirty.value = false
       closeBomDrawer()
       await loadAll()
+      ok.value = error.value ? `${message}，请刷新列表查看，无需重复提交` : message
     }
   })
   if (editing && !completed) bomWorkspaceSaveFailed.value = true
@@ -3642,10 +3679,44 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .bom-record-form > label > input,
 .bom-record-form > label > select { width: 100%; min-width: 0; }
 .bom-record-form > label > small { display: block; margin-top: 5px; line-height: 1.35; }
-.bom-record-form > .bom-spec-template-field { grid-column: 1; }
-.bom-record-form-action { min-width: 0; }
-.bom-record-form-action-spacer { display: block; margin-bottom: 5px; color: #666; font-size: 12px; visibility: hidden; }
-.bom-record-form-action > button { justify-self: start; }
+.bom-settings-drawer > .drawer-head button, .bom-create-form button { white-space: nowrap; }
+.bom-create-form { grid-template-columns: minmax(0, 1.25fr) minmax(132px, .55fr) minmax(0, 1.8fr) minmax(138px, .6fr); row-gap: 20px; }
+.bom-create-form.bom-material-form { grid-template-columns: minmax(0, 1.15fr) 130px minmax(0, 1.5fr) 120px 150px; }
+.bom-create-form > label > input:disabled { color: #595550; background: #f7f6f4; }
+.bom-create-spec-draft { grid-column: 1 / -1; min-width: 0; display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
+.bom-create-spec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.bom-create-spec-head > div { flex: 1 1 320px; }
+.bom-create-spec-draft small { display: block; color: #666; font-size: 13px; line-height: 1.5; }
+.bom-create-spec-head small { margin-top: 4px; }
+.bom-spec-template-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bom-spec-template-field span { white-space: nowrap; margin: 0; }
+.bom-spec-template-field select { width: 260px; min-width: 0; }
+.bom-create-main-input, .bom-create-spec-row {
+  min-width: 0; align-items: start; gap: 10px 14px;
+  border: 1px solid #e6e0d8; border-radius: 8px; padding: 12px 14px; background: #fbfaf8;
+}
+.bom-create-main-input { display: flex; flex-wrap: wrap; }
+.bom-create-main-input > label { flex: 1 1 230px; }
+.bom-create-main-input > small { flex-basis: 100%; }
+.bom-create-spec-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.15fr) minmax(0, .75fr) minmax(255px, 1.6fr) max-content; }
+.bom-create-main-input label, .bom-create-spec-row > label { min-width: 0; }
+.bom-create-main-input select, .bom-create-spec-row > label > input, .bom-create-spec-row > label > select { min-width: 0; width: 100%; }
+.bom-create-spec-row > label > span, .bom-create-spec-row :deep(.logistics-weight-editor > span:first-child) { color: #58544f; font-size: 13px; line-height: 18px; }
+.bom-create-spec-row :deep(.logistics-weight-editor > small:not(.weight-error)) { display: none; }
+.bom-create-spec-row :deep(.logistics-weight-input > span) { font-size: 14px; overflow-wrap: anywhere; flex-shrink: 1; }
+.bom-create-spec-row :deep(.logistics-weight-input input),
+.bom-create-spec-row :deep(.logistics-weight-input select) {
+  box-sizing: border-box; height: 38px; min-width: 0; border: 1px solid #cfc8bf;
+  border-radius: 6px; padding: 7px 9px; font: inherit; background: #fff;
+}
+.bom-create-spec-row :deep(.logistics-weight-input input) { min-width: 96px; }
+.bom-create-spec-actions { display: flex; align-items: center; gap: 18px; padding-top: 23px; white-space: nowrap; font-size: 14px; }
+.bom-create-spec-actions label { cursor: pointer; }
+.bom-create-spec-actions input { margin: 0; accent-color: #1f4f82; }
+.bom-create-spec-actions button { margin: 0; color: #9d2626; }
+.bom-create-spec-actions button:disabled { color: #76716b; }
+.bom-record-form-action { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding-top: 14px; border-top: 1px solid #e6e0d8; background: #fff; }
+.bom-record-form-action span { font-size: 13px; }
 .bom-focus-filter { align-self: stretch; display: inline-flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #dbeafe; border-radius: 8px; background: #eff6ff; color: #1d4ed8; font-size: 13px; }
 .table-wrap { overflow: auto; }
 table { width: 100%; min-width: 640px; border-collapse: collapse; }
@@ -3712,7 +3783,6 @@ tbody tr.active { background: #f3f7fb; }
 .spec-template-list-row.active { border-color: #1f4f82; background: #eef6ff; }
 .spec-template-detail { min-width: 0; }
 .version-row-list, .bom-variant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
-.bom-create-spec-row { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(120px, 1fr) minmax(90px, .7fr) minmax(220px, 1.6fr) auto auto; gap: 10px; align-items: start; margin: 10px 0; }
 .bom-spec-identity-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; margin: 10px 0 14px; padding: 12px; border: 1px solid #e6e0d8; border-radius: 8px; background: #fff; }
 .bom-spec-identity-form label { min-width: 0; }
 .bom-spec-identity-form input, .bom-spec-identity-form select { width: 100%; min-width: 0; }
@@ -3740,13 +3810,21 @@ tbody tr.active { background: #f3f7fb; }
 .bom-settings-detail { min-width: 0; }
 .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 @media (max-width: 1100px) { .grid, .feature-group-selection { grid-template-columns: 1fr; } .feature-group-selection-actions { justify-content: flex-start; } }
+@media (max-width: 980px) {
+  .bom-create-spec-head > div { flex-basis: 100%; }
+  .bom-spec-template-field { flex: 1; }
+  .bom-spec-template-field select { flex: 1; }
+  .bom-create-spec-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bom-create-spec-row :deep(.logistics-weight-editor) { grid-column: span 2; }
+  .bom-create-spec-actions { justify-content: flex-end; }
+}
 @media (max-width: 900px) {
   .page { padding: 12px; }
   .attrs-grid { grid-template-columns: 1fr; }
-  .bom-record-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bom-record-form, .bom-create-form.bom-material-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .spec-template-workspace { grid-template-columns: 1fr; }
   .spec-template-list { position: static; }
-  .spec-variant-grid, .bom-create-spec-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-variant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bom-spec-identity-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bom-spec-template-reapply-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bom-spec-template-reapply-form > button { justify-self: start; }
@@ -3754,10 +3832,16 @@ tbody tr.active { background: #f3f7fb; }
   table { min-width: 620px; }
 }
 @media (max-width: 600px) {
-  .bom-record-form { grid-template-columns: 1fr; }
-  .bom-record-form-action-spacer { display: none; }
-  .bom-record-form-action > button { width: 100%; }
-  .spec-variant-grid, .spec-component-row, .bom-spec-identity-form, .bom-spec-template-reapply-form, .bom-create-spec-row { grid-template-columns: 1fr; }
+  .bom-record-form, .bom-create-form.bom-material-form { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+  .bom-spec-template-field { flex-basis: 100%; display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); }
+  .bom-spec-template-field select { width: 100%; }
+  .bom-create-spec-head button { width: 100%; }
+  .bom-create-spec-row { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; gap: 10px; }
+  .bom-create-spec-row > label:first-child, .bom-create-spec-actions { grid-column: 1 / -1; }
+  .bom-create-spec-actions { padding-top: 0; justify-content: space-between; }
+  .bom-record-form-action { flex-wrap: wrap; gap: 8px; }
+  .bom-record-form-action > button { flex: 1; }
+  .spec-variant-grid, .spec-component-row, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: 1fr; }
   .bom-spec-template-reapply-form > button { width: 100%; justify-self: stretch; }
 }
 </style>
