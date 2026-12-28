@@ -7,7 +7,7 @@
     @pointerup="stopTableScrollDrag"
     @pointercancel="stopTableScrollDrag"
   >
-    <ProductionTopNav v-if="!props.embedded && !replan.open" active-key="producePlan" />
+    <ProductionTopNav v-if="!props.embedded && !props.customerContextId && !replan.open" active-key="producePlan" />
 
     <div v-if="replan.open" class="production-plan-workspace-shell">
       <ProductionReplanWorkspace
@@ -60,6 +60,29 @@
         </template>
       </ProductionPlanCapacityWorkspace>
     </div>
+
+    <section v-else-if="productionPlanDetail?.partial_view" class="production-plan-workspace-shell panel">
+      <div class="panel-head">
+        <button type="button" class="secondary" @click="closeProductionPlanDetail">返回计划记录</button>
+        <strong>{{ productionPlanDetail.plan_no }} · {{ productionPlanStatusLabel(productionPlanDetail.status) }}</strong>
+      </div>
+      <p>这份计划还包含其他归属的产出。这里只显示当前客户的明细，整单操作请切回工厂总览。</p>
+      <div v-if="productionPlanDetailLoading">正在加载计划明细…</div>
+      <div v-if="productionPlanDetailError" class="error">{{ productionPlanDetailError }}</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>计划产出</th><th>数量</th><th>需求订单</th><th>目标仓库</th></tr></thead>
+          <tbody>
+            <tr v-for="item in productionPlanDetail.items" :key="item.id">
+              <td>{{ item.output_name || item.product_name }}</td>
+              <td>{{ item.output_qty ? item.output_qty + ' ' + item.output_unit : productionPlanItemQuantitySummary(item) }}</td>
+              <td>{{ item.order_nos || '—' }}</td>
+              <td>{{ targetWarehouseLabel(item.target_warehouse) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <div v-else-if="productionPlanDetail" class="production-plan-workspace-shell">
       <div v-if="productionPlanSelectable(productionPlanDetail)" :class="['supply-status', { 'supply-error': productionSupplyError }]" role="status">{{ productionSupplyStatus }} <button v-if="productionSupplyError" type="button" @click="syncProductionPlanSupply">重试</button></div>
@@ -168,7 +191,7 @@
         </label>
         <label>
           <span>客户ID</span>
-          <input v-model.trim="filters.customer_id" placeholder="例如 123" />
+          <input v-model.trim="filters.customer_id" :readonly="!!props.customerContextId" placeholder="例如 123" />
         </label>
         <label>
           <span>需求状态</span>
@@ -437,7 +460,7 @@
               <td><button class="link-button plan-no-button" type="button" @click="openProductionPlanDetail(plan)">{{ plan.plan_no }}</button></td>
               <td>{{ plan.source_type || '-' }}</td>
               <td><span :class="['status', `status-${productionPlanStatusTone(plan.status)}`]">{{ productionPlanStatusLabel(plan.status) }}</span></td>
-              <td>{{ plan.item_count || 0 }}</td>
+              <td>{{ plan.item_count || 0 }}<small v-if="plan.partial_view">仅当前客户</small></td>
               <td>{{ plan.created_by || '-' }}</td>
               <td>{{ plan.submitted_by || '-' }}</td>
               <td><small>建 {{ plan.created_at || '-' }}</small><small>交 {{ plan.submitted_at || '-' }}</small><small>完 {{ plan.completed_at || '-' }}</small><small>撤 {{ plan.cancelled_at || '-' }}</small></td>
@@ -703,6 +726,7 @@
 </template>
 
 <script setup>
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { IconClipboardList, IconChevronRight, IconAlertCircle, IconCheck } from '@tabler/icons-vue'
 import ProductionSupplyAllocations from '../components/ProductionSupplyAllocations.vue'
 import ProductionPlanDetailWorkspace from '../components/ProductionPlanDetailWorkspace.vue'
@@ -763,7 +787,7 @@ import {
   productionPlanCancelEndpoint,
   productionPlanCancelTargetsCurrentPlan,
   productionPlanCanCancelSubmitted,
-  productionPlanDetailEndpoint,
+  productionPlanDetailEndpoint as planDetailPath,
   productionPlanDraftEndpoint,
   productionPlanSubmitEndpoint,
   productionPlanOperationSplitsEndpoint,
@@ -797,6 +821,9 @@ const props = defineProps({
   customerContextLabel: { type: String, default: '' },
 })
 
+function productionPlanDetailEndpoint(plan) {
+  return productionCustomerPath(planDetailPath(plan), props.customerContextId)
+}
 const loading = ref(false)
 const saving = ref(false)
 const previewLoading = ref(false)
@@ -824,13 +851,14 @@ let stockRequestID = ''
 let planCreateRequestID = ''
 let restoringPlanningLocation = false
 let planningViewActive = true
+let planningDisposed = false
 let detailRequestSeq = 0
 let lastPlanningURL = ''
 function invalidateStockPreview() { stockPreview.value = null; stockRequestID = '' }
 function stockTargetUnit(target) { return stockMaterials.value.find((m) => m.id === target.output_material_id)?.unit || '按物料档案' }
 async function openStockPlanning() {
  stockPlanningOpen.value = true
- try { const data = await apiGet('/api/materials?active=active&limit=500'); stockMaterials.value = (data.rows || []).filter((m) => m.is_semi_finished) } catch(err) { stockPlanningError.value = err.message || '加载自制物料失败' }
+ try { const data = await apiGet(productionCustomerPath('/api/materials?active=active&limit=500', props.customerContextId)); stockMaterials.value = (data.rows || []).filter((m) => m.is_semi_finished) } catch(err) { stockPlanningError.value = err.message || '加载自制物料失败' }
 }
 function stockPlanningPayload() { return { source_type: 'stock', items: stockTargets.value.map((t) => ({ ...t, output_type: 'material' })) } }
 async function previewStockPlanning() {
@@ -1053,6 +1081,7 @@ function updateUrl() {
 }
 
 function writePlanningLocation({ plan = productionPlanDetail.value, history = 'replace', records = false } = {}) {
+  if (planningDisposed || !planningViewActive) return
   const url = new URL(window.location.href)
   if (!props.embedded) url.searchParams.set('view', 'producePlan')
   for (const key of ['from', 'to', 'customer_id', 'demand_status']) {
@@ -1134,7 +1163,7 @@ async function restorePlanningLocation() {
   replaceSelected({})
   filters.from = url.searchParams.get('from') || ''
   filters.to = url.searchParams.get('to') || ''
-  filters.customer_id = String(props.viewParams?.customer_id || props.customerContextId || url.searchParams.get('customer_id') || '')
+  filters.customer_id = String(props.customerContextId || props.viewParams?.customer_id || url.searchParams.get('customer_id') || '')
   filters.demand_status = productionDemandStatusFilterValue(url.searchParams.get('demand_status'), defaultProductionDemandStatusFilter())
   try {
     if (planID) {
@@ -1198,9 +1227,10 @@ async function beginProductionReplan(item) {
   replan.loading = true
   try {
     if (!replan.revision || Number(productionPlanDetail.value?.id || 0) !== planID) {
-      productionPlanDetail.value = normalizeProductionPlanDetailForSplitEditor(await apiGet(`/api/production-plans/${planID}`))
+      productionPlanDetail.value = normalizeProductionPlanDetailForSplitEditor(await apiGet(productionPlanDetailEndpoint({ id: planID })))
       replan.revision = Number(productionPlanDetail.value?.revision || 0)
     }
+    if (productionPlanDetail.value?.partial_view) throw new Error('合并计划请在工厂总览中调整。')
     const demand = await apiGet(buildUnproducedURL(false, []))
     replan.availableRows = visibleRowsForProductSpecMigration(demand.rows || [])
     await previewProductionReplan()
@@ -1333,7 +1363,7 @@ function schedulePlanPreview() {
 
 async function loadProductionPlans() {
   try {
-    const data = await apiGet(buildProductionPlanListQuery(productionPlanFilters))
+    const data = await apiGet(productionCustomerPath(buildProductionPlanListQuery(productionPlanFilters), props.customerContextId))
     productionPlans.value = data.rows || []
     pruneProductionPlanSelections()
   } catch (err) {
@@ -1343,7 +1373,7 @@ async function loadProductionPlans() {
 
 async function loadWarehouses() {
   try {
-    const data = await apiGet('/api/stock/warehouses')
+    const data = await apiGet(productionCustomerPath('/api/stock/warehouses', props.customerContextId))
     warehouses.value = (data.rows || []).filter((row) => row.active !== false && String(row.code || '').trim())
   } catch (_) {
     warehouses.value = [
@@ -1393,7 +1423,7 @@ async function adjustPreparationSource(source, allocations, target) {
     return !!(await saveProductionPlanDetailDraft())
   }
   await saveProductionPlanComponentSource(currentPlan.value, source, 'current')
-  if (currentPlan.value?.id) currentPlan.value = await apiGet(`/api/production-plans/${currentPlan.value.id}`)
+  if (currentPlan.value?.id) currentPlan.value = await apiGet(productionPlanDetailEndpoint(currentPlan.value))
 }
 
 async function savePlanTransferAdjustment(source, allocations, done) {
@@ -2664,9 +2694,12 @@ function openShipReadyOrders() {
 
 onMounted(async () => {
   await Promise.allSettled([loadWorkstationCapacities(), loadWarehouses()])
+  if (planningDisposed) return
   await restorePlanningLocation()
+  if (planningDisposed) return
   if (initialReplanPlanID > 0 && initialReplanItemID > 0) await beginProductionReplan({ production_plan_id: initialReplanPlanID, id: initialReplanItemID })
   await loadProductionPlans()
+  if (planningDisposed) return
   if (new URL(window.location.href).hash === '#plan-records') { await nextTick(); scrollToPlanRecords() }
   window.addEventListener('beforeunload', handlePlanningBeforeUnload)
   window.addEventListener('popstate', handlePlanningPopState)
@@ -2679,7 +2712,7 @@ onActivated(() => { planningViewActive = true; void syncProductionPlanSupply() }
 onDeactivated(() => { planningViewActive = false })
 
 watch(() => [props.viewParams?.customer_id, props.customerContextId], async () => {
-  const nextCustomerID = String(props.viewParams?.customer_id || props.customerContextId || '')
+  const nextCustomerID = String(props.customerContextId || props.viewParams?.customer_id || '')
   if (String(filters.customer_id || '') === nextCustomerID) return
   filters.customer_id = nextCustomerID
   await load(false)
@@ -2709,6 +2742,9 @@ watch(productionPlanSplitRows, () => {
 }, { deep: true })
 
 onBeforeUnmount(() => {
+  planningDisposed = true
+  planningViewActive = false
+  planningLocationRequestSeq++
   window.removeEventListener('beforeunload', handlePlanningBeforeUnload)
   window.removeEventListener('popstate', handlePlanningPopState)
   window.removeEventListener('kferp:before-navigate', handlePlanningNavigation)

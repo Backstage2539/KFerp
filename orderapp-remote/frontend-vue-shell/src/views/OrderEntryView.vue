@@ -39,8 +39,9 @@
       <span v-else>直接保存修改，付款登记与凭证供财务核对。</span>
       <span v-if="!editBlockReason && financeReview.fulfillment_started">已发生的生产、库存和交付记录会保留。修改商品、客户或数量后，请核对关联业务待办。</span>
     </div>
-    <div v-if="pendingOrderCreate" class="notice error" role="alert">上次新订单结果尚未确认，请告知管理员请求号：{{ pendingOrderCreate.payload.request_id }}。<button type="button" class="secondary" :disabled="saving" @click="retryPendingOrderCreate">重试原次订单</button><button type="button" class="secondary" :disabled="saving" @click="checkPendingOrderCancelled">核查管理员解除结果</button><button v-if="pendingOrderCanResolve" type="button" class="secondary" :disabled="saving" @click="resolvePendingOrderCreate">管理员核对解除</button></div>
-    <details v-if="pendingOrderCanResolve"><summary>管理员核对员工待确认订单</summary><label>员工提供的请求号 <input v-model="adminResolveRequestID" placeholder="输入完整请求号"></label><button type="button" class="secondary" :disabled="saving" @click="resolveOtherPendingOrderCreate">核对并解除未提交请求</button></details>
+    <div v-if="pendingOrderCreate && customerContextId && Number(pendingOrderCreate.payload.customer_id) !== Number(customerContextId)" class="notice error" role="alert">本账号还有其他客户的待确认订单，请回工厂总览核对后再录单。</div>
+    <div v-else-if="pendingOrderCreate" class="notice error" role="alert">上次新订单结果尚未确认，请告知管理员请求号：{{ pendingOrderCreate.payload.request_id }}。<button type="button" class="secondary" :disabled="saving" @click="retryPendingOrderCreate">重试原次订单</button><button type="button" class="secondary" :disabled="saving" @click="checkPendingOrderCancelled">核查管理员解除结果</button><button v-if="pendingOrderCanResolve" type="button" class="secondary" :disabled="saving" @click="resolvePendingOrderCreate">管理员核对解除</button></div>
+    <details v-if="pendingOrderCanResolve && !customerContextId"><summary>管理员核对员工待确认订单</summary><label>员工提供的请求号 <input v-model="adminResolveRequestID" placeholder="输入完整请求号"></label><button type="button" class="secondary" :disabled="saving" @click="resolveOtherPendingOrderCreate">核对并解除未提交请求</button></details>
     <div v-if="copyMode" class="notice warn">复制订单会生成一张新订单，不会修改原订单。</div>
     <div v-if="sampleOrderEditing" class="notice">正在编辑样品销售订单：已确认的零元手动价和样品规格会保留。已执行的生产和交付记录保留。</div>
     <div v-if="stockBatchNotice" class="notice warn">{{ stockBatchNotice }}</div>
@@ -68,7 +69,11 @@
           <input v-model.trim="form.order_date" type="date" />
         </label>
 
-        <label v-if="!props.fulfillmentMode && !fulfillmentOrderEditing" class="customer-combobox combobox" :class="{ open: customerOpen }">
+        <label v-if="!props.fulfillmentMode && !fulfillmentOrderEditing && customerContextId" class="readonly-field">
+          <span>客户</span>
+          <input :value="customerContextLabel || selectedCustomer?.name || `客户 #${customerContextId}`" readonly />
+        </label>
+        <label v-else-if="!props.fulfillmentMode && !fulfillmentOrderEditing" class="customer-combobox combobox" :class="{ open: customerOpen }">
           <div class="label-row">
             <span>客户</span>
             <span class="label-actions">
@@ -597,7 +602,7 @@
           <li>已有订单在详情顶部核对收件信息及付款与交付，在最底部点击“保存订单”保存全部修改。代发费用统一在上方“订单状态与费用明细”查看，重新核算后同步更新。订单地址是本单快照，修改客户档案不会覆盖。</li>
           <li>整单免费样品自动显示“无需收款”，不用填写收款方式或凭证。仅收运费时货款填 0，按实际运费登记并上传凭证；免费改收费先保存费用，再登记实际收款。</li>
           <li>客户和商品输入框支持名称、拼音和首字母搜索。</li>
-          <li>录单时可点“新增客户”打开右侧抽屉，粘贴收件信息后可解析姓名、联系电话和地址。</li>
+          <li v-if="!customerContextId">录单时可点“新增客户”打开右侧抽屉，粘贴收件信息后可解析姓名、联系电话和地址。</li>
           <li>选择客户后会带入客户档案中的默认来源和订单类型。</li>
           <li>客户有历史订单时，商品下拉会把常用商品排在最前面。</li>
           <li>商品下拉按当前已选择并发布的商品价格表真实分类过滤，例如烘焙咖啡豆、咖啡生豆、咖啡挂耳、速溶咖啡和好玩的产品；还可输入名称或拼音。</li>
@@ -1283,7 +1288,7 @@ function saveOrderEntryDraft() {
 
 function restoreOrderEntryDraft() {
   const draft = readFormDraft(orderEntryDraftKey())
-  if (!draft) return false
+  if (!draft || (props.customerContextId && Number(draft.form?.customer_id) !== Number(props.customerContextId))) return false
   Object.assign(form, draft.form || {})
   for (const key of Object.keys(selectedBeanListPublicationIDs)) delete selectedBeanListPublicationIDs[key]
   Object.assign(selectedBeanListPublicationIDs, draft.selectedPriceTableIDs || {})
@@ -1291,7 +1296,7 @@ function restoreOrderEntryDraft() {
     ? draft.rows.map((row) => ({ ...newRow(), ...row, product_open: false }))
     : [newRow()]
   customerQuery.value = draft.customerQuery || ''
-  customerDrawerOpen.value = Boolean(draft.customerDrawerOpen)
+  customerDrawerOpen.value = !props.customerContextId && Boolean(draft.customerDrawerOpen)
   customerPaste.value = draft.customerPaste || ''
   Object.assign(customerForm, emptyCustomerForm(), draft.customerForm || {})
   backfillMode.value = Boolean(draft.backfillMode)
@@ -3184,7 +3189,7 @@ async function load() {
     if (editID) url.searchParams.set('edit_id', editID)
     const data = await apiGet(url)
     if (requestVersion !== editorLoadVersion) return
-    customers.value = data.customers || []
+    customers.value = (data.customers || []).filter(row => !contextCustomerID || Number(row.id) === contextCustomerID)
     sources.value = data.sources || []
     shipStatuses.value = data.ship_statuses || []
     payStatuses.value = data.pay_statuses || []
@@ -3358,6 +3363,10 @@ function resetForBackfillContinuation() {
 }
 
 async function save(options = {}) {
+  if (props.customerContextId && Number(form.customer_id) !== Number(props.customerContextId)) {
+    error.value = '订单客户与顶部客户不一致，请重新载入订单。'
+    return
+  }
   if (props.customerPortal || form.edit_id) return saveOrderUnlocked(options)
   if (pendingOrderCreate.value) { error.value = '请先重试并核对上次未确认订单'; return }
   if (!initialReceiptExpected.value) return saveOrderUnlocked(options)

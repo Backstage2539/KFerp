@@ -51,6 +51,10 @@ func (r Repository) ListLedger(ctx context.Context, query stockapp.LedgerQuery) 
 		args = append(args, v)
 		where = append(where, fmt.Sprintf(cond, len(args)))
 	}
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where = append(where, fmt.Sprintf("owner_customer_id=$%d", len(args)))
+	}
 	if query.Q != "" {
 		args = append(args, "%"+query.Q+"%")
 		n := len(args)
@@ -123,6 +127,10 @@ func (r Repository) ListLedger(ctx context.Context, query stockapp.LedgerQuery) 
 
 func (r Repository) ListBatches(ctx context.Context, query stockapp.BatchQuery) (stockapp.BatchResult, error) {
 	where, args := []string{"1=1"}, []any{}
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where = append(where, fmt.Sprintf("owner_customer_id=$%d", len(args)))
+	}
 	if query.Q != "" {
 		args = append(args, "%"+query.Q+"%")
 		where = append(where, fmt.Sprintf("(batch_code ILIKE $%d OR item_name ILIKE $%d OR source_batch_id ILIKE $%d)", len(args), len(args), len(args)))
@@ -178,6 +186,10 @@ func (r Repository) ListBatches(ctx context.Context, query stockapp.BatchQuery) 
 
 func (r Repository) ListMaterialBatches(ctx context.Context, query stockapp.MaterialBatchQuery) (stockapp.MaterialBatchResult, error) {
 	where, args := []string{"1=1"}, []any{}
+	if query.CustomerID > 0 {
+		args = append(args, query.CustomerID)
+		where = append(where, fmt.Sprintf("b.owner_customer_id=$%d", len(args)))
+	}
 	if query.Q != "" {
 		args = append(args, "%"+query.Q+"%")
 		where = append(where, fmt.Sprintf("(b.batch_code ILIKE $%d OR m.name ILIKE $%d OR b.supplier ILIKE $%d)", len(args), len(args), len(args)))
@@ -497,7 +509,7 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 			  AND ($1 = '' OR l.batch_code ILIKE $2 OR m.name ILIKE $2)
 			  AND ($3 = '' OR l.warehouse = $3)
 			  AND ($4 = '' OR $4 = 'material')
-			  AND ($7::bigint = 0 OR COALESCE(w.customer_id,0) = $7::bigint)
+			  AND ($7::bigint = 0 OR (b.owner_customer_id = $7 AND COALESCE(w.customer_id,0) IN (0,$7) AND (w.customer_id = $7 OR NOT COALESCE(w.is_virtual,false))))
 			UNION ALL
 			SELECT COALESCE(last_ledger.warehouse,'finished_goods') AS warehouse,
 			       COALESCE(w.name,COALESCE(last_ledger.warehouse,'finished_goods')) AS warehouse_name,
@@ -531,6 +543,7 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 				  AND l.item_id=b.item_id
 				  AND l.bom_spec_id=b.bom_spec_id
 				  AND l.spec_g=b.spec_g
+				  AND ($7::bigint=0 OR l.owner_customer_id=$7)
 				ORDER BY l.id DESC
 				LIMIT 1
 			) last_ledger ON true
@@ -540,7 +553,7 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 			  AND ($1 = '' OR b.batch_code ILIKE $2 OR p.name ILIKE $2 OR COALESCE(NULLIF(variant.spec_name_snapshot,''),spec.name,'') ILIKE $2)
 			  AND ($3 = '' OR COALESCE(last_ledger.warehouse,'finished_goods') = $3)
 			  AND ($4 = '' OR $4 = 'finished_product')
-			  AND ($7::bigint = 0 OR COALESCE(w.customer_id,0) = $7::bigint)
+			  AND ($7::bigint = 0 OR (b.owner_customer_id = $7 AND COALESCE(w.customer_id,0) IN (0,$7) AND (w.customer_id = $7 OR NOT COALESCE(w.is_virtual,false))))
 			UNION ALL
 			SELECT fi.warehouse,
 			       COALESCE(w.name,fi.warehouse) AS warehouse_name,
@@ -571,7 +584,7 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 			  AND ($1 = '' OR p.name ILIKE $2 OR COALESCE(NULLIF(variant.spec_name_snapshot,''),spec.name,'') ILIKE $2)
 			  AND ($3 = '' OR fi.warehouse = $3)
 			  AND ($4 = '' OR $4 = 'finished_product')
-			  AND ($7::bigint = 0 OR COALESCE(w.customer_id,0) = $7::bigint)
+			  AND ($7::bigint = 0 OR (fi.owner_customer_id = $7 AND COALESCE(w.customer_id,0) IN (0,$7) AND (w.customer_id = $7 OR NOT COALESCE(w.is_virtual,false))))
 			  AND NOT EXISTS (
 			    SELECT 1
 			    FROM %s.stock_batches b
@@ -579,6 +592,7 @@ func (r Repository) ListWarehouseInventory(ctx context.Context, query stockapp.W
 			      AND b.item_id=fi.product_id
 			      AND b.bom_spec_id=fi.bom_spec_id
 			      AND b.spec_g=fi.spec_g
+			      AND ($7::bigint=0 OR b.owner_customer_id=$7)
 			      AND (b.remaining_g <> 0 OR b.remaining_units <> 0)
 			  )
 		)
@@ -669,6 +683,7 @@ func (r Repository) ListOutboundLogs(ctx context.Context, query stockapp.Outboun
 			LEFT JOIN %s.ship_statuses ss ON ss.id=o.ship_status_id
 			LEFT JOIN %s.order_process_statuses ops ON ops.id=o.process_status_id
 			LEFT JOIN %s.order_invoices oi ON oi.order_id=o.id
+			WHERE ($7::bigint=0 OR o.customer_id=$7)
 		)
 		SELECT document_id, order_id, order_no, customer_name, posting_date, source_warehouse, warehouse_name,
 		       delivery_method, tracking_no, version_no, is_latest, created_at, created_by,
@@ -680,7 +695,7 @@ func (r Repository) ListOutboundLogs(ctx context.Context, query stockapp.Outboun
 		  AND ($4 = '' OR created_sort < ($4::date + INTERVAL '1 day'))
 		ORDER BY created_sort DESC, document_id DESC
 		LIMIT $5 OFFSET $6
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), q, qLike, query.From, query.To, query.Limit+1, query.Offset)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), q, qLike, query.From, query.To, query.Limit+1, query.Offset, query.CustomerID)
 	if err != nil {
 		return stockapp.OutboundLogResult{}, err
 	}

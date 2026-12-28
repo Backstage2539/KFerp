@@ -6,11 +6,11 @@
     <section v-if="lastAutomaticResult" class="panel"><strong>{{ lastAutomaticResult.message }} · {{ lastAutomaticResult.output_qty }} {{ lastAutomaticResult.output_unit }}</strong><p>关联单据：{{ lastAutomaticResult.stock_entry_ids?.join('、') || '工序交接记录' }}</p><button class="secondary" @click="lastAutomaticResult=null">收起</button></section>
     <section class="toolbar">
       <div>
-        <h2>{{ scope === 'mine' ? '我的今日工位' : '全厂工位视图' }}</h2>
+        <h2>{{ scope === 'mine' ? '我的今日工位' : props.customerContextId ? '客户工位任务' : '全厂工位视图' }}</h2>
         <p>{{ todayRoster.date || overview.date || '今天' }} · {{ visibleSections.length }} 个工位 · {{ visibleTaskCount }} 个任务</p>
       </div>
       <div class="toolbar-actions">
-        <div v-if="canViewAll" class="scope-switch"><button type="button" :disabled="startGroup.locked" :class="{ active: scope === 'mine' }" @click="switchScope('mine')">我的今日工位</button><button type="button" :disabled="startGroup.locked" :class="{ active: scope === 'all' }" @click="switchScope('all')">全厂总览</button></div>
+        <div v-if="canViewAll" class="scope-switch"><button type="button" :disabled="startGroup.locked" :class="{ active: scope === 'mine' }" @click="switchScope('mine')">我的今日工位</button><button type="button" :disabled="startGroup.locked" :class="{ active: scope === 'all' }" @click="switchScope('all')">{{ props.customerContextId ? '全部工位' : '全厂总览' }}</button></div>
         <label>
           <span>工位</span>
           <select v-model="selectedWorkstation" :disabled="startGroup.locked" @change="load">
@@ -18,19 +18,19 @@
             <option v-for="section in sections" :key="section.workstation" :value="section.workstation">{{ section.workstation }}</option>
           </select>
         </label>
-        <button class="secondary" type="button" @click="showPackagingRemainder = true">包装余料</button>
-        <button class="secondary" type="button" @click="openScheduling">查看生产排班</button>
+        <button v-if="!props.customerContextId" class="secondary" type="button" @click="showPackagingRemainder = true">包装余料</button>
+        <button v-if="!props.customerContextId" class="secondary" type="button" @click="openScheduling">查看生产排班</button>
       </div>
     </section>
 
     <PackagingRemainderPanel v-if="showPackagingRemainder" @close="showPackagingRemainder = false" @posted="load" />
     <div v-if="message" class="notice">{{ message }}</div>
     <div v-if="error" class="error">{{ error }}</div>
-    <div v-if="pendingStart" class="panel" role="alert">上次开工结果尚未确认，请由原操作人员重试。 <button type="button" class="secondary" :disabled="Boolean(busyKey)" @click="retryPendingStart">重试本次开工</button></div>
+    <div v-if="pendingStart && (!props.customerContextId || tasks.some(row => Number(row.job_card_id) === pendingStart.jobCardId))" class="panel" role="alert">上次开工结果尚未确认，请由原操作人员重试。 <button type="button" class="secondary" :disabled="Boolean(busyKey)" @click="retryPendingStart">重试本次开工</button></div>
     <section v-if="requestedTaskNotice" class="requested-task-notice" role="status">
       <strong>{{ requestedTaskNotice.operation }} · {{ requestedTaskNotice.work_order_no }} · {{ requestedTaskNotice.status_label }}</strong>
       <p>{{ requestedTaskNotice.message }}</p>
-      <button v-if="requestedTaskNotice.disposition === 'unattended'" type="button" class="secondary" @click="openScheduling">去安排今日工位</button>
+      <button v-if="!props.customerContextId && requestedTaskNotice.disposition === 'unattended'" type="button" class="secondary" @click="openScheduling">去安排今日工位</button>
       <button v-if="requestedTaskNotice.work_order_id" type="button" class="secondary" @click="openExecutionHub(requestedTaskNotice, 'job_card')">查看工单</button>
     </section>
 
@@ -42,7 +42,7 @@
             <p>{{ loadStatusLabel(stationLoad(section).load_status) }} · 队列 {{ stationLoad(section).queue_count || section.tasks.length }} · 阻塞 {{ stationLoad(section).blocked_count || 0 }} · 预计 {{ stationLoad(section).estimated_minutes || 0 }} 分钟</p>
             <p class="station-owner" :class="{ unattended: !section.assignment?.employee_id }">今日负责人：{{ section.assignment?.employee_name || '无人值班' }} · {{ rosterSourceLabel(section.assignment) }}</p>
           </div>
-          <div class="station-head-actions"><span v-if="section.blockingReason" class="blocker">{{ section.blockingReason }}</span><button v-if="section.assignment?.handover_count" class="handover" type="button" :disabled="busyKey !== ''" @click="handoverStation(section)">接手工位（{{ section.assignment.handover_count }}）</button></div>
+          <div class="station-head-actions"><span v-if="section.blockingReason" class="blocker">{{ section.blockingReason }}</span><button v-if="!props.customerContextId && section.assignment?.handover_count" class="handover" type="button" :disabled="busyKey !== ''" @click="handoverStation(section)">接手工位（{{ section.assignment.handover_count }}）</button></div>
         </div>
 
         <div class="answer-grid">
@@ -176,6 +176,7 @@
     </dialog>
     <WorkstationBatchIssueDrawer v-if="batchIssue.open" :task-ids="batchIssue.ids" :workstation="selectedWorkstation" :return-params="{scope}" :replenishment="batchIssue.replenishment" :start-shortages="batchIssue.startShortages" :start-input="batchIssue.startInput" @close="batchIssue.open = false" @posted="batchIssuePosted" @cancelled="batchIssueCancelled" />
     <ProductionExecutionHubDrawer
+      :customer-context-id="props.customerContextId"
       :open="executionHub.open"
       :work-order-id="executionHub.workOrderId"
       :focus="executionHub.focus"
@@ -186,6 +187,7 @@
 </template>
 
 <script setup>
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { seenNoteRevisions } from '../lib/customer-operation-note.js'
 import CustomerOperationNote from '../components/CustomerOperationNote.vue'
 import OperationCompletionForm from '../components/OperationCompletionForm.vue'
@@ -220,6 +222,7 @@ import {
 } from '../lib/production-workstation.js'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   viewParams: { type: Object, default: () => ({}) },
   actor: { type: Object, default: null },
 })
@@ -321,7 +324,7 @@ function openGroupCompletion(group) { completionGroup.key = group.key; completio
 async function groupCompleted(result) { lastGroupResult.value = result; completionGroup.open = false; message.value = `已完成并入库 ${result.completed_qty} ${result.output_unit}`; await load() }
 function quantityText(value) { return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 }) }
 function warehouseLabel(code) { const key = String(code || ''); return warehouseNames.value.get(key) || ({ finished_goods: '成品仓', packaging: '包材仓', raw_materials: '原料仓', wip: 'WIP在制仓' })[key] || (key ? `仓库名待加载（${key}）` : '待确认') }
-async function loadWarehouseNames() { try { const data = await apiGet('/api/stock/warehouses'); const rows = Array.isArray(data) ? data : (data.rows || data.warehouses || []); warehouseNames.value = new Map(rows.filter(row => row?.code).map(row => [String(row.code), String(row.name || row.code)])) } catch { warehouseNames.value = new Map() } }
+async function loadWarehouseNames() { try { const data = await apiGet(productionCustomerPath('/api/stock/warehouses', props.customerContextId)); const rows = Array.isArray(data) ? data : (data.rows || data.warehouses || []); warehouseNames.value = new Map(rows.filter(row => row?.code).map(row => [String(row.code), String(row.name || row.code)])) } catch { warehouseNames.value = new Map() } }
 const loading = ref(false)
 const busyKey = ref('')
 const error = ref('')
@@ -367,6 +370,7 @@ const sections = computed(() => {
   const taskSections = workstationTaskSections(tasks.value)
   const byName = new Map(taskSections.map(section => [section.workstation, section]))
   for (const assignment of todayRoster.value.assignments || []) {
+    if (props.customerContextId && !byName.has(assignment.workstation)) continue
     const section = byName.get(assignment.workstation) || { workstation: assignment.workstation, tasks: [], currentTask: null, nextTask: null, blockingReason: '' }
     section.assignment = assignment
     byName.set(assignment.workstation, section)
@@ -379,6 +383,7 @@ const visibleSections = computed(() => selectedWorkstation.value ? sections.valu
 const visibleTaskCount = computed(() => visibleSections.value.reduce((total, section) => total + section.tasks.length, 0))
 const singleStationLayout = computed(() => visibleSections.value.length === 1)
 const emptyState = computed(() => {
+  if (props.customerContextId) return { title: '暂无工位任务', hint: '当前客户在所选工位范围内没有待执行或执行中的任务。' }
   if (scope.value !== 'mine') return { title: '暂无工位任务', hint: '当前筛选范围内没有待执行或执行中的任务。' }
   if (Number(todayRoster.value.roster_version || 0) === 0) return { title: '本周排班尚未保存', hint: '请先完成本周生产排班，再查看今天负责的工位。' }
   if (todayRoster.value.attendance === 'off') return { title: '今天休息', hint: '今天不参与工位自动安排。' }
@@ -441,7 +446,7 @@ async function focusRequestedTask(options = {}) {
     return false
   }
   try {
-    const detail = await apiGet(`/api/produce/work-orders/${workOrderID}`)
+    const detail = await apiGet(productionCustomerPath(`/api/produce/work-orders/${workOrderID}`, props.customerContextId))
     if (options.loadRevision !== overviewLoadRevision || requestedJobCardID.value !== Number(props.viewParams?.job_card_id || 0)) return false
     const operations = detail?.execution_hub?.operation_progress || []
     const operation = operations.find(row => Number(row.job_card_id || 0) === requestedJobCardID.value)
@@ -719,7 +724,12 @@ async function load(options = {}) {
   loading.value = true
   if (options?.focusRequested === true) error.value = ''
   try {
-    const [overviewData, rosterData] = await Promise.all([fetchProductionWorkstationOverview({ limit: 500, scope: scope.value }), apiGet(`/api/production-roster/today?scope=${scope.value}`)])
+    const query = { limit: 500, scope: scope.value }
+    if (props.customerContextId) query.customer_id = props.customerContextId
+    const [overviewData, rosterData] = await Promise.all([
+      fetchProductionWorkstationOverview(query),
+      apiGet(`/api/production-roster/today?scope=${scope.value}`),
+    ])
     if (revision !== overviewLoadRevision) return false
     overview.value = overviewData
     todayRoster.value = rosterData
@@ -760,7 +770,7 @@ onMounted(async () => {
   window.addEventListener('kferp:focus-workstation-task', refocusWorkstationTask)
   try {
     const pending = readPendingIssue(issueSessionStorage())
-    if (pending) { batchIssue.ids = pending.job_card_ids; batchIssue.startShortages = []; batchIssue.recovering = true; batchIssue.open = true }
+    if (pending && !props.customerContextId) { batchIssue.ids = pending.job_card_ids; batchIssue.startShortages = []; batchIssue.recovering = true; batchIssue.open = true }
   } catch (err) { error.value = err.message }
   void loadWarehouseNames()
   selectedWorkstation.value = String(props.viewParams?.workstation || '')

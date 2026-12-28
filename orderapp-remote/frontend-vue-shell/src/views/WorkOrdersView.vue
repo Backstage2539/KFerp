@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ProductionTopNav v-if="!props.embedded" active-key="workOrders" />
+    <ProductionTopNav v-if="!props.embedded && !props.customerContextId" active-key="workOrders" />
     <div v-if="props.viewParams?.return_navigation?.key" class="source-plan-context">
       <button class="secondary" type="button" @click="returnToSource">{{ props.viewParams.return_navigation.label || '返回来源操作' }}</button>
     </div>
@@ -235,6 +235,7 @@
     </div>
 
     <ProductionExecutionHubDrawer
+      :customer-context-id="props.customerContextId"
       :open="executionHub.open"
       :work-order-id="executionHub.workOrderId"
       :focus="executionHub.focus"
@@ -246,6 +247,7 @@
 </template>
 
 <script setup>
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { computed, onMounted, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import ProductionExecutionHubDrawer from '../components/ProductionExecutionHubDrawer.vue'
@@ -300,6 +302,7 @@ import {
 } from '../lib/work-orders'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   embedded: { type: Boolean, default: false },
   viewParams: { type: Object, default: () => ({}) },
 })
@@ -777,15 +780,19 @@ async function load() {
   try {
     const url = new URL('/api/produce/work-orders', window.location.origin)
     if (status.value && status.value !== 'active') url.searchParams.set('status', status.value)
+    if (props.customerContextId) {
+      url.searchParams.set('customer_id', String(props.customerContextId))
+      if (Number(props.viewParams?.production_plan_id) > 0) url.searchParams.set('production_plan_id', String(props.viewParams.production_plan_id))
+    }
     const [data, capacityData, rosterResult, warehouseResult] = await Promise.all([
-      Number(props.viewParams?.production_plan_id || 0) > 0
+      !props.customerContextId && Number(props.viewParams?.production_plan_id || 0) > 0
         ? loadProductionPlanWorkOrders(apiGet, props.viewParams.production_plan_id, status.value === 'active' ? '' : status.value)
         : apiGet(url),
       apiGet('/api/manufacturing-workstation-capacities'),
       apiGet('/api/production-roster/today?scope=all')
         .then(data => ({ data, error: '' }))
         .catch(err => ({ data: null, error: err.message || '当天排班读取失败，请刷新重试' })),
-      apiGet('/api/stock/warehouses')
+      apiGet(productionCustomerPath('/api/stock/warehouses', props.customerContextId))
         .then(data => ({ rows: data.rows || data || [], error: '' }))
         .catch(err => ({ rows: [], error: err.message || '仓库加载失败' })),
     ])

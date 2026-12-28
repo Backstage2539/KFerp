@@ -4,7 +4,7 @@ import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { getSample, listSamples, sampleOptions, updateSample } from '../api/samples.js'
 import { canConfirmSample, confirmRows, followupStatuses, sampleStatus, sampleStatuses, sampleTotal } from '../lib/samples.js'
 
-const props = defineProps({ viewParams: { type: Object, default: () => ({}) } })
+const props = defineProps({ customerContextId: { type: Number, default: 0 }, viewParams: { type: Object, default: () => ({}) } })
 const rows = ref([]), total = ref(0), page = ref(1), q = ref(''), status = ref(''), isAdmin = ref(false)
 const loading = ref(false), detailLoading = ref(false), saving = ref(false), error = ref(''), notice = ref(''), conflicted = ref(false)
 const selected = ref(null), options = ref({}), assignee = ref(0), customerSearch = ref(''), customerMode = ref('existing')
@@ -27,7 +27,7 @@ async function loadList(nextPage = page.value) {
   const generation = ++listGeneration
   loading.value = true
   try {
-    const result = await listSamples({q:q.value, status:status.value, page:nextPage, page_size:20, mini_user_id:miniUserID.value || undefined})
+    const result = await listSamples({customer_id: props.customerContextId || undefined, q:q.value, status:status.value, page:nextPage, page_size:20, mini_user_id:miniUserID.value || undefined})
     if (generation !== listGeneration) return
     rows.value = result.rows || []; total.value = result.total; isAdmin.value = result.is_admin; page.value = nextPage
   } catch (e) { if (generation === listGeneration) error.value = e.message }
@@ -43,7 +43,12 @@ async function openDetail(id) {
   const generation = ++detailGeneration; detailLoading.value = true; error.value = ''; notice.value = ''; selected.value = null
   try {
     const [result, choices] = await Promise.all([getSample(id),sampleOptions(id)])
-    if (generation === detailGeneration) populate(result, choices)
+    if (generation !== detailGeneration) return
+    if (props.customerContextId && Number(result.customer_id) !== props.customerContextId) {
+      error.value = '这条申请不属于当前客户，请在工厂总览查看。'
+      return
+    }
+    populate(result, choices)
   } catch(e) { if(generation === detailGeneration) error.value=e.message }
   finally { if(generation === detailGeneration) detailLoading.value=false }
 }
@@ -89,7 +94,7 @@ onMounted(applyParams)
 <template>
   <section class="samples-page">
     <ProductionReturnLink :source="viewParams.return_navigation" />
-    <header class="page-head"><div><p class="eyebrow">客户联系与寄样</p><h1>样品申请与回访</h1><p>{{ isAdmin ? '查看全部申请，分配负责人并持续跟进。' : '处理本人负责的样品工单，记录每一次联系结果。' }}</p></div><div class="actions"><button @click="navigate('sampleRequestsManual')">操作手册</button><button @click="navigate('miniappEmployeeManual')">员工小程序手册</button></div></header>
+    <header class="page-head"><div><p class="eyebrow">客户联系与寄样</p><h1>样品申请与回访</h1><p>{{ customerContextId ? '仅显示已关联当前客户的寄样记录。未确定客户的申请请在工厂总览处理。' : isAdmin ? '查看全部申请，分配负责人并持续跟进。' : '处理本人负责的样品工单，记录每一次联系结果。' }}</p></div><div class="actions"><button @click="navigate('sampleRequestsManual')">操作手册</button><button @click="navigate('miniappEmployeeManual')">员工小程序手册</button></div></header>
     <p v-if="miniUserID" class="info">当前仅显示所选登记用户的样品申请。</p>
     <p v-if="error" class="error" role="alert">{{ error }} <button v-if="conflicted && selected" :disabled="saving" @click="openDetail(selected.id)">重新载入工单</button><button v-else-if="!selected" :disabled="loading" @click="applyParams">重试</button></p>
     <p v-if="notice" class="success" role="status">{{ notice }}</p>

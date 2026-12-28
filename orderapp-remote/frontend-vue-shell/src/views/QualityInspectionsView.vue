@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ProductionTopNav v-if="!props.embedded" active-key="qualityInspections" />
+    <ProductionTopNav v-if="!props.embedded && !props.customerContextId" active-key="qualityInspections" />
 
     <section class="panel">
       <div class="panel-head">
@@ -63,7 +63,7 @@
           </label>
           <label>
             <span>单据/批次号</span>
-            <input v-model.trim="form.reference_no" placeholder="WO-0000000020 / MB-0000000007 / FP-0000000042" />
+            <input v-model.trim="form.reference_no" :readonly="!!props.customerContextId" placeholder="WO-0000000020 / MB-0000000007 / FP-0000000042" />
           </label>
           <label>
             <span>物料/产品</span>
@@ -234,6 +234,7 @@ import {
 } from '../lib/quality-inspections'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   embedded: { type: Boolean, default: false },
   viewParams: { type: Object, default: () => ({}) },
 })
@@ -275,6 +276,13 @@ function applyProductionContextParams() {
   const referenceNo = String(props.viewParams?.reference_no || '').trim()
   const workOrderID = Number(props.viewParams?.work_order_id || 0)
   if (!referenceNo && !workOrderID) return
+  if (props.customerContextId) {
+    const match = targetRows.value.find(row => workOrderID ? Number(row.id) === workOrderID : row.work_order_no === referenceNo)
+    if (!match) { error.value = '未在当前客户的质检候选中找到该工单，请重新选择。'; return }
+    selectTarget(match)
+    filters.scope = 'work_order'
+    return
+  }
   form.scope = 'work_order'
   form.reference_type = 'work_order'
   form.reference_no = referenceNo || `#${workOrderID}`
@@ -288,7 +296,7 @@ function applyProductionContextParams() {
 }
 
 const filteredTargets = computed(() => filterQualityTargets(activeTargetScope.value, targetRows.value, targetQ.value))
-const pendingQualityTasks = computed(() => targetRows.value.filter((row) => !['completed', 'cancelled'].includes(String(row.status || ''))).slice(0, 6))
+const pendingQualityTasks = computed(() => activeTargetScope.value !== 'work_order' ? [] : targetRows.value.filter((row) => !['completed', 'cancelled'].includes(String(row.status || ''))).slice(0, 6))
 
 function scopeLabel(value) {
   return {
@@ -384,6 +392,7 @@ async function loadTargets() {
   try {
     const url = new URL(qualityTargetAPIPath(activeTargetScope.value), window.location.origin)
     if (targetQ.value) url.searchParams.set('q', targetQ.value)
+    if (props.customerContextId) url.searchParams.set('customer_id', String(props.customerContextId))
     const data = await apiGet(url)
     targetRows.value = data.rows || []
   } catch (err) {
@@ -396,7 +405,7 @@ async function loadTargets() {
 function selectTarget(row) {
   const selected = qualityTargetFromRow(activeTargetScope.value, row)
   Object.assign(form, selected)
-  selectedTarget.value = { ...row, scope: activeTargetScope.value }
+  selectedTarget.value = { ...row, ...selected, scope: activeTargetScope.value }
   targetDrawerOpen.value = false
 }
 
@@ -407,6 +416,7 @@ async function load() {
     const params = new URLSearchParams()
     if (filters.scope) params.set('scope', filters.scope)
     if (filters.result) params.set('result', filters.result)
+    if (props.customerContextId) params.set('customer_id', String(props.customerContextId))
     const qs = params.toString()
     const data = await apiGet(`/api/produce/quality-inspections${qs ? `?${qs}` : ''}`)
     rows.value = data.rows || []
@@ -422,6 +432,10 @@ async function save() {
   error.value = ''
   message.value = ''
   try {
+    if (props.customerContextId && (!selectedTarget.value || selectedTarget.value.scope !== form.scope)) {
+      error.value = '请先从当前客户的候选中选择质检对象。'
+      return
+    }
     if (!String(form.scope || '').trim() || !String(form.reference_no || '').trim() || !String(form.result || '').trim()) {
       error.value = qualityInspectionErrorMessage('scope, reference_no and result required')
       return
@@ -433,8 +447,8 @@ async function save() {
         reference_no: form.reference_no,
         item_name: form.item_name,
         result: form.result,
-        job_card_id: Number(props.viewParams?.job_card_id || selectedTarget.value?.job_card_id || 0),
-        work_order_id: Number(props.viewParams?.work_order_id || selectedTarget.value?.work_order_id || 0),
+        job_card_id: Number(selectedTarget.value?.job_card_id || 0),
+        work_order_id: Number(selectedTarget.value?.work_order_id || 0),
         metrics_json: JSON.stringify({ 外观色值: form.appearance, 温度: form.temperature, 风味杯测: form.flavor }),
         factory_flavor_description: form.factory_flavor_description,
         moisture: form.moisture,
@@ -463,10 +477,12 @@ async function save() {
 }
 
 onMounted(() => {
-  applyProductionContextParams()
+  if (!props.customerContextId) applyProductionContextParams()
   load()
   activeTargetScope.value = 'work_order'
-  loadTargets()
+  loadTargets().then(() => {
+    if (props.customerContextId && activeTargetScope.value === 'work_order') applyProductionContextParams()
+  })
 })
 </script>
 

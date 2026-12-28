@@ -96,12 +96,12 @@ func (r Repository) List(ctx context.Context, p app.Principal, q app.Query) (app
 	if q.PageSize < 1 || q.PageSize > 100 {
 		q.PageSize = 30
 	}
-	where := ` FROM %[1]s.sample_requests r LEFT JOIN %[1]s.sample_work_orders w ON w.request_id=r.id WHERE ($1 OR ($2::bigint>0 AND w.assignee_id=$2) OR ($2=0 AND r.mini_user_id=$3)) AND ($4='' OR r.nickname ILIKE '%%'||$4||'%%' OR r.verified_phone ILIKE '%%'||$4||'%%' OR r.id::text=$4 OR ('SP-'||to_char(r.created_at,'YYYYMMDD')||'-'||r.id::text) ILIKE '%%'||$4||'%%' OR r.receiver->>'name' ILIKE '%%'||$4||'%%' OR r.receiver->>'phone' ILIKE '%%'||$4||'%%') AND ($5='' OR COALESCE(w.status,'pending_assignment')=$5 OR w.followup_status=$5) AND ($6::bigint=0 OR r.mini_user_id=$6)`
-	args := []any{p.Admin, p.EmployeeID, p.MiniUserID, strings.TrimSpace(q.Search), q.Status, q.MiniUserID}
+	where := ` FROM %[1]s.sample_requests r LEFT JOIN %[1]s.sample_work_orders w ON w.request_id=r.id WHERE ($1 OR ($2::bigint>0 AND w.assignee_id=$2) OR ($2=0 AND r.mini_user_id=$3)) AND ($4='' OR r.nickname ILIKE '%%'||$4||'%%' OR r.verified_phone ILIKE '%%'||$4||'%%' OR r.id::text=$4 OR ('SP-'||to_char(r.created_at,'YYYYMMDD')||'-'||r.id::text) ILIKE '%%'||$4||'%%' OR r.receiver->>'name' ILIKE '%%'||$4||'%%' OR r.receiver->>'phone' ILIKE '%%'||$4||'%%') AND ($5='' OR COALESCE(w.status,'pending_assignment')=$5 OR w.followup_status=$5) AND ($6::bigint=0 OR r.mini_user_id=$6) AND ($7::bigint=0 OR w.customer_id=$7)`
+	args := []any{p.Admin, p.EmployeeID, p.MiniUserID, strings.TrimSpace(q.Search), q.Status, q.MiniUserID, q.CustomerID}
 	if err := r.Pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*)"+where, r.Schema), args...).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	rows, err := r.Pool.Query(ctx, fmt.Sprintf("SELECT r.id"+where+" ORDER BY r.id DESC LIMIT $7 OFFSET $8", r.Schema), append(args, q.PageSize, (q.Page-1)*q.PageSize)...)
+	rows, err := r.Pool.Query(ctx, fmt.Sprintf("SELECT r.id"+where+" ORDER BY r.id DESC LIMIT $8 OFFSET $9", r.Schema), append(args, q.PageSize, (q.Page-1)*q.PageSize)...)
 	if err != nil {
 		return out, err
 	}

@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ProductionTopNav active-key="produceRunning" />
+    <ProductionTopNav v-if="!props.customerContextId" active-key="produceRunning" />
 
     <section class="toolbar">
       <div>
@@ -134,7 +134,7 @@
           </div>
           <button class="secondary" type="button" @click="stockDrawerOpen = false">关闭</button>
         </div>
-        <StockOperationsView embedded initial-tab="stockEntries" :view-params="{ tab: 'stockEntries' }" />
+        <StockOperationsView embedded :workspace-mode="props.workspaceMode" :customer-context-id="props.customerContextId" initial-tab="stockEntries" :view-params="{ tab: 'stockEntries' }" />
       </aside>
     </div>
   </div>
@@ -143,12 +143,15 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet } from '../api/client'
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { cancelRunningProduction, fetchRunningProduction, finishRunningProduction } from '../api/production.js'
 import ProductionTopNav from '../components/ProductionTopNav.vue'
 import { buildFinishInput, buildFinishPanelModel, formatActualYield, productionFinishErrorDetail } from '../lib/produce-running'
 import StockOperationsView from './StockOperationsView.vue'
 
-defineProps({
+const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
+  workspaceMode: { type: String, default: '' },
   viewParams: { type: Object, default: () => ({}) },
 })
 
@@ -213,7 +216,7 @@ function openCompletionPanel(row) {
 
 async function loadWarehouses() {
   try {
-    const data = await apiGet('/api/stock/warehouses')
+    const data = await apiGet(productionCustomerPath('/api/stock/warehouses', props.customerContextId))
     const rows = (data.rows || []).filter((row) => row.kind === 'finished')
     if (rows.length) finishedWarehouses.value = rows
   } catch {
@@ -231,7 +234,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const data = await fetchRunningProduction()
+    const data = await fetchRunningProduction(props.customerContextId)
     rows.value = data.rows || []
     ensureInputs()
   } catch (err) {

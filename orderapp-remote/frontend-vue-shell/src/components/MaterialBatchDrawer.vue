@@ -5,10 +5,11 @@
       <form @submit.prevent="save" novalidate>
         <fieldset :disabled="saving">
           <div class="common">
-            <label>归属方<select v-model="defaults.ownerType" :disabled="Boolean(lockedCustomerId)"><option disabled value="">请选择</option><option value="factory">本公司</option><option value="customer">客户</option></select></label>
-            <label v-if="defaults.ownerType === 'customer'">归属客户
-              <strong v-if="lockedCustomerId">{{ customerName }}</strong>
-              <SearchableSelect v-else v-model="defaults.customerID" :options="customers" placeholder="搜索客户" option-value="id" />
+            <label>归属方
+              <strong v-if="lockedCustomerId">{{ customerName || ('客户 #' + lockedCustomerId) }}</strong>
+              <SearchableSelect v-else v-model="ownerSelection" :options="ownerOptions" option-value="value"
+                :option-label="ownershipFilterOptionLabel" :option-meta="customerOptionMeta" empty-value=""
+                :disabled="saving" placeholder="本公司或搜索客户名称" empty-text="没有匹配的客户" />
             </label>
             <label>默认取得方式<select v-model="defaults.supplyMode"><option v-for="mode in supplyModes" :key="mode.value" :value="mode.value">{{ mode.label }}</option></select></label>
             <label>默认库存单位<select v-model="defaults.unit"><option v-for="unit in units" :key="unit.code" :value="unit.code">{{ unit.label || unit.code }}</option></select></label>
@@ -43,6 +44,8 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { apiSend } from '../api/client'
+import { ownershipFilterOptionLabel } from '../lib/ownership-filter.js'
+import { customerOptionMeta, materialOwnerOptions, materialOwnerSelection, materialOwnerFromSelection } from '../lib/material-ownership.js'
 import { buildMaterialBatch } from '../lib/material-batch'
 import { businessGroupClassificationOptions } from '../lib/business-grouping'
 import { fetchMaterialCustomerClassifications, materialClassificationGroups, materialClassificationReference } from '../lib/customer-catalog'
@@ -53,9 +56,15 @@ const props = defineProps({
   customers: Array, units: Array, templates: Array, factoryGroups: Array, fieldOptions: Function,
 })
 const emit = defineEmits(['close', 'saved'])
+const initialOwner = props.lockedCustomerId ? 'customer' : props.initialOwnerType || ''
 const defaults = reactive({
-  ownerType: props.initialOwnerType || '', customerID: props.initialCustomerId || 0,
-  unit: 'kg', supplyMode: props.initialOwnerType === 'customer' ? 'customer_supplied' : 'purchase', groupKey: '', templateID: 0,
+  ownerType: initialOwner, customerID: props.lockedCustomerId || props.initialCustomerId || 0,
+  unit: 'kg', supplyMode: initialOwner === 'customer' ? 'customer_supplied' : 'purchase', groupKey: '', templateID: 0,
+})
+const ownerOptions = computed(() => materialOwnerOptions(props.customers))
+const ownerSelection = computed({
+  get: () => materialOwnerSelection(defaults.ownerType, defaults.customerID),
+  set: value => Object.assign(defaults, materialOwnerFromSelection(value, defaults.ownerType)),
 })
 const saving = ref(false)
 const error = ref('')

@@ -58,7 +58,7 @@ test('filterMenuGroups keeps fulfillment console when customer account hiding is
   assert.equal(JSON.stringify(filtered).includes('customerFulfillment'), true)
 })
 
-test('filterMenuGroups hides fulfillment console for full-access actors in customer workspace', () => {
+test('filterMenuGroups keeps authorized staff operations when switching the internal customer view', () => {
   const actor = { roles: [{ code: 'admin' }], allowed_views: null }
   const filtered = filterMenuGroups(groups, null, {
     actor,
@@ -66,8 +66,8 @@ test('filterMenuGroups hides fulfillment console for full-access actors in custo
     hideCustomerAccountFulfillment: true,
   })
 
-  assert.equal(JSON.stringify(filtered).includes('customerFulfillment'), false)
-  assert.equal(JSON.stringify(filtered).includes('履约运营台'), false)
+  assert.equal(JSON.stringify(filtered).includes('customerFulfillment'), true)
+  assert.equal(JSON.stringify(filtered).includes('履约运营台'), true)
   assert.equal(JSON.stringify(filtered).includes('order'), true)
   assert.equal(JSON.stringify(filtered).includes('machines'), true)
 })
@@ -76,4 +76,12 @@ test('Vue shell passes workspace mode into menu filtering', () => {
   const source = readFileSync(new URL('../App.vue', import.meta.url), 'utf8')
 
   assert.match(source, /filterMenuGroups\(workspaceMenuGroups\.value,\s*allowedViewKeys\.value,\s*\{[\s\S]*workspaceMode:\s*workspaceMode\.value/)
+})
+
+test('staff with preview and fulfillment rights keep the internal console', () => {
+  const allowed_views = ['customerProcessingPortal', 'customerFulfillment']
+  const filtered = filterMenuGroups(groups, allowed_views, {
+    actor: { account_type: 'internal_employee', allowed_views }, hideCustomerAccountFulfillment: true,
+  })
+  assert.ok(filtered.some(group => group.items.some(item => item.key === 'customerFulfillment')))
 })

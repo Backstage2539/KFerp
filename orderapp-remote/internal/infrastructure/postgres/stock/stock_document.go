@@ -349,7 +349,7 @@ func (r Repository) CancelStockDocument(ctx context.Context, id int64, actor str
 
 func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.StockDocumentQuery) (stockapp.StockDocumentResult, error) {
 	where := []string{"1=1"}
-	args := []any{}
+	args := []any{query.CustomerID}
 	add := func(expr string, value any) {
 		args = append(args, value)
 		where = append(where, fmt.Sprintf(expr, len(args)))
@@ -380,6 +380,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 			FROM %[1]s.stock_entries se
 			LEFT JOIN %[1]s.stock_entry_items si ON si.stock_entry_id=se.id
 			LEFT JOIN %[1]s.work_orders wo ON wo.id=se.work_order_id
+			WHERE $1::bigint=0 OR si.owner_customer_id=$1 OR si.target_owner_customer_id=$1
 			GROUP BY se.id,wo.work_order_no
 
 			UNION ALL
@@ -391,7 +392,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 			       1,mr.qty_g,mr.qty_units,
 			       (CASE WHEN mr.qty_g>0 THEN mr.qty_g::numeric/1000 ELSE mr.qty_units::numeric END*mr.unit_cost)::float8,
 			       mr.operator,mr.note,true,mr.created_at,mr.created_at
-			FROM %[1]s.material_receipts mr
+			FROM %[1]s.material_receipts mr WHERE $1::bigint=0
 
 			UNION ALL
 
@@ -399,7 +400,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 			       'material_transfer','material_transfer',false,mt.status,
 			       0,'',0,0,'material_transfer',mt.id,'',
 			       1,mt.qty_g,0::bigint,0::float8,mt.operator,mt.note,true,mt.created_at,mt.created_at
-			FROM %[1]s.material_transfers mt
+			FROM %[1]s.material_transfers mt WHERE $1::bigint=0
 
 			UNION ALL
 
@@ -407,7 +408,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 			       'finished_transfer','material_transfer',false,ft.status,
 			       0,'',0,0,'finished_product_transfer',ft.id,'',
 			       1,ft.qty_g,ft.qty_units,0::float8,ft.operator,ft.note,true,ft.created_at,ft.created_at
-			FROM %[1]s.finished_product_transfers ft
+			FROM %[1]s.finished_product_transfers ft WHERE $1::bigint=0
 		)
 	`, r.schema)
 	var total int
@@ -447,7 +448,7 @@ func (r Repository) ListStockDocuments(ctx context.Context, query stockapp.Stock
 			ids = append(ids, row.ID)
 		}
 	}
-	flags, err := stockDocumentUnknownCostItems(ctx, r.pool, r.schema, ids)
+	flags, err := stockDocumentUnknownCostItems(ctx, r.pool, r.schema, ids, query.CustomerID)
 	if err != nil {
 		return stockapp.StockDocumentResult{}, err
 	}
@@ -1123,7 +1124,7 @@ func stockDocumentUnknownCostByItem(ctx context.Context, q stockUnknownCostQuery
 	}
 	return flags, rows.Err()
 }
-func stockDocumentUnknownCostItems(ctx context.Context, q stockUnknownCostQueryer, schema string, ids []int64) (map[int64]bool, error) {
+func stockDocumentUnknownCostItems(ctx context.Context, q stockUnknownCostQueryer, schema string, ids []int64, customerID int64) (map[int64]bool, error) {
 	flags := map[int64]bool{}
 	if len(ids) == 0 {
 		return flags, nil
@@ -1132,7 +1133,7 @@ func stockDocumentUnknownCostItems(ctx context.Context, q stockUnknownCostQuerye
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT id,stock_entry_id FROM %s.stock_entry_items WHERE stock_entry_id=ANY($1::bigint[])`, schema), ids)
+	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT id,stock_entry_id FROM %s.stock_entry_items WHERE stock_entry_id=ANY($1::bigint[]) AND ($2::bigint=0 OR owner_customer_id=$2 OR target_owner_customer_id=$2)`, schema), ids, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,7 +1190,7 @@ func (r Repository) loadStockDocumentDetailTx(ctx context.Context, tx pgx.Tx, id
 		return stockapp.StockDocumentDetail{}, err
 	}
 	rows.Close()
-	unknownItems, err := stockDocumentUnknownCostItems(ctx, tx, r.schema, []int64{id})
+	unknownItems, err := stockDocumentUnknownCostItems(ctx, tx, r.schema, []int64{id}, 0)
 	if err != nil {
 		return stockapp.StockDocumentDetail{}, err
 	}

@@ -33,6 +33,23 @@ func (r Repository) rolloutTemplate(ctx context.Context, tx pgx.Tx, id int64, lo
 	return out, nil
 }
 
+func (r Repository) RolloutBomIDsForOwner(ctx context.Context, owner int64) (map[int64]bool, error) {
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT pb.id FROM %[1]s.production_boms pb LEFT JOIN %[1]s.products op ON op.id=pb.output_product_id LEFT JOIN %[1]s.materials om ON om.id=pb.output_material_id WHERE (%[2]s)=$1`, r.schema, postgresinfra.ProductionBomOwnerSQL), owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) PreviewSpecTemplateRollout(ctx context.Context, id int64) (bomapp.TemplateRolloutPreview, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -212,7 +229,7 @@ func (r Repository) ApplySpecTemplateRollout(ctx context.Context, cmd bomapp.Tem
 	}
 	result := bomapp.TemplateRolloutResult{BatchID: hex.EncodeToString(random[:]), Rows: []bomapp.TemplateRolloutRow{}}
 	for _, target := range cmd.Targets {
-		row, err := r.applyTemplateRolloutItem(ctx, cmd.VersionID, target, cmd.Actor, result.BatchID)
+		row, err := r.applyTemplateRolloutItem(ctx, cmd.VersionID, target, cmd.Actor, result.BatchID, cmd.OwnerCustomerID)
 		if err != nil {
 			row.Status = "failed"
 			row.Reason = err.Error()
@@ -221,7 +238,7 @@ func (r Repository) ApplySpecTemplateRollout(ctx context.Context, cmd bomapp.Tem
 	}
 	return result, nil
 }
-func (r Repository) applyTemplateRolloutItem(ctx context.Context, templateVersionID int64, selected bomapp.TemplateRolloutTarget, actor, batchID string) (bomapp.TemplateRolloutRow, error) {
+func (r Repository) applyTemplateRolloutItem(ctx context.Context, templateVersionID int64, selected bomapp.TemplateRolloutTarget, actor, batchID string, ownerID *int64) (bomapp.TemplateRolloutRow, error) {
 	row := bomapp.TemplateRolloutRow{BomID: selected.BomID}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -248,6 +265,12 @@ func (r Repository) applyTemplateRolloutItem(ctx context.Context, templateVersio
 	}
 	if lockedType != outputType || lockedOutput != outputID {
 		return row, fmt.Errorf("BOM产出对象已变化，请刷新后重试")
+	}
+	if ownerID != nil {
+		current, err := postgresinfra.ProductionBomOwner(ctx, tx, r.schema, selected.BomID)
+		if err != nil || current != *ownerID {
+			return row, fmt.Errorf("BOM 归属已变化，请刷新后重试")
+		}
 	}
 	target, err := r.rolloutTemplate(ctx, tx, templateVersionID, true)
 	if err != nil {

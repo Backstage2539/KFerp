@@ -555,3 +555,15 @@ func assertMoney(t *testing.T, label string, got, want domain.Money) {
 		t.Fatalf("%s = %.2f, want %.2f", label, got, want)
 	}
 }
+
+func TestCustomerViewDashboardMatchesLedgerScope(t *testing.T) {
+	repo := newFakeRepo()
+	repo.reportStatus = domain.MonthStatusDraft
+	repo.totals = domain.MonthlySourceTotals{Month: "2026-05", RevenueTaxInclusive: 1030}
+	repo.adjustments = []AdjustmentRecord{{Type: domain.AdjustmentExpense, Amount: 999}}
+	filter := ReportFilter{Month: "2026-05", CustomerID: 18}
+	d, err := NewService(repo).DashboardForScope(context.Background(), filter)
+	if err != nil || repo.lastTotalsFilter != filter || repo.lastSourceFilter != filter || len(d.Report.AppliedAdjustments) > 0 {
+		t.Fatalf("totals=%+v source=%+v adjusted=%v err=%v", repo.lastTotalsFilter, repo.lastSourceFilter, d.Report.AppliedAdjustments, err)
+	}
+}

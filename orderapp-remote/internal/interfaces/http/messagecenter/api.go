@@ -23,9 +23,14 @@ func (a api) listNotifications(c echo.Context) error {
 	if employeeID <= 0 {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "employee required"})
 	}
+	customerID, ok := support.OptionalCustomerID(c)
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "客户编号无效"})
+	}
 	limit := support.IntParam(c, "limit", 20)
 	afterID, _ := strconv.ParseInt(strings.TrimSpace(c.QueryParam("after_id")), 10, 64)
 	rows, err := a.svc.ListNotifications(c.Request().Context(), app.NotificationQuery{
+		CustomerID: customerID,
 		EmployeeID: employeeID,
 		Channel:    strings.TrimSpace(c.QueryParam("channel")),
 		Status:     strings.TrimSpace(c.QueryParam("status")),

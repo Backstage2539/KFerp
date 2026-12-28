@@ -54,7 +54,12 @@ func registerFinanceAPI(e *echo.Echo, svc Service, customerAccounts CustomerAcco
 	})
 
 	e.GET("/api/finance/dashboard", func(c echo.Context) error {
-		resp, err := svc.Dashboard(c.Request().Context(), monthParam(c))
+		filter, err := reportFilterFromRequest(c, customerAccounts)
+		if err != nil {
+			return jsonError(c, financeFilterErrorStatus(err), err)
+		}
+		filter.Month = monthParam(c)
+		resp, err := svc.DashboardForScope(c.Request().Context(), filter)
 		if err != nil {
 			return jsonError(c, http.StatusBadRequest, err)
 		}

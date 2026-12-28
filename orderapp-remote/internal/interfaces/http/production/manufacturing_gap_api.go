@@ -153,10 +153,15 @@ func registerManufacturingGapAPI(e *echo.Echo, productionSvc *productionapp.Serv
 	})
 
 	e.GET("/api/produce/quality-inspections", func(c echo.Context) error {
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
 		rows, err := productionSvc.ListQualityInspections(c.Request().Context(), productionapp.QualityInspectionQuery{
-			Scope:  c.QueryParam("scope"),
-			Result: c.QueryParam("result"),
-			Limit:  parseInt(c.QueryParam("limit")),
+			CustomerID: customerID,
+			Scope:      c.QueryParam("scope"),
+			Result:     c.QueryParam("result"),
+			Limit:      parseInt(c.QueryParam("limit")),
 		})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})

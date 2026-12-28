@@ -266,9 +266,45 @@ func setDefaultProductionBomOutputAPI(c echo.Context, bomSvc *bomapp.Service, ou
 	return c.JSON(http.StatusOK, row)
 }
 
+func bomOwnerParam(c echo.Context) (*int64, error) {
+	values, present := c.QueryParams()["owner_customer_id"]
+	if !present {
+		return nil, nil
+	}
+	if len(values) != 1 {
+		return nil, errors.New("BOM 归属无效")
+	}
+	raw := values[0]
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return nil, errors.New("BOM 归属无效")
+	}
+	return &id, nil
+}
+
 func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
+	rolloutScope := func(c echo.Context) (*int64, map[int64]bool, error) {
+		owner, err := bomOwnerParam(c)
+		if err != nil || owner == nil {
+			return nil, nil, err
+		}
+		ids, err := bomSvc.RolloutBomIDsForOwner(c.Request().Context(), *owner)
+		return owner, ids, err
+	}
 	e.GET("/api/production-bom-spec-templates", func(c echo.Context) error {
-		rows, err := bomSvc.ListProductionBomSpecTemplates(c.Request().Context())
+		ownerID, err := bomOwnerParam(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		var owners []int64
+		if ownerID != nil {
+			owners = []int64{*ownerID}
+			// A customer BOM can use a shared factory specification template.
+			if *ownerID > 0 && c.QueryParam("include_factory") == "true" {
+				owners = append(owners, 0)
+			}
+		}
+		rows, err := bomSvc.ListProductionBomSpecTemplatesForOwners(c.Request().Context(), owners)
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		}
@@ -309,6 +345,10 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		if err != nil || id <= 0 {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid spec_template_id"})
 		}
+		ownerID, err := bomOwnerParam(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
 		versionID, _ := strconv.ParseInt(c.QueryParam("version_id"), 10, 64)
 		row, err := bomSvc.GetProductionBomSpecTemplate(c.Request().Context(), id, versionID)
 		if err != nil {
@@ -316,6 +356,9 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 				return c.JSON(http.StatusNotFound, ErrorResponse{Error: "specification template not found"})
 			}
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		if ownerID != nil && row.OwnerCustomerID != *ownerID {
+			return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该规格模板"})
 		}
 		return c.JSON(http.StatusOK, row)
 	})
@@ -357,9 +400,22 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		if err != nil || id <= 0 {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid spec_template_version_id"})
 		}
+		owner, ids, err := rolloutScope(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
 		result, err := bomSvc.PreviewSpecTemplateRollout(c.Request().Context(), id)
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		if owner != nil {
+			filtered := make([]bomapp.TemplateRolloutRow, 0)
+			for _, row := range result.Rows {
+				if ids[row.BomID] {
+					filtered = append(filtered, row)
+				}
+			}
+			result.Rows = filtered
 		}
 		return c.JSON(http.StatusOK, result)
 	})
@@ -373,6 +429,18 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid request"})
 		}
 		req.VersionID, req.Actor = id, support.ActorOf(c)
+		owner, ids, err := rolloutScope(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		if owner != nil {
+			for _, target := range req.Targets {
+				if !ids[target.BomID] {
+					return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "下发目标不属于当前归属"})
+				}
+			}
+			req.OwnerCustomerID = owner
+		}
 		result, err := bomSvc.ApplySpecTemplateRollout(c.Request().Context(), req)
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
@@ -506,13 +574,9 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 	e.GET("/api/production-boms", func(c echo.Context) error {
 		outputID, _ := strconv.ParseInt(c.QueryParam("output_id"), 10, 64)
 		componentID, _ := strconv.ParseInt(c.QueryParam("component_id"), 10, 64)
-		var ownerID *int64
-		if raw := c.QueryParam("owner_customer_id"); raw != "" {
-			id, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || id < 0 {
-				return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "BOM 归属无效"})
-			}
-			ownerID = &id
+		ownerID, err := bomOwnerParam(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
 		rows, err := bomSvc.ListProductionBoms(c.Request().Context(), bomapp.ProductionBomFilter{OwnerCustomerID: ownerID,
 			OutputType:    c.QueryParam("output_type"),
@@ -575,14 +639,12 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 			}
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
-		if raw := c.QueryParam("owner_customer_id"); raw != "" {
-			owner, parseErr := strconv.ParseInt(raw, 10, 64)
-			if parseErr != nil || owner < 0 {
-				return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "BOM 归属无效"})
-			}
-			if row.OwnerCustomerID == nil || *row.OwnerCustomerID != owner {
-				return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该 BOM"})
-			}
+		ownerID, err := bomOwnerParam(c)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		}
+		if ownerID != nil && (row.OwnerCustomerID == nil || *row.OwnerCustomerID != *ownerID) {
+			return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该 BOM"})
 		}
 		return c.JSON(http.StatusOK, row)
 	})

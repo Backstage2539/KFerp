@@ -1144,3 +1144,55 @@ test('切换客户清空展开状态，前一客户的迟到响应和归属不�
     document.body.innerHTML = '<div id="app"></div>'
   }
 })
+
+test('创建器归属一次选择本公司、模板待定或客户，输入搜索词不修改原归属', async t => {
+  const { component } = await loadComponent('../components/ProductCreatorCustomerPicker.vue')
+  const owner = ref({ owner: 'factory', customer_id: 0 })
+  const choices = []
+  const options = [{ id: 22, name: '甲客户' }, { id: 19, name: '停用', active: false }, { id: 3, name: '工厂自营' }]
+  t.mock.method(globalThis, 'fetch', async () => response({ rows: [{ id: 713, name: '偏远客户', contact: '赵经理' }] }))
+  const app = createApp({ render: () => h(component, {
+    owner: owner.value.owner, modelValue: owner.value.customer_id, options, allowDeferred: true,
+    onOwnerChange: choice => { choices.push(choice); owner.value = choice },
+  }) })
+  const el = document.createElement('div')
+  const choose = async text => {
+    const option = [...el.querySelectorAll('[role=option]')].find(item => item.textContent.includes(text))
+    assert.ok(option, '未找到 ' + text)
+    option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await flush()
+  }
+  try {
+    app.mount(el)
+    await flush()
+    const input = el.querySelector('[role=combobox]')
+    assert.equal(input.value, '本公司')
+    input.dispatchEvent(new Event('focus'))
+    await flush()
+    assert.deepEqual([...el.querySelectorAll('[role=option] strong')].map(item => item.textContent), ['本公司', '客户（由使用者选择）', '甲客户'])
+    await choose('由使用者选择')
+    assert.deepEqual(owner.value, { owner: 'customer', customer_id: 0 })
+    input.value = '赵经理'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 260))
+    await flush()
+    assert.equal(choices.length, 1)
+    await choose('偏远客户')
+    assert.deepEqual(owner.value, { owner: 'customer', customer_id: 713 })
+    assert.equal(input.value, '偏远客户')
+    input.value = '找不到的客户'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    assert.equal(el.querySelector('[role=option]'), null)
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+    await flush()
+    assert.equal(input.value, '偏远客户')
+    el.querySelector('.select-clear').click()
+    await flush()
+    assert.equal(choices.length, 2)
+    await choose('本公司')
+    assert.deepEqual(owner.value, { owner: 'factory', customer_id: 0 })
+  } finally {
+    app.unmount()
+  }
+})

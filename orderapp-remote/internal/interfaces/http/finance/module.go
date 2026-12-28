@@ -14,7 +14,7 @@ type Service interface {
 	Settings(context.Context, string) (appfinance.SettingsSnapshot, error)
 	SaveSettings(context.Context, appfinance.SettingsSnapshot, string) (appfinance.SettingsSnapshot, error)
 	SwitchClosingMode(context.Context, appfinance.SwitchClosingModeCommand) (appfinance.SettingsSnapshot, error)
-	Dashboard(context.Context, string) (appfinance.Dashboard, error)
+	DashboardForScope(context.Context, appfinance.ReportFilter) (appfinance.Dashboard, error)
 	CreateExpense(context.Context, appfinance.CreateExpenseCommand) (appfinance.Expense, error)
 	ListExpenses(context.Context, appfinance.ExpenseFilter) ([]appfinance.Expense, error)
 	ListExpenseEmployees(context.Context) ([]appfinance.ExpenseEmployee, error)

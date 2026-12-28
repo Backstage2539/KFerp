@@ -6273,3 +6273,20 @@ func TestOrderQuoteTraceIncludesPublicationOwnershipAndDate(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestCustomerViewRejectsOrderFromAnotherCustomer(t *testing.T) {
+	e := echo.New()
+	registerOrderAPI(e, salesapp.NewService(&capturingOrderDetailRepo{}), nil)
+	for _, path := range []string{"/api/orders/88/detail?", "/api/order/form?edit_id=88&"} {
+		for _, tc := range []struct {
+			customer string
+			status   int
+		}{{"152", 200}, {"151", 404}} {
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest("GET", path+"customer_id="+tc.customer, nil))
+			if rec.Code != tc.status {
+				t.Fatalf("path=%s customer=%s status=%d", path, tc.customer, rec.Code)
+			}
+		}
+	}
+}

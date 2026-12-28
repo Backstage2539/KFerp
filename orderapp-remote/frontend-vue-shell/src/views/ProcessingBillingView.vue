@@ -13,10 +13,9 @@
       <div class="form-grid">
         <label>
           <span>选择客户</span>
-          <select v-model.number="billing.customer_id" @change="onCustomerChange">
-            <option :value="0">请选择客户</option>
-            <option v-for="row in customers" :key="row.customer_id || row.id" :value="Number(row.customer_id || row.id)">{{ row.customer_name || row.name }}</option>
-          </select>
+          <strong v-if="customerContextId">{{ customerContextLabel || `客户 #${customerContextId}` }}</strong>
+          <SearchableSelect v-else v-model="billing.customer_id" :options="customers" :option-meta="customerOptionMeta"
+            placeholder="搜索客户名称" @update:model-value="onCustomerChange" />
         </label>
         <label>
           <span>费用模板</span>
@@ -130,8 +129,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 
+import SearchableSelect from '../components/SearchableSelect.vue'
+import { customerOptionMeta } from '../lib/workspace-mode'
 import { basisLabel } from '../lib/processing-fee-basis'
 
+const props = defineProps({
+  customerContextId: { type: Number, default: 0 },
+  customerContextLabel: { type: String, default: '' },
+})
 const customers = ref([])
 const billingTemplates = ref([])
 const candidates = ref([])
@@ -140,7 +145,7 @@ const billingLoading = ref(false)
 const billingError = ref('')
 const billingOK = ref('')
 const billingAccessDenied = ref(false)
-const billing = reactive({ customer_id: 0, template_id: 0, work_order_ids: [] })
+const billing = reactive({ customer_id: props.customerContextId, template_id: 0, work_order_ids: [] })
 const billingRuns = ref([])
 const lifecycleLoading = ref(false)
 const adjustment = reactive({ billing_run_id: 0, reason: '', work_order_id: 0, fee_type: 'labor', fee_name: '', amount: 0 })
@@ -162,7 +167,9 @@ async function loadBillingOptions() {
   try {
     const data = await apiGet('/api/finance/customer-processing-billing/options')
     billingTemplates.value = data.options?.templates || []
-    customers.value = data.options?.customers || []
+    customers.value = props.customerContextId ? [] : (data.options?.customers || []).map(row => ({
+      ...row, id: Number(row.customer_id || row.id), name: row.customer_name || row.name,
+    }))
     if (!billableTemplates.value.some((row) => Number(row.id) === Number(billing.template_id))) {
       billing.template_id = billableTemplates.value.length ? Number(billableTemplates.value[0].id) : 0
       clearPreview()
@@ -186,8 +193,9 @@ async function loadBillingCandidates() {
   if (!Number(billing.customer_id)) return
   billingLoading.value = true; billingError.value = ''
   try {
-    const data = await apiGet(`/api/finance/customer-processing-billing/candidates?customer_id=${encodeURIComponent(billing.customer_id)}`)
-    candidates.value = data.rows || []
+    const customerID = billing.customer_id
+    const data = await apiGet(`/api/finance/customer-processing-billing/candidates?customer_id=${encodeURIComponent(customerID)}`)
+    if (billing.customer_id === customerID) candidates.value = data.rows || []
   } catch (err) { billingError.value = err.message || '加载已完工工单失败' }
   finally { billingLoading.value = false }
 }
@@ -219,8 +227,9 @@ async function loadBillingRuns() {
   if (!Number(billing.customer_id)) return
   lifecycleLoading.value = true; billingError.value = ''
   try {
-    const data = await apiGet(`/api/finance/customer-processing-billing/runs?customer_id=${encodeURIComponent(billing.customer_id)}`)
-    billingRuns.value = data.rows || []
+    const customerID = billing.customer_id
+    const data = await apiGet(`/api/finance/customer-processing-billing/runs?customer_id=${encodeURIComponent(customerID)}`)
+    if (billing.customer_id === customerID) billingRuns.value = data.rows || []
   } catch (err) { billingError.value = err.message || '加载账单生命周期失败' }
   finally { lifecycleLoading.value = false }
 }
@@ -267,7 +276,10 @@ async function submitAdjustment() {
   finally { lifecycleLoading.value = false }
 }
 
-onMounted(loadBillingOptions)
+onMounted(async () => {
+  await loadBillingOptions()
+  if (props.customerContextId && !billingAccessDenied.value && !billingError.value) await onCustomerChange()
+})
 </script>
 
 <style scoped src="./processing-billing.css"></style>

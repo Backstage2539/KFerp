@@ -152,7 +152,11 @@ func registerProductionFlowPages(e *echo.Echo, productionSvc *productionapp.Serv
 	})
 
 	e.GET("/api/produce/running", func(c echo.Context) error {
-		rows, err := productionSvc.ListRunning(c.Request().Context())
+		customerID, ok := support.OptionalCustomerID(c)
+		if !ok {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "客户编号无效，请重新选择客户"})
+		}
+		rows, err := productionSvc.ListRunningForCustomer(c.Request().Context(), customerID)
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 		}

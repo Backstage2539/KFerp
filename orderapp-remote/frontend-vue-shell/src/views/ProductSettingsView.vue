@@ -317,12 +317,12 @@
           </div>
           <p class="muted">客户商品只维护对外名称、编号和价格表展示；生产结构回到生产 BOM 维护，商品档案只提供库存对象和反查入口。</p>
           <div class="alias-filters alias-filter-row">
-            <label>
+            <label v-if="!isWorkspaceCustomerLocked">
               <span>客户</span>
               <SearchableSelect
                 v-model="selectedAliasCustomerID"
                 :options="customerSkuCustomers"
-                :option-label="customerOptionLabel"
+                :option-label="ownershipFilterOptionLabel"
                 :option-meta="customerOptionMeta"
                 :option-value="optionNumericValue"
                 placeholder="选择客户"
@@ -808,7 +808,7 @@
         </div>
         <p class="muted price-list-flat-row-note" aria-label="父商品 > 所在分类 > 上级分类逐级向上 > 价格表">商品价格表按分组勾选商品后生成平铺价格行；计价模式继承规则为：父商品 &gt; 所在分类 &gt; 上级分类逐级向上 &gt; 价格表，最近设置优先。阶梯模板在商品价格表维护。</p>
         </div>
-        <SpecPricingGroupManager v-if="showProductPriceManagementPane && activePriceManagementTab === 'groups'" :view-params="viewParams" />
+        <SpecPricingGroupManager v-if="showProductPriceManagementPane && activePriceManagementTab === 'groups'" :view-params="viewParams" :customer-context-id="workspaceCustomerID" />
       </div>
         </div>
       </div>
@@ -960,11 +960,18 @@
                 </select>
               </label>
               <label>
-                <span>客户范围（可选）</span>
-                <select v-model.number="pricingRuleTrialForm.customer_id">
-                  <option value="0">公共商品档案</option>
-                  <option v-for="customer in customers" :key="customer.id" :value="Number(customer.id || 0)">{{ customer.name || `客户 #${customer.id}` }}</option>
-                </select>
+                <span>{{ isWorkspaceCustomerLocked ? '试算客户' : '客户范围（可选）' }}</span>
+                <strong v-if="isWorkspaceCustomerLocked">{{ selectedSkuContextLabel }}</strong>
+                <SearchableSelect
+                  v-else
+                  :model-value="pricingRuleTrialForm.customer_id"
+                  :options="pricingTrialCustomerOptions"
+                  :option-label="ownershipFilterOptionLabel"
+                  :option-value="optionNumericValue"
+                  empty-value=""
+                  placeholder="公共商品档案或搜索客户名称"
+                  empty-text="没有匹配的客户"
+                  @update:model-value="pricingRuleTrialForm.customer_id = Number($event)" />
               </label>
               <label>
                 <span>临时加价率</span>
@@ -1435,20 +1442,16 @@
         </div>
         <div class="drawer-body">
           <form class="sku-create-form product-create-form product-drawer-form" @submit.prevent="createSku">
-            <label>
+            <label class="wide-field">
               <span>档案归属</span>
-              <select v-model="skuForm.ownership_type" required>
-                <option value="" disabled>请选择档案归属</option>
-                <option value="factory">工厂公共商品</option>
-                <option value="customer">客户专属商品</option>
-              </select>
-            </label>
-            <label v-if="skuForm.ownership_type === 'customer'">
-              <span>归属客户</span>
-              <select v-model.number="skuForm.customer_id" required>
-                <option :value="0" disabled>请选择客户</option>
-                <option v-for="customer in customerSkuCustomers" :key="`product-owner-${customer.id}`" :value="Number(customer.id)">{{ customer.name }}</option>
-              </select>
+              <SearchableSelect
+                v-model="newProductOwner"
+                :options="newProductOwnerOptions"
+                :option-label="ownershipFilterOptionLabel"
+                option-value="value"
+                empty-value=""
+                placeholder="选“仅工厂”或搜索归属客户"
+                empty-text="没有匹配的客户" />
             </label>
             <label class="wide-field">
               <span>商品名称</span>
@@ -1469,8 +1472,8 @@
               </label>
             </template>
             <p class="muted wide-field new-product-bom-spec-hint">建档后请到 BOM 创建至少一个规格，并维护该规格的库存单位与完整配方；商品档案不再维护销售规格模板或派生子 SKU。</p>
-            <div class="form-actions">
-              <button class="primary" type="submit" :disabled="skuSaving">创建新商品档案</button>
+            <div class="form-actions wide-field">
+              <button class="primary" type="submit" :disabled="skuSaving || !newProductOwner">创建新商品档案</button>
             </div>
           </form>
         </div>
@@ -1481,7 +1484,16 @@
       <aside class="settings-drawer" aria-label="复制商品到客户">
         <div class="drawer-head"><h3>{{ catalogCopy.mode === 'all' ? '复制全部商品到客户' : `复制 ${catalogCopy.ids.length} 款商品到客户` }}</h3><button type="button" class="secondary" :disabled="catalogCopySaving" @click="catalogCopy.open = false">关闭</button></div>
         <form class="drawer-body" @submit.prevent="saveCustomerCatalogCopy">
-          <label><span>目标客户</span><SearchableSelect v-model="catalogCopy.customerID" :options="customerSkuCustomers" :option-label="customerOptionName" :option-value="optionNumericValue" placeholder="搜索并选择客户" /></label>
+          <label>
+            <span>目标客户</span>
+            <SearchableSelect
+              v-model="catalogCopy.customerID"
+              :options="customerSkuCustomers"
+              :option-label="ownershipFilterOptionLabel"
+              :option-value="optionNumericValue"
+              placeholder="搜索并选择客户"
+              empty-text="没有匹配的客户" />
+          </label>
           <p>{{ catalogCopy.mode === 'all' ? '复制全部启用的工厂公共商品，不受搜索、分类和分页影响。' : '复制所选商品及所属分类、完整上级分类。' }}</p>
           <p>保留已有客户商品名和分类名。共用原商品、规格和 BOM。</p>
           <button class="primary" type="submit" :disabled="catalogCopySaving || !catalogCopy.customerID">{{ catalogCopySaving ? '复制中' : '确认复制到客户' }}</button>
@@ -1494,10 +1506,12 @@
         <div class="drawer-body"><p>仅修改当前客户的分类名称。</p>
           <form class="form-row" @submit.prevent="copyCustomerClassification">
             <label><span>分类模板</span>
-              <select v-model.number="customerClassificationSource">
-                <option :value="0">选择分类模板</option>
-                <option v-for="group in businessGroups.filter(group => group.active !== false)" :key="group.id" :value="Number(group.id)">{{ group.name }}</option>
-              </select>
+              <SearchableSelect
+                v-model="customerClassificationSource"
+                :options="businessGroups.filter(group => group.active !== false)"
+                :option-value="optionNumericValue"
+                placeholder="搜索并选择分类模板"
+                empty-text="没有匹配的分类模板" />
             </label>
             <button class="secondary" type="submit" :disabled="catalogCopySaving || !customerClassificationSource">复制分类到客户</button>
           </form>
@@ -1524,10 +1538,15 @@
           <form v-if="customerAliasCreateMode === 'single'" class="customer-alias-form customer-alias-create-form" @submit.prevent="saveCustomerProductAlias">
             <label>
               <span>关联客户</span>
-              <select v-model.number="customerProductAliasForm.customer_id" required :disabled="productReferenceCustomerLocked" @change="syncProductReferenceFormForCustomer">
-                <option :value="0" disabled>请选择客户</option>
-                <option v-for="customer in customerSkuCustomers" :key="`reference-customer-${customer.id}`" :value="Number(customer.id)">{{ customer.name }}</option>
-              </select>
+              <SearchableSelect
+                v-model="customerProductAliasForm.customer_id"
+                :options="customerSkuCustomers"
+                :option-label="ownershipFilterOptionLabel"
+                :option-value="optionNumericValue"
+                :disabled="productReferenceCustomerLocked || isWorkspaceCustomerLocked"
+                placeholder="搜索并选择客户"
+                empty-text="没有匹配的客户"
+                @update:model-value="syncProductReferenceFormForCustomer" />
             </label>
             <label class="span-2">
               <span>绑定商品档案</span>
@@ -1562,7 +1581,7 @@
               <textarea v-model.trim="customerProductAliasForm.remark" rows="2" placeholder="例如贴牌、客户命名、展示用途"></textarea>
             </label>
             <div class="form-actions span-2">
-              <button class="primary" type="submit" :disabled="aliasSaving || loading">保存客户商品</button>
+              <button class="primary" type="submit" :disabled="aliasSaving || loading || !customerProductAliasForm.customer_id">保存客户商品</button>
             </div>
           </form>
           <div v-else class="customer-alias-batch-mode">
@@ -2119,6 +2138,7 @@ import {
 } from '../lib/product-spec-cutover'
 import { replaceHistoryURL } from '../lib/url-state'
 import { CUSTOMER_WORKSPACE_MODE, customerWorkspaceDisplayName, workspaceCustomerChangeEvent } from '../lib/workspace-mode'
+import { ownershipFilterOptions, ownershipFilterOptionLabel, ownerIDForFilter, ownershipFilterValue } from '../lib/ownership-filter.js'
 import { fetchAllCustomerOptions } from '../api/view-context'
 import { previewCustomerProcessingProduct } from '../api/customer-fulfillment.js'
 
@@ -2130,6 +2150,7 @@ const props = defineProps({
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },
 })
+const workspaceCustomerID = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE ? Number(props.customerContextId) || 0 : 0)
 const SKU_SETTINGS_FORM_DRAFT_SCOPE = FORM_DRAFT_SCOPES.skuSettings
 const UNCLASSIFIED_CATEGORY_MOVE_ID = -999999
 const DEFAULT_SKU_GROUP_PAGE_SIZE = 10
@@ -2318,7 +2339,7 @@ const aliasIndustryFieldSaving = ref(false)
 const aliasIndustryFieldAlias = ref(null)
 const aliasIndustryFieldForm = ref({ fields: [] })
 
-const skuContextCustomerID = computed(() => Number(selectedCustomerSkuCustomerID.value || 0))
+const skuContextCustomerID = computed(() => workspaceCustomerID.value || Number(selectedCustomerSkuCustomerID.value || 0))
 const catalogCustomerID = computed(() => customerCatalogCustomerID(skuOwnerFilter.value, skuContextCustomerID.value))
 const customerCatalogData = ref({ nodes: [], assignments: [] })
 const customerCatalogView = computed(() => customerCatalogProjection(customerCatalogData.value))
@@ -2330,7 +2351,7 @@ const customerCategoryNameDrafts = ref([])
 let customerCatalogLoadRevision = 0
 const productConfigTemplateForm = ref(defaultProductConfigTemplateForm())
 const classificationTemplateForm = ref(defaultClassificationTemplateForm())
-const isWorkspaceCustomerLocked = computed(() => props.workspaceMode === CUSTOMER_WORKSPACE_MODE && Number(props.customerContextId || 0) > 0)
+const isWorkspaceCustomerLocked = computed(() => workspaceCustomerID.value > 0)
 const selectedSkuContextLabel = computed(() => {
   const customerID = catalogCustomerID.value
   if (!customerID) return '全部商品'
@@ -2552,25 +2573,34 @@ const factorySkuRows = computed(() => productArchiveRowsWithSkus(sortRowsForCust
   skuTableRowsFromFlatProducts(products.value, categories.value, () => true),
   0,
 )))
-const customerSkuCustomers = computed(() => customerSkuCustomerOptions(customers.value))
-const productOwnershipFilterOptions = computed(() => [
-  { value: 'all', label: '全部' },
-  { value: 'factory', label: '工厂公共商品' },
-  ...customerSkuCustomers.value.map((customer) => ({
-    value: `customer:${Number(customer.id || 0)}`,
-    label: String(customer.name || `客户 #${customer.id}`),
-  })),
-])
-function ownershipFilterOptionLabel(option = {}) {
-  return String(option.label || '').trim()
-}
+const productOwnershipFilterOptions = computed(() => ownershipFilterOptions(customers.value))
+const newProductOwnerOptions = computed(() => productOwnershipFilterOptions.value.filter(option => option.value !== 'all'))
+const customerSkuCustomers = computed(() => newProductOwnerOptions.value.filter(option => option.id > 0))
+const pricingTrialCustomerOptions = computed(() => [{ id: 0, label: '公共商品档案' }, ...customerSkuCustomers.value])
+const newProductOwner = computed({
+  get() {
+    const form = skuForm.value
+    if (form.ownership_type === 'factory') return 'factory'
+    return form.ownership_type === 'customer' && form.customer_id > 0 ? ownershipFilterValue(form.customer_id) : ''
+  },
+  set(value) {
+    const id = ownerIDForFilter(value)
+    const form = skuForm.value
+    if (form.customer_id !== id) {
+      form.customer_display_name = ''
+      form.customer_item_code = ''
+    }
+    form.ownership_type = id === null ? '' : id === 0 ? 'factory' : 'customer'
+    form.customer_id = id || 0
+  },
+})
 const aliasCustomerLabel = computed(() => {
   const customerID = Number(selectedAliasCustomerID.value || 0)
   if (!customerID) return '请选择客户'
   return customerName(customerID) || `客户 #${customerID}`
 })
 const aliasProductOptions = computed(() => products.value
-  .filter((product) => product.active !== false)
+  .filter((product) => product.active !== false && (!workspaceCustomerID.value || !Number(product.customer_id) || Number(product.customer_id) === workspaceCustomerID.value))
   .slice()
   .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')) || Number(a.id || 0) - Number(b.id || 0)))
 const productProductionConfigIndustryTemplateOptions = computed(() => industryFieldTemplateOptionsForConfig(
@@ -2578,12 +2608,16 @@ const productProductionConfigIndustryTemplateOptions = computed(() => industryFi
   productProductionConfigForm.value,
 ))
 const productProductionConfigActiveBomOptions = computed(() => activeProductionBomOptions(productionBoms.value))
+const customerBomIDs = computed(() => new Set(productionBoms.value
+  .filter(row => Number(row.owner_customer_id) === workspaceCustomerID.value)
+  .map(bomUsageBomID)))
 const productProductionConfigBomUsageRows = computed(() => {
   const productID = Number(productProductionConfigProduct.value?.id || productProductionConfigForm.value.product_id || 0)
   const seen = new Set()
   const rows = []
   for (const row of productBomUsageByProductID.value[String(productID)] || []) {
     if (!isActiveBomUsageRow(row)) continue
+    if (isWorkspaceCustomerLocked.value && !customerBomIDs.value.has(bomUsageBomID(row))) continue
     const normalized = { relation_type: 'component', ...row }
     const key = bomUsageRowKey(normalized)
     if (seen.has(key)) continue
@@ -3267,7 +3301,7 @@ function defaultPricingRuleTrialForm(rule = {}) {
     pricing_rule_id: Number(form.id || 0),
     parent_product_id: 0,
     product_id: 0,
-    customer_id: 0,
+    customer_id: workspaceCustomerID.value,
     bom_version_id: 0,
     bom_spec_id: 0,
     bom_variant_id: 0,
@@ -3707,19 +3741,20 @@ async function loadAll({ strict = false } = {}) {
   loading.value = true
   error.value = ''
   try {
+    const customerID = workspaceCustomerID.value
     const [data, customerData, aliasData, industryData, productUsageData, aliasUsageData, productGroupSelectionData, materialData] = await Promise.all([
       apiGet('/api/product-settings'),
       fetchAllCustomerOptions(),
-      apiGet('/api/customer-product-aliases?active=all'),
+      customerID ? apiGet(`/api/customer-product-aliases?active=all&customer_id=${customerID}`) : apiGet('/api/customer-product-aliases?active=all'),
       apiGet('/api/industry-field-templates'),
       apiGet('/api/product-classification-template-usages/products'),
       apiGet('/api/product-classification-template-usages/customer-aliases'),
       apiGet('/api/business-group-feature-selections/product_catalog'),
-      apiGet('/api/materials?active=active&limit=500'),
+      apiGet('/api/materials?active=active&limit=500' + (customerID ? `&owner_customer_id=${customerID}` : '')),
     ])
     categories.value = (data.categories || []).map(decorateCategory)
     products.value = (data.products || []).map(decorateProduct)
-    materials.value = (materialData?.rows || []).map((row) => ({
+    materials.value = (materialData?.rows || []).filter(row => !customerID || Number(row.owner_customer_id ?? row.OwnerCustomerID) === customerID).map((row) => ({
       id: Number(row.id || row.ID || 0),
       code: row.code || row.Code || '',
       name: row.name || row.Name || '',
@@ -3761,14 +3796,14 @@ async function loadAll({ strict = false } = {}) {
       use_public_categories: Boolean(row.use_public_categories),
       use_public_gradient_templates: Boolean(row.use_public_gradient_templates),
     }))
-    productCustomerReferences.value = (data.product_customer_references || []).map((row) => ({
+    productCustomerReferences.value = (data.product_customer_references || []).filter(row => !customerID || Number(row.customer_id) === customerID).map((row) => ({
       ...row,
       id: Number(row.id || 0),
       product_id: Number(row.product_id || 0),
       customer_id: Number(row.customer_id || 0),
       active: row.active !== false,
     }))
-    customerProductAliases.value = mergeCustomerProductReferences(aliasData.rows || [], productCustomerReferences.value)
+    customerProductAliases.value = mergeCustomerProductReferences((aliasData.rows || []).filter(row => !customerID || Number(row.customer_id) === customerID), productCustomerReferences.value)
     customers.value = customerSkuCustomerOptions(customerData)
     syncSelectedCustomerSkuCustomer()
     syncSelectedAliasCustomer()
@@ -4176,7 +4211,7 @@ function handlePricingRuleTrialRuleChange() {
   const next = defaultPricingRuleTrialForm(pricingRuleTrialRule.value || {})
   next.parent_product_id = Number(previous.parent_product_id || 0)
   next.product_id = Number(previous.product_id || 0)
-  next.customer_id = Number(previous.customer_id || 0)
+  next.customer_id = workspaceCustomerID.value || Number(previous.customer_id || 0)
   next.quote_unit = String(previous.quote_unit || '')
   next.bom_version_id = 0
   next.bom_spec_id = Number(previous.bom_spec_id || 0) || 0
@@ -5672,9 +5707,13 @@ function activeProductCustomerReference(productID, customerID) {
 }
 
 function productCustomerReferenceSummary(product = {}) {
-  const activeRows = productCustomerReferences.value.filter((reference) => reference.active !== false && Number(reference.product_id || 0) === Number(product.id || 0))
-  if (!activeRows.length) return '仅工厂'
-  return activeRows.map((reference) => customerName(reference.customer_id) || `客户 #${reference.customer_id}`).join('、')
+  const owners = new Set()
+  if (Number(product.customer_id) > 0) owners.add(Number(product.customer_id))
+  for (const row of productCustomerReferences.value) {
+    if (row.active !== false && Number(row.product_id) === Number(product.id)) owners.add(Number(row.customer_id))
+  }
+  if (!owners.size) return '仅工厂'
+  return [...owners].map(id => customerName(id) || `客户 #${id}`).join('、')
 }
 
 function openProductReferenceEditor(product = {}) {
@@ -5682,10 +5721,10 @@ function openProductReferenceEditor(product = {}) {
   const contextCustomerID = Number(skuContextCustomerID.value || 0)
   const customerID = ownerCustomerID || contextCustomerID
   const existing = customerID > 0 ? activeProductCustomerReference(product.id, customerID) : null
-  selectedAliasCustomerID.value = 0
+  selectedAliasCustomerID.value = workspaceCustomerID.value
   productReferenceEditorActive.value = true
   productReferenceEditingProductID.value = Number(product.id || 0)
-  productReferenceCustomerLocked.value = ownerCustomerID > 0
+  productReferenceCustomerLocked.value = ownerCustomerID > 0 || isWorkspaceCustomerLocked.value
   customerAliasCreateMode.value = 'single'
   customerProductAliasForm.value = {
     ...defaultCustomerProductAliasForm(),
@@ -5757,10 +5796,6 @@ function productPriceRecordStatusLabel(record = {}) {
 
 function categoryName(id) {
   return flattenCategoryNodes(categories.value).find((category) => Number(category.id) === Number(id))?.name || ''
-}
-
-function customerOptionLabel(customer) {
-  return customer?.name || ''
 }
 
 function customerOptionMeta(customer) {
@@ -5903,7 +5938,12 @@ function priceSummaryLabel(summary = {}) {
   return `¥${priceNumber.toFixed(2)}${unit}${tier}${version}${updated}`
 }
 
+const catalogPriceAliases = computed(() => new Map(customerProductAliases.value
+  .filter(alias => alias.active !== false && Number(alias.customer_id) === catalogCustomerID.value)
+  .map(alias => [Number(alias.product_id), alias])))
+
 function productPriceSummaryLabel(row = {}) {
+  if (catalogCustomerID.value) return aliasPriceSummaryLabel(catalogPriceAliases.value.get(Number(row.id)))
   return priceSummaryLabel(row.price_summary || row.current_price_summary || row.latest_price_snapshot || {})
 }
 
@@ -6074,6 +6114,10 @@ function syncSelectedCustomerSkuCustomer() {
 }
 
 function syncSelectedAliasCustomer() {
+  if (isWorkspaceCustomerLocked.value) {
+    selectedAliasCustomerID.value = workspaceCustomerID.value
+    return
+  }
   const current = Number(selectedAliasCustomerID.value || 0)
   if (current > 0 && customers.value.some((customer) => Number(customer.id || 0) === current)) return
   const contextCustomerID = Number(selectedCustomerSkuCustomerID.value || props.customerContextId || 0)
@@ -6085,6 +6129,7 @@ function syncSelectedAliasCustomer() {
 }
 
 function applyWorkspaceCustomerContext() {
+  if (isWorkspaceCustomerLocked.value) selectedAliasCustomerID.value = workspaceCustomerID.value
   const nextCustomerID = nextSkuContextCustomerID(selectedCustomerSkuCustomerID.value, {
     workspaceMode: props.workspaceMode,
     customerContextID: props.customerContextId,
@@ -6501,7 +6546,8 @@ function returnToPreviousView() {
 
 async function loadProductionBomCatalog() {
   if (productionBoms.value.length) return
-  productionBoms.value = await apiGet('/api/production-boms') || []
+  const customerID = workspaceCustomerID.value
+  productionBoms.value = await apiGet(customerID ? `/api/production-boms?owner_customer_id=${customerID}` : '/api/production-boms') || []
 }
 
 async function loadProcessRoutes() {
@@ -7490,7 +7536,6 @@ function openCustomerAliasSection() {
 async function saveCustomerProductAlias() {
   const payload = buildProductCustomerReferencePayload({
     ...customerProductAliasForm.value,
-    customer_id: customerProductAliasForm.value.customer_id || selectedAliasCustomerID.value,
     customer_display_name: customerProductAliasForm.value.display_name,
   })
   if (!payload.customer_id) {
@@ -8315,7 +8360,6 @@ async function loadCustomerCatalog() {
   const data = await apiGet(`/api/product-settings/customer-catalog?customer_id=${customerID}`)
   if (revision === customerCatalogLoadRevision && catalogCustomerID.value === customerID) customerCatalogData.value = data
 }
-function customerOptionName(customer) { return customer.name || '' }
 function openCustomerCatalogCopy(mode, ids = []) {
   catalogCopy.value = { open: true, customerID: 0, mode, ids: [...new Set(ids.map(Number))] }
 }
@@ -8502,7 +8546,7 @@ async function applyProductSettingsViewParams(params = {}) {
   const productID = Number(params.open_product_config_id || params.return_product_id || 0)
   if (!productID) return
   const row = products.value.find((product) => Number(product.id || 0) === productID)
-  if (row) {
+  if (row && skuContextProductFilter(row)) {
     await openProductProductionConfig(row)
   }
 }
@@ -8520,6 +8564,7 @@ async function restorePricingRuleTrialReturnState(params = {}) {
   clearPricingRuleTrialReturnKeyFromURL()
   if (!state?.form) return false
   const formState = state.form || {}
+  if (isWorkspaceCustomerLocked.value && Number(formState.customer_id) !== workspaceCustomerID.value) return false
   const rule = activePricingRuleTrialOptionByID(formState.pricing_rule_id)
   if (!rule) {
     pricingRuleTrialError.value = '原价格计算模板已不可用，请重新选择'
@@ -8871,7 +8916,8 @@ th { background: #fbfaf8; position: sticky; top: 0; }
 .price-management-tabs button.active { color: #167641; border-bottom-color: #167641; font-weight: 600; }
 .settings-drawer-mask { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, .22); }
 .settings-drawer { width: min(760px, 94vw); height: 100%; overflow: auto; background: #fff; box-shadow: -12px 0 32px rgba(0, 0, 0, .16); padding: 16px; display: grid; grid-template-rows: auto 1fr; gap: 12px; }
-    .product-editor-drawer { width: min(820px, 94vw); }
+.product-editor-drawer { width: min(820px, 94vw); }
+.product-editor-drawer .drawer-head button { flex-shrink: 0; }
     .production-bom-binding-drawer { width: min(680px, 94vw); grid-template-rows: auto 1fr auto; }
     .product-production-config-drawer { width: min(980px, 96vw); grid-template-rows: auto 1fr auto; }
 .category-settings-drawer { width: min(920px, 96vw); }

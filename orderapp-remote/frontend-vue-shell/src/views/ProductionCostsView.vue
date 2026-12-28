@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ProductionTopNav active-key="productionCosts" />
+    <ProductionTopNav v-if="!props.customerContextId" active-key="productionCosts" />
 
     <section class="panel">
       <div class="panel-head">
@@ -70,12 +70,14 @@
 </template>
 
 <script setup>
+import { productionCustomerPath } from '../lib/production-customer.js'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet } from '../api/client'
 import ProductionTopNav from '../components/ProductionTopNav.vue'
 import { visibleProductionTraceLinks } from '../lib/production-costs'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   viewParams: { type: Object, default: () => ({}) },
 })
 
@@ -109,8 +111,8 @@ async function load() {
   error.value = ''
   try {
     const [costData, traceData] = await Promise.all([
-      apiGet('/api/produce/costs'),
-      apiGet(traceEndpoint()),
+      apiGet(productionCustomerPath('/api/produce/costs', props.customerContextId)),
+      apiGet(productionCustomerPath(traceEndpoint(), props.customerContextId)),
     ])
     rows.value = costData.rows || []
     traceAnalytics.value = traceData || { trace_links: [], cost_variance: [], abnormal_losses: [] }

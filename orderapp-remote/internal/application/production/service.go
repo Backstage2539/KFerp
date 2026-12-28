@@ -434,6 +434,8 @@ type UpdateProductionPlanCommand struct {
 }
 
 type ProductionPlanQuery struct {
+	CustomerID int64
+
 	Status    string
 	TimeField string
 	From      string
@@ -442,6 +444,7 @@ type ProductionPlanQuery struct {
 }
 
 type ProductionPlanRow struct {
+	PartialView bool   `json:"partial_view,omitempty"`
 	ID          int64  `json:"id"`
 	PlanNo      string `json:"plan_no"`
 	SourceType  string `json:"source_type"`
@@ -590,6 +593,7 @@ type WorkOrderOperationSplitsResult struct {
 }
 
 type ProductionPlanDetail struct {
+	PartialView               bool                             `json:"partial_view,omitempty"`
 	PickingVersion            int                              `json:"picking_version"`
 	SupplyPlan                json.RawMessage                  `json:"multilevel_plan,omitempty"`
 	SupplyAllocations         []ProductionSupplyAllocation     `json:"supply_allocations"`
@@ -897,6 +901,7 @@ type WorkOrderIssueMaterialsCommand struct {
 }
 
 type ProductionLogsQuery struct {
+	CustomerID    int64
 	From          string
 	To            string
 	ProductID     int64
@@ -949,9 +954,11 @@ type ProductionLogsResult struct {
 }
 
 type WorkOrderQuery struct {
-	ID     int64
-	Status string
-	Limit  int
+	ProductionPlanID int64
+	CustomerID       int64
+	ID               int64
+	Status           string
+	Limit            int
 }
 
 type WorkOrderDependencyRow struct {
@@ -1056,6 +1063,7 @@ type WorkOrderRow struct {
 }
 
 type JobCardQuery struct {
+	CustomerID   int64
 	WorkOrderID  int64
 	WorkOrderIDs []int64
 	Status       string
@@ -1135,6 +1143,7 @@ type JobCardRow struct {
 }
 
 type ProductionWorkstationOverviewQuery struct {
+	CustomerID int64
 	Limit      int
 	EmployeeID int64
 	Scope      string
@@ -1601,6 +1610,7 @@ type MRPSuggestionResult struct {
 }
 
 type ProductionTraceAnalyticsQuery struct {
+	CustomerID  int64
 	WorkOrderID int64
 	BatchID     string
 	Limit       int
@@ -1676,6 +1686,7 @@ type JobCardActualsCommand struct {
 }
 
 type BatchCostQuery struct {
+	CustomerID    int64
 	RunningItemID int64
 	Limit         int
 }
@@ -1987,9 +1998,10 @@ type QualityInspectionCommand struct {
 }
 
 type QualityInspectionQuery struct {
-	Scope  string
-	Result string
-	Limit  int
+	CustomerID int64
+	Scope      string
+	Result     string
+	Limit      int
 }
 
 type QualityInspectionRow struct {
@@ -2227,6 +2239,19 @@ func (s *Service) ConfirmDeduct(ctx context.Context, batchID, operator string) (
 
 func (s *Service) ListRunning(ctx context.Context) ([]RunningItem, error) {
 	return s.repo.ListRunning(ctx)
+}
+
+func (s *Service) ListRunningForCustomer(ctx context.Context, customerID int64) ([]RunningItem, error) {
+	if customerID == 0 {
+		return s.ListRunning(ctx)
+	}
+	repo, ok := s.repo.(interface {
+		ListRunningForCustomer(context.Context, int64) ([]RunningItem, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("当前服务不支持按客户查询生产批次")
+	}
+	return repo.ListRunningForCustomer(ctx, customerID)
 }
 
 func (s *Service) Finish(ctx context.Context, cmd FinishCommand) (FinishResult, error) {
@@ -3217,14 +3242,18 @@ func workOrderMaterialConsumptionBalances(entries []WorkOrderLedgerEntryRow) map
 }
 
 func (s *Service) GetWorkOrderDetail(ctx context.Context, id int64) (WorkOrderDetail, error) {
+	return s.GetWorkOrderDetailForCustomer(ctx, id, 0)
+}
+
+func (s *Service) GetWorkOrderDetailForCustomer(ctx context.Context, id, customerID int64) (WorkOrderDetail, error) {
 	if id <= 0 {
 		return WorkOrderDetail{}, fmt.Errorf("work_order_id required")
 	}
-	workOrders, err := s.ListWorkOrders(ctx, WorkOrderQuery{ID: id, Limit: 1})
+	workOrders, err := s.ListWorkOrders(ctx, WorkOrderQuery{ID: id, CustomerID: customerID, Limit: 1})
 	if err != nil {
 		return WorkOrderDetail{}, err
 	}
-	if len(workOrders) == 0 {
+	if len(workOrders) == 0 || (customerID > 0 && workOrders[0].CustomerID != customerID) {
 		return WorkOrderDetail{}, fmt.Errorf("work order not found")
 	}
 	wo := workOrders[0]
@@ -3255,11 +3284,11 @@ func (s *Service) GetWorkOrderDetail(ctx context.Context, id int64) (WorkOrderDe
 	logs := ProductionLogsResult{Rows: []ProductionLogRow{}}
 	costs := []BatchCostRow{}
 	if wo.RunningItemID > 0 {
-		logs, err = s.ListProductionLogs(ctx, ProductionLogsQuery{RunningItemID: wo.RunningItemID, Limit: 50})
+		logs, err = s.ListProductionLogs(ctx, ProductionLogsQuery{CustomerID: customerID, RunningItemID: wo.RunningItemID, Limit: 50})
 		if err != nil {
 			return WorkOrderDetail{}, err
 		}
-		costs, err = s.ListBatchCosts(ctx, BatchCostQuery{RunningItemID: wo.RunningItemID, Limit: 1})
+		costs, err = s.ListBatchCosts(ctx, BatchCostQuery{CustomerID: customerID, RunningItemID: wo.RunningItemID, Limit: 1})
 		if err != nil {
 			return WorkOrderDetail{}, err
 		}
@@ -3268,7 +3297,7 @@ func (s *Service) GetWorkOrderDetail(ctx context.Context, id int64) (WorkOrderDe
 	if len(costs) > 0 {
 		cost = costs[0]
 	}
-	qualityRows, err := s.ListQualityInspections(ctx, QualityInspectionQuery{Scope: "work_order", Limit: 200})
+	qualityRows, err := s.ListQualityInspections(ctx, QualityInspectionQuery{CustomerID: customerID, Scope: "work_order", Limit: 200})
 	if err != nil {
 		return WorkOrderDetail{}, err
 	}
@@ -3280,6 +3309,19 @@ func (s *Service) GetWorkOrderDetail(ctx context.Context, id int64) (WorkOrderDe
 	}
 	if err = s.loadTaskCustomerNotes(ctx, jobCards); err != nil {
 		return WorkOrderDetail{}, err
+	}
+	if customerID > 0 {
+		for i := range jobCards {
+			card := &jobCards[i]
+			card.OrderNos = wo.OrderNos
+			notes := make([]operationnote.CustomerNote, 0, len(card.CustomerNotes))
+			for _, note := range card.CustomerNotes {
+				if note.CustomerID == customerID {
+					notes = append(notes, note)
+				}
+			}
+			card.CustomerNotes = notes
+		}
 	}
 	return WorkOrderDetail{
 		StartedMaterialCost: startedMaterialCost,
@@ -3763,11 +3805,11 @@ func (s *Service) ProductionWorkstationOverview(ctx context.Context, query Produ
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	workOrders, err := s.ListWorkOrders(ctx, WorkOrderQuery{Limit: limit})
+	workOrders, err := s.ListWorkOrders(ctx, WorkOrderQuery{CustomerID: query.CustomerID, Limit: limit})
 	if err != nil {
 		return ProductionWorkstationOverview{}, err
 	}
-	jobCards, err := s.ListJobCards(ctx, JobCardQuery{Limit: limit, ActiveOnly: true})
+	jobCards, err := s.ListJobCards(ctx, JobCardQuery{CustomerID: query.CustomerID, Limit: limit, ActiveOnly: true})
 	if err != nil {
 		return ProductionWorkstationOverview{}, err
 	}
@@ -3782,7 +3824,7 @@ func (s *Service) ProductionWorkstationOverview(ctx context.Context, query Produ
 	}
 	if len(activeWorkOrderIDs) > 0 {
 		for _, status := range []string{"completed", "cancelled"} {
-			history, historyErr := s.ListJobCards(ctx, JobCardQuery{WorkOrderIDs: activeWorkOrderIDs, Status: status, Limit: limit})
+			history, historyErr := s.ListJobCards(ctx, JobCardQuery{CustomerID: query.CustomerID, WorkOrderIDs: activeWorkOrderIDs, Status: status, Limit: limit})
 			if historyErr != nil {
 				return ProductionWorkstationOverview{}, historyErr
 			}
@@ -3835,6 +3877,9 @@ func (s *Service) ProductionWorkstationOverview(ctx context.Context, query Produ
 				card.AssignedEmployeeID = assignment.EmployeeID
 				card.AssignedTo = assignment.EmployeeName
 			}
+		}
+		if query.CustomerID > 0 {
+			card.OrderNos = workOrder.OrderNos
 		}
 		tasks = append(tasks, productionTaskFromJobCard(card, workOrder))
 	}
@@ -4051,7 +4096,14 @@ func (s *Service) ListWorkOrders(ctx context.Context, query WorkOrderQuery) ([]W
 	if query.Limit <= 0 || query.Limit > 500 {
 		query.Limit = 200
 	}
-	return s.repo.ListWorkOrders(ctx, query)
+	rows, err := s.repo.ListWorkOrders(ctx, query)
+	if err == nil && query.CustomerID > 0 {
+		for i := range rows {
+			row := &rows[i]
+			row.RelatedOrders, row.OrderNos = customerOrders(row.RelatedOrders, row.OrderNos, query.CustomerID)
+		}
+	}
+	return rows, err
 }
 
 func (s *Service) ListJobCards(ctx context.Context, query JobCardQuery) ([]JobCardRow, error) {

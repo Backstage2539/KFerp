@@ -22,7 +22,7 @@
 
     <section class="tab-panel" role="tabpanel">
       <KeepAlive>
-        <component :is="activeComponent" embedded :view-params="props.viewParams" />
+        <component :is="activeComponent" embedded :view-params="props.viewParams" :customer-context-id="props.customerContextId" />
       </KeepAlive>
     </section>
   </div>
@@ -36,6 +36,7 @@ import QualityInspectionsView from './QualityInspectionsView.vue'
 import WorkOrdersView from './WorkOrdersView.vue'
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   viewParams: { type: Object, default: () => ({}) },
 })
 
@@ -46,7 +47,7 @@ const tabs = [
   { key: 'quality', label: '生产质检', component: markRaw(QualityInspectionsView) },
 ]
 
-const activeTab = ref(props.viewParams.tab === 'acceptance' ? 'orders' : tabs[0].key)
+const activeTab = ref(props.viewParams.tab === 'acceptance' ? 'orders' : tabs.find(tab => tab.key === props.viewParams.tab)?.key || tabs[0].key)
 watch(()=>props.viewParams.tab,value=>{if(value==='acceptance'){activeTab.value='orders';return}if(tabs.some(t=>t.key===value))activeTab.value=value})
 const activeComponent = computed(() => tabs.find((tab) => tab.key === activeTab.value)?.component || tabs[0].component)
 function selectTab(key) {

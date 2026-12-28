@@ -483,6 +483,7 @@ type fakeFinanceService struct {
 	mode                    string
 	lastListFilter          appfinance.ExpenseFilter
 	lastDraftReportFilter   appfinance.ReportFilter
+	lastDashboardFilter     appfinance.ReportFilter
 	lastClosingReviewFilter appfinance.ReportFilter
 	lastDrilldownFilter     appfinance.ReportFilter
 	taxLedgerErr            error
@@ -541,7 +542,8 @@ func (s *fakeFinanceService) SwitchClosingMode(_ context.Context, cmd appfinance
 	return appfinance.SettingsSnapshot{Settings: settings, CanManageCloseMode: true}, nil
 }
 
-func (s *fakeFinanceService) Dashboard(context.Context, string) (appfinance.Dashboard, error) {
+func (s *fakeFinanceService) DashboardForScope(_ context.Context, filter appfinance.ReportFilter) (appfinance.Dashboard, error) {
+	s.lastDashboardFilter = filter
 	report := domain.BuildMonthlyReport(domain.DefaultSettings(), domain.MonthlySourceTotals{Month: "2026-05", RevenueTaxInclusive: 103000})
 	return appfinance.Dashboard{Report: report, Exceptions: []appfinance.Exception{{Code: "unclosed_month", Message: "本月未结账"}}}, nil
 }
@@ -725,5 +727,22 @@ func mustExecFinanceAPISQL(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	t.Helper()
 	if _, err := pool.Exec(ctx, sql); err != nil {
 		t.Fatalf("exec sql: %v\n%s", err, sql)
+	}
+}
+
+func TestFinanceDashboardCustomerScope(t *testing.T) {
+	e, svc := newFinanceTestEcho()
+	for _, tc := range []struct {
+		query  string
+		status int
+		id     int64
+	}{
+		{"&customer_id=bad", 400, 0}, {"&customer_id=18", 200, 18}, {"", 200, 0},
+	} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/finance/dashboard?month=2026-05"+tc.query, nil))
+		if rec.Code != tc.status || svc.lastDashboardFilter.CustomerID != tc.id || (rec.Code == 200 && svc.lastDashboardFilter.Month != "2026-05") {
+			t.Fatalf("dashboard %s status=%d filter=%+v", tc.query, rec.Code, svc.lastDashboardFilter)
+		}
 	}
 }

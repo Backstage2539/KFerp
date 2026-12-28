@@ -1,3 +1,5 @@
+import { isCustomerAccountActor } from './workspace-mode.js'
+
 export function actorHasFullViewAccess(actor) {
   if (!actor) return false
   if (actor.basic_auth_admin) return true
@@ -18,12 +20,8 @@ export function isViewAllowed(key, allowedViews) {
   return allowedViews.includes(key)
 }
 
-function isCustomerWorkspaceMode(options = {}) {
-  return String(options.workspaceMode || '').trim().toLowerCase() === 'customer' || isCustomerAccountMode(options.actor)
-}
-
 export function filterMenuGroups(groups, allowedViews, options = {}) {
-  const hideCustomerFulfillment = !!options.hideCustomerAccountFulfillment && isCustomerWorkspaceMode(options)
+  const hideCustomerFulfillment = !!options.hideCustomerAccountFulfillment && isCustomerAccountActor(options.actor)
   return (groups || [])
     .map((group) => ({
       ...group,

@@ -227,7 +227,11 @@ func (r Repository) ConfirmDeduct(ctx context.Context, batchID, operator string)
 }
 
 func (r Repository) ListRunning(ctx context.Context) ([]productionapp.RunningItem, error) {
-	rows, err := listRunningItems(ctx, r.pool, r.schema)
+	return r.ListRunningForCustomer(ctx, 0)
+}
+
+func (r Repository) ListRunningForCustomer(ctx context.Context, customerID int64) ([]productionapp.RunningItem, error) {
+	rows, err := listRunningItems(ctx, r.pool, r.schema, customerID)
 	if err != nil {
 		return nil, err
 	}

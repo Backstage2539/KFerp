@@ -94,6 +94,16 @@ func (r Repository) ListNotifications(ctx context.Context, query app.Notificatio
 	where := []string{"d.channel=$1", "d.status IN ('ready','delivered')"}
 	args := []any{query.Channel}
 	argn := 2
+	if query.CustomerID > 0 {
+		// Use the current owner even for legacy events without customer_id in the payload.
+		where = append(where, fmt.Sprintf(`(
+		    (e.source_type='order' AND EXISTS (SELECT 1 FROM %[1]s.orders o WHERE o.id=e.source_id AND o.customer_id=$%[2]d))
+		    OR (e.source_type='sample_request' AND EXISTS (SELECT 1 FROM %[1]s.sample_work_orders w WHERE w.request_id=e.source_id AND w.customer_id=$%[2]d))
+		    OR (e.source_type NOT IN ('order','sample_request') AND e.payload_json->>'customer_id'=($%[2]d::bigint)::text)
+		)`, r.schema, argn))
+		args = append(args, query.CustomerID)
+		argn++
+	}
 	if query.AfterID > 0 {
 		where = append(where, fmt.Sprintf("e.id > $%d", argn))
 		args = append(args, query.AfterID)

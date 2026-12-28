@@ -149,3 +149,22 @@ func TestMessageCenterAPISavesIMNeutralRule(t *testing.T) {
 		t.Fatalf("saved rule=%#v", svc.savedRule)
 	}
 }
+
+func TestCustomerViewNotificationScope(t *testing.T) {
+	svc := &fakeService{}
+	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error { c.Set("employee_id", int64(7)); return next(c) }
+	})
+	RegisterRoutes(e, Dependencies{MessageCenter: svc})
+	for _, tc := range []struct {
+		scope  string
+		status int
+	}{{"42", 200}, {"-1", 400}, {"", 400}, {"42&customer_id=41", 400}} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/message-center/notifications?customer_id="+tc.scope, nil))
+		if rec.Code != tc.status || (tc.status == 200 && svc.query.CustomerID != 42) {
+			t.Errorf("scope %q got %d", tc.scope, rec.Code)
+		}
+	}
+}

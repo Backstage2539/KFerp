@@ -21,7 +21,10 @@
         <section class="warehouse-list">
           <div class="list-title"><h4>虚拟仓库下的子仓库</h4><button type="button" class="secondary" :disabled="saving" @click="newWarehouse">新增</button></div>
           <div class="filters">
-            <label><span>客户范围</span><select v-model="customerFilter" :disabled="loading || saving" @change="loadPage(1)"><option value="">全部客户</option><option v-if="props.customerId > 0" :value="String(props.customerId)">当前客户</option><option value="0">未绑定客户</option></select></label>
+            <label><span>客户范围</span>
+              <SearchableSelect v-model="customerFilter" :options="customerFilterOptions" empty-value=""
+                :disabled="saving" placeholder="全部客户或搜索名称" :option-label="customerLabel" />
+            </label>
             <label><span>搜索仓库</span><input v-model.trim="query" :disabled="saving" placeholder="名称 / 编码" @keyup.enter="loadPage(1)" /></label>
             <button type="button" class="secondary" :disabled="loading || saving" @click="loadPage(1)">查询</button>
           </div>
@@ -39,7 +42,7 @@
   </Teleport>
 </template>
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SearchableSelect from './SearchableSelect.vue'
 import PaginationControls from './PaginationControls.vue'
 import { apiGet, apiSend } from '../api/client'
@@ -49,6 +52,14 @@ const emit = defineEmits(['close', 'changed'])
 const rows = ref([]), customers = ref([]), customerFilter = ref(props.customerId > 0 ? String(props.customerId) : ''), query = ref(''), page = ref(1), limit = ref(10), total = ref(0), loading = ref(false), saving = ref(false), error = ref(''), message = ref(''), pendingDeletion = ref(null), dialog = ref(null)
 const titleID = `virtual-warehouse-title-${Math.random().toString(36).slice(2)}`
 const form = ref(emptyForm())
+const customerFilterOptions = computed(() => [
+  { id: '', name: '全部客户' },
+  { id: '0', name: '未绑定客户' },
+  ...(props.customerId && !customers.value.some(row => row.id === props.customerId)
+    ? [{ id: props.customerId, name: '当前客户' }] : []),
+  ...customers.value,
+])
+watch(customerFilter, () => loadPage(1))
 let sequence = 0, active = true, previousFocus, previousOverflow
 function emptyForm() { return { code: '', name: '', kind: 'finished', description: '', customer_id: Number(props.customerId || 0), revision: 0 } }
 function customerLabel(row) { return [row.name, row.company_name, row.phone].filter(Boolean).join(' · ') }

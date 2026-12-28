@@ -1,7 +1,12 @@
 import { apiGet, apiSend } from './client'
 
 export function fetchERPNotifications(limit = 100) {
+  return fetchScopedERPNotifications(limit, 0)
+}
+
+export function fetchScopedERPNotifications(limit, customerID) {
   const url = new URL('/api/message-center/notifications', window.location.origin)
+  if (customerID > 0) url.searchParams.set('customer_id', String(customerID))
   url.searchParams.set('channel', 'erp_platform')
   url.searchParams.set('status', 'unread')
   url.searchParams.set('limit', String(limit))

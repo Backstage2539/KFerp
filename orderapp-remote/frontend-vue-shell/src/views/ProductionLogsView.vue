@@ -373,6 +373,7 @@ import {
 import { replaceHistoryURL } from "../lib/url-state";
 
 const props = defineProps({
+  customerContextId: { type: [Number, String], default: 0 },
   viewParams: { type: Object, default: () => ({}) },
 });
 const loading = ref(false);
@@ -451,6 +452,7 @@ async function loadLogs(query) {
     const url = new URL("/api/produce/logs", window.location.origin);
     for (const [key, value] of Object.entries(snapshot))
       if (value) url.searchParams.set(key, String(value));
+    if (props.customerContextId) url.searchParams.set("customer_id", String(props.customerContextId));
     const data = await apiGet(url);
     if (revision !== requestVersion) return;
     rows.value = data.rows || [];

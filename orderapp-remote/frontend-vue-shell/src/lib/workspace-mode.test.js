@@ -33,18 +33,22 @@ test('factory workspace keeps the existing primary ERP menu layout', () => {
   assert.equal(defaultWorkspaceEntryKey(groups), 'customers')
 })
 
-test('customer workspace keeps only customer-facing operations and finance', () => {
+test('staff customer view covers customer-owned business pages, without global settings', () => {
   const groups = menuGroupsForWorkspaceMode(menuGroups, CUSTOMER_WORKSPACE_MODE)
   const keys = primaryMenuKeys(groups)
 
   assert.deepEqual(groups.map((group) => group.id), [
     'customerAccount',
     'customerGoods',
+    'customerStock',
+    'customerProduction',
     'customerFinance',
   ])
   assert.deepEqual(groups.map((group) => group.name), [
     '客户账户',
     '客户商品与配方',
+    '客户库存',
+    '客户生产',
     '客户财务',
   ])
 
@@ -57,16 +61,16 @@ test('customer workspace keeps only customer-facing operations and finance', () 
     'productPriceManagement',
     'costing',
     'productionConfig',
-    'financeExpenses',
+    'customers', 'customerPortalSettings', 'sampleRequests',
+    'materials', 'stockOperations', 'stockOutboundLogs',
+    'productSpecTemplates', 'workstationView', 'productionFlow', 'produceLogs', 'productionCosts',
+    'financeDashboard', 'processingBilling', 'financeClosing', 'financeReport', 'financeExpenses',
   ]) {
     assert.ok(keys.includes(key), `${key} should be reachable in customer workspace`)
   }
 
   for (const key of [
-    'customerPortalSettings',
     'customerCapabilityTemplates',
-    'financeClosing',
-    'financeReport',
     'employees',
     'departments',
     'reqProduct',
@@ -79,8 +83,6 @@ test('customer workspace keeps only customer-facing operations and finance', () 
     'workOrders',
     'jobCards',
     'qualityInspections',
-    'produceLogs',
-    'productionCosts',
     'customerProductAliases',
     'bom',
     'productConfigTemplates',
@@ -95,6 +97,7 @@ test('customer workspace keeps only customer-facing operations and finance', () 
 
 test('customer login actors are detected from customer-only roles or portal view access', () => {
   assert.equal(isCustomerAccountActor({ basic_auth_admin: true }), false)
+  assert.equal(isCustomerAccountActor({ account_type: 'channel_customer', allowed_views: ['orders', 'customers'] }), true)
   assert.equal(isCustomerAccountActor({ roles: [{ code: 'admin' }] }), false)
   assert.equal(isCustomerAccountActor({ roles: [{ code: 'customer_processing_customer' }] }), true)
   assert.equal(isCustomerAccountActor({ roles: [{ code: 'customer_direct_ship_customer' }] }), true)

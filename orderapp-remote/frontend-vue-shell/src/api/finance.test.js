@@ -6,6 +6,7 @@ import {
   createFinanceAdjustment,
   createFinanceExpense,
   fetchFinanceDashboard,
+  fetchFinanceDailyLedger,
   fetchFinanceClosingReview,
   fetchFinanceExpenses,
   fetchFinanceReport,
@@ -76,5 +77,13 @@ test('finance API wrappers send settings, close-mode, expenses, close and adjust
       ['/api/finance/adjustments', 'POST'],
     ])
     assert.equal(JSON.parse(requests[2].init.body).mode, 'light_confirmation')
+  })
+})
+
+test('customer dashboard and daily ledger requests use the same exact ID', async () => {
+  await withMockFetch(async requests => {
+    await fetchFinanceDashboard('2026-05', 18)
+    await fetchFinanceDailyLedger({ month: '2026-05', customerId: 18 })
+    assert.deepEqual(requests.map(r => new URL(r.url).searchParams.get('customer_id')), ['18','18'])
   })
 })

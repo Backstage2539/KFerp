@@ -414,7 +414,7 @@ func (h orderAPIHandler) form(c echo.Context) error {
 		scopeCustomerForm(&resp, customerID)
 	}
 	if editID > 0 {
-		if data.EditData == nil {
+		if data.EditData == nil || (customerID > 0 && data.EditData.CustomerID != customerID) {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "order not found"})
 		}
 		resp.EditMode = true
@@ -434,6 +434,10 @@ func (h orderAPIHandler) detail(c echo.Context) error {
 	if err != nil || id <= 0 {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid id"})
 	}
+	customerID, valid := support.OptionalCustomerID(c)
+	if !valid {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid customer_id"})
+	}
 	load := h.sales.OrderForm
 	if strings.TrimSpace(c.QueryParam("lightweight")) == "1" {
 		// Drawers and inline previews only need the saved order and its type.
@@ -443,7 +447,7 @@ func (h orderAPIHandler) detail(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
-	if data.EditData == nil {
+	if data.EditData == nil || (customerID > 0 && data.EditData.CustomerID != customerID) {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "order not found"})
 	}
 	if support.CustomerFulfillmentOrderScopeLimited(c) {
