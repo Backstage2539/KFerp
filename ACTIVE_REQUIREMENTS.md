@@ -1,3 +1,9 @@
+### PR-841-OWNER-VIEW
+
+- 分支 codex/owner-view-1228，开发 Codex，验收 Van。目标 develop 与开发环境。
+- DEV-PR841-PICKER 归属搜索和档案锁定。DEV-PR841-VIEW 菜单、视图切换和客户业务过滤。DEV-PR841-STOCK 库存与批次。DEV-PR841-PRODUCTION 生产业务归属。
+- 开发中。验证 Vue 单测和接口请求、Go 接口、构建、本地交互、手册及部署检查。
+
 ### PR-839-ORDER-DETAIL-DATE
 
 - 分支 codex/order-detail-date-1228，目标 develop 和开发环境，Van 验收。
