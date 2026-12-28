@@ -177,11 +177,15 @@ func registerAdminPreviewAPI(e *echo.Echo, svc Service, customers CustomerMainte
 		}
 		result := make([]item, 0, len(rows.Rows))
 		for _, row := range rows.Rows {
-			owns := row.ResponsibleEmployeeID != nil && int64(*row.ResponsibleEmployeeID) == current.EmployeeID
-			if !row.Active || !row.PortalEnabled || (!owns && !principal.IsAdmin) {
+			var ownerID int64
+			if row.ResponsibleEmployeeID != nil {
+				ownerID = int64(*row.ResponsibleEmployeeID)
+			}
+			canAct := current.CanDelegateFor(ownerID)
+			if !row.Active || !row.PortalEnabled || (!canAct && !principal.IsAdmin) {
 				continue
 			}
-			result = append(result, item{ID: row.ID, Name: row.Name, CanAct: owns})
+			result = append(result, item{ID: row.ID, Name: row.Name, CanAct: canAct})
 		}
 		return c.JSON(http.StatusOK, map[string]any{"rows": result, "has_next": rows.HasNext})
 	})

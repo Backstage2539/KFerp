@@ -1,3 +1,10 @@
+### PR-831-ADMIN-CUSTOMER-DELEGATION
+
+- 分支 codex/admin-customer-delegation-1228，目标 develop / 开发环境，Van 验收。
+- DEV-PR831-AUTH 管理员可代办所有启用门户的有效客户，普通员工仅本人负责的客户。DEV-PR831-ENTRY 小程序入口提示与手册。
+- 变更检查、Go 后端、Vue 2,243 项及构建、小程序 834 项、隔离 PostgreSQL 专项 5 项均通过。覆盖目录、进入、逐请求授权、撤权、客户隔离、操作日志和旧会话。
+- 证据见 orderapp-remote/docs/acceptance/2026-12-28-admin-customer-delegation.md。待合入 develop 并部署开发环境。
+
 ### PR-830-CUSTOMER-DELEGATION
 
 - 分支 codex/customer-delegation-1227，目标 develop / 开发环境，Van 验收。

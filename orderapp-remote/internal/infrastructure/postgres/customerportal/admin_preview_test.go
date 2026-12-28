@@ -2,6 +2,7 @@ package customerportal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -254,5 +255,73 @@ func TestCustomerDelegationPostgresEmployeeAuditAndReassignment(t *testing.T) {
 	}
 	if _, err = svc.Me(ctx, issued.Token); err == nil {
 		t.Fatal("delegation survived employee logout")
+	}
+}
+
+func TestCustomerDelegationPostgresAdminScopeAuditAndRevocation(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newCustomerPortalTestDB(t)
+	ensureCustomerPortalERPBindingTestSchema(t, ctx, pool, schema)
+	repo := NewRepository(pool, schema)
+	svc := app.NewService(repo, nil)
+	var adminID, ownerID, assignedID, unassignedID int64
+	addEmployee := "INSERT INTO " + schema + ".company_employees(name,phone,account_type,department_id,active) VALUES($1,$2,'internal_employee',(SELECT id FROM " + schema + ".company_departments WHERE active LIMIT 1),true) RETURNING id"
+	if err := pool.QueryRow(ctx, addEmployee, "管理员", "13960009996").Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, addEmployee, "其他负责人", "13960009995").Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO "+schema+".employee_roles(employee_id,role_code) VALUES($1,'sales'),($1,'admin')", adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO "+schema+".customers(name,responsible_employee_id) VALUES('他人客户',$1) RETURNING id", ownerID).Scan(&assignedID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO "+schema+".customers(name) VALUES('未分配客户') RETURNING id").Scan(&unassignedID); err != nil {
+		t.Fatal(err)
+	}
+	seedEnabledCustomerPortalProfiles(t, ctx, pool, schema, assignedID, unassignedID)
+	login, err := repo.CreatePhoneVerifiedLoginSession(ctx, app.CreatePhoneVerifiedLoginSessionCommand{Identify: true, Registration: true, CredentialHash: strings.Repeat("a", 64), OpenID: "admin-delegate", Phone: "13960009996"})
+	if err != nil || login.AccountType != "employee" {
+		t.Fatalf("admin employee login: %v", err)
+	}
+	assigned, err := svc.StartCustomerDelegation(ctx, login.Token, assignedID)
+	if err != nil {
+		t.Fatalf("admin cannot act for another employee's customer: %v", err)
+	}
+	unassigned, err := svc.StartCustomerDelegation(ctx, login.Token, unassignedID)
+	if err != nil {
+		t.Fatalf("admin cannot act for unassigned customer: %v", err)
+	}
+	current, err := svc.Me(ctx, assigned.Token)
+	if err != nil || !current.CanActForCustomer || current.ActingEmployeeID != adminID || current.ResponsibleEmployeeID != ownerID || current.CurrentCustomerID != assignedID || current.EmployeeID != 0 || len(current.Roles) != 0 {
+		t.Fatalf("wrong admin delegation context: %+v %v", current, err)
+	}
+	row, err := svc.SaveRecipientAddress(ctx, assigned.Token, app.SaveCustomerRecipientAddressCommand{CustomerID: unassignedID, Actor: fmt.Sprintf("employee:%d", ownerID), RecipientName: "门店", Phone: "13800138000", DetailAddress: "测试路"})
+	if err != nil || row.CustomerID != assignedID {
+		t.Fatalf("address escaped selected customer: %+v %v", row, err)
+	}
+	if rows, err := svc.ListRecipientAddresses(ctx, unassigned.Token); err != nil || len(rows) != 0 {
+		t.Fatalf("unassigned customer address book: %d rows, err=%v", len(rows), err)
+	}
+	var count int
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".audit_logs WHERE actor=$1 AND meta->>'customer_id'=$2 AND entity_type='customer_recipient_address' AND action='create_recipient_address' AND entity_id=$3", fmt.Sprintf("employee:%d", adminID), fmt.Sprint(assignedID), row.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("admin address audit count=%d err=%v", count, err)
+	}
+	if _, err = pool.Exec(ctx, "DELETE FROM "+schema+".employee_roles WHERE employee_id=$1 AND role_code='admin'", adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.DeleteRecipientAddress(ctx, assigned.Token, row.ID, row.Revision); !errors.Is(err, app.ErrAdminPreviewDenied) {
+		t.Fatalf("expected revoked admin write to be denied, got %v", err)
+	}
+	if _, err = svc.StartCustomerDelegation(ctx, login.Token, assignedID); !errors.Is(err, app.ErrAdminPreviewDenied) {
+		t.Fatalf("expected ordinary employee delegation to be denied, got %v", err)
+	}
+	if _, err = pool.Exec(ctx, "INSERT INTO "+schema+".employee_roles(employee_id,role_code) VALUES($1,'admin')", adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Me(ctx, unassigned.Token); !errors.Is(err, app.ErrAdminPreviewDenied) {
+		t.Fatalf("expected restored role to require a new session, got %v", err)
 	}
 }

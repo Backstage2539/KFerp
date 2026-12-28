@@ -20,7 +20,7 @@ type delegationHTTP struct {
 
 func (s *delegationHTTP) Me(ctx context.Context, token string) (portal.CurrentContext, error) {
 	if token == "staff" {
-		user := portal.CurrentContext{AccountType: "employee", EmployeeID: 15}
+		user := portal.CurrentContext{AccountType: "employee", EmployeeID: 15, MiniUserID: 511}
 		if s.admin {
 			user.Roles = []string{"admin"}
 		}
@@ -32,7 +32,7 @@ func (s *delegationHTTP) Me(ctx context.Context, token string) (portal.CurrentCo
 	return s.previewHTTPService.Me(ctx, token)
 }
 func (s *delegationHTTP) StartCustomerDelegation(_ context.Context, token string, id int64) (portal.AdminPreviewSession, error) {
-	if token != "staff" || id != 74 {
+	if token != "staff" || (id != 74 && !(s.admin && (id == 75 || id == 77))) {
 		return portal.AdminPreviewSession{}, portal.ErrAdminPreviewDenied
 	}
 	return portal.AdminPreviewSession{Token: "admin-preview.delegate"}, nil
@@ -52,6 +52,8 @@ func TestCustomerDelegationDirectoryAndExplicitEntry(t *testing.T) {
 		{ID: 74, Name: "负责客户", ResponsibleEmployeeID: &owner, PortalEnabled: true, Active: true},
 		{ID: 75, Name: "他人客户", ResponsibleEmployeeID: &other, PortalEnabled: true, Active: true},
 		{ID: 76, Name: "未开通", ResponsibleEmployeeID: &owner, Active: true},
+		{ID: 77, Name: "未分配客户", PortalEnabled: true, Active: true},
+		{ID: 78, Name: "停用客户", ResponsibleEmployeeID: &owner, PortalEnabled: true},
 	}}}
 	svc := &delegationHTTP{}
 	e := echo.New()
@@ -60,9 +62,30 @@ func TestCustomerDelegationDirectoryAndExplicitEntry(t *testing.T) {
 	for _, admin := range []bool{false, true} {
 		svc.admin = admin
 		r := delegationRequest(e, "staff", "GET", entry+"/customers?q=客户", "")
-		body := r.Body.String()
-		if r.Code != 200 || !strings.Contains(body, `"can_act_for_customer":true`) || strings.Contains(body, "他人客户") != admin || strings.Contains(body, `"can_act_for_customer":false`) != admin || strings.Contains(body, "未开通") || customers.listActor.EmployeeID != 15 || customers.listActor.IsAdmin != admin {
-			t.Errorf("directory admin=%t: %d %s actor=%+v", admin, r.Code, body, customers.listActor)
+		var directory struct {
+			Rows []struct {
+				ID     int64 `json:"id"`
+				CanAct bool  `json:"can_act_for_customer"`
+			} `json:"rows"`
+		}
+		wantIDs := []int64{74}
+		if admin {
+			wantIDs = append(wantIDs, 75, 77)
+		}
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &directory) != nil || len(directory.Rows) != len(wantIDs) ||
+			customers.listActor.EmployeeID != 15 || customers.listActor.IsAdmin != admin {
+			t.Fatalf("directory admin=%t: %d %s actor=%+v", admin, r.Code, r.Body, customers.listActor)
+		}
+		for i, row := range directory.Rows {
+			if row.ID != wantIDs[i] || !row.CanAct {
+				t.Errorf("admin=%t expected writable customer %d, got %+v", admin, wantIDs[i], row)
+			}
+		}
+		for _, payload := range []string{`{"customer_id":75,"act_for_customer":true,"employee_id":16,"is_admin":true}`, `{"customer_id":77,"act_for_customer":true}`} {
+			response := delegationRequest(e, "staff", "POST", entry, payload)
+			if admin && response.Code != 200 || !admin && response.Code != 403 {
+				t.Errorf("entry admin=%t %s: %d %s", admin, payload, response.Code, response.Body)
+			}
 		}
 	}
 	for _, tc := range []struct {
@@ -70,7 +93,6 @@ func TestCustomerDelegationDirectoryAndExplicitEntry(t *testing.T) {
 		status      int
 	}{
 		{"staff", `{"customer_id":74,"act_for_customer":true}`, 200},
-		{"staff", `{"customer_id":75,"act_for_customer":true,"employee_id":16}`, 403},
 		{"employee", `{"customer_id":74}`, 200},
 	} {
 		r := delegationRequest(e, tc.token, "POST", entry, tc.body)

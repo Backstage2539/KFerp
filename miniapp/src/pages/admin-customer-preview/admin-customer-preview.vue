@@ -105,7 +105,7 @@ onShareTimeline(defaultMiniappTimelineShare)
   <view class="page pull-up-brand-page" @touchstart="handlePullUpBrandTouchStart" @touchmove="handlePullUpBrandTouchMove" @touchend="handlePullUpBrandTouchEnd" @touchcancel="handlePullUpBrandTouchCancel">
     <EnvironmentBadge />
     <text class="title">代客操作</text>
-    <text class="subtitle">可为你负责的客户办理已开通的业务。提交后立即生效，操作记录会显示你的员工身份。</text>
+    <text class="subtitle">可为{{ session.roles.includes('admin') ? '所有客户' : '你负责的客户' }}办理已开通的业务。提交后立即生效，操作记录会显示你的员工身份。</text>
     <view v-if="error && !isEmployee" class="state error">{{ error }} <button @tap="restoreAndLoad">重试</button></view>
     <view v-else-if="loading && !isEmployee" class="state">正在加载账号...</view>
     <view v-else-if="!isEmployee" class="state">请先登录员工账号</view>

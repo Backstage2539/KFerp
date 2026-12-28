@@ -1,4 +1,4 @@
-客户负责人的[代客操作](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md#客户负责人代客操作)、小程序商品弹窗及[无库存代发核价](OP_MANUAL_CUSTOMER_FULFILLMENT.md#无库存代发核价)。
+[管理员与客户负责人代客操作](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md#管理员与客户负责人代客操作)、小程序商品弹窗及[无库存代发核价](OP_MANUAL_CUSTOMER_FULFILLMENT.md#无库存代发核价)。
 
 客户工序图文配置、工位核对和已开工任务的历史图片见[生产手册](OP_MANUAL_PRODUCTION.md#客户工序备注)。
 

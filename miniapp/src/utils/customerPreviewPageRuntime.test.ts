@@ -59,7 +59,7 @@ beforeEach(() => {
   api.start.mockResolvedValue({ token: 'preview-token' }); api.exit.mockResolvedValue({})
   api.me.mockResolvedValue({ mini_user_id: 0, current_customer_id: 74, current_customer_name: '客户甲', bindings: [], capabilities: [], account_type: 'preview' })
 })
-it('opens the selected customer without overwriting the employee token', async () => {
+it('keeps an admin read-only when the server omits delegation permission', async () => {
   const view = mount()
   try {
     await view.show()
@@ -68,6 +68,7 @@ it('opens the selected customer without overwriting the employee token', async (
     expect(api.start).toHaveBeenCalledWith('employee-token', 74, false)
     expect(view.session.token).toBe('preview-token')
     expect(view.session.isCustomerPreview).toBe(true)
+    expect(view.session.isReadOnlyPreview).toBe(true)
     expect(uni.reLaunch).toHaveBeenCalledWith({url: '/pages/home/home'})
   } finally { view.app.unmount() }
 })
@@ -84,17 +85,22 @@ it('rejects a context for a different customer and closes the failed preview', a
   } finally { view.app.unmount() }
 })
 
-it('opens a managed customer for a responsible employee without admin privileges', async () => {
+it.each([
+  { role: 'sales', scope: '你负责的客户' },
+  { role: 'admin', scope: '所有客户' },
+])('shows the $role scope and opens the customer authorized by the server', async ({ role, scope }) => {
   const view = mount()
-  view.session.$patch({ roles: ['sales'], employeeID: 5 })
+  view.session.$patch({ roles: [role], employeeID: 5 })
   api.list.mockResolvedValue({ rows: [{ id: 74, name: '测试客户', can_act_for_customer: true }], has_next: false })
   api.me.mockResolvedValue({ mini_user_id: 0, current_customer_id: 74, bindings: [], capabilities: [], account_type: 'preview', can_act_for_customer: true, acting_employee_id: 5 })
   try {
     await view.show()
+    expect(text(view.root)).toContain(`可为${scope}办理已开通的业务`)
     const action = find(view.root, node => node.type === 'button' && text(node) === '代客操作')[0]
     expect(action).toBeDefined()
     await action.props.onTap(); await settle()
     expect(api.start).toHaveBeenCalledWith('employee-token', 74, true)
+    expect(view.session.actingEmployeeID).toBe(5)
     expect(view.session.isReadOnlyPreview).toBe(false)
     expect(view.session.token).toBe('preview-token')
   } finally { view.app.unmount() }
