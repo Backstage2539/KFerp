@@ -213,7 +213,11 @@
               <td>
                 <div class="date-stack">
                   <span>单据：{{ row.document_date || row.order_date || '-' }}</span>
-                  <span>订单：{{ row.order_date || '-' }}</span>
+                  <button v-if="canRequestDateEdit(row)" type="button" class="order-date-link"
+                    :aria-label="`修改订单日期 ${row.order_no}`" title="修改订单日期" @click.stop="openOrderDetailDrawer(row, true)">
+                    订单：{{ row.order_date || '-' }}
+                  </button>
+                  <span v-else>订单：{{ row.order_date || '-' }}</span>
                 </div>
               </td>
               <td>{{ row.customer }}</td>
@@ -293,61 +297,83 @@
 
     <div v-if="orderDetailDrawerOpen" class="order-detail-drawer-mask" @click.self="closeOrderDetailDrawer">
       <aside class="order-detail-drawer" aria-label="订单详情">
-        <div class="drawer-head">
-          <div>
+        <header class="drawer-head">
+          <div class="drawer-title">
             <h3>{{ activeOrderDetail?.order_no || '订单详情' }}</h3>
-            <p>{{ activeOrderDetail?.customer || '-' }} · 单据 {{ activeOrderDetail?.document_date || activeOrderDetail?.order_date || '-' }} · 订单 {{ activeOrderDetail?.order_date || '-' }}</p>
+            <span>{{ activeOrderDetail?.customer || '-' }}</span>
+            <button class="secondary" type="button" :disabled="detailBusy" @click="closeOrderDetailDrawer">关闭</button>
           </div>
-          <button class="secondary" type="button" :disabled="shippingCorrectionPanel?.saving" @click="closeOrderDetailDrawer">关闭</button>
-        </div>
+          <div class="order-dates">
+            <span>单据日期 {{ activeOrderDetail?.document_date || activeOrderDetail?.order_date || '-' }}</span>
+            <form v-if="dateDraft" class="date-editor" @submit.prevent="saveOrderDate">
+              <label>订单日期<input v-model="dateDraft.date" type="date" aria-label="订单日期" required :disabled="dateSaving" @keydown.esc.prevent="cancelDateEdit" /></label>
+              <button type="submit" class="primary" :disabled="dateSaving || !dateDraft.date || dateDraft.date === dateDraft.original">{{ dateSaving ? '保存中…' : '保存日期' }}</button>
+              <button type="button" class="secondary" :disabled="dateSaving" @click="cancelDateEdit">取消</button>
+            </form>
+            <template v-else>
+              <span>订单日期 {{ activeOrderDetail?.order_date || '-' }}</span>
+              <button v-if="canEditDate" :disabled="dateSaving" type="button" class="order-date-link" @click="beginDateEdit">修改订单日期</button>
+              <span v-if="savedDate && activeOrderDetail?.order_date === savedDate && !editorOpen && !shippingCorrectionPanel?.open" class="date-saved" role="status">订单日期已保存</span>
+            </template>
+          </div>
+          <p v-if="dateError" class="error" role="alert">{{ dateError }}</p>
+          <div v-if="activeOrderDetail && !activeOrderCopyID()" class="drawer-actions" role="group" aria-label="订单操作">
+            <button class="secondary" type="button" @click="openSalesOrderDrawer(activeOrderDetail)">销售单</button>
+            <button v-if="!drawerRetained" class="secondary" type="button" @click="openDeliveryNoteDrawer(activeOrderDetail)" :disabled="!isShipped(activeOrderDetail)">出库单</button>
+            <button class="secondary" type="button" @click="openInvoiceDrawer(activeOrderDetail)">发票</button>
+            <OrderDetailsCopyButton :order-id="activeOrderDetail.id" :customer-id="filters.customer_id" />
+            <button class="secondary" type="button" :disabled="detailBusy || !!dateDraft" @click="copyOrder(activeOrderDetail)">复制订单</button>
+            <OrderResolutionButton :order-id="Number(activeOrderDetail.id)" @changed="load" />
+            <button v-if="canOpenEditor" class="primary" type="button" :disabled="!!dateDraft || detailBusy" @click="editingOrder = true">修改订单</button>
+          </div>
+        </header>
         <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
         <div v-if="shippingMessage" class="notice ok">{{ shippingMessage }}</div>
         <div v-if="activeOrderDetail" class="drawer-body">
- <OrderConfirmationPanel v-if="activeOrderDetail.confirmation_required" :order-id="Number(activeOrderDetail.id)" :customer-id="Number(activeOrderDetail.customer_id)" @updated="refreshConfirmationOrder" />
-          <section v-show="!drawerRetained" class="drawer-section">
-            <h4>收件信息</h4>
-            <div v-if="!activeOrderDetail.confirmation_required" :id="`order-recipient-${activeOrderDetail.id}`" class="recipient-editor" v-show="!shippedDirectShip"></div>
-            <div class="drawer-status-grid recipient-preview" :class="{ shipped: shippedDirectShip }">
-              <span>收件人：{{ activeOrderDetail.receiver_name || '-' }}</span>
-              <span>电话：{{ activeOrderDetail.receiver_phone || '-' }}</span>
-              <span>公司：{{ activeOrderDetail.receiver_company || '-' }}</span>
-              <span v-if="activeOrderDetail.confirmation_required">来源：{{ activeOrderDetail.portal_service_code || '-' }}</span>
-              <span class="wide-item">地址：{{ activeOrderDetail.receiver_address || '-' }}</span>
-              <span v-if="shippedDirectShip" class="wide-item">快递单号：{{ activeOrderDetail.ship_tracking_no || '未关联' }}</span>
+          <OrderConfirmationPanel v-if="activeOrderDetail.confirmation_required" :order-id="Number(activeOrderDetail.id)" :customer-id="Number(activeOrderDetail.customer_id)" @updated="refreshConfirmationOrder" />
+          <section v-show="!drawerRetained" class="drawer-section shipping-details">
+            <div class="section-head">
+              <h4>{{ courierOrder ? '快递信息' : '收件信息' }}</h4>
+              <span v-if="courierOrder && !showTrackingFill && !editorOpen && !shippingCorrectionPanel?.open" class="tracking-preview">
+                快递单号 <strong>{{ activeOrderDetail.ship_tracking_no || '未关联' }}</strong>
+              </span>
             </div>
-            <OrderShippingCorrection ref="shippingCorrectionPanel" v-if="canCorrectShipping" :key="activeOrderDetail.id"
-              :order-id="Number(activeOrderDetail.id)" :can-select="hasCorrectionCandidates(activeOrderDetail)"
-              @saved="shippingCorrectionSaved" @pick="openReturnPicker(activeOrderDetail)" />
-          </section>
-          <section v-if="!activeOrderDetail.confirmation_required" class="drawer-section">
-            <h4>{{ drawerRetained ? '付款信息' : '付款与交付' }}</h4>
-            <div :id="`order-workflow-${activeOrderDetail.id}`"></div>
-          </section>
-          <section v-if="!drawerRetained && !isNonCourierShipMethod(activeOrderDetail.ship_method)" class="drawer-section">
-            <h4>快递信息</h4>
-            <div class="drawer-grid">
-              <label>
+            <div v-show="!shippingCorrectionPanel?.open" class="shipping-layout">
+              <div>
+                <div v-if="editorOpen" :id="`order-recipient-${activeOrderDetail.id}`" class="recipient-editor"></div>
+                <div class="recipient-preview">
+                  <div><span>收件人</span><strong>{{ activeOrderDetail.receiver_name || '-' }}</strong> {{ activeOrderDetail.receiver_phone || '' }}</div>
+                  <div v-if="activeOrderDetail.receiver_company"><span>公司</span>{{ activeOrderDetail.receiver_company }}</div>
+                  <div><span>地址</span>{{ activeOrderDetail.receiver_address || '-' }}</div>
+                  <div v-if="activeOrderDetail.confirmation_required"><span>来源</span>{{ activeOrderDetail.portal_service_code || '-' }}</div>
+                </div>
+              </div>
+              <label v-if="courierOrder" class="sender-choice">
                 <span>寄件人</span>
-                <select
-                  v-model.number="orderSenderIDs[Number(activeOrderDetail.id)]"
-                  aria-label="选择寄件人"
-                >
+                <select v-model.number="orderSenderIDs[Number(activeOrderDetail.id)]" aria-label="选择寄件人">
                   <option :value="0">跟随本次寄件人：{{ globalSenderLabel() }}</option>
                   <option v-for="profile in senderProfiles" :key="profile.sender_id" :value="profile.sender_id">
                     {{ profileLabel(profile) }}{{ profile.is_default ? '（默认）' : '' }}
                   </option>
                 </select>
               </label>
-              <label v-if="!activeOrderCopyID() && !shippedDirectShip && (activeOrderDetail.confirmation_required || !orderEditorCanEdit)" class="tracking-fill">
-                <span>快递单号（可多个）</span>
-                <div class="tracking-fill-row">
-                  <textarea v-model.trim="drawerTrackingNo" rows="3" placeholder="多个单号可用换行、逗号或分号分隔" />
-                  <button class="primary" type="button" @click="fillOrderTracking" :disabled="drawerTrackingSaving || !trackingInputSummary(drawerTrackingNo)">
-                    {{ drawerTrackingSaving ? '回填中' : '回填' }}
-                  </button>
-                </div>
-              </label>
             </div>
+            <label v-if="showTrackingFill" class="tracking-fill">
+              <span>快递单号（可多个）</span>
+              <div class="tracking-fill-row">
+                <textarea v-model.trim="drawerTrackingNo" rows="2" placeholder="多个单号可用换行、逗号或分号分隔" />
+                <button class="primary" type="button" @click="fillOrderTracking" :disabled="drawerTrackingSaving || !!dateDraft || !trackingInputSummary(drawerTrackingNo)">
+                  {{ drawerTrackingSaving ? '回填中' : '回填' }}
+                </button>
+              </div>
+            </label>
+            <OrderShippingCorrection ref="shippingCorrectionPanel" v-if="canCorrectShipping && !dateDraft && !dateSaving" :key="activeOrderDetail.id"
+              :order-id="Number(activeOrderDetail.id)" :can-select="hasCorrectionCandidates(activeOrderDetail)"
+              @saved="shippingCorrectionSaved" @pick="openReturnPicker(activeOrderDetail)" />
+          </section>
+          <section v-if="showPaymentFields" class="drawer-section">
+            <h4>付款信息</h4>
+            <div :id="`order-workflow-${activeOrderDetail.id}`"></div>
           </section>
           <section class="drawer-section order-summary" aria-label="订单状态与费用明细">
             <div class="order-summary-row">
@@ -378,8 +404,7 @@
           <OrderCombinedPaymentRecords v-if="canViewCombinedPayments" :key="Number(activeOrderDetail.id)" :order-id="Number(activeOrderDetail.id)" />
           <section v-if="activeOrderDetail.items?.length" class="drawer-section">
             <h4>商品明细</h4>
-            <p class="quote-source-summary" v-if="activeOrderDetail.fulfillment_mode === 'stock'">商品来源：原购货库存/权益</p>
-            <p class="quote-source-summary" v-else-if="orderQuoteSourceSummary(activeOrderDetail.items || []).length">报价来源：
+            <p class="quote-source-summary" v-if="activeOrderDetail.fulfillment_mode !== 'stock' && orderQuoteSourceSummary(activeOrderDetail.items || []).length">报价来源：
               <span v-for="source in orderQuoteSourceSummary(activeOrderDetail.items || [])" :key="source.key">{{ source.label }}</span>
             </p>
             <div class="detail-items">
@@ -398,51 +423,23 @@
               </div>
             </div>
           </section>
-          <details :key="`quote-${activeOrderDetail.id}`" class="drawer-section trace-section">
-            <summary>{{ activeOrderDetail.fulfillment_mode === 'stock' ? '库存来源' : '报价来源' }}</summary>
-            <p v-if="activeOrderDetail.fulfillment_mode === 'stock'" class="muted">原购货库存/权益，货款在原购货单结算，本代发单不重复收取货款。</p>
-            <div v-else-if="activeOrderDetail.quote_source_trace?.length" class="trace-list">
+          <details v-if="activeOrderDetail.fulfillment_mode !== 'stock' && activeOrderDetail.quote_source_trace?.length"
+            :key="`quote-${activeOrderDetail.id}`" class="drawer-section trace-section">
+            <summary>报价来源</summary>
+            <div class="trace-list">
               <article v-for="row in activeOrderDetail.quote_source_trace" :key="`quote-${row.product_id}-${row.price_list_publication_id}-${row.tier_label}`" class="trace-row">
                 <strong>{{ orderTraceLineLabel(row) }}</strong>
-                <span v-for="line in orderTraceSourceLines(row, 'quote')" :key="`quote-line-${row.product_id}-${line}`">{{ line }}</span>
+                <span v-for="line in orderTraceSourceLines(row)" :key="`quote-line-${row.product_id}-${line}`">{{ line }}</span>
               </article>
             </div>
-            <p v-else class="muted">暂无报价来源</p>
           </details>
-          <details :key="`production-${activeOrderDetail.id}`" class="drawer-section trace-section">
-            <summary>生产来源</summary>
-            <div v-if="activeOrderDetail.production_source_trace?.length" class="trace-list">
-              <article v-for="row in activeOrderDetail.production_source_trace" :key="`production-${row.product_id}-${row.bom_version_no}-${row.work_order_no}`" class="trace-row">
-                <strong>{{ orderTraceLineLabel(row) }}</strong>
-                <span v-for="line in orderTraceSourceLines(row, 'production')" :key="`production-line-${row.product_id}-${line}`">{{ line }}</span>
-              </article>
-            </div>
-            <p v-else class="muted">暂无生产追溯</p>
-          </details>
-          <section class="drawer-section">
-            <h4>订单信息</h4>
-            <div class="drawer-status-grid">
-              <span>类型：{{ activeOrderDetail.order_type || '-' }}</span>
-              <span>负责人：{{ activeOrderDetail.responsible_name || '-' }}</span>
-              <span>录入：{{ activeOrderDetail.created_by_employee || '-' }}</span>
-              <span>备注：{{ activeOrderDetail.notes || '-' }}</span>
-            </div>
-          </section>
-          <div class="drawer-actions">
-            <button class="secondary" type="button" @click="openSalesOrderDrawer(activeOrderDetail)">销售单</button>
-            <button v-if="!drawerRetained" class="secondary" type="button" @click="openDeliveryNoteDrawer(activeOrderDetail)" :disabled="!isShipped(activeOrderDetail)">出库单</button>
-            <button class="secondary" type="button" @click="openInvoiceDrawer(activeOrderDetail)">发票</button>
-            <OrderDetailsCopyButton :order-id="activeOrderDetail.id" :customer-id="filters.customer_id" />
-            <button class="secondary" type="button" @click="copyOrder(activeOrderDetail)">复制订单</button>
-            <OrderResolutionButton :order-id="Number(activeOrderDetail.id)" @changed="load" />
-          </div>
-          <section v-if="!activeOrderDetail.confirmation_required" class="drawer-section order-edit-panel">
+          <section v-if="editorOpen" class="drawer-section order-edit-panel">
             <OrderEntryView
               :key="orderEntryPanelKey()"
               :edit-id="activeOrderEditID()"
               :copy-id="activeOrderCopyID()"
               :recipient-target="`#order-recipient-${activeOrderDetail.id}`"
-              :workflow-target="`#order-workflow-${activeOrderDetail.id}`"
+              :workflow-target="showPaymentFields ? `#order-workflow-${activeOrderDetail.id}` : ''"
               fees-in-summary
               embedded
               @close="closeOrderDetailDrawer"
@@ -510,6 +507,7 @@ import OrderVoucherButton from '../components/OrderVoucherButton.vue'
 import OrderPaymentSummary from '../components/OrderPaymentSummary.vue'
 import OrderCombinedPaymentRecords from '../components/OrderCombinedPaymentRecords.vue'
 import OrderReceipts from '../components/OrderReceipts.vue'
+import { paymentReview } from '../lib/order-finance-review.js'
 import { receiptActorIdentity } from '../lib/order-receipt.js'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
@@ -549,6 +547,12 @@ const props = defineProps({
   actor: { type: Object, default: null },
 })
 
+const canWriteInternalOrders = computed(() => {
+  const actor = props.actor
+  return !props.customerAccountActor && !isCustomerAccountMode(actor)
+    && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
+})
+const canManageShippingReturns = canWriteInternalOrders
 const canViewCombinedPayments = computed(() => {
   const actor = props.actor
   if (!actor || props.customerAccountActor || actor.account_type === 'channel_customer') return false
@@ -598,7 +602,77 @@ const editorDeliveryMode = ref(null)
 const drawerRetained = computed(() => isCustomerStockOrder({ delivery_mode: editorDeliveryMode.value ?? activeOrderDetail.value?.delivery_mode }))
 const orderEditorCanEdit = ref(false)
 const shippingCorrectionPanel = ref(null)
-const shippingRevision = ref(0)
+const editingOrder = ref(false)
+const editorOpen = computed(() => !!activeOrderCopyID() || editingOrder.value)
+const showPaymentFields = computed(() => editorOpen.value && (!activeOrderDetail.value?.fulfillment_mode || !!activeOrderCopyID()))
+const canOpenEditor = computed(() => {
+  const row = activeOrderDetail.value
+  return !editorOpen.value && !row?.is_void && row?.can_edit === true && !row.confirmation_required && canWriteInternalOrders.value
+    && !(row.fulfillment_mode && (isShipped(row) || paymentReview(row).checked))
+})
+const courierOrder = computed(() => !drawerRetained.value && activeOrderDetail.value?.ship_method !== 'self_pickup'
+  && !isNonCourierShipMethod(activeOrderDetail.value?.ship_method))
+const showTrackingFill = computed(() => {
+  const row = activeOrderDetail.value
+  if (row?.is_void || !courierOrder.value || !canWriteInternalOrders.value || shippedDirectShip.value || activeOrderCopyID()) return false
+  if (editorOpen.value) return !orderEditorCanEdit.value
+  return Boolean(row?.confirmation_required || row?.can_edit === false || (row?.fulfillment_mode && isShipped(row)))
+})
+const dateDraft = ref(null)
+const dateSaving = ref(false)
+const dateError = ref('')
+const savedDate = ref('')
+const detailBusy = computed(() => dateSaving.value || drawerTrackingSaving.value || shippingCorrectionPanel.value?.saving)
+function canRequestDateEdit(row) {
+  if (!row || !canWriteInternalOrders.value || row.is_void || row.confirmation_required || row.fulfillment_paused
+      || (row.resolution_status && row.resolution_status !== 'open') || (row.confirmation_status && row.confirmation_status !== 'accepted')) return false
+  const review = paymentReview(row)
+  return !review.checked && !review.pendingCorrection
+}
+const canEditDate = computed(() => !editorOpen.value && !shippingCorrectionPanel.value?.open && !drawerTrackingSaving.value
+  && !!activeOrderDetail.value?.edit_revision && canRequestDateEdit(activeOrderDetail.value))
+
+function beginDateEdit() {
+  if (!canEditDate.value || dateSaving.value) return
+  const { id, order_date, edit_revision } = activeOrderDetail.value
+  savedDate.value = ''
+  dateDraft.value = { id, date: order_date, original: order_date, revision: edit_revision }
+  dateError.value = ''
+}
+function cancelDateEdit() {
+  if (dateSaving.value) return
+  dateDraft.value = null
+  savedDate.value = ''
+  dateError.value = ''
+}
+async function saveOrderDate() {
+  const draft = dateDraft.value
+  if (dateSaving.value || !draft?.date || draft.date === draft.original) return
+  if (!canEditDate.value || draft.id !== activeOrderDetail.value?.id) {
+    dateError.value = '订单状态已变化，请重新打开后核对'
+    return
+  }
+  dateSaving.value = true
+  dateError.value = ''
+  try {
+    const result = await apiSend(`/api/orders/${draft.id}/order-date`, {
+      body: { order_date: draft.date, edit_revision: draft.revision },
+    })
+    if (!result?.ok || result.order_date !== draft.date) throw new Error('未能确认日期，请重新打开核对')
+    const update = { order_date: result.order_date, edit_revision: result.edit_revision }
+    const row = rows.value.find(item => Number(item.id) === draft.id)
+    if (row) Object.assign(row, update)
+    Object.assign(activeOrderDetail.value, update)
+    dateDraft.value = null
+    savedDate.value = result.order_date
+    await load()
+    await loadOrderDetail(draft.id)
+  } catch (err) {
+    dateError.value = err.message || '保存日期失败，请重新核对'
+  } finally {
+    dateSaving.value = false
+  }
+}
 const shippedDirectShip = computed(() => {
   const row = activeOrderDetail.value
   return !activeOrderCopyID() && row?.shipping_return_managed !== false && row?.portal_service_code === 'direct_ship' && ['stock', 'on_demand'].includes(row.fulfillment_mode)
@@ -606,7 +680,7 @@ const shippedDirectShip = computed(() => {
 })
 const canCorrectShipping = computed(() => {
   const row = activeOrderDetail.value
-  return shippedDirectShip.value && row.shipping_return_managed === true && canManageShippingReturns.value
+  return shippedDirectShip.value && !row.is_void && row.shipping_return_managed === true && canManageShippingReturns.value
     && !drawerRetained.value && !row.confirmation_required && (!row.confirmation_status || row.confirmation_status === 'accepted')
     && !row.fulfillment_paused && (!row.resolution_status || row.resolution_status === 'open') && row.ship_method !== 'self_pickup'
     && normalizeTrackingInput(row.ship_tracking_no).length <= 1
@@ -810,22 +884,27 @@ function closeInvoiceDrawer() {
   activeInvoiceID.value = 0
 }
 
-function openOrderDetailDrawer(row) {
+function openOrderDetailDrawer(row, editDate = false) {
+  if (detailBusy.value) return
+  editingOrder.value = false
+  cancelDateEdit()
   const id = Number(row?.id || 0)
   if (!id) return
   activeOrderDetail.value = { ...row }
   editorFeeSummary.value = null
   editorDeliveryMode.value = null
-  copyingOrderID.value = row?.is_void ? id : 0
+  copyingOrderID.value = 0
   drawerTrackingNo.value = row.ship_tracking_no || ''
   orderEditorCanEdit.value = false
   orderDetailDrawerOpen.value = true
   if (orderSenderIDs[id] === undefined) orderSenderIDs[id] = 0
-  loadOrderDetail(id)
+  loadOrderDetail(id, editDate)
 }
 
 function closeOrderDetailDrawer() {
-  if (shippingCorrectionPanel.value?.saving) return
+  if (detailBusy.value) return
+  editingOrder.value = false
+  cancelDateEdit()
   detailSequence++
   orderDetailDrawerOpen.value = false
   activeOrderDetail.value = null
@@ -851,7 +930,7 @@ function orderDisplayName(row = {}) {
 function activeOrderCopyID() {
   const id = Number(activeOrderDetail.value?.id || 0)
   if (!id) return 0
-  return activeOrderDetail.value?.is_void || Number(copyingOrderID.value || 0) === id ? id : 0
+  return Number(copyingOrderID.value || 0) === id ? id : 0
 }
 
 function activeOrderEditID() {
@@ -860,7 +939,7 @@ function activeOrderEditID() {
 }
 
 let detailSequence = 0
-async function loadOrderDetail(id) {
+async function loadOrderDetail(id, editDate = false) {
   const sequence = ++detailSequence
   const current = () => sequence === detailSequence && Number(activeOrderDetail.value?.id) === Number(id)
   try {
@@ -879,6 +958,10 @@ async function loadOrderDetail(id) {
       ship_status: activeOrderDetail.value?.ship_status || editData.ship_status
         || shipStatuses.value.find(status => Number(status.id) === Number(editData.ship_status_id))?.name,
       process_status: activeOrderDetail.value?.process_status || editData.process_status,
+    }
+    if (editDate) {
+      if (canEditDate.value) beginDateEdit()
+      else dateError.value = '当前订单不能直接修改日期，请核对确认、财务和履约状态'
     }
     if (editData.fulfillment_mode) {
       const context = await apiGet(`/api/orders/${id}/fulfillment`)
@@ -919,17 +1002,7 @@ function orderTraceLineLabel(row = {}) {
   return tier ? `${name} · ${tier}` : name
 }
 
-function orderTraceSourceLines(row = {}, type = 'quote') {
-  if (type === 'production') {
-    return [
-      row.bom_version_no ? `BOM：${row.bom_version_no}` : '',
-      row.process_route_name ? `工艺：${row.process_route_name}` : '',
-      row.process_card_no ? `工序卡：${row.process_card_no}` : '',
-      row.work_order_no ? `工单：${row.work_order_no}` : '',
-      row.material_batch_no ? `物料批次：${row.material_batch_no}` : '',
-      row.source_label || '',
-    ].filter(Boolean)
-  }
+function orderTraceSourceLines(row = {}) {
   const priceText = row.final_unit_price ? `${moneyLabel(row.final_unit_price)}/${row.price_unit || '-'}` : ''
   return [
     row.price_list_version ? `价格表：${row.price_list_version}` : (row.price_list_publication_id ? `价格表：#${row.price_list_publication_id}` : ''),
@@ -945,7 +1018,7 @@ function orderTraceSourceLines(row = {}, type = 'quote') {
 
 function orderEntryPanelKey() {
   const id = Number(activeOrderDetail.value?.id || 0)
-  return `${id}-${activeOrderCopyID() ? 'copy' : 'edit'}-${shippingRevision.value}`
+  return `${id}-${activeOrderCopyID() ? 'copy' : 'edit'}`
 }
 
 async function loadPage(nextPage) {
@@ -1073,7 +1146,10 @@ const bulkResolutionOpen = ref(false)
 async function voidSelectedOrders() { bulkResolutionOpen.value = true }
 
 function copyOrder(row) {
-  if (shippingCorrectionPanel.value?.saving) return
+  if (detailBusy.value || dateDraft.value) return
+  detailSequence++
+  editingOrder.value = false
+  cancelDateEdit()
   const id = Number(row?.id || 0)
   if (!id) return
   activeOrderDetail.value = { ...row }
@@ -1199,12 +1275,6 @@ function hasCorrectionCandidates(row) {
 const pickerRows = computed(() => returnPicker.value?.batchId === activeReturnID.value
   ? visibleReturnCandidates.value.get(returnPicker.value?.id) || []
   : [])
-const canManageShippingReturns = computed(() => {
-  const actor = props.actor
-  return !props.customerAccountActor && !isCustomerAccountMode(actor)
-    && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
-})
-
 function clearReturnSelection() {
   returnPicker.value = null
   returnReview.value = null
@@ -1283,7 +1353,6 @@ async function shippingCorrectionSaved({ orderId, removed, selected }) {
   if (Number(activeOrderDetail.value?.id) !== orderId || activeOrderCopyID()) return
   drawerTrackingNo.value = activeOrderDetail.value.ship_tracking_no || ''
   editorFeeSummary.value = null
-  shippingRevision.value++
 }
 
 async function returnSelectionSaved() {
@@ -1477,7 +1546,7 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 
 <style scoped>
 /* The saved recipient is visible while the embedded editor loads its catalog. */
-.recipient-editor:not(:empty) + .recipient-preview:not(.shipped) { display: none; }
+.recipient-editor:not(:empty) + .recipient-preview { display: none; }
 
 .list-help { color: #68716b; font-size: 13px; margin: 0 0 12px; }
 .expandable-order { cursor: pointer; }
@@ -1608,19 +1677,36 @@ a, .text-link { color: #1f4f82; text-decoration: none; }
 .error { background: #fff0f0; border: 1px solid #e6b7b7; border-radius: 6px; padding: 9px; margin-bottom: 12px; color: #8a1f1f; }
 .order-detail-drawer-mask { position: fixed; inset: 0; z-index: 35; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, .24); }
 .order-detail-drawer { width: min(1040px, calc(100vw - 28px)); height: 100%; overflow: auto; background: #f8f7f4; border-left: 1px solid #e6e0d8; box-shadow: -10px 0 24px rgba(0, 0, 0, .14); padding: 16px; }
-.drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.drawer-head h3 { margin: 0 0 4px; font-size: 18px; }
-.drawer-head p { margin: 0; color: #666; font-size: 13px; }
-.drawer-body { display: grid; gap: 12px; }
+.drawer-head { display: grid; gap: 10px; padding: 0 0 14px; }
+.drawer-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.drawer-title h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.drawer-title span { color: #504c47; overflow-wrap: anywhere; }
+.drawer-title button { margin-left: auto; }
+.order-dates, .date-editor, .date-editor label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.order-dates { color: #5d5852; font-size: 14px; column-gap: 16px; }
+.date-editor input { width: auto; color: #242724; }
+button.order-date-link { padding: 0; height: auto; border: 0; color: #205b40; background: none; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #87a894; }
+.date-stack button.order-date-link { text-align: left; white-space: nowrap; }
+.drawer-head .error { margin: 0; }
+.date-saved { color: #256045; font-size: 13px; }
+.drawer-body { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
 .drawer-section { background: #fff; border: 1px solid #e6e0d8; border-radius: 8px; padding: 12px; }
 .order-edit-panel { border: 0; background: transparent; padding: 0; }
 .section-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 10px; }
 .drawer-section h4 { margin: 0 0 10px; font-size: 15px; }
 .section-head h4 { margin-bottom: 0; }
-.drawer-grid { display: grid; gap: 10px; }
-.tracking-fill-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
-.drawer-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; color: #333; font-size: 13px; }
-.drawer-status-grid .wide-item { grid-column: 1 / -1; }
+.shipping-details .section-head { flex-wrap: wrap; gap: 6px 14px; }
+.shipping-layout { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr) minmax(200px,32%); align-items: start; }
+.shipping-layout > * { min-width: 0; }
+.recipient-preview { display: grid; gap: 5px; line-height: 1.55; font-size: 14px; color: #302e2b; overflow-wrap: anywhere; }
+.recipient-preview > div { display: grid; grid-template-columns: 4em minmax(0, 1fr); }
+.recipient-preview > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.recipient-preview > div:first-child span { width: calc(4em - 10px); }
+.recipient-preview span, .tracking-preview { color: #6a6760; }
+.tracking-preview { font-size: 14px; overflow-wrap: anywhere; }
+.tracking-preview strong { margin-left: 6px; color: #214e39; white-space: pre-line; }
+.tracking-fill { display: block; margin-top: 10px; }
+.tracking-fill-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: start; }
 .detail-items { display: grid; gap: 8px; }
 .detail-item { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px; padding: 8px 10px; border: 1px solid #edf0f5; border-radius: 7px; background: #fcfcfd; }
 .detail-item div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -1631,7 +1717,13 @@ a, .text-link { color: #1f4f82; text-decoration: none; }
 .trace-row { display: grid; gap: 5px; border: 1px solid #e4e9f0; border-radius: 7px; background: #fff; padding: 8px 10px; }
 .trace-row strong { font-size: 13px; color: #1f2937; }
 .trace-row span { color: #4b5563; font-size: 12px; }
-.drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.drawer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drawer-actions .secondary { border-color: #cec8bd; font-size: 14px; }
+.drawer-actions :deep(.order-copy-button), .drawer-actions :deep(.resolution-entry) {
+  height: 38px; background: white; padding: 0 12px; font-size: 14px; border-radius: 6px;
+}
+.drawer-actions .secondary:hover { background: #f2f6f2; border-color: #8aab97; }
+.drawer-actions .primary { margin-left: auto; background: #235a42; border-color: #235a42; }
 .sales-order-drawer-mask { position: fixed; inset: 0; z-index: 35; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, .24); }
 .sales-order-drawer { width: min(1160px, calc(100vw - 28px)); height: 100%; overflow: auto; background: #f8f7f4; border-left: 1px solid #e6e0d8; box-shadow: -10px 0 24px rgba(0, 0, 0, .14); }
 .delivery-note-drawer-mask { position: fixed; inset: 0; z-index: 35; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, .24); }
@@ -1647,7 +1739,24 @@ a, .text-link { color: #1f4f82; text-decoration: none; }
   .shipping-bar { align-items: stretch; flex-direction: column; }
   .shipping-actions { align-self: stretch; justify-content: flex-start; }
   table { min-width: 980px; }
-  .status-stack, .drawer-status-grid { grid-template-columns: 1fr; }
+  .status-stack { grid-template-columns: 1fr; }
   .order-detail-drawer, .sales-order-drawer, .delivery-note-drawer, .combined-document-drawer, .invoice-drawer { width: 100vw; }
+}
+@media (max-width: 640px) {
+  .order-detail-drawer { padding: 12px; }
+  .drawer-title { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+  .drawer-title span { grid-column: 1; font-size: 14px; }
+  .drawer-title button { grid-column: 2; grid-row: 1 / span 2; }
+  .drawer-actions { display: grid; grid-template-columns: 1.2fr repeat(2,1fr); gap: 6px; }
+  .drawer-actions .primary { grid-column: 1/-1; margin-left: 0; }
+  .drawer-actions :deep(.order-copy-button), .drawer-actions :deep(.resolution-entry) { width: 100%; padding: 0 3px; }
+  .drawer-actions button { padding: 0 10px; }
+  .order-dates { gap: 7px 12px; font-size: 13px; }
+  .date-editor label { width: 100%; }
+  .date-editor input { flex: 1; min-width: 0; }
+  .shipping-layout { grid-template-columns: minmax(0,1fr); }
+  .sender-choice { display: grid; grid-template-columns: 4em minmax(0,1fr); align-items: center; font-size: 14px; }
+  .sender-choice span { margin: 0; font-size: inherit; }
+  .detail-item { grid-template-columns: minmax(0,1fr); gap: 6px; overflow-wrap: anywhere; }
 }
 </style>

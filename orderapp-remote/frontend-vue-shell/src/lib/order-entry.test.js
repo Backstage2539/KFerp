@@ -1609,18 +1609,11 @@ test('OrderEntryView shows explicit missing published price and blocks save with
   assert.doesNotMatch(source, /豆单版本：\{\{\s*row\.bean_list_version_no\s*\|\|\s*'未记录'\s*\}\}/)
 })
 
-test('OrdersView detail shows read-only quote source and production source trace blocks', () => {
+test('OrdersView retains applicable quotes without the redundant inventory and production panels', () => {
   const source = ordersViewSource()
-  for (const expected of [
-    '报价来源',
-    '生产来源',
-    'quote_source_trace',
-    'production_source_trace',
-    'orderTraceLineLabel',
-    'orderTraceSourceLines',
-  ]) {
-    assert.match(source, new RegExp(expected))
-  }
+  assert.match(source, /quote_source_trace/)
+  assert.match(source, /报价来源/)
+  assert.doesNotMatch(source, /生产来源|production_source_trace|库存来源|付款与交付|<h4>订单信息/)
 })
 
 test('SalesOrderView omits the sales order trace panel and its detail request', () => {

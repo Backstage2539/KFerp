@@ -1,3 +1,10 @@
+### PR-839-ORDER-DETAIL-DATE
+
+- 分支 codex/order-detail-date-1228，目标 develop 和开发环境，Van 验收。
+- DEV-PR839-DATE 单独更正订单日期，保留单据日期、履约和费用，校验对账状态及月份。DEV-PR839-DRAWER 精简详情、合并快递信息、常用操作置顶。
+- Go 102 个测试包、隔离数据库与接口回归 37 项、Vue 2,272 项、Vite 构建及桌面和手机模拟检查通过。
+- 手册及验收记录见 orderapp-remote/docs/acceptance/2026-12-28-order-detail-date.md。待合并并部署开发环境 ERP，未修改真实订单。
+
 ### PR-838-DIRECT-SHIP-CURRENT-RETURN
 
 - 分支 codex/ship-current-return-1228。目标 develop / 开发环境，Van 验收。
