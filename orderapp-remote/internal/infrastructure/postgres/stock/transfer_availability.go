@@ -34,6 +34,10 @@ WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b
 // A legacy reservation without a batch binding cannot safely be attributed to
 // any particular batch. Block ordinary transfers until it is reconciled.
 func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema string, itemID, owner int64, warehouse string, product bool) (bool, error) {
+	return hasUnboundStockReservationTx(ctx, tx, schema, itemID, owner, warehouse, product, nil)
+}
+
+func hasUnboundStockReservationTx(ctx context.Context, tx pgx.Tx, schema string, itemID, owner int64, warehouse string, product bool, count *stockapp.StockAdjustmentCommand) (bool, error) {
 	has, err := stockSchemaRelationExistsTx(ctx, tx, schema, "work_order_material_reservations")
 	if err != nil || !has {
 		return false, err
@@ -42,12 +46,22 @@ func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema stri
 	if err != nil {
 		return false, err
 	}
+	args := []any{itemID, warehouse, owner}
 	itemCondition := "r.material_id=$1"
 	if product {
 		if !hasComponent {
 			return false, nil
 		}
 		itemCondition = "r.component_type='product' AND r.component_id=$1"
+		if count != nil {
+			// Keep old rows with no identifiable spec protected. A known
+			// reservation on a different spec cannot use the counted stock.
+			itemCondition += ` AND CASE
+				WHEN (to_jsonb(r)->>'component_bom_spec_id')::bigint>0 THEN (to_jsonb(r)->>'component_bom_spec_id')::bigint=$4
+				WHEN (to_jsonb(r)->>'component_spec_g')::bigint>0 THEN (to_jsonb(r)->>'component_spec_g')::bigint=$5
+				ELSE true END`
+			args = append(args, count.BomSpecID, count.SpecG)
+		}
 	} else if hasComponent {
 		itemCondition = "r.component_type='material' AND r.material_id=$1"
 	}
@@ -67,6 +81,9 @@ func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema stri
 	}
 	if hasOwner {
 		ownerCondition = "COALESCE(r.source_owner_customer_id,0)=$3"
+	} else if count != nil {
+		// Without owner metadata a warehouse reservation can cover any owner's stock.
+		ownerCondition = "$3::bigint >= 0"
 	}
 	boundG, boundN := "0::bigint", "0::bigint"
 	hasBindings, err := stockSchemaRelationExistsTx(ctx, tx, schema, "work_order_material_reservation_batches")
@@ -78,7 +95,7 @@ func hasUnboundTransferReservationTx(ctx context.Context, tx pgx.Tx, schema stri
 		boundN = fmt.Sprintf("(SELECT COALESCE(SUM(GREATEST(0,b.reserved_units-b.consumed_units-b.returned_units)),0) FROM %s.work_order_material_reservation_batches b WHERE b.reservation_id=r.id AND b.status='reserved')", schema)
 	}
 	var unbound bool
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_order_material_reservations r WHERE r.status='reserved' AND %s AND %s AND %s AND (GREATEST(0,r.reserved_g-r.consumed_g-r.returned_g)>%s OR GREATEST(0,r.reserved_units-r.consumed_units-r.returned_units)>%s))`, schema, itemCondition, warehouseCondition, ownerCondition, boundG, boundN), itemID, warehouse, owner).Scan(&unbound)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.work_order_material_reservations r WHERE r.status='reserved' AND %s AND %s AND %s AND (GREATEST(0,r.reserved_g-r.consumed_g-r.returned_g)>%s OR GREATEST(0,r.reserved_units-r.consumed_units-r.returned_units)>%s))`, schema, itemCondition, warehouseCondition, ownerCondition, boundG, boundN), args...).Scan(&unbound)
 	return unbound, err
 }
 

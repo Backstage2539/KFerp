@@ -3458,3 +3458,74 @@ func stockRepositoryFunctionBody(t *testing.T, src, startMarker, endMarker strin
 	}
 	return src[start:end]
 }
+
+func TestFinishedAdjustmentOwnerConflictRollsBack(t *testing.T) {
+	for _, clash := range []string{"batch", "ledger", "summary"} {
+		t.Run(clash, func(t *testing.T) {
+			ctx := context.Background()
+			pool, schema, repo := newFinishedAdjustmentTestRepo(t)
+			insertFinishedAdjustmentBatch(t, ctx, pool, schema, "OLD", 7, 454, 7, "2026-01-01 00:00:00+00")
+			mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
+				UPDATE %[1]s.warehouses SET customer_id=74 WHERE code='customer_wh';
+				INSERT INTO %[1]s.finished_inventory(product_id,spec_g,warehouse,onhand_units,owner_customer_id) VALUES(7,454,'customer_wh',7,74);
+				UPDATE %[1]s.stock_batches SET owner_customer_id=74;
+				UPDATE %[1]s.stock_ledger_entries SET owner_customer_id=74;
+			`, schema))
+			table := map[string]string{"batch": "stock_batches", "ledger": "stock_ledger_entries", "summary": "finished_inventory"}[clash]
+			mustExecStockSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.%s SET owner_customer_id=75", schema, table))
+			_, err := repo.CreateAdjustment(ctx, stockapp.StockAdjustmentCommand{
+				ItemType: itemTypeFinishedProduct, ItemID: 7, SpecG: 454, Warehouse: "customer_wh",
+				TargetUnits: 3, Reason: "盘点", Operator: "qa",
+			})
+			if err == nil || !strings.Contains(err.Error(), "货主") {
+				t.Fatalf("conflicting %s owner should block adjustment: %v", clash, err)
+			}
+			var unchanged bool
+			if err := pool.QueryRow(ctx, fmt.Sprintf(`
+				SELECT (SELECT remaining_units FROM %[1]s.stock_batches WHERE batch_code='OLD')=7
+				AND (SELECT onhand_units FROM %[1]s.finished_inventory)=7
+				AND NOT EXISTS(SELECT 1 FROM %[1]s.stock_adjustments)
+			`, schema)).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("conflicting owner changed stock: %v", err)
+			}
+		})
+	}
+}
+
+func TestCustomerFinishedAdjustmentPreservesAllocatedUnits(t *testing.T) {
+	ctx := context.Background()
+	pool, schema, repo := newFinishedAdjustmentTestRepo(t)
+	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
+		UPDATE %[1]s.warehouses SET customer_id=74 WHERE code='customer_wh';
+		CREATE TABLE %[1]s.order_stock_batch_allocations(order_id bigint,product_id bigint,bom_spec_id bigint,batch_id bigint,batch_code text,allocated_units bigint,allocated_g bigint);
+		CREATE TABLE %[1]s.order_stock_deductions(order_id bigint,product_id bigint,bom_spec_id bigint,batch_id bigint,batch_code text,deducted_units bigint,deducted_g bigint);
+	`, schema))
+	count := func(n int64) error {
+		_, err := repo.CreateAdjustment(ctx, stockapp.StockAdjustmentCommand{
+			ItemType: itemTypeFinishedProduct, ItemID: 7, SpecG: 454, Warehouse: "customer_wh",
+			TargetUnits: n, Reason: "盘点", Operator: "qa",
+		})
+		return err
+	}
+	if err := count(7); err != nil {
+		t.Fatal(err)
+	}
+	mustExecStockSQL(t, ctx, pool, fmt.Sprintf(`
+		INSERT INTO %[1]s.order_stock_batch_allocations SELECT 11,7,0,id,batch_code,5,2270 FROM %[1]s.stock_batches;
+		INSERT INTO %[1]s.order_stock_deductions SELECT 11,7,0,id,batch_code,2,908 FROM %[1]s.stock_batches;
+	`, schema))
+	if err := count(2); err == nil || !strings.Contains(err.Error(), "预留") {
+		t.Fatalf("count below the remaining reservation should fail: %v", err)
+	}
+	if err := count(3); err != nil {
+		t.Fatal(err)
+	}
+	var units, owner, surplus int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`
+		SELECT onhand_units,owner_customer_id,
+		 (SELECT sum(remaining_units) FROM %[1]s.stock_batches WHERE owner_customer_id=74)
+		FROM %[1]s.finished_inventory WHERE warehouse='customer_wh'
+	`, schema)).Scan(&units, &owner, &surplus); err != nil || units != 3 || owner != 74 || surplus != 3 {
+		t.Fatalf("new customer stock %d/%d/%d: %v", units, owner, surplus, err)
+	}
+}

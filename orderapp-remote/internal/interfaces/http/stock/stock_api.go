@@ -341,7 +341,7 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 			BomVariantID    int64    `json:"bom_variant_id"`
 			Warehouse       string   `json:"warehouse"`
 			TargetG         int64    `json:"target_g"`
-			TargetUnits     int64    `json:"target_units"`
+			TargetUnits     *int64   `json:"target_units"`
 			TargetQty       *float64 `json:"target_qty"`
 			UnitCode        string   `json:"unit_code"`
 			MaterialBatchID int64    `json:"material_batch_id"`
@@ -350,6 +350,12 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 		}
 		if err := c.Bind(&req); err != nil {
 			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request"})
+		}
+		var targetUnits int64
+		if req.TargetUnits != nil {
+			targetUnits = *req.TargetUnits
+		} else if req.BomSpecID > 0 && req.ItemType != "material" {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "请填写盘点后的成品总数，清零请输入 0"})
 		}
 		result, err := stockSvc.CreateAdjustment(c.Request().Context(), stockapp.StockAdjustmentCommand{
 			AdjustmentType:  req.AdjustmentType,
@@ -360,7 +366,7 @@ func registerStockAPI(e *echo.Echo, stockSvc *stockapp.Service) {
 			BomVariantID:    req.BomVariantID,
 			Warehouse:       req.Warehouse,
 			TargetG:         req.TargetG,
-			TargetUnits:     req.TargetUnits,
+			TargetUnits:     targetUnits,
 			TargetQty:       valueOfFloat64(req.TargetQty),
 			HasTargetQty:    req.TargetQty != nil,
 			UnitCode:        req.UnitCode,

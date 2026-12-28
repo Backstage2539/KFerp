@@ -490,3 +490,22 @@ func TestStockAdjustmentsAPIAcceptsProductAlias(t *testing.T) {
 		t.Fatalf("adjustment command = %+v, want finished_product in finished_goods", repo.adjustment)
 	}
 }
+
+func TestStockAdjustmentsAPIRequiresExplicitBOMCount(t *testing.T) {
+	for _, tc := range []struct {
+		field  string
+		status int
+	}{{"", 400}, {`,"target_units":null`, 400}, {`,"target_units":0`, 200}} {
+		repo := &fakeStockRepo{}
+		e := echo.New()
+		RegisterRoutes(e, Dependencies{Stock: stockapp.NewService(repo)})
+		body := `{"item_type":"finished_product","item_id":7,"bom_spec_id":91,"warehouse":"customer_74","reason":"实盘"` + tc.field + "}"
+		req := httptest.NewRequest(http.MethodPost, "/api/stock/adjustments", bytes.NewBufferString(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.status || (tc.status == 400 && repo.adjustment.ItemID != 0) {
+			t.Errorf("count %q: status=%d body=%s", tc.field, rec.Code, rec.Body.String())
+		}
+	}
+}

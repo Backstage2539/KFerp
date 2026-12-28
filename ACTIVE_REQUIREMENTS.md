@@ -1,3 +1,9 @@
+### PR-834-FINISHED-ADJUSTMENT
+
+- 分支 codex/stock-adjust-owner-1228，目标 develop / 开发环境，Van 验收。
+- DEV-PR834-SELECT 成品选择使用商品目录和当前 BOM 规格。DEV-PR834-OWNER 按仓库核对成品货主、批次、调整流水及操作日志。
+- 验证计划为 Vue 选择与提交、隔离 PostgreSQL 接口和仓储回归、前后端门禁。正式环境仅只读核对。
+
 ### PR-833-REMOVE-PRODUCTION-MINIMUM
 
 - 分支 codex/remove-production-minimum，目标 develop 及开发环境，Van 验收。
