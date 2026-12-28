@@ -6,6 +6,12 @@
 - 已整合 develop 的客户视图，保留客户单据筛选和只读明细。通过 scripts/verify_kferp.sh changed、backend 和 frontend-build，含 Go 102 个测试包、Vite 构建。Vue 定向 75 项、全量 2,337 项、隔离 PostgreSQL 和 API 等定向 11 项、本地 Chrome 桌面和窄屏模拟通过。
 - 详见 orderapp-remote/docs/acceptance/2026-12-28-factory-customer-inventory.md。待合并与开发环境 ERP 部署，保留小程序。
 
+### PR-842-PROCESSING-TEMPLATE-LIST
+
+- 分支 codex/processing-template-list-1228，开发 Codex，验收 Van。目标 develop 与开发环境 ERP。
+- DEV-PR842-LIST 模板列表与规则展开。DEV-PR842-DIALOG 新增和编辑弹窗、校验及发布后刷新。
+- 正在验证。前端 DOM 交互、模板 GET/POST、权限和计价回归、Vite 构建、桌面与手机布局、生产手册和验收记录。
+
 ### PR-841-OWNER-VIEW
 
 - 分支 codex/owner-view-1228，开发 Codex，验收 Van。目标 develop 与开发环境。
