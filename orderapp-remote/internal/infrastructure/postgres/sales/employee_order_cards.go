@@ -9,7 +9,6 @@ import (
 
 	salesapp "orderapp/internal/application/sales"
 	salesdomain "orderapp/internal/domain/sales"
-	progresspg "orderapp/internal/infrastructure/postgres/orderprogress"
 	resolutionpg "orderapp/internal/infrastructure/postgres/orderresolution"
 )
 
@@ -118,7 +117,7 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 			return salesapp.EmployeeOrderCardsPage{}, err
 		}
 	}
-	progress, err := progresspg.Load(ctx, r.pool, r.schema, ids)
+	progress, err := loadSalesProgress(ctx, r.pool, r.schema, ids)
 	if err != nil {
 		return salesapp.EmployeeOrderCardsPage{}, err
 	}
@@ -133,7 +132,10 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 			v.FinanceReview.ConfirmedBy = ""
 		}
 		financeDisplay(v.FinanceReview, v.GrandTotal, &v.PaidAmount, &v.UnpaidAmount)
-		page.Rows[i].FulfillmentProgress = progress[page.Rows[i].ID]
+		v.FulfillmentProgress = progress[v.ID]
+		if v.FulfillmentProgress != nil && v.FulfillmentProgress.Production == "生产完成" {
+			v.ProcessStatus = v.FulfillmentProgress.Production
+		}
 	}
 	return page, nil
 }

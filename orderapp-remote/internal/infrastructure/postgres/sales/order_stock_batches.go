@@ -331,6 +331,14 @@ func (r Repository) loadOrderStockBatchAvailability(ctx context.Context, q stock
 		lockClause = " FOR UPDATE OF b"
 	}
 	if orderStockItemUsesUnits(item) {
+		var extra string
+		if item.RequireFactoryVariant {
+			var err error
+			extra, err = postgresinfra.FinishedBatchProductionHolds(ctx, q, r.schema)
+			if err != nil {
+				return nil, err
+			}
+		}
 		sql := fmt.Sprintf(`
 			SELECT b.id,
 			       b.batch_code,
@@ -341,20 +349,24 @@ func (r Repository) loadOrderStockBatchAvailability(ctx context.Context, q stock
 			FROM %s.stock_batches b
 			LEFT JOIN %s.products p ON p.id=b.item_id
 			LEFT JOIN LATERAL (
-				SELECT COALESCE(SUM(a.allocated_units),0)::bigint AS reserved_units
-				FROM %s.order_stock_batch_allocations a
-				WHERE a.batch_code=b.batch_code
-				  AND a.product_id=b.item_id
-				  AND a.bom_spec_id=b.bom_spec_id
-				  AND ($3::bigint <= 0 OR a.order_id <> $3::bigint)
-				  AND NOT EXISTS (
-					SELECT 1
-					FROM %s.order_stock_deductions d
-					WHERE d.order_id=a.order_id
-					  AND d.product_id=a.product_id
-					  AND d.bom_spec_id=a.bom_spec_id
-					  AND d.batch_code=a.batch_code
-				  )
+				SELECT COALESCE(SUM(holds.units),0)::bigint AS reserved_units
+				FROM (
+					SELECT a.allocated_units AS units,0::bigint AS grams
+					FROM %s.order_stock_batch_allocations a
+					WHERE a.batch_code=b.batch_code
+					  AND a.product_id=b.item_id
+					  AND a.bom_spec_id=b.bom_spec_id
+					  AND ($3::bigint <= 0 OR a.order_id <> $3::bigint)
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM %s.order_stock_deductions d
+						WHERE d.order_id=a.order_id
+						  AND d.product_id=a.product_id
+						  AND d.bom_spec_id=a.bom_spec_id
+						  AND d.batch_code=a.batch_code
+					  )
+					%s
+				) holds
 			) reserved ON true
 			LEFT JOIN LATERAL (
 				SELECT l.warehouse
@@ -376,7 +388,7 @@ func (r Repository) loadOrderStockBatchAvailability(ctx context.Context, q stock
 			  AND (NOT $5 OR (COALESCE((to_jsonb(b)->>'owner_customer_id')::bigint,0)=0 AND b.bom_variant_id=$6
 			       AND lower(btrim(COALESCE(b.quality_status,''))) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')))
 			ORDER BY b.created_at, b.id%s
-		`, r.schema, r.schema, r.schema, r.schema, r.schema, lockClause)
+		`, r.schema, r.schema, r.schema, r.schema, extra, r.schema, lockClause)
 		rows, err := q.Query(ctx, sql, item.ProductID, item.BomSpecID, excludeOrderID, warehouse, item.RequireFactoryVariant, item.BomVariantID)
 		if err != nil {
 			return nil, err

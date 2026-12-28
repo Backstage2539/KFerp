@@ -140,7 +140,7 @@ func (r Repository) readShippingReturnCandidates(ctx context.Context, q pgx.Tx, 
 			seen[v.OrderID] = true
 		}
 	}
-	progress, err := progresspg.Load(ctx, q, r.schema, ids)
+	progress, err := loadSalesProgress(ctx, q, r.schema, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +167,24 @@ func (r Repository) checkReturnFactoryStock(ctx context.Context, tx pgx.Tx, cand
 			ids = append(ids, c.OrderID)
 		}
 	}
+	ready, err := r.factoryAvailability(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range candidates {
+		if ok, checked := ready[candidates[i].OrderID]; checked && !ok {
+			candidates[i].CanSelect = false
+			candidates[i].BlockReason = errFactoryVariantShortage.Error()
+		}
+	}
+	return nil
+}
+
+// Missing keys are deliberately distinct from an order with enough stock.
+// Other fulfillment types and explicit reservations have their own checks.
+func (r Repository) factoryAvailability(ctx context.Context, tx progresspg.Querier, ids []int64) (map[int64]bool, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	sql := fmt.Sprintf(`SELECT o.id,i.product_id,i.bom_spec_id,i.bom_variant_id,
 		sum(greatest(0,i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)))::bigint
@@ -177,12 +193,16 @@ func (r Repository) checkReturnFactoryStock(ctx context.Context, tx pgx.Tx, cand
 		  AND i.product_id>0 AND i.bom_spec_id>0 AND i.bom_variant_id>0
 		  AND NOT EXISTS(SELECT 1 FROM %[1]s.order_stock_batch_allocations a WHERE a.order_id=o.id)
 		  AND NOT EXISTS(SELECT 1 FROM %[1]s.order_stock_deductions s WHERE s.order_id=o.id)`, r.schema)
-	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing") {
+	var purchaseTable bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", r.schema+".order_purchase_processing").Scan(&purchaseTable); err != nil {
+		return nil, err
+	}
+	if purchaseTable {
 		sql += fmt.Sprintf(" AND NOT EXISTS(SELECT 1 FROM %s.order_purchase_processing p WHERE p.order_id=o.id)", r.schema)
 	}
 	rows, err := tx.Query(ctx, sql+" GROUP BY o.id,i.product_id,i.bom_spec_id,i.bom_variant_id", ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	type demand struct {
 		id   int64
@@ -196,29 +216,23 @@ func (r Repository) checkReturnFactoryStock(ctx context.Context, tx pgx.Tx, cand
 		return line, err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	available := map[string]int64{}
-	short := map[int64]bool{}
+	ready := map[int64]bool{}
 	for _, line := range lines {
-		if line.item.Units <= 0 || short[line.id] {
+		if ok, checked := ready[line.id]; line.item.Units <= 0 || (checked && !ok) {
 			continue
 		}
 		key := orderStockItemKey(line.item)
 		if _, ok := available[key]; !ok {
 			preview, err := r.previewOrderStockBatches(ctx, tx, []orderStockItem{line.item}, 0, false, "finished_goods")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			available[key] = preview.TotalAvailableUnits
 		}
-		short[line.id] = available[key] < line.item.Units
+		ready[line.id] = available[key] >= line.item.Units
 	}
-	for i := range candidates {
-		if short[candidates[i].OrderID] {
-			candidates[i].CanSelect = false
-			candidates[i].BlockReason = errFactoryVariantShortage.Error()
-		}
-	}
-	return nil
+	return ready, nil
 }
