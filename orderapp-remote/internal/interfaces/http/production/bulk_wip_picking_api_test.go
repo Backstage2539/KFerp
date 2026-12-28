@@ -91,7 +91,7 @@ UPDATE %[1]s.material_batch_locations SET warehouse='wip' WHERE material_batch_i
 UPDATE %[1]s.work_order_material_reservation_batches SET warehouse='wip' WHERE material_batch_id=72230 AND warehouse='raw_materials';
 UPDATE %[1]s.work_order_material_reservations SET source_warehouse='wip' WHERE material_id=30 AND source_warehouse='raw_materials';`, f.schema))
 	}
-	r := serveMultilevelProductionJSON(t, f.app, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": outputKG, "target_warehouse": "wip"}}})
+	r := loadLegacyMaterialDraft(t, f.pool, f.schema, f.app, outputKG)
 	if r.Code != http.StatusOK {
 		t.Fatalf("create automatic plan: %d %s", r.Code, r.Body.String())
 	}

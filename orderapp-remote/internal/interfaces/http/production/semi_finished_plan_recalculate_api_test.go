@@ -52,7 +52,7 @@ func TestRecalculateDraftRequiresPendingTransferHandled(t *testing.T) {
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %[1]s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10; UPDATE %[1]s.material_batch_locations SET warehouse='raw_materials' WHERE material_batch_id=1030`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	body := map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}}
+	body := map[string]any{"source_type": "erp_order", "selected": []string{"1-227"}}
 	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", body)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
@@ -61,10 +61,16 @@ func TestRecalculateDraftRequiresPendingTransferHandled(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &p); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.ComponentSources) != 1 {
-		t.Fatalf("sources %+v", p.ComponentSources)
+	var sourceID int64
+	for _, source := range p.ComponentSources {
+		if source.ComponentType == "material" && source.ComponentID == 30 {
+			sourceID = source.ID
+		}
 	}
-	transfer := serveMultilevelProductionJSON(t, e, http.MethodPost, fmt.Sprintf("/api/production-plans/%d/material-transfers", p.ID), map[string]any{"draft_token": p.DraftToken, "idempotency_key": "recalc-transfer", "items": []any{map[string]any{"source_id": p.ComponentSources[0].ID, "warehouse": "raw_materials", "batches": []any{map[string]any{"batch_code": "PENDING-RECALC", "qty_g": 1000}}}}})
+	if sourceID == 0 {
+		t.Fatalf("missing raw material in sources %+v", p.ComponentSources)
+	}
+	transfer := serveMultilevelProductionJSON(t, e, http.MethodPost, fmt.Sprintf("/api/production-plans/%d/material-transfers", p.ID), map[string]any{"draft_token": p.DraftToken, "idempotency_key": "recalc-transfer", "items": []any{map[string]any{"source_id": sourceID, "warehouse": "raw_materials", "batches": []any{map[string]any{"batch_code": "PENDING-RECALC", "qty_g": 1000}}}}})
 	if transfer.Code != 200 {
 		t.Fatalf("transfer %d %s", transfer.Code, transfer.Body.String())
 	}

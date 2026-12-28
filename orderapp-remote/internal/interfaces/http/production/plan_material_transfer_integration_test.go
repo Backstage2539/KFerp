@@ -23,7 +23,7 @@ func TestPlanTransferDraftAtomicReplayAndPosting(t *testing.T) {
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	create := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	create := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if create.Code != 200 {
 		t.Fatal(create.Body.String())
 	}
@@ -139,7 +139,7 @@ func TestPlanTransferConcurrentHTTPRequestsCannotOverpromise(t *testing.T) {
  UPDATE %[1]s.material_batch_locations SET qty_g=6000 WHERE material_batch_id=1030;
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
-	create := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	create := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if create.Code != 200 {
 		t.Fatal(create.Body.String())
 	}
@@ -178,7 +178,7 @@ func TestPlanTransferPackagedProductUsesCountsAndNeverConvertsLoose(t *testing.T
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	create := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	create := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if create.Code != 200 {
 		t.Fatal(create.Body.String())
 	}

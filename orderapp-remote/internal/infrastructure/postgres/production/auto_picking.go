@@ -177,8 +177,18 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		if status == "draft" {
 			request, owner := s.ProcessingRequestItemID, s.ProcessingCustomerID
 			if planID > 0 {
-				if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT CASE WHEN sales_spec_snapshot_json?'roast_request_id' THEN coalesce(NULLIF(processing_request_item_id,0),(sales_spec_snapshot_json->>'processing_consumer_request_item_id')::bigint,0) ELSE processing_request_item_id END,customer_id FROM %s.production_plan_items WHERE id=$1", schema), s.ProductionPlanItemID).Scan(&request, &owner); err != nil {
+				var grounded bool
+				if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN i.sales_spec_snapshot_json?'roast_request_id'
+     THEN coalesce(NULLIF(i.processing_request_item_id,0),(i.sales_spec_snapshot_json->>'processing_consumer_request_item_id')::bigint,0)
+     ELSE i.processing_request_item_id END,i.customer_id,
+     i.sales_spec_snapshot_json?'processing_upstream_reserved' AND i.output_type='material' AND i.sales_spec_snapshot_json?'processing_consumer_request_item_id'
+     FROM %s.production_plan_items i WHERE i.id=$1`, schema), s.ProductionPlanItemID).Scan(&request, &owner, &grounded); err != nil {
 					return err
+				}
+				if grounded && s.ComponentType == "material" {
+					if err := restrictProcessingPickedSourceTx(ctx, tx, schema, s); err != nil {
+						return err
+					}
 				}
 			}
 			if options, booked, err := processingPickedOptionsTx(ctx, tx, schema, *s, request, owner); err != nil {

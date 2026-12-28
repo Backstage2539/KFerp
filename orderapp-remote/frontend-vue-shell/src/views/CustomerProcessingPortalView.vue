@@ -347,7 +347,7 @@
             <summary>BOM 组成</summary>
             <ul>
               <li v-for="(row,index) in item.materials" :key="index">
-                {{ row.material_name || row.name }} · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }}
+                {{ row.material_name || row.name }} · {{ processingMaterialSourceLabel(row) }}
                 · {{ processingMaterialQuantities(row).required }}<template v-if="row.ratio_pct > 0"> · {{ row.ratio_pct }}%</template>
               </li>
             </ul>
@@ -439,7 +439,7 @@ import ProcessingQuote from '../components/ProcessingQuote.vue'
 import RoastOrderForm from '../components/RoastOrderForm.vue'
 import { replacementProducts, roastResults, roastWeight } from '../lib/roast-order'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
-import { increasedQuantity, processingMaterialQuantities, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
+import { increasedQuantity, processingMaterialQuantities, processingMaterialSourceLabel, processingQuantityStep, processingRequestDestination, processingWorkOrders } from '../lib/customer-processing-workflow'
 import { customerProcessingProgress, customerProcessingTimeline } from '../lib/customer-processing-trace'
 const props = defineProps({
   canReadCharges: Boolean,

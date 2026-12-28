@@ -30,8 +30,8 @@ func startRunGroupKey(group startRunGroup) string {
 }
 
 func (r Repository) CreateProductionPlan(ctx context.Context, cmd productionapp.CreateProductionPlanCommand) (productionapp.ProductionPlanDetail, error) {
-	if cmd.SourceType == "stock" {
-		return r.createStockProductionPlan(ctx, cmd)
+	if err := cmd.ValidateSource(); err != nil {
+		return productionapp.ProductionPlanDetail{}, err
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -75,6 +75,20 @@ func (r Repository) CreateProductionPlan(ctx context.Context, cmd productionapp.
 		return productionapp.ProductionPlanDetail{}, fmt.Errorf("selected production items required")
 	}
 
+	planID, err := r.createProductionPlanForGroupsTx(ctx, tx, cmd, groups)
+	if err != nil {
+		return productionapp.ProductionPlanDetail{}, err
+	}
+	if err := finishProductionKeyTx(ctx, tx, r.schema, "create_plan", cmd.Operator, cmd.RequestID, planID, nil); err != nil {
+		return productionapp.ProductionPlanDetail{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return productionapp.ProductionPlanDetail{}, err
+	}
+	return r.GetProductionPlan(ctx, planID)
+}
+
+func (r Repository) createProductionPlanForGroupsTx(ctx context.Context, tx pgx.Tx, cmd productionapp.CreateProductionPlanCommand, groups []startRunGroup) (int64, error) {
 	tmpNo := fmt.Sprintf("PP-TMP-%d", time.Now().UnixNano())
 	var planID int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
@@ -82,11 +96,11 @@ func (r Repository) CreateProductionPlan(ctx context.Context, cmd productionapp.
 		VALUES($1,$2,'draft',NULLIF($3,'')::date,NULLIF($4,'')::date,$5,$6,now(),1,'manual')
 		RETURNING id
 	`, r.schema), tmpNo, firstNonEmpty(cmd.SourceType, "erp_order"), cmd.From, cmd.To, cmd.CustomerID, cmd.Operator).Scan(&planID); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
 	planNo := productionPlanNo(planID)
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plans SET plan_no=$2 WHERE id=$1`, r.schema), planID, planNo); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
 
 	rootItems := make([]productionapp.ProductionPlanItem, 0, len(groups))
@@ -96,7 +110,7 @@ func (r Repository) CreateProductionPlan(ctx context.Context, cmd productionapp.
 		}
 		item, err := createProductionPlanItemForGroupTx(ctx, tx, r.schema, planID, group)
 		if err != nil {
-			return productionapp.ProductionPlanDetail{}, err
+			return 0, err
 		}
 		rootItems = append(rootItems, item)
 	}
@@ -114,35 +128,38 @@ func (r Repository) CreateProductionPlan(ctx context.Context, cmd productionapp.
 			    output_name=product_name,output_qty=planned_inventory_qty,output_unit=inventory_unit
 			WHERE id=$1
 		`, r.schema), root.ID); err != nil {
-			return productionapp.ProductionPlanDetail{}, err
+			return 0, err
 		}
 	}
 	usesTypedOutputBindings, err := productionPlanUsesTypedOutputBindingsTx(ctx, tx, r.schema, planID)
 	if err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
 	if usesTypedOutputBindings {
 		if err := createMultilevelProductionPlanItemsTx(ctx, tx, r.schema, planID, rootItems); err != nil {
-			return productionapp.ProductionPlanDetail{}, err
+			return 0, err
+		}
+	}
+	if cmd.SourceType == "customer_processing" {
+		// This graph is released before staging. Keep the restriction on the
+		// frozen order so picking and start can both identify its own receipts.
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items
+   SET sales_spec_snapshot_json=sales_spec_snapshot_json||'{"processing_upstream_reserved":true}'::jsonb
+   WHERE production_plan_id=$1`, r.schema), planID); err != nil {
+			return 0, err
 		}
 	}
 	allItems, err := loadProductionPlanItemsTx(ctx, tx, r.schema, planID)
 	if err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
 	if err := syncProductionPlanComponentSourcesTx(ctx, tx, r.schema, planID, allItems); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
 	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "production_plan", &planID, "create", postgresinfra.StrPtr("status"), nil, postgresinfra.StrPtr("draft"), postgresinfra.AuditMeta{"source_type": cmd.SourceType}); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
+		return 0, err
 	}
-	if err := finishProductionKeyTx(ctx, tx, r.schema, "create_plan", cmd.Operator, cmd.RequestID, planID, nil); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return productionapp.ProductionPlanDetail{}, err
-	}
-	return r.GetProductionPlan(ctx, planID)
+	return planID, nil
 }
 
 func productionPlanDraftArrangementKey(item productionapp.ProductionPlanItem) string {
@@ -2431,6 +2448,13 @@ func (r Repository) SubmitProductionPlan(ctx context.Context, cmd productionapp.
 }
 
 func (r Repository) submitProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd productionapp.SubmitProductionPlanCommand) (productionapp.ProductionPlanSubmitResult, error) {
+	return r.releaseProductionPlanTx(ctx, tx, cmd, false)
+}
+
+// Only the just-created customer processing graph can bind its earmarked
+// batches before transfer. Manual plans still require staging before release.
+// The same physical WIP and dependency guards apply at operation start.
+func (r Repository) releaseProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd productionapp.SubmitProductionPlanCommand, reservedProcessing bool) (productionapp.ProductionPlanSubmitResult, error) {
 	var status string
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT status FROM %s.production_plans WHERE id=$1 FOR UPDATE`, r.schema), cmd.ID).Scan(&status); err != nil {
 		if err == pgx.ErrNoRows {
@@ -2504,8 +2528,10 @@ func (r Repository) submitProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd p
 	if err != nil {
 		return productionapp.ProductionPlanSubmitResult{}, err
 	}
-	if err := requirePlanMaterialsInWIP(preflight.ComponentSources); err != nil {
-		return productionapp.ProductionPlanSubmitResult{}, err
+	if !reservedProcessing {
+		if err := requirePlanMaterialsInWIP(preflight.ComponentSources); err != nil {
+			return productionapp.ProductionPlanSubmitResult{}, err
+		}
 	}
 	if err := requireNoPendingPlanTransfersTx(ctx, tx, r.schema, cmd.ID); err != nil {
 		return productionapp.ProductionPlanSubmitResult{}, err

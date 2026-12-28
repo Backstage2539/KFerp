@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	app "orderapp/internal/application/production"
 	"strings"
 	"testing"
@@ -335,9 +336,14 @@ func TestSemiFinishedSelectionProtectsUnboundHistoricalReservations(t *testing.T
 	}
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %[1]s.work_order_material_reservations SET reserved_g=8000,required_g=8000 WHERE work_order_id=900;INSERT INTO %[1]s.production_plan_operation_splits(production_plan_id,production_plan_item_id,operation_seq,operation,batch_size_qty,batch_size_unit,standard_minutes,planned_batch_count,planned_qty,planned_qty_g,planned_minutes) SELECT production_plan_id,id,1,CASE WHEN output_type='material' THEN '烘焙' ELSE '包装' END,CASE WHEN inventory_unit='kg' THEN planned_g/1000.0 ELSE planned_g END,inventory_unit,15,1,CASE WHEN inventory_unit='kg' THEN planned_g/1000.0 ELSE planned_g END,planned_g,15 FROM %[1]s.production_plan_items WHERE production_plan_id=%[2]d`, schema, plan.ID))
 	rec = serveMultilevelProductionJSON(t, e, http.MethodPost, fmt.Sprintf("/api/production-plans/%d/submit", plan.ID), nil)
-	if rec.Code == 200 || !strings.Contains(rec.Body.String(), "未分配批次") {
+	// The availability recheck may reject the stale selection before the
+	// final unbound-batch guard. Neither may alter the historical reservation.
+	if rec.Code != http.StatusBadRequest || !(strings.Contains(rec.Body.String(), "所选半成品库存已变化") || strings.Contains(rec.Body.String(), "未分配批次")) {
 		t.Fatalf("submit must protect new unbound reservation: %d %s", rec.Code, rec.Body.String())
 	}
+	assertProductionFlowCount(t, pool, schema, "production_plans", fmt.Sprintf("id=%d AND status='draft'", plan.ID), 1)
+	assertProductionFlowCount(t, pool, schema, "work_orders", fmt.Sprintf("production_plan_id=%d", plan.ID), 0)
+	assertProductionFlowCount(t, pool, schema, "work_order_material_reservations", "work_order_id=900 AND reserved_g=8000 AND status='reserved'", 1)
 }
 
 func TestLegacySemiFinishedZeroCoverageDoesNotChangeAfterStockArrival(t *testing.T) {
@@ -397,7 +403,7 @@ func TestLegacyStockPlanMayRefreshSemiFinishedComponents(t *testing.T) {
 	seedMultilevelMaterialOutputFlow(t, ctx, pool, schema)
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=true,purchase_price=0 WHERE id IN (10,30)`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
-	rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []any{map[string]any{"output_type": "material", "output_material_id": 10, "output_qty": 10, "target_warehouse": "wip"}}})
+	rec := loadLegacyMaterialDraft(t, pool, schema, e, 10)
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
@@ -459,12 +465,14 @@ func TestLegacySupplyRefreshDoesNotFreezeUnrelatedUpstreamRecipes(t *testing.T) 
 			ctx := context.Background()
 			seedSharedUpstreamMaterialFlow(t, ctx, pool, schema, true)
 			e := newProductionFlowTestEcho(pool, schema)
-			body := map[string]any{"from": "2026-08-01", "to": "2026-08-31", "selected": []string{"1-227"}}
+			var rec *httptest.ResponseRecorder
 			if scenario.stock {
 				mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10`, schema))
-				body = map[string]any{"source_type": "stock", "items": []any{map[string]any{"output_type": "material", "output_material_id": 10, "output_qty": 1, "target_warehouse": "wip"}}}
+				rec = loadLegacyMaterialDraft(t, pool, schema, e, 1)
+			} else {
+				body := map[string]any{"from": "2026-08-01", "to": "2026-08-31", "selected": []string{"1-227"}}
+				rec = serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", body)
 			}
-			rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", body)
 			if rec.Code != 200 {
 				t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 			}

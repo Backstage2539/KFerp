@@ -50,7 +50,7 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
 		return nil, err
 	}
 	moves := `SELECT 0::bigint request,''::text origin,''::text destination,0::bigint batch,0::bigint g,0::bigint n WHERE false`
-	bindings := `SELECT 0::bigint work,0::bigint batch,0::bigint g,0::bigint n WHERE false`
+	bindings := `SELECT 0::bigint work,0::bigint batch,0::bigint g,0::bigint n,0::bigint origin_g,0::bigint origin_n WHERE false`
 	if transfer {
 		actual := fmt.Sprintf(`JOIN %s.stock_entry_batch_allocations a ON a.stock_entry_item_id=i.id`, schema)
 		batch := "a.material_batch_id"
@@ -82,7 +82,10 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
         AND i.to_warehouse=b.warehouse AND i.owner_customer_id=$3 AND i.product_id=$1 ORDER BY i.id DESC LIMIT 1),%[2]s)`, schema, batch)
 			}
 		}
-		bindings = fmt.Sprintf(`SELECT work_order_id work,%[2]s batch,sum(greatest(0,reserved_g-returned_g))::bigint g,sum(greatest(0,reserved_units-returned_units))::bigint n FROM %[1]s.work_order_material_reservation_batches b
+		bindings = fmt.Sprintf(`SELECT work_order_id work,%[2]s batch,sum(greatest(0,reserved_g-returned_g))::bigint g,sum(greatest(0,reserved_units-returned_units))::bigint n,
+  sum(greatest(0,reserved_g-returned_g)) FILTER(WHERE to_jsonb(b)->>'warehouse'=$4)::bigint origin_g,
+  sum(greatest(0,reserved_units-returned_units)) FILTER(WHERE to_jsonb(b)->>'warehouse'=$4)::bigint origin_n
+  FROM %[1]s.work_order_material_reservation_batches b
   WHERE COALESCE((to_jsonb(b)->>'component_id')::bigint,0)=$1 AND COALESCE(to_jsonb(b)->>'component_type','material')=CASE WHEN $7='finished_product' THEN 'product' ELSE 'material' END AND ($2<0 OR COALESCE((to_jsonb(b)->>'component_bom_spec_id')::bigint,0)=$2) AND owner_customer_id=$3 AND status IN('reserved','consumed') GROUP BY 1,2`, schema, batch)
 	}
 	// A grinding request can earmark loose roasted material before the child
@@ -129,10 +132,14 @@ func ProcessingWarehouseHoldRowsTx(ctx context.Context, tx pgx.Tx, schema, kind 
  grouped_inputs AS (SELECT request,work,batch,sum(g) g,sum(n) n FROM work_inputs GROUP BY request,work,batch),
  matched AS (SELECT s.*,least(s.g,coalesce(b.g,0)) bound_g,least(s.n,coalesce(b.n,0)) bound_n
   FROM grouped_inputs s LEFT JOIN bindings b ON b.work=s.work AND b.batch=s.batch AND s.batch>0 AND s.work>0),
- total_binding AS (SELECT work,sum(g) g,sum(n) n FROM bindings GROUP BY work),
+ total_binding AS (SELECT work,sum(g) g,sum(n) n,sum(origin_g) origin_g,sum(origin_n) origin_n FROM bindings GROUP BY work),
  matched_binding AS (SELECT work,sum(bound_g) g,sum(bound_n) n FROM matched GROUP BY work),
  positions AS (
- SELECT request,work,0::bigint batch,g-staged_g g,n-staged_n n FROM balances WHERE origin=$4 AND origin<>'wip'
+ -- A released processing order can already have a batch bound in the
+ -- original warehouse. The physical binding owns this part of the hold.
+ SELECT h.request,h.work,0::bigint batch,
+   greatest(0,h.g-h.staged_g-coalesce(t.origin_g,0)) g,greatest(0,h.n-h.staged_n-coalesce(t.origin_n,0)) n
+ FROM balances h LEFT JOIN total_binding t ON t.work=h.work AND h.work>0 WHERE h.origin=$4 AND h.origin<>'wip'
  UNION ALL SELECT s.request,s.work,s.batch,
   greatest(0,s.g-s.bound_g-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.g,0)-coalesce(m.g,0)) ELSE 0 END),
   greatest(0,s.n-s.bound_n-CASE WHEN s.batch=0 THEN greatest(0,coalesce(t.n,0)-coalesce(m.n,0)) ELSE 0 END)

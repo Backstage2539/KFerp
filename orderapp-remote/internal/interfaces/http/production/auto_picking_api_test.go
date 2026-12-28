@@ -26,12 +26,7 @@ func TestAutoPickingCombinesWarehousesWithoutMovingOrReservingDraftStock(t *test
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',10000),(1030,30,'raw_backup',5000);
  `, schema))
 	app := newProductionFlowTestEcho(pool, schema)
-	body := map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}}
-	preview := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans/preview", body)
-	if preview.Code != 200 {
-		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
-	}
-	create := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", body)
+	create := loadLegacyMaterialDraft(t, pool, schema, app, 16.8)
 	if create.Code != 200 {
 		t.Fatalf("create: %d %s", create.Code, create.Body.String())
 	}
@@ -123,10 +118,7 @@ func TestLegacyPlanDetailProjectsWIPCoverageAndShortageWithoutReservingStock(t *
 		INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1130,30,'raw_materials',5_000);
 	`, schema))
 	app := newProductionFlowTestEcho(pool, schema)
-	created := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", map[string]any{
-		"source_type": "stock",
-		"items":       []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}},
-	})
+	created := loadLegacyMaterialDraft(t, pool, schema, app, 16.8)
 	if created.Code != http.StatusOK {
 		t.Fatalf("create legacy plan: %d %s", created.Code, created.Body.String())
 	}
@@ -204,7 +196,7 @@ func TestAutoPickingPreservesManualIntentOnRefreshAndRejectsShortSupply(t *testi
 	seedProductionFlowWIPBatch(t, ctx, pool, schema, 3030, 30, "MANUAL-WIP", "生产生豆", 30000)
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %[1]s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10;UPDATE %[1]s.material_batch_locations SET qty_g=10000 WHERE material_batch_id=3030;INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(3030,30,'raw_materials',20000)`, schema))
 	app := newProductionFlowTestEcho(pool, schema)
-	rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	rec := loadLegacyMaterialDraft(t, pool, schema, app, 16.8)
 	var plan productionapp.ProductionPlanDetail
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
@@ -259,8 +251,8 @@ func TestAutoPickingOwnerAndQualityIsolation(t *testing.T) {
  UPDATE %[1]s.material_batches SET qty_g=21000,remaining_g=21000 WHERE id=4030;
  `, schema))
 	app := newProductionFlowTestEcho(pool, schema)
-	rec := serveMultilevelProductionJSON(t, app, http.MethodPost, "/api/production-plans/preview", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
-	var preview productionapp.ProductionPlanPreview
+	rec := loadLegacyMaterialDraft(t, pool, schema, app, 16.8)
+	var preview productionapp.ProductionPlanDetail
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
@@ -284,5 +276,5 @@ func TestAutoPickingOwnerAndQualityIsolation(t *testing.T) {
 			}
 		}
 	}
-	assertProductionFlowCount(t, pool, schema, "production_plans", "true", 0)
+	assertProductionFlowCount(t, pool, schema, "work_order_material_reservations", "true", 0)
 }

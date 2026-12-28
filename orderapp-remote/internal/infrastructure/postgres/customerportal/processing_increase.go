@@ -21,13 +21,19 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", cmd.CustomerID)); err != nil {
 		return empty, err
 	}
-	var isRoast bool
+	var isRoast, pairedProduction bool
 	var workID int64
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id, r.roast_plan IS NOT NULL FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 WHERE r.id=$2 AND i.id=$3`, r.schema), cmd.CustomerID, cmd.RequestID, cmd.ItemID).Scan(&workID, &isRoast); err != nil {
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id, r.roast_plan IS NOT NULL,
+ EXISTS(SELECT 1 FROM %[1]s.production_plans p WHERE p.id=i.production_plan_id AND p.source_type='customer_processing') FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 WHERE r.id=$2 AND i.id=$3`, r.schema), cmd.CustomerID, cmd.RequestID, cmd.ItemID).Scan(&workID, &isRoast, &pairedProduction); err != nil {
 		if err == pgx.ErrNoRows {
 			return empty, fmt.Errorf("找不到这张客户工单")
 		}
 		return empty, err
+	}
+	// The original quantity binds both the downstream order and the source
+	// lots of the preceding operation. A downstream-only edit would split them.
+	if pairedProduction {
+		return empty, app.ProcessingQuantityError("已联动安排前道加工，请为新增数量另提工单")
 	}
 	if isRoast {
 		return empty, app.ProcessingQuantityError("咖啡烘焙请整单调整，不能单独增加某一规格")

@@ -24,7 +24,7 @@ func TestDirectSelectedBatchTransferAndReservationFlow(t *testing.T) {
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}
@@ -81,7 +81,7 @@ func TestDirectSelectedBatchReusesDraft(t *testing.T) {
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}
@@ -146,7 +146,7 @@ func TestDirectSelectedBatchRejectsTamperedDraft(t *testing.T) {
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}
@@ -200,7 +200,7 @@ func TestDirectSelectedBatchMultiWarehouseRollback(t *testing.T) {
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',7000),(1030,30,'raw2',8000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}
@@ -263,7 +263,7 @@ func TestDirectSelectedBatchAllWIPIsNoOp(t *testing.T) {
  `, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}
@@ -320,7 +320,7 @@ func TestDirectSelectedBatchReusesPartialDraftAndTransfersRemainder(t *testing.T
  INSERT INTO %[1]s.material_batch_locations(material_batch_id,material_id,warehouse,qty_g) VALUES(1030,30,'raw_materials',15000);`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	created := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 16.8, "target_warehouse": "wip"}}})
+	created := loadLegacyMaterialDraft(t, pool, schema, e, 16.8)
 	if created.Code != 200 {
 		t.Fatalf("create %d %s", created.Code, created.Body.String())
 	}

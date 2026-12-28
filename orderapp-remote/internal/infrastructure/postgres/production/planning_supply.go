@@ -1117,85 +1117,34 @@ func buildStockProductionRootsTx(ctx context.Context, tx pgx.Tx, schema string, 
 }
 
 func (r Repository) PreviewProductionPlan(ctx context.Context, cmd app.CreateProductionPlanCommand) (app.ProductionPlanPreview, error) {
+	if err := cmd.ValidateSource(); err != nil {
+		return app.ProductionPlanPreview{}, err
+	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return app.ProductionPlanPreview{}, err
 	}
 	defer tx.Rollback(ctx)
-	roots := []app.ProductionPlanItem{}
-	if cmd.SourceType == "stock" {
-		roots, err = buildStockProductionRootsTx(ctx, tx, r.schema, 0, cmd.Items)
-	} else {
-		var needs []app.StartNeed
-		needs, err = r.productionPlanSelectedNeeds(ctx, tx, cmd)
-		if err == nil {
-			for _, group := range groupStartNeedsForRuns(needs, cmd.InputByKey) {
-				var item app.ProductionPlanItem
-				item, err = createProductionPlanItemForGroupTx(ctx, tx, r.schema, 0, group)
-				if err != nil {
-					break
-				}
-				roots = append(roots, item)
-			}
-		}
-	}
+	needs, err := r.productionPlanSelectedNeeds(ctx, tx, cmd)
 	if err != nil {
 		return app.ProductionPlanPreview{}, err
+	}
+	roots := []app.ProductionPlanItem{}
+	for _, group := range groupStartNeedsForRuns(needs, cmd.InputByKey) {
+		item, err := createProductionPlanItemForGroupTx(ctx, tx, r.schema, 0, group)
+		if err != nil {
+			return app.ProductionPlanPreview{}, err
+		}
+		roots = append(roots, item)
 	}
 	if len(roots) == 0 {
 		return app.ProductionPlanPreview{}, fmt.Errorf("请选择待计划需求")
 	}
-	expansion, err := buildManufacturingExpansionTx(ctx, tx, r.schema, roots, cmd.SourceType != "stock")
+	expansion, err := buildManufacturingExpansionTx(ctx, tx, r.schema, roots, true)
 	if err != nil {
 		return app.ProductionPlanPreview{}, err
 	}
 	return createExpandedProductionItemsReusingTx(ctx, tx, r.schema, 0, roots, nil, &expansion)
-}
-
-func (r Repository) createStockProductionPlan(ctx context.Context, cmd app.CreateProductionPlanCommand) (app.ProductionPlanDetail, error) {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	defer tx.Rollback(ctx)
-	id, _, err := requestProductionKeyTx(ctx, tx, r.schema, "create_plan", cmd.Operator, cmd.RequestID, cmd)
-	if err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	if id > 0 {
-		return loadProductionPlanDetailTx(ctx, tx, r.schema, id)
-	}
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.production_plans(plan_no,source_type,status,customer_id,created_by,picking_version) VALUES('PP-TMP-'||nextval('%s.production_plans_id_seq')::text,'stock','draft',$1,$2,1) RETURNING id`, r.schema, r.schema), cmd.CustomerID, cmd.Operator).Scan(&id); err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plans SET plan_no=$2 WHERE id=$1`, r.schema), id, productionPlanNo(id)); err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	roots, err := buildStockProductionRootsTx(ctx, tx, r.schema, id, cmd.Items)
-	if err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	preview, err := createExpandedProductionItemsTx(ctx, tx, r.schema, id, roots)
-	if err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	if err = syncProductionPlanComponentSourcesTx(ctx, tx, r.schema, id, preview.Items); err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	if err = infra.AuditInsertTx(ctx, tx, r.schema, cmd.Operator, "production_plan", &id, "create", infra.StrPtr("status"), nil, infra.StrPtr("draft"), infra.AuditMeta{"source_type": "stock", "items": cmd.Items}); err != nil {
-		return app.ProductionPlanDetail{}, err
-	}
-	result, err := loadProductionPlanDetailTx(ctx, tx, r.schema, id)
-	if err != nil {
-		return result, err
-	}
-	if err = finishProductionKeyTx(ctx, tx, r.schema, "create_plan", cmd.Operator, cmd.RequestID, id, nil); err != nil {
-		return result, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return result, err
-	}
-	return result, nil
 }
 
 // Supplier rows serialize submission with receipts and cancellation. Draft proposals do not reserve supply.

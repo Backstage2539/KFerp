@@ -948,33 +948,46 @@ type ProcessingRelatedOrder struct {
 	ShortfallQty int64  `json:"shortfall_qty"`
 }
 
+// ProcessingUpstreamPreview keeps projected output separate from customer stock.
+// The caller supplies the raw material. OutputG is only the uncovered intermediate.
+type ProcessingUpstreamPreview struct {
+	MaterialID   int64  `json:"material_id"`
+	MaterialName string `json:"material_name"`
+	RequiredG    int64  `json:"required_g"`
+	AvailableG   int64  `json:"available_g"`
+	ShortageG    int64  `json:"shortage_g"`
+	OutputG      int64  `json:"output_g"`
+}
+
 type ProcessingMaterialPreview struct {
-	OwnerType              string  `json:"owner_type,omitempty"`
-	RatioPct               float64 `json:"ratio_pct,omitempty"`
-	VirtualAvailableG      int64   `json:"virtual_available_g,omitempty"`
-	VirtualAvailableUnits  int64   `json:"virtual_available_units,omitempty"`
-	MaterialID             int64   `json:"material_id"`
-	MaterialName           string  `json:"material_name"`
-	Unit                   string  `json:"unit"`
-	ComponentType          string  `json:"component_type"`
-	ComponentProductID     int64   `json:"component_product_id,omitempty"`
-	ComponentSpecG         int64   `json:"component_spec_g,omitempty"`
-	RequiredG              int64   `json:"required_g"`
-	RequiredUnits          int64   `json:"required_units"`
-	FactoryInventoryG      int64   `json:"factory_inventory_g"`
-	FactoryInventoryUnits  int64   `json:"factory_inventory_units"`
-	FactoryWIPG            int64   `json:"factory_wip_g"`
-	FactoryWIPUnits        int64   `json:"factory_wip_units"`
-	CustomerInventoryG     int64   `json:"customer_inventory_g"`
-	CustomerInventoryUnits int64   `json:"customer_inventory_units"`
-	CustomerWIPG           int64   `json:"customer_wip_g"`
-	CustomerWIPUnits       int64   `json:"customer_wip_units"`
-	ReservedG              int64   `json:"reserved_g"`
-	ReservedUnits          int64   `json:"reserved_units"`
-	AvailableG             int64   `json:"available_g"`
-	AvailableUnits         int64   `json:"available_units"`
-	ShortageG              int64   `json:"shortage_g"`
-	ShortageUnits          int64   `json:"shortage_units"`
+	IsSemiFinished         bool                       `json:"is_semi_finished,omitempty"`
+	Upstream               *ProcessingUpstreamPreview `json:"upstream,omitempty"`
+	OwnerType              string                     `json:"owner_type,omitempty"`
+	RatioPct               float64                    `json:"ratio_pct,omitempty"`
+	VirtualAvailableG      int64                      `json:"virtual_available_g,omitempty"`
+	VirtualAvailableUnits  int64                      `json:"virtual_available_units,omitempty"`
+	MaterialID             int64                      `json:"material_id"`
+	MaterialName           string                     `json:"material_name"`
+	Unit                   string                     `json:"unit"`
+	ComponentType          string                     `json:"component_type"`
+	ComponentProductID     int64                      `json:"component_product_id,omitempty"`
+	ComponentSpecG         int64                      `json:"component_spec_g,omitempty"`
+	RequiredG              int64                      `json:"required_g"`
+	RequiredUnits          int64                      `json:"required_units"`
+	FactoryInventoryG      int64                      `json:"factory_inventory_g"`
+	FactoryInventoryUnits  int64                      `json:"factory_inventory_units"`
+	FactoryWIPG            int64                      `json:"factory_wip_g"`
+	FactoryWIPUnits        int64                      `json:"factory_wip_units"`
+	CustomerInventoryG     int64                      `json:"customer_inventory_g"`
+	CustomerInventoryUnits int64                      `json:"customer_inventory_units"`
+	CustomerWIPG           int64                      `json:"customer_wip_g"`
+	CustomerWIPUnits       int64                      `json:"customer_wip_units"`
+	ReservedG              int64                      `json:"reserved_g"`
+	ReservedUnits          int64                      `json:"reserved_units"`
+	AvailableG             int64                      `json:"available_g"`
+	AvailableUnits         int64                      `json:"available_units"`
+	ShortageG              int64                      `json:"shortage_g"`
+	ShortageUnits          int64                      `json:"shortage_units"`
 }
 
 type ProcessingRequestPreview struct {

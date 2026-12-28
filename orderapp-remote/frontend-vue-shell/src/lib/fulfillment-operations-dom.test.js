@@ -485,6 +485,38 @@ test('客户工单停用后可通过旧单号打开本客户较早的详情，�
   } finally {app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
 
+test('前道加工申请详情区分半成品与客户来料，锁定的工单隐藏加量入口', async t => {
+  const { component } = await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const item = {
+    id:76, product_name:'手包挂耳', qty:645, inventory_unit:'袋', can_increase:false,
+    materials:[
+      {material_id:13, material_name:'咖啡粉', owner_type:'customer', is_semi_finished:true, unit:'kg', required_g:6450},
+      {material_id:14, material_name:'挂耳包', owner_type:'customer', unit:'个', required_units:645},
+    ],
+    production_steps:[
+      {work_order_id:8, work_order_no:'WO-8', operation:'磨粉', sequence:1},
+      {work_order_id:9, work_order_no:'WO-9', operation:'挂耳装袋', sequence:1},
+    ],
+  }
+  t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('/processing-requests/3')
+    ? response({request:{id:3,request_no:'PJ-846',items:[item]}})
+    : response({rows:[{id:3,request_no:'PJ-846'}]}))
+  const app = createApp(component,{portalPage:'customerProcessing', embedded:true, customerAccountActor:true,
+    customerContextId:41, canManageRequests:true, viewParams:{tab:'orders', processing_request_id:3}})
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    const text = document.querySelector('.processing-detail-drawer').textContent
+    assert.match(text,/咖啡粉 · 前道半成品 · 6\.45 kg/)
+    assert.match(text,/挂耳包 · 客户提供 · 645 个/)
+    assert.match(text,/WO-8.*WO-9/s)
+    assert.doesNotMatch(text,/保存加量/)
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
 test('停用代加工的有历史客户仍可在工单页查生产报表', async () => {
   const {component}=await loadComponent('../views/CustomerFulfillmentView.vue'), original=globalThis.fetch
   const calls=[]
@@ -535,6 +567,76 @@ test('客户专属商品直接提交 50 件生产，按 BOM 展示供料和缺�
     assert.deepEqual({ ...request, idempotency_key: null }, {work_order_type_id:8,type_version_id:16,product_id:91,bom_spec_id:92,qty:50,expected_completion_date:'',note:'',idempotency_key:null})
     assert.equal(saved[0].id,88)
   } finally { app.unmount(); globalThis.fetch=original; document.body.innerHTML='<div id="app"></div>' }
+})
+
+test('挂耳工单按前道用料试算，熟豆够用即可提交，已有半成品不重复排工', async t => {
+  const { component } = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const powder = {material_id:13, name:'手包挂耳咖啡粉', owner_type:'customer', is_semi_finished:true, unit:'kg', quantity_per_unit:0.01}
+  const bag = {material_id:14, name:'挂耳外袋', owner_type:'customer', unit:'个', quantity_per_unit:1}
+  const type = {id:8, version_id:16, product_id:91, bom_spec_id:92, name:'手包挂耳', product_name:'手包挂耳', spec_name:'10g袋装', output_unit:'袋', bom_components:[powder,bag]}
+  const upstream = {material_id:12, material_name:'客供烘焙豆', required_g:6450, available_g:6450, shortage_g:0, output_g:6450}
+  const item = {
+    operations:[{output_type:'material',output_id:13,operation_name:'磨粉'},{output_type:'product',output_id:91,operation_name:'挂耳装袋'}],
+    materials:[{...powder, material_name:powder.name, required_g:6450, upstream}, {...bag, required_units:645}],
+  }
+  const submitted = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = String(url)
+    if (path.endsWith('/work-order-types')) return response({rows:[type]})
+    if (path.endsWith('/preview')) return response({can_submit:!upstream.shortage_g, items:[structuredClone(item)]})
+    submitted.push(JSON.parse(init.body))
+    return response({request:{id:88,request_no:'PJ-88'}})
+  })
+  const app = createApp(component,{base:'/api/customer-processing/internal/41',prefill:{product:type}})
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    const input = document.querySelector('input[type=number]')
+    input.value='645'
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    await flush()
+    const summary = document.querySelector('.bom-summary')
+    assert.match(summary.querySelector('li').textContent,/手包挂耳咖啡粉 · 前道半成品 · 0\.01 kg\/袋/)
+    assert.match(summary.textContent,/挂耳外袋 · 客户提供/)
+    const trial = async () => {
+      button('用料试算').click()
+      await flush()
+      return document.querySelector('.trial').textContent
+    }
+    const text = await trial()
+    assert.match(text,/磨粉 6\.45 kg/)
+    assert.match(text,/客供烘焙豆 · 客户提供.*需 6\.45 kg.*可用 6\.45 kg/s)
+    assert.match(text,/自动生成前道工单.*安排工位/s)
+    assert.doesNotMatch(text,/手包挂耳咖啡粉 · 客户提供|缺 6\.45 kg/)
+    assert.equal(button('确认提交').disabled,false)
+    assert.equal(submitted.length,0)
+
+    Object.assign(upstream,{required_g:5500, available_g:5000, shortage_g:500, output_g:5450})
+    const shortage = await trial()
+    assert.match(shortage,/已有供应 1 kg/)
+    assert.match(shortage,/磨粉 5\.45 kg/)
+    assert.match(shortage,/客供烘焙豆.*需 5\.5 kg.*可用 5 kg.*缺 0\.5 kg/s)
+    assert.doesNotMatch(shortage,/自动生成前道工单/)
+    assert.equal(button('确认提交').disabled,true)
+
+    delete item.materials[0].upstream
+    upstream.shortage_g=0
+    const stocked = await trial()
+    assert.match(stocked,/手包挂耳咖啡粉 · 前道半成品 · 需 6\.45 kg/)
+    assert.doesNotMatch(stocked,/磨粉|自动生成前道工单|客供烘焙豆/)
+    assert.equal(button('确认提交').disabled,false)
+    item.materials[0].upstream=upstream
+    await trial()
+    button('确认提交').click()
+    await flush()
+    assert.equal(submitted.length,1)
+    assert.equal(submitted[0].qty,645)
+    assert.equal(submitted[0].bom_spec_id,92)
+    assert.ok(!('upstream' in submitted[0]))
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
 })
 
 for (const customerAccountActor of [false, true]) test(`${customerAccountActor ? '客户' : '员工'}从我的商品进入工单，客户工单历史没有新建入口`, async () => {

@@ -25,7 +25,7 @@ func TestPlanTransferPostingIgnoresUnrelatedWIPReservation(t *testing.T) {
  UPDATE %[1]s.material_batch_locations SET warehouse='raw_materials' WHERE material_batch_id=1030;`, schema))
 	e := newProductionFlowTestEcho(pool, schema)
 	registerStockEntryAPI(e, app.NewService(pgprod.NewRepository(pool, schema)), stockapp.NewService(pgstock.NewRepository(pool, schema)))
-	rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 52.307, "target_warehouse": "wip"}}})
+	rec := loadLegacyMaterialDraft(t, pool, schema, e, 52.307)
 	var plan app.ProductionPlanDetail
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &plan) != nil || len(plan.ComponentSources) != 1 {
 		t.Fatalf("create plan %d %s", rec.Code, rec.Body.String())

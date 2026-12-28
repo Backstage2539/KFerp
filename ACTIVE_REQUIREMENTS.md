@@ -1,3 +1,10 @@
+### PR-846-CUSTOMER-UPSTREAM
+
+- codex/customer-upstream → develop → 开发环境 ERP。Van 验收。
+- DEV-PR846-PLAN 关闭独立备货的预览和新建，保留历史和按订单生产。DEV-PR846-SUPPLY 按实际货主、可用量和已发布配方折算客供原料。DEV-PR846-WORK 生成前道工单并匹配工位，后道等待产出。DEV-PR846-VIEW 说明原料需求和前道加工数量。
+- 隔离 PostgreSQL 客户加工接口、自动排产、调拨、开工、成品入库通过。Vue 2347 项与 Vite 构建通过，Go 全量 102 个测试包通过。额外生产回归 75/76，旧选仓用例在基线上同样失败。
+- 详见 orderapp-remote/docs/acceptance/2026-12-29-customer-upstream.md。待合并及开发环境 ERP 部署，保留小程序。
+
 ### PR-845-CREATOR-CUSTOMER-MATERIAL
 
 - 分支 codex/creator-customer-roast，目标 develop 与开发环境 ERP，Van 验收。

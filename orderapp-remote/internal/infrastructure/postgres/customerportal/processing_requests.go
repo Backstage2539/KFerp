@@ -318,6 +318,22 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	if actor == "" {
 		actor = portalMiniActor(cmd.CreatedByMiniUserID)
 	}
+	if prepared.PrivateProduct && prepared.Roast == nil {
+		var upstreamIDs []int64
+		for i, row := range prepared.Preview.Items {
+			for _, m := range row.Materials {
+				if m.Upstream != nil && m.Upstream.OutputG > 0 {
+					upstreamIDs = append(upstreamIDs, itemIDs[i])
+					break
+				}
+			}
+		}
+		if len(upstreamIDs) > 0 {
+			if err := postgresproduction.AutoPlanProcessingUpstreamTx(ctx, tx, r.schema, cmd.CustomerID, upstreamIDs, actor); err != nil {
+				return customerportalapp.ProcessingRequest{}, err
+			}
+		}
+	}
 	if cmd.ReplacesRequestID > 0 {
 		if err := r.linkRoastChangeTx(ctx, tx, cmd, requestID, actor); err != nil {
 			return customerportalapp.ProcessingRequest{}, err
@@ -559,6 +575,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		}
 	}
 	sort.Strings(keys)
+	stockedIntermediates := map[int64]bool{}
 	previewByKey := map[string]customerportalapp.ProcessingMaterialPreview{}
 	sourcesByKey := map[string][]processingAvailabilitySource{}
 	materialsReady := true
@@ -578,6 +595,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		_, _ = fmt.Sscan(parts[1], &materialID)
 		var sources []processingAvailabilitySource
 		var preview customerportalapp.ProcessingMaterialPreview
+		var recipe processingIntermediateRecipe
 		var err error
 		if binding, bound := bindings[key]; bound {
 			sources, preview, err = r.processingStockSupplyTx(ctx, tx, cmd.CustomerID, postgresproduction.CustomerProcessingNeed{
@@ -590,6 +608,19 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			}
 			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType, physicalOnly...)
 			preview.OwnerType, preview.RatioPct = component.OwnerType, processingDisplayRatio(component)
+			preview.IsSemiFinished = component.IsSemiFinished
+			if err == nil && roast == nil && component.IsSemiFinished && component.OwnerType == "customer" && need.RequiredG > 0 {
+				recipe, err = r.intermediateRecipeTx(ctx, tx, cmd.CustomerID, materialID, true)
+				if err == nil && recipe.material > 0 && recipe.factor > 0 {
+					var upstream []processingAvailabilitySource
+					upstream, err = r.processingCustomerInputSourcesTx(ctx, tx, cmd.CustomerID, recipe, lock)
+					for _, s := range upstream {
+						preview.VirtualAvailableG += s.AvailableG
+						preview.AvailableG += s.AvailableG
+					}
+					sources = append(sources, upstream...)
+				}
+			}
 		} else if requiresSelection || len(bindings) > 0 || need.ComponentBOMSpecID > 0 {
 			sources, preview, err = r.processingScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock)
 		} else {
@@ -625,6 +656,10 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				RequiredG:  int64(math.Ceil(float64(need.RequiredG)/binding.Factor - 1e-8)),
 				AvailableG: rawAvailableG,
 			}
+		}
+		preview.Upstream = processingUpstreamPreview(recipe, sources, need.RequiredG)
+		if recipe.material > 0 && preview.Upstream == nil {
+			stockedIntermediates[materialID] = true
 		}
 		preview.ShortageG = nonnegativeInt64(need.RequiredG - preview.AvailableG)
 		preview.ShortageUnits = nonnegativeInt64(need.RequiredUnits - preview.AvailableUnits)
@@ -663,6 +698,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			}
 			if privateConfig.ProductID > 0 {
 				for _, op := range options {
+					if op.OutputType == "material" && stockedIntermediates[op.OutputID] {
+						continue
+					}
 					selection = append(selection, op.StepID)
 				}
 			}
@@ -676,7 +714,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			}
 			for _, need := range item.Materials {
 				key := processingComponentKey(need.ComponentType, need.MaterialID, need.ComponentSpecG, need.ComponentBOMSpecID)
-				if need.ComponentType == "material" && need.RequiredG > physicalByKey[key] && previewByKey[key].VirtualAvailableG > 0 {
+				if need.ComponentType == "material" && need.RequiredG > physicalByKey[key] && (previewByKey[key].VirtualAvailableG > 0 || previewByKey[key].Upstream != nil) {
 					requiredIntermediates[need.MaterialID] = true
 				}
 				physicalByKey[key] = nonnegativeInt64(physicalByKey[key] - need.RequiredG)
@@ -1104,7 +1142,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		       COALESCE(progress.current_operation,''),
 		       COALESCE(materials.reserved_g,0),COALESCE(materials.reserved_units,0),
 		       COALESCE(output.reserved_qty,0),COALESCE(output.converted_qty,0),COALESCE(output.released_qty,0),COALESCE(output.shortfall_qty,0),
-		       COALESCE(output.related_orders,'[]'::jsonb)::text,
+		       COALESCE(output.related_orders,'[]'::jsonb)::text, COALESCE(pp.source_type='customer_processing',false),
 		       CASE
 		         WHEN COALESCE(wo.status,'')='completed' THEN 'completed'
 		         WHEN COALESCE(wo.status,'')='partially_completed' THEN 'partially_completed'
@@ -1185,6 +1223,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 	for rows.Next() {
 		var requestID int64
 		var row customerportalapp.ProcessingRequestItem
+		var pairedProduction bool
 		var relatedOrdersJSON, operationJSON string
 		if err := rows.Scan(&requestID, &row.ID, &row.LineNo, &row.ProductID, &row.ParentProductID, &row.BomSpecID, &row.BomVariantID,
 			&row.ProductName, &row.SpecName, &row.InventoryUnit, &row.SpecG, &row.Qty, &row.NeedG,
@@ -1193,7 +1232,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 			&row.ProductionPlanID, &row.ProductionPlanItemID, &row.LinkedWorkOrderID, &row.WorkOrderNo, &row.ActualInboundQty,
 			&row.AcceptedAt, &row.StartedAt, &row.CompletedAt, &row.CurrentOperation, &row.MaterialReservedG, &row.MaterialReservedUnits,
 			&row.OutputReservedQty, &row.OutputConvertedQty, &row.OutputReleasedQty, &row.OutputShortfallQty,
-			&relatedOrdersJSON, &row.Status); err != nil {
+			&relatedOrdersJSON, &pairedProduction, &row.Status); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(relatedOrdersJSON), &row.RelatedOrders); err != nil {
@@ -1210,7 +1249,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		if err != nil {
 			return nil, err
 		}
-		row.CanIncrease = row.StartedAt == "" && row.Status != "cancelled" && row.Status != "completed" && row.ActualInboundQty == 0
+		row.CanIncrease = !pairedProduction && row.StartedAt == "" && row.Status != "cancelled" && row.Status != "completed" && row.ActualInboundQty == 0
 		row.WorkOrderID = row.LinkedWorkOrderID
 		out[requestID] = append(out[requestID], row)
 	}

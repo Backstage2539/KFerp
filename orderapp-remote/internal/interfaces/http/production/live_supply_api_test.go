@@ -154,7 +154,7 @@ func TestLiveSupplyReplacesEqualQuantityInflightSupplier(t *testing.T) {
 	e := newProductionFlowTestEcho(pool, schema)
 	var suppliers []int64
 	for i := 0; i < 2; i++ {
-		rec := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_material_id": 10, "output_qty": 30, "target_warehouse": "wip"}}})
+		rec := loadLegacyMaterialDraft(t, pool, schema, e, 30)
 		if rec.Code != 200 {
 			t.Fatal(rec.Body.String())
 		}

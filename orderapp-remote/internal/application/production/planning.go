@@ -3,7 +3,6 @@ package production
 import (
 	"context"
 	"fmt"
-	"math"
 	"orderapp/internal/domain/operationnote"
 	productiondomain "orderapp/internal/domain/production"
 	"strings"
@@ -88,30 +87,23 @@ type ProductionPlanPreview struct {
 	MaterialSummary   []MaterialNeed                     `json:"material_summary"`
 }
 
-func validateStockProductionTargets(cmd CreateProductionPlanCommand) error {
-	if len(cmd.Items) == 0 {
-		return fmt.Errorf("请选择自制物料并填写目标产出量")
+// Order demand is the only source for new or revised targets. Historical
+// material plans and linked replenishments have separate execution paths.
+func (cmd CreateProductionPlanCommand) ValidateSource() error {
+	source := strings.TrimSpace(cmd.SourceType)
+	if source == "stock" || len(cmd.Items) != 0 {
+		return fmt.Errorf("请选择订单需求，所需半成品随生产任务安排")
 	}
-	if len(cmd.Selected) > 0 {
-		return fmt.Errorf("备货计划不能同时选择订单需求")
-	}
-	for _, item := range cmd.Items {
-		if (item.OutputType != "" && item.OutputType != "material") || item.OutputMaterialID <= 0 || item.OutputQty <= 0 || math.IsNaN(item.OutputQty) || math.IsInf(item.OutputQty, 0) || item.OutputQty > 1e9 {
-			return fmt.Errorf("备货计划需要有效物料和正数目标产出量")
-		}
+	if source != "" && source != "erp_order" {
+		return fmt.Errorf("invalid production plan source")
 	}
 	return nil
 }
 
 func (s *Service) PreviewProductionPlan(ctx context.Context, cmd CreateProductionPlanCommand) (ProductionPlanPreview, error) {
 	cmd.SourceType = strings.TrimSpace(cmd.SourceType)
-	if cmd.SourceType != "" && cmd.SourceType != "stock" && cmd.SourceType != "erp_order" {
-		return ProductionPlanPreview{}, fmt.Errorf("invalid production plan source")
-	}
-	if cmd.SourceType == "stock" {
-		if err := validateStockProductionTargets(cmd); err != nil {
-			return ProductionPlanPreview{}, err
-		}
+	if err := cmd.ValidateSource(); err != nil {
+		return ProductionPlanPreview{}, err
 	}
 	repo, ok := s.repo.(interface {
 		PreviewProductionPlan(context.Context, CreateProductionPlanCommand) (ProductionPlanPreview, error)

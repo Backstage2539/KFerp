@@ -21,6 +21,7 @@ type ProcessingWorkOrderSource struct {
 	SourceRequestNo string `json:"source_request_no,omitempty"`
 }
 type ProcessingWorkOrderComponent struct {
+	IsSemiFinished  bool    `json:"is_semi_finished,omitempty"`
 	MaterialID      int64   `json:"material_id"`
 	Name            string  `json:"name"`
 	OwnerType       string  `json:"owner_type"`

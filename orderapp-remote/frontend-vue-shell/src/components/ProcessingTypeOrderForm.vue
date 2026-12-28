@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import {
   processingMaterialQuantities,
+  processingMaterialSourceLabel,
   processingQuantityStep,
   validProcessingQuantity,
 } from '../lib/customer-processing-workflow'
@@ -36,12 +37,18 @@ const valid = computed(() => (boundProduct.value || source.value) && validProces
 const materials = computed(() => boundProduct.value
   ? preview.value?.items?.[0]?.materials || preview.value?.materials || []
   : preview.value?.materials || [])
+const hasUpstream = computed(() => materials.value.some(row => row.upstream?.output_g > 0))
 const maxQty = computed(() => preview.value?.items?.[0]?.max_producible_qty)
 const stock = computed(() => preview.value?.stock_input)
 let sequence = 0,
   key = ''
 function kg(grams) {
   return Number((grams / 1000).toFixed(3)) + ' kg'
+}
+function upstreamAction(row) {
+  const steps = preview.value?.items?.[0]?.operations || []
+  return steps.filter(step => step.output_type === 'material' && step.output_id === row.material_id)
+    .map(step => step.operation_name).filter(Boolean).join(' → ') || '前道加工'
 }
 function back() {
   step.value = 1
@@ -190,7 +197,7 @@ async function submit() {
           <h4>BOM 组成</h4>
           <ul>
             <li v-for="row in type.bom_components || []" :key="row.material_id">
-              {{ row.name }} · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }} ·
+              {{ row.name }} · {{ processingMaterialSourceLabel(row) }} ·
               {{ row.quantity_per_unit }} {{ row.unit }}/{{ unit }}
               <span v-if="row.ratio_pct > 0">（{{ row.ratio_pct }}%）</span>
             </li>
@@ -252,13 +259,32 @@ async function submit() {
         </p>
         <details v-if="materials.length" :open="boundProduct">
           <summary>原料及包材明细</summary>
-          <p v-for="(row, index) in materials" :key="index">
-            {{ row.material_name || row.name }}<template v-if="row.owner_type"> · {{ row.owner_type === 'factory' ? '工厂提供' : '客户提供' }}</template> · 需 {{ processingMaterialQuantities(row).required
-            }}<span v-if="row.shortage_g || row.shortage_units"
-              >缺 {{ processingMaterialQuantities(row).shortage }}</span
-            >
-          </p>
+          <template v-for="(row, index) in materials" :key="index">
+            <div v-if="row.upstream?.output_g > 0" class="upstream">
+              <p>
+                <strong>{{ row.material_name || row.name }} · {{ processingMaterialSourceLabel(row) }}</strong>
+                <span>需 {{ processingMaterialQuantities(row).required }}</span>
+              </p>
+              <p>
+                <span v-if="row.required_g > row.upstream.output_g">已有供应 {{ kg(row.required_g - row.upstream.output_g) }}</span>
+                <strong>{{ upstreamAction(row) }} {{ kg(row.upstream.output_g) }}</strong>
+              </p>
+              <p class="upstream-input">
+                <span>{{ row.upstream.material_name }} · 客户提供</span>
+                <span>需 {{ kg(row.upstream.required_g) }}</span>
+              </p>
+              <p>
+                <span>原料可用 {{ kg(row.upstream.available_g) }}</span>
+                <strong v-if="row.upstream.shortage_g > 0" class="error">缺 {{ kg(row.upstream.shortage_g) }}</strong>
+              </p>
+            </div>
+            <p v-else>
+              <span>{{ row.material_name || row.name }}<template v-if="row.owner_type || row.is_semi_finished"> · {{ processingMaterialSourceLabel(row) }}</template> · 需 {{ processingMaterialQuantities(row).required }}</span>
+              <span v-if="row.shortage_g || row.shortage_units" class="error">缺 {{ processingMaterialQuantities(row).shortage }}</span>
+            </p>
+          </template>
         </details>
+        <p v-if="hasUpstream && preview.can_submit">确认提交后自动生成前道工单，并按工序安排工位。</p>
         <p v-if="!preview.can_submit" role="status">当前不能提交，请核对用料、库存和目标数量。</p>
         <ProcessingQuote v-if="canReadCharges" :quote="preview.pricing_quote" />
       </section>
@@ -302,6 +328,13 @@ async function submit() {
 }
 .type-order header {
   margin-bottom: 20px;
+}
+.type-order header button {
+  white-space: nowrap;
+}
+.type-order h3,
+.bom-summary {
+  overflow-wrap: anywhere;
 }
 .type-option {
   display: flex;
@@ -370,6 +403,26 @@ async function submit() {
   margin-top: 16px;
   padding: 16px;
   border-radius: 8px;
+}
+.upstream {
+  padding: 12px;
+  margin: 12px 0;
+  background: white;
+  border-radius: 6px;
+}
+.upstream p {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.upstream p + p {
+  margin-top: 6px;
+}
+.upstream .upstream-input {
+  border-top: 1px solid #dce4df;
+  padding-top: 8px;
+  margin-top: 8px;
 }
 .error {
   color: #ab3228;

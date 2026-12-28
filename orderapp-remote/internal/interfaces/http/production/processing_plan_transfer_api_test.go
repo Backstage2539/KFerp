@@ -22,7 +22,7 @@ func TestProcessingPlanTransfersItsOwnReservedCoffeeAcrossTwoBatches(t *testing.
 	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`UPDATE %[1]s.material_batch_locations SET warehouse='raw_materials' WHERE material_batch_id IN(1730,1731);UPDATE %[1]s.materials SET is_semi_finished=true,purchase_price=0 WHERE id=10;`, s))
 	e := newProductionFlowTestEcho(pool, s)
 	registerStockEntryAPI(e, app.NewService(prodpg.NewRepository(pool, s)), stockapp.NewService(stockpg.NewRepository(pool, s)))
-	r := serveMultilevelProductionJSON(t, e, http.MethodPost, "/api/production-plans", map[string]any{"source_type": "stock", "items": []map[string]any{{"output_type": "material", "output_material_id": 10, "output_qty": 9.412, "target_warehouse": "wip"}}})
+	r := loadLegacyMaterialDraft(t, pool, s, e, 9.412)
 	var p app.ProductionPlanDetail
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &p) != nil || len(p.ComponentSources) != 1 {
 		t.Fatal(r.Body.String())
