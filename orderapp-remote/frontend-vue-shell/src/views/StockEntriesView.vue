@@ -10,7 +10,8 @@
         </div>
         <div class="head-actions">
           <button class="secondary" type="button" @click="openWipInventory">查看 WIP 库存</button>
-          <button v-if="canReceiveCustomerMaterial" class="secondary" type="button" @click="openCustomerReceipt">客户来料入库</button>
+          <button v-if="canManageCustomerStock" class="secondary" type="button" @click="openCustomerReceipt">客户来料入库</button>
+          <button v-if="canManageCustomerStock" class="secondary" type="button" @click="customerAction = 'adjust'" title="调整客户托管库存">调整库存</button>
           <button v-if="!customerStockView" class="primary" type="button" @click="openNewDrawer()">新建库存单据</button>
         </div>
       </div>
@@ -64,18 +65,18 @@
       <PaginationControls v-if="customerStockView" :page="page" :page-size="limit" :total="total" :disabled="loading" @change="changePage" />
     </section>
 
-    <div v-if="customerReceiptOpen && canReceiveCustomerMaterial" class="drawer-mask" @click.self="closeCustomerReceipt">
-      <aside class="drawer" role="dialog" aria-modal="true" aria-label="客户来料入库">
+    <div v-if="customerAction && canManageCustomerStock" class="drawer-mask" @click.self="closeCustomerAction">
+      <aside ref="customerDrawer" class="drawer customer-drawer" role="dialog" aria-modal="true" :aria-label="customerActionTitle" tabindex="-1">
         <div class="drawer-head">
-          <h3>客户来料入库</h3>
-          <button type="button" class="secondary" :disabled="customerReceiptSaving" @click="closeCustomerReceipt">关闭</button>
+          <h3>{{ customerActionTitle }}</h3>
+          <button type="button" class="secondary" :disabled="customerSaving" @click="closeCustomerAction">关闭</button>
         </div>
-        <div class="document-form">
-          <div v-if="Number(customerContextId)"><span>归属客户</span> <strong>{{ customerContextLabel || ('客户 #' + customerContextId) }}</strong></div>
-          <label v-else><span>归属客户</span><SearchableSelect v-model="receiptCustomerId" :options="receiptCustomers" :disabled="customerReceiptSaving" placeholder="搜索客户名称" empty-text="没有匹配的客户收货仓" /></label>
-        </div>
-        <p v-if="receiptWarehouseError" role="alert" class="error">{{ receiptWarehouseError }}</p>
-        <CustomerMaterialReceipt v-if="receiptCustomerId" :key="receiptCustomerId" :customer-id="receiptCustomerId" @saving="customerReceiptSaving = $event" @received="customerMaterialReceived" />
+        <CustomerCustodyAdjustment v-if="customerAction === 'adjust'" @saving="customerSaving = $event" />
+        <template v-else>
+          <label><span>归属客户</span><SearchableSelect v-model="receiptCustomerId" :options="receiptCustomers" :disabled="customerSaving" placeholder="搜索客户名称" empty-text="没有匹配的客户收货仓" /></label>
+          <p v-if="receiptWarehouseError" role="alert" class="error">{{ receiptWarehouseError }}</p>
+          <CustomerMaterialReceipt v-if="receiptCustomerId" :key="receiptCustomerId" :customer-id="receiptCustomerId" @saving="customerSaving = $event" @received="customerMaterialReceived" />
+        </template>
       </aside>
     </div>
 
@@ -375,7 +376,10 @@
 import { scopedStockURL } from '../lib/customer-stock-view'
 import PaginationControls from '../components/PaginationControls.vue'
 import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
-import { actorHasFullViewAccess } from '../lib/menu-permissions.js'
+import CustomerCustodyAdjustment from '../components/CustomerCustodyAdjustment.vue'
+import { useDialogFocus } from '../lib/dialog-focus.js'
+import { FACTORY_WORKSPACE_MODE } from '../lib/workspace-mode.js'
+import { actorHasFullViewAccess, isCustomerAccountMode } from '../lib/menu-permissions.js'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -395,7 +399,7 @@ import {
 const props = defineProps({
   actor: { type: Object, default: null },
   customerAccountActor: Boolean,
-  workspaceMode: { type: String, default: '' },
+  workspaceMode: { type: String, default: FACTORY_WORKSPACE_MODE },
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },
   embedded: { type: Boolean, default: false },
@@ -406,11 +410,15 @@ const customerStockView = computed(() => props.workspaceMode === 'customer')
 const page = ref(1)
 const limit = ref(50)
 const total = ref(0)
-const canReceiveCustomerMaterial = computed(() => !props.customerAccountActor &&
-  (actorHasFullViewAccess(props.actor) || props.actor?.permissions?.includes('stock.write')) &&
-  (props.workspaceMode !== 'customer' || Number(props.customerContextId) > 0))
-const customerReceiptOpen = ref(false)
-const customerReceiptSaving = ref(false)
+const canManageCustomerStock = computed(() => props.workspaceMode === FACTORY_WORKSPACE_MODE &&
+  !props.customerAccountActor && !isCustomerAccountMode(props.actor) &&
+  (actorHasFullViewAccess(props.actor) || props.actor?.permissions?.includes('stock.write')))
+const customerDrawer = ref(null)
+const customerAction = ref('')
+const customerActionTitle = computed(() => customerAction.value === 'adjust' ? '调整客户托管库存' : '客户来料入库')
+const customerSaving = ref(false)
+useDialogFocus(computed(() => Boolean(customerAction.value)), customerDrawer, closeCustomerAction)
+watch(canManageCustomerStock, allowed => { if (!allowed) customerAction.value = '' })
 const receiptCustomerId = ref(0)
 const receiptWarehouseError = ref('')
 const receiptCustomers = computed(() => {
@@ -423,10 +431,10 @@ const receiptCustomers = computed(() => {
 })
 
 async function openCustomerReceipt() {
-  if (!canReceiveCustomerMaterial.value) return
-  receiptCustomerId.value = Number(props.customerContextId) || 0
+  if (!canManageCustomerStock.value) return
+  receiptCustomerId.value = 0
   receiptWarehouseError.value = ''
-  customerReceiptOpen.value = true
+  customerAction.value = 'receive'
   try {
     await loadReceiptWarehouses()
   } catch (err) {
@@ -440,8 +448,8 @@ async function loadReceiptWarehouses() {
   warehouses.value = data.rows || []
 }
 
-function closeCustomerReceipt() {
-  if (!customerReceiptSaving.value) customerReceiptOpen.value = false
+function closeCustomerAction() {
+  if (!customerSaving.value) customerAction.value = ''
 }
 
 function customerReceiptOwnerLabel(item) {
@@ -451,7 +459,7 @@ function customerReceiptOwnerLabel(item) {
 }
 
 async function customerMaterialReceived(receipt) {
-  customerReceiptOpen.value = false
+  customerAction.value = ''
   Object.assign(filters, { q: receipt.entry_no, purpose: 'customer_receipt', status: 'submitted', work_order_id: 0 })
   applyDocument(receipt)
   await load()
@@ -1526,4 +1534,14 @@ onMounted(async () => {
 .completion-result{border:1px solid #cbded2;border-radius:12px;background:linear-gradient(135deg,#f2f8f4,#fff);padding:16px;display:grid;gap:14px}.completion-result-head{display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.completion-result-head span,.completion-trace-grid span,.completion-metrics span{color:#65746b;font-size:12px}.completion-result-head h4{margin:3px 0;font-size:20px;color:#183b2b}.completion-result-head p{margin:0;color:#65746b;font-size:13px}.completion-result-loading{padding:18px;text-align:center;color:#65746b}.completion-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.completion-metrics>div{border:1px solid #dce9e1;border-radius:10px;background:#fff;padding:12px;display:grid;gap:5px}.completion-metrics strong{font-size:20px;color:#236844}.completion-trace-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.completion-trace-grid>div{display:grid;gap:4px}.completion-conversions{border-top:1px solid #dce9e1;padding-top:12px;display:grid;gap:8px}.completion-conversions>p{margin:0;color:#65746b}.completion-conversions article{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #e2e9e5;border-radius:9px;background:#fff;padding:10px}.completion-conversions article div{display:grid;gap:3px}.completion-conversions article span{font-size:12px;color:#65746b}.completion-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 @media(max-width:900px){.stock-entry-page{padding:12px}.panel-head,.drawer-head{display:grid}.filters,.document-form,.item-grid{grid-template-columns:1fr}.wide{grid-column:auto}.drawer{width:100%}.compact-production-items-head{display:none}.compact-production-item-grid{grid-template-columns:1fr 1fr;align-items:end}.compact-production-item-grid .mobile-field-label{display:block}.compact-production-item-grid .compact-material-name{grid-column:1/-1}.compact-delete{justify-self:start;margin-top:4px}.completion-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.completion-trace-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.compact-production-item-grid{grid-template-columns:1fr}.compact-production-item-grid .compact-material-name{grid-column:auto}}
+.stock-entry-page, .stock-entry-page > .panel { min-width: 0; }
+.panel-head { flex-wrap: wrap; }
+.head-actions button { white-space: nowrap; }
+.drawer.customer-drawer { width: min(620px, 100vw); grid-template-columns: minmax(0, 1fr); }
+.customer-drawer .drawer-head { display: flex; align-items: center; }
+@media (max-width: 560px) {
+  .panel-head { grid-template-columns: minmax(0, 1fr); }
+  .head-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .head-actions button { padding-inline: 4px; }
+}
 </style>

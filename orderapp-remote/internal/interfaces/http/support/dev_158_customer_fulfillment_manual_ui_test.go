@@ -40,12 +40,10 @@ func TestCustomerFulfillmentManualVisibleInVueShell(t *testing.T) {
 		"activeTab === 'workOrders' && showWorkOrders",
 		"dispatchOptions",
 		"dispatchMode",
-		"fetchCustomerFulfillmentOptions",
 		"parseRecipientText",
 		"ProcessingTypeOrderForm",
 		"CustomerDirectShipForm",
 		"activeTab === 'dispatch' && activeAction === 'directShip'",
-		"selectAdjustmentItem",
 		"历史收件信息",
 		"解析收件信息",
 		"canCreateProcessing",
@@ -53,6 +51,12 @@ func TestCustomerFulfillmentManualVisibleInVueShell(t *testing.T) {
 	} {
 		if !strings.Contains(account, want) && !strings.Contains(orderEntry, want) && !strings.Contains(portalView, want) && !strings.Contains(directShipForm, want) && !strings.Contains(fulfillmentAPI, want) {
 			t.Fatalf("CustomerFulfillmentView.vue missing manual entry %q", want)
+		}
+	}
+	stock := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "views", "StockEntriesView.vue")))
+	for _, action := range []string{"客户来料入库", "调整库存"} {
+		if strings.Contains(account, action) || !strings.Contains(stock, action) || !strings.Contains(manual, action) {
+			t.Errorf("%s must be documented and available in factory stock entries only", action)
 		}
 	}
 	form := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "components", "ProcessingTypeOrderForm.vue")))

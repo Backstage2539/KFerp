@@ -23,13 +23,11 @@
           :initial-section="workbenchSections.processing ? 'inventory' : 'production'" @open-order="openFulfillmentOrderDetail" />
       </template>
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
-        <button v-if="activeTab === 'inventory' && canInternal('stock.write') && workbenchSections.inventory" class="primary" type="button" @click="activeAction='receive'">客户来料入库</button>
-        <button v-if="activeTab === 'inventory' && canInternal('stock.write')" class="secondary" type="button" @click="activeAction = activeAction === 'inventory' ? '' : 'inventory'" :disabled="!workbenchSections.inventory" :title="!workbenchSections.inventory ? '未开通库存托管，仍可查看历史库存' : ''">调整库存</button>
         <template v-if="activeTab === 'dispatch' && (customerAccountActor ? canCustomerSubmit : canInternal('stock.write'))"><button v-for="option in dispatchOptions" :key="option.mode" class="primary" type="button" :disabled="!workbenchSections.directShip || !option.enabled" :class="{ selected: activeAction === 'directShip' && dispatchMode === option.mode }" :aria-pressed="activeAction === 'directShip' && dispatchMode === option.mode" @click="openDirectShip(option.mode)">{{ option.label }}</button></template>
         <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
-      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" :receipt-focus="receiptFocus" />
+      <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
         <p v-else-if="!groupedProcessingProducts.length">暂无可独立生产的商品，请核对客户商品及已发布规格。</p>
@@ -51,9 +49,8 @@
         <div><span>履约已出账待收</span><strong>¥ {{ moneyFromCents(billingTotals.issued_cents || 0) }}</strong></div>
       </div>
     </template>
-    <section v-if="activeAction" class="panel control-panel action-panel"><div class="panel-head"><h3>{{ actionTitles[activeAction] }}</h3><button class="secondary" @click="activeAction = ''">收起</button></div>
+    <section v-if="activeAction" class="panel control-panel action-panel"><div class="panel-head"><h3>代发订单</h3><button class="secondary" @click="activeAction = ''">收起</button></div>
       <div class="ops-grid">
-        <CustomerMaterialReceipt v-if="activeAction === 'receive' && workbenchSections.inventory && canInternal('stock.write')" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" @received="refreshReceivedInventory" />
         <div v-if="activeTab === 'dispatch' && activeAction === 'directShip' && workbenchSections.directShip" class="ops-panel direct-ship-panel">
           <CustomerDirectShipForm
             :customer-portal="customerAccountActor"
@@ -66,55 +63,7 @@
             :customer-label="selectedCustomerLabel"
             @saved="onFulfillmentOrderSaved" />
         </div>
-
-        <div v-if="activeAction === 'inventory' && workbenchSections.inventory" class="ops-panel">
-          <h3>库存手动调整</h3>
-          <div class="ops-form">
-            <label>
-              <span>类型</span>
-              <select v-model="adjustment.item_type">
-                <option value="raw_bean">生豆</option>
-                <option value="packaging">包材</option>
-                <option value="product">成品</option>
-              </select>
-            </label>
-            <label>
-              <span>名称</span>
-              <SearchableSelect
-                v-model="adjustmentItemValue"
-                :options="adjustmentItemOptions"
-                :option-label="custodyOptionLabel"
-                :option-meta="custodyOptionMeta"
-                :option-value="custodyOptionValue"
-                empty-value=""
-                placeholder="搜索已有库存"
-                empty-text="没有匹配库存"
-                :disabled="loading || !normalizedCustomerId"
-                @select="selectAdjustmentItem" />
-            </label>
-            <label>
-              <span>规格</span>
-              <input v-model.trim="adjustment.spec" placeholder="可选" />
-            </label>
-            <label>
-              <span>克重增减</span>
-              <input v-model.number="adjustment.quantity_g_delta" type="number" />
-            </label>
-            <label>
-              <span>件数增减</span>
-              <input v-model.number="adjustment.quantity_units_delta" type="number" />
-            </label>
-            <label class="wide-field">
-              <span>备注</span>
-              <input v-model.trim="adjustment.note" placeholder="手工调整原因" />
-            </label>
-            <button class="secondary" type="button" @click="adjustCustody" :disabled="loading || !normalizedCustomerId">保存调整</button>
-          </div>
-        </div>
-
       </div>
-
-
     </section>
 
     <CustomerProcessingPortalView v-if="activeTab === 'workOrders' && showWorkOrders" portal-page="customerProcessing" embedded
@@ -442,7 +391,7 @@ import ProcessingOrderSources from '../components/ProcessingOrderSources.vue'
 import FulfillmentOrderPackages from '../components/FulfillmentOrderPackages.vue'
 import { apiFetch, apiGet, appURL } from '../api/client'
 
-import { fulfillmentInventoryTab, fulfillmentModuleTabs, fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
+import { fulfillmentModuleTabs, fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
 import { settlementChargeOptions as buildSettlementChargeOptions, settlementPeriodRange } from '../lib/customer-settlement.js'
 import { billPaymentAction, billingPartialAllocation, customerOrderPayment, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
 import { defaultContractStampPlacement } from '../lib/contract-stamp.js'
@@ -470,11 +419,9 @@ import CustomerDirectShipForm from '../components/CustomerDirectShipForm.vue'
 import FulfillmentFeeAdjustment from '../components/FulfillmentFeeAdjustment.vue'
 import OrderResolutionButton from '../components/OrderResolutionButton.vue'
 import {
-  adjustCustomerFulfillmentCustodyInventory,
   fetchCustomerFulfillmentCustomers,
   fetchCustomerFulfillmentOrderDetail,
   fetchCustomerFulfillmentOrders,
-  fetchCustomerFulfillmentOptions,
   fetchCustomerFulfillmentOverview,
 } from '../api/customer-fulfillment'
 import {
@@ -500,7 +447,6 @@ import {
 } from '../lib/customer-fulfillment'
 import { isCustomerStockOrder, customerStockProgressLabel, customerStockWarehouseLabel, orderProgressLabel } from '../lib/customer-stock-entry'
 import { workOrderTab } from '../lib/work-order-types.js'
-import CustomerMaterialReceipt from '../components/CustomerMaterialReceipt.vue'
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import { orderReceiptMethodOptions, toNumber } from '../lib/order-entry'
 import { normalizePageSize } from '../lib/pagination'
@@ -553,7 +499,7 @@ const deliveryWarehouseLabel = computed(() => customerStockWarehouseLabel(
 const settingsDrawerElement=ref(null)
 useDialogFocus(settingsDrawerOpen,settingsDrawerElement,()=>{settingsDrawerOpen.value=false})
 const activeModule = computed(() => moduleTabs.value.find(tab => tab.key === activeTab.value) || moduleTabs.value[0])
-const actionTitles = { receive: '客户来料入库', inventory: '调整托管库存', directShip: '代发订单' }
+
 const parcelOrder=ref(null)
 const dispatchMode = ref('')
 const dispatchProduct = ref(null)
@@ -586,8 +532,6 @@ const configurationCaption = computed(() => {
  return count ? `自定义 ${count} 项 · 其余跟随默认` : '使用默认配置'
 })
 const orderFilters = computed(() => activeTab.value === 'dispatch' ? [{key:'dispatch',label:'全部代发'},{key:'stock_waiting',label:'待备货'},{key:'pending_shipment',label:'待发货'},{key:'missing_recipient',label:'待补信息'}] : [{key:'',label:'全部订单'},{key:'pending_confirmation',label:'待确认'},{key:'pending_payment',label:'待收款'}])
-const receiptFocus = ref(null)
-let receiptRefreshSequence = 0
 let customerLoadSequence = 0, orderLoadSequence = 0, orderDetailSequence = 0
 function openInventoryProcessing(prefill) {
   if (!canCreateProcessing.value) return
@@ -631,7 +575,6 @@ function openCapabilitySettings() { window.dispatchEvent(new CustomEvent('kferp:
 const customerId = ref(0)
 const customerOptions = ref([])
 const overview = ref({})
-const fulfillmentOptions = ref({})
 const loading = ref(false)
 const error = ref('')
 const ok = ref('')
@@ -694,15 +637,6 @@ useDialogFocus(computed(() => Boolean(billPaymentPrompt.value)), billPaymentDial
 const activeBill = ref(null), billPDFSettings = ref({ seal_asset_id: 0, placements: [] }), billSeals = ref([]), billPDFPages = ref([]), billPdfLoading = ref(false)
 const billingIdempotencyKey = ref('')
 let billingLoadSequence = 0
-const adjustmentItemValue = ref('')
-const adjustment = reactive({
-  item_type: 'raw_bean',
-  item_name: '',
-  spec: '',
-  quantity_g_delta: 0,
-  quantity_units_delta: 0,
-  note: '',
-})
 const normalizedCustomerId = computed(() => Number(customerId.value || 0))
 watch(() => [normalizedCustomerId.value, activeTab.value, props.customerAccountActor, props.actor], () => {
   parcelOrder.value = null
@@ -712,8 +646,6 @@ const selectedCustomer = computed(() => customerOptions.value.find((row) => Numb
 const selectedCustomerLabel = computed(() => selectedCustomer.value ? customerFulfillmentCustomerOptionLabel(selectedCustomer.value) : '')
 const enabledCapabilities = computed(() => Array.isArray(overview.value?.capabilities) ? overview.value.capabilities : [])
 const workbenchSections = computed(() => customerFulfillmentWorkbenchSections(enabledCapabilities.value))
-const custodyItemOptions = computed(() => fulfillmentOptions.value?.custody_items || [])
-const adjustmentItemOptions = computed(() => custodyItemOptions.value.filter((row) => row.item_type === adjustment.item_type))
 const settlementChargeOptions = computed(() => buildSettlementChargeOptions(overview.value.fees || []))
 const billingPageSelection = computed(() => pageSelectionState(unbilledCharges.value, new Set(selectedBillingSources.value.keys())))
 const billingFilterOptions = computed(() => [{ value: '', label: '全部费用类型' }, ...settlementChargeOptions.value, ...(canSeeProcessingBills.value ? [{value:'purchase_processing', label:'代加工'}] : [])])
@@ -788,51 +720,24 @@ watch(() => [props.customerContextId,props.viewParams.customer_id], () => {
 })
 
 function resetCustomerWorkspace() {
- receiptRefreshSequence++
- receiptFocus.value = null
  for (const key of Object.keys(dispatchSelections)) delete dispatchSelections[key]
- selectedSalesOrders.value=[]; activeSalesOrderIDs.value=[]; customerLoadSequence++; orderLoadSequence++; overview.value={}; fulfillmentOptions.value={}; fulfillmentOrders.value=[]; fulfillmentOrdersSummary.value={}; effectiveSettings.value=null
-adjustmentItemValue.value='';Object.assign(adjustment,{item_type:'raw_bean',item_name:'',spec:'',quantity_g_delta:0,quantity_units_delta:0,note:''})
+ selectedSalesOrders.value=[]; activeSalesOrderIDs.value=[]; customerLoadSequence++; orderLoadSequence++; overview.value={}; fulfillmentOrders.value=[]; fulfillmentOrdersSummary.value={}; effectiveSettings.value=null
+
  processingPrefill.value=null;fromOrderRequest.value=0;activeTab.value='overview';activeAction.value='';orderQueue.value='';orderSearch.value='';settingsDrawerOpen.value=false;editingDefaults.value=false;dispatchMode.value=''
  billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingSelectableTotal.value=0;billingPage.value=1;billPage.value=1
  billingIdempotencyKey.value='';billPaymentError.value='';billPaymentNotice.value='';billPaymentNeedsRefresh.value=false;billPaymentPrompt.value=null;billPaymentMethod.value='';billPDFSettings.value={seal_asset_id:0,placements:[]};billSeals.value=[];billPDFPages.value=[]
 }
-async function refreshReceivedInventory(receipt) {
-  const id = normalizedCustomerId.value
-  const item = receipt.items?.[0]
-  if (item?.owner_customer_id && Number(item.owner_customer_id) !== id) return
-  const sequence = ++receiptRefreshSequence
-  try {
-    const data = await fetchCustomerFulfillmentOverview(id)
-    if (id !== normalizedCustomerId.value || sequence !== receiptRefreshSequence) return
-    overview.value = data || {}
-    const asset = (data?.assets || []).find(row => !row.product_id && row.item_id === item?.material_id)
-    receiptFocus.value = { tab: asset ? fulfillmentInventoryTab(asset) : 'green_bean', query: asset?.item_code || asset?.item_name || '' }
-    ok.value = ['已入库 ' + receipt.entry_no, item?.batch_code && '批次 ' + item.batch_code].filter(Boolean).join(' · ')
-    activeAction.value = ''
-  } catch (err) {
-    if (id === normalizedCustomerId.value && sequence === receiptRefreshSequence) error.value = '来料已入库，库存刷新失败。请点击刷新。' + (err.message || '')
-  }
-}
-
 async function loadAll() {
-  const id=normalizedCustomerId.value, sequence=++customerLoadSequence, receiptVersion=receiptRefreshSequence
+  const id=normalizedCustomerId.value, sequence=++customerLoadSequence
   if (!id) return
   loading.value = true; error.value = ''; ok.value = ''
   try {
-    let optionsError = ''
-    const [overviewData, optionsData, settingsData] = await Promise.all([
+    const [overviewData, settingsData] = await Promise.all([
       props.customerAccountActor ? apiGet('/api/customer-processing/portal/fulfillment/overview') : fetchCustomerFulfillmentOverview(id),
-      props.customerAccountActor ? Promise.resolve({}) : fetchCustomerFulfillmentOptions(id).catch(err => {
-        optionsError = err.message || '办理选项加载失败，请刷新重试'
-        return null
-      }),
       apiGet(props.customerAccountActor ? '/api/customer-processing/portal/direct-ship/settings' : `/api/customer-fulfillment/${id}/settings`).catch(() => null),
     ])
     if (sequence!==customerLoadSequence || id!==normalizedCustomerId.value) return
-    if (receiptVersion === receiptRefreshSequence) overview.value=overviewData || {}
-    if (optionsData) fulfillmentOptions.value=optionsData
-    if (optionsError) error.value=optionsError
+    overview.value=overviewData || {}
     effectiveSettings.value=settingsData
     rememberOverviewCustomer(overviewData)
     if (activeTab.value === 'processingProducts') await loadProcessingProducts()
@@ -1198,32 +1103,6 @@ function billingErrorMessage(message) {
   return text || '出账失败，请刷新后重试'
 }
 
-async function adjustCustody() {
-  if (!normalizedCustomerId.value) return
-  loading.value = true
-  error.value = ''
-  ok.value = ''
-  try {
-    const row = await adjustCustomerFulfillmentCustodyInventory(normalizedCustomerId.value, {
-      item_type: adjustment.item_type,
-      item_name: adjustment.item_name,
-      spec: adjustment.spec,
-      quantity_g_delta: Number(adjustment.quantity_g_delta || 0),
-      quantity_units_delta: Number(adjustment.quantity_units_delta || 0),
-      note: adjustment.note,
-    })
-    ok.value = `已调整库存：${row.item_name || adjustment.item_name}`
-    adjustment.quantity_g_delta = 0
-    adjustment.quantity_units_delta = 0
-    adjustment.note = ''
-    await loadAll()
-  } catch (err) {
-    error.value = err.message || '库存调整失败'
-  } finally {
-    loading.value = false
-  }
-}
-
 async function loadFulfillmentOrders(page=1) {
  inlineOrders.reset()
  const id=normalizedCustomerId.value, sequence=++orderLoadSequence
@@ -1343,29 +1222,6 @@ function confirmationLabel(value) {
   return businessLabel(value)
 }
 
-function selectAdjustmentItem(option) {
-  adjustment.item_type = option?.item_type || adjustment.item_type
-  adjustment.item_name = String(option?.item_name || '').trim()
-  adjustment.spec = String(option?.spec || '').trim()
-}
-
-function custodyOptionLabel(option) {
-  return option?.item_name || ''
-}
-
-function custodyOptionMeta(option) {
-  return [
-    custodyTypeLabel(option?.item_type),
-    option?.spec,
-    option?.quantity_g ? `${option.quantity_g}g` : '',
-    option?.quantity_units ? `${option.quantity_units}件` : '',
-  ].filter(Boolean).join(' / ')
-}
-
-function custodyOptionValue(option) {
-  return `custody:${option?.item_type || ''}:${option?.item_id || option?.item_name || ''}:${option?.spec || ''}`
-}
-
 function recipientOptionLabel(option) {
   const label = [option?.receiver_name, option?.receiver_phone].filter(Boolean).join(' ')
   return label || option?.receiver_address || ''
@@ -1401,10 +1257,6 @@ function orderFeeLines(row) {
 
 function isShipped(row) {
   return String(row?.ship_status || '').includes('已发货')
-}
-
-function custodyTypeLabel(value) {
-  return { raw_bean: '生豆', packaging: '包材', product: '产品' }[value] || value
 }
 
 function moneyFromCents(value) {
@@ -1761,18 +1613,6 @@ button:disabled {
 }
 .direct-ship-panel { grid-column:1/-1;order:-1; }
 
-.ops-panel h3 {
-  margin: 0 0 10px;
-  font-size: 16px;
-}
-
-.ops-form {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 8px;
-  align-items: end;
-}
-
 .external-user-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -1789,10 +1629,6 @@ button:disabled {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) 72px;
   gap: 6px;
-}
-
-.wide-field {
-  grid-column: span 2;
 }
 
 .grid-2 {
@@ -2046,10 +1882,6 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 @media (max-width: 520px) {
   .grid-2 {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .wide-field {
-    grid-column: span 1;
   }
 
   .detail-grid {

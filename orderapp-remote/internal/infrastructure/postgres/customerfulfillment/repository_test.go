@@ -2223,6 +2223,56 @@ func TestAdjustCustodyInventoryRequiresCustomerInventoryCapability(t *testing.T)
 	assertCustomerFulfillmentCount(t, pool, schema, "customer_custody_items", "customer_id=$1", customerID, 0)
 	assertCustomerFulfillmentCount(t, pool, schema, "customer_custody_ledger_entries", "customer_id=$1", customerID, 0)
 	assertCustomerFulfillmentCount(t, pool, schema, "customer_custody_balances", "customer_id=$1", customerID, 0)
+	assertCustomerFulfillmentCount(t, pool, schema, "audit_logs", "entity_type='stock_adjustment'", 0, 0)
+}
+
+func TestAdjustCustodyInventoryAuditsInSameTransaction(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newCustomerFulfillmentTestDB(t)
+	repo := NewRepository(pool, schema)
+	var customerID int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`
+		INSERT INTO %s.customers(name) VALUES('托管客户') RETURNING id
+	`, schema)).Scan(&customerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %s.customer_service_capabilities(customer_id, capability_code, enabled)
+		VALUES ($1,'inventory_custody',true)
+	`, schema), customerID); err != nil {
+		t.Fatal(err)
+	}
+	cmd := app.AdjustCustodyInventoryCommand{
+		CustomerID: customerID, ItemType: "product", ItemName: "测试成品", Spec: "250g",
+		QuantityGDelta: 1000, QuantityUnitsDelta: 4, Actor: "库管", Note: "核对托管账",
+	}
+	if _, err := repo.AdjustCustodyInventory(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	cmd.QuantityGDelta, cmd.QuantityUnitsDelta = -250, -1
+	if _, err := repo.AdjustCustodyInventory(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	assertCustomerFulfillmentCount(t, pool, schema, "audit_logs", "entity_type='stock_adjustment' AND action='adjust'", 0, 2)
+	assertCustomerFulfillmentCount(t, pool, schema, "audit_logs", fmt.Sprintf(`
+		actor='库管' AND field LIKE '%%托管库存%%' AND old_value='1000 g / 4 件' AND new_value='750 g / 3 件'
+		AND meta->>'adjustment_type'='customer_custody' AND (meta->>'customer_id')::bigint=$1
+		AND meta->>'item_type'='product' AND meta->>'item_name'='测试成品' AND meta->>'spec'='250g'
+		AND meta->>'reason'='核对托管账' AND EXISTS (
+			SELECT 1 FROM %s.customer_custody_ledger_entries l WHERE l.customer_id=$1
+			AND l.source_external_key=meta->>'source_external_key' AND l.qty_g_delta=-250 AND l.qty_units_delta=-1
+		)
+	`, schema), customerID, 1)
+
+	if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s.audit_logs ADD CHECK (actor <> '禁止记账')", schema)); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Actor = "禁止记账"
+	if _, err := repo.AdjustCustodyInventory(ctx, cmd); err == nil {
+		t.Fatal("custody adjustment succeeded despite rejected audit")
+	}
+	assertCustomerFulfillmentCount(t, pool, schema, "customer_custody_ledger_entries", "customer_id=$1", customerID, 2)
+	assertCustomerFulfillmentCount(t, pool, schema, "customer_custody_balances", "customer_id=$1 AND quantity_g=750 AND quantity_units=3", customerID, 1)
 }
 
 func TestCustomerPortalSubmitRequiresBoundCustomerCapability(t *testing.T) {

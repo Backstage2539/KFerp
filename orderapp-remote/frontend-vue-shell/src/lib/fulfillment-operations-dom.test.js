@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -121,7 +121,7 @@ test('operations opens on todos, keeps five historical modules and gates only ne
   const tabs=[...document.querySelectorAll('[role="tab"]')];assert.deepEqual(tabs.map(t=>t.textContent.trim()),['概览','库存','订单','代发','费用'])
   assert.equal(tabs[0].getAttribute('aria-selected'),'true');assert.equal(document.querySelector('.fulfillment-orders-table'),null)
   assert.match(document.body.textContent,/131/);assert.equal(document.querySelector('input[type="file"]'),null)
-  button('库存').click();await flush();assert.match(document.body.textContent,/实物可用/);assert.equal(button('调整库存').disabled,true)
+  button('库存').click();await flush();assert.match(document.body.textContent,/实物可用/);assert.equal(button('调整库存'),undefined);assert.equal(button('客户来料入库'),undefined)
   button('订单').click();await flush();assert.ok(document.querySelector('.fulfillment-orders-table'))
   button('概览').click();await flush();document.querySelector('[data-todo="pending_shipment"]').click();await flush();assert.ok(calls.some(u=>u.includes('fulfillment_queue=pending_shipment')))
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
@@ -236,7 +236,7 @@ test('customer uses the same five modules, bound identity and no internal manage
   assert.match(document.body.textContent,/客户甲/)
   for(const label of ['概览','库存','订单','代发','费用']) assert.ok(button(label),label)
   assert.equal(button('客户设置'),undefined)
-  button('库存').click();await flush();assert.equal(button('调整库存'),undefined)
+  button('库存').click();await flush();assert.equal(button('调整库存'),undefined);assert.equal(button('客户来料入库'),undefined)
   button('费用').click();await flush();assert.equal(button('出账'),undefined);assert.equal(document.querySelector('input[aria-label="选择SO-1"]'),null)
   button('代发').click();await flush();assert.ok(button('库存代发'));assert.ok(calls.some(x=>x.includes('customer_id=149')));assert.ok(!calls.some(x=>x.includes('/api/customer-fulfillment/')))
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
@@ -1195,4 +1195,103 @@ test('创建器归属一次选择本公司、模板待定或客户，输入搜�
   } finally {
     app.unmount()
   }
+})
+
+test('履约运营台即使开通库存托管且员工可写，也只在库存中查询和查看明细', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const paths = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const path = new URL(url, window.location.href).pathname
+    paths.push(path)
+    if (path.endsWith('/overview')) return response({ customer_id: 8, capabilities: ['inventory_custody'],
+      assets: [{ item_id: 21, item_name: '寄存成品', inventory_type: 'finished_product', unit: '袋', total_qty: 6 }] })
+    return response({ rows: [] })
+  })
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    button('库存').click()
+    await flush()
+    assert.ok(document.querySelector('[aria-label="搜索客户库存"]'))
+    assert.equal(button('调整库存'), undefined)
+    assert.equal(button('客户来料入库'), undefined)
+    assert.ok(!paths.some(path => path.endsWith('/8/options')))
+    button('查看明细').click()
+    await flush()
+    assert.match(document.querySelector('[aria-label="客户库存明细"]').textContent, /寄存成品/)
+    assert.ok(paths.some(path => path.endsWith('/8/inventory/ledger')))
+  } finally { app.unmount() }
+})
+
+test('工厂库存单据调整托管账，隔离客户和类型，检查开通状态和实际提交内容', async t => {
+  const { component } = await loadComponent('../views/StockEntriesView.vue')
+  const writes = []
+  let resolveOld
+  const old = new Promise(resolve => { resolveOld = resolve })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url, window.location.href).pathname
+    if (options.method === 'POST') {
+      writes.push([path, JSON.parse(options.body)])
+      return response({ item_name: '原料乙', quantity_g: 800, quantity_units: 0 })
+    }
+    if (path.endsWith('/customers')) return response({ customers: [{ id: 7, name: '甲' }, { id: 8, name: '乙' }, { id: 9, name: '丙' }] })
+    if (path.endsWith('/7/overview')) return old
+    if (path.endsWith('/9/overview')) return response({ customer_id: 9, capabilities: [] })
+    if (path.endsWith('/8/overview')) return response({ customer_id: 8, capabilities: ['inventory_custody'] })
+    if (path.endsWith('/options')) return response({ custody_items: [
+      { item_type: 'raw_bean', item_id: 19, item_name: path.includes('/8/') ? '原料乙' : '原料甲', spec: 'A' },
+      { item_type: 'packaging', item_id: 20, item_name: '包材乙' },
+    ] })
+    return response({ rows: [] })
+  })
+  const app = createApp(component, { workspaceMode: 'factory', actor: { permissions: ['stock.write', 'stock.read'] } })
+  const drawer = () => document.querySelector('[role="dialog"]')
+  async function choose(index, name) {
+    const select = drawer().querySelectorAll('.searchable-select')[index]
+    select.querySelector('.select-toggle').click()
+    await flush()
+    const option = [...select.querySelectorAll('[role="option"]')].find(row => row.querySelector('strong').textContent === name)
+    assert.ok(option, name)
+    option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await flush()
+  }
+  async function input(el, value) {
+    el.value = value
+    el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    await flush()
+  }
+  try {
+    app.mount(document.querySelector('#app'))
+    await flush()
+    assert.ok(button('调整库存'))
+    button('调整库存').click()
+    await flush()
+    await choose(0, '甲')
+    await choose(0, '乙')
+    resolveOld(response({ customer_id: 7, capabilities: ['inventory_custody'] }))
+    await flush()
+    await choose(1, '原料乙')
+    await input(drawer().querySelector('input[type="number"]'), '-200')
+    await input(drawer().querySelector('select'), 'packaging')
+    assert.equal(button('保存调整').disabled, true)
+    await choose(1, '包材乙')
+    assert.equal(Number(drawer().querySelector('input[type="number"]').value), 0)
+    await choose(0, '丙')
+    assert.match(drawer().textContent, /未开通库存托管/)
+    assert.equal(button('保存调整'), undefined)
+    await choose(0, '乙')
+    assert.equal(button('保存调整').disabled, true)
+    await choose(1, '原料乙')
+    await input(drawer().querySelector('input[type="number"]'), '-200')
+    await input(drawer().querySelector('[placeholder="手工调整原因"]'), '清点差额')
+    button('保存调整').click()
+    button('保存调整').click()
+    await flush()
+    assert.deepEqual(writes, [['/api/customer-fulfillment/8/custody-adjustments', {
+      item_type: 'raw_bean', item_name: '原料乙', spec: 'A', quantity_g_delta: -200, quantity_units_delta: 0, note: '清点差额',
+    }]])
+    assert.match(drawer().textContent, /已调整.*原料乙/)
+    assert.equal(button('保存调整').disabled, true)
+  } finally { app.unmount() }
 })
