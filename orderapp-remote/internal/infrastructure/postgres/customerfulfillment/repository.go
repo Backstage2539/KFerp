@@ -2181,6 +2181,17 @@ func (r *Repository) AdjustCustodyInventory(ctx context.Context, cmd app.AdjustC
 	`, r.schema), cmd.CustomerID, cmd.ItemType, itemID).Scan(&row.ItemType, &row.ItemName, &row.Spec, &row.QuantityG, &row.QuantityUnits); err != nil {
 		return app.CustodyBalance{}, err
 	}
+	// Custody has its own ledger, so link by source key rather than a physical stock_adjustments ID.
+	field := fmt.Sprintf("客户 #%d 托管库存", cmd.CustomerID)
+	before := fmt.Sprintf("%d g / %d 件", row.QuantityG-cmd.QuantityGDelta, row.QuantityUnits-cmd.QuantityUnitsDelta)
+	after := fmt.Sprintf("%d g / %d 件", row.QuantityG, row.QuantityUnits)
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "stock_adjustment", nil, "adjust", &field, &before, &after, postgresinfra.AuditMeta{
+		"adjustment_type": "customer_custody", "source_external_key": sourceExternalKey,
+		"customer_id": cmd.CustomerID, "item_id": itemID, "item_type": cmd.ItemType, "item_name": cmd.ItemName,
+		"spec": cmd.Spec, "qty_g_delta": cmd.QuantityGDelta, "qty_units_delta": cmd.QuantityUnitsDelta, "reason": cmd.Note,
+	}); err != nil {
+		return app.CustodyBalance{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return app.CustodyBalance{}, err
 	}

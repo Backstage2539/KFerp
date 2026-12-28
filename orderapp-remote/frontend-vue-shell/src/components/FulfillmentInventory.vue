@@ -66,7 +66,7 @@ import ProcessingHistory from './ProcessingHistory.vue'
 import { useDialogFocus } from '../lib/dialog-focus.js'
 import { IconSearch, IconX } from '@tabler/icons-vue'
 import { fulfillmentInventoryTab, fulfillmentStockQuantities as quantities, fulfillmentBusinessLabel as label } from '../lib/fulfillment-operations.js'
-const props = defineProps({ receiptFocus: Object, canReserve: Boolean, pendingInbound: { type: Array, default: () => [] }, customerId: Number, canProcess: Boolean, canReadHistory: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
+const props = defineProps({ canReserve: Boolean, pendingInbound: { type: Array, default: () => [] }, customerId: Number, canProcess: Boolean, canReadHistory: Boolean, customerPortal: Boolean, rows: { type: Array, default: () => [] } })
 const type = ref('finished_product'), query = ref(''), selected = ref(null)
 const page = ref(1), pageSize = ref(20)
 const drawerElement=ref(null)
@@ -97,13 +97,6 @@ watch([selected, () => props.customerId, () => props.customerPortal, () => props
   }
 })
 const pagedRows = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-watch(() => props.receiptFocus, receipt => {
-  if (!receipt) return
-  type.value = receipt.tab
-  query.value = receipt.query || ''
-  selected.value = null
-  page.value = 1
-})
 watch([query, type, () => props.rows], () => { page.value = 1 })
 watch(() => props.rows, rows => {
   if (!selected.value) return

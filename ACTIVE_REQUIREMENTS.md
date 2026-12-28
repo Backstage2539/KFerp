@@ -1,3 +1,11 @@
+### PR-844-FACTORY-CUSTOMER-INVENTORY
+
+- codex/factory-customer-inventory → develop → 开发环境 ERP。Van 验收。
+- DEV-PR844-VIEW 从客户履约库存移除来料和托管调整，保留查询、明细和履约业务。
+- DEV-PR844-STOCK 工厂「库存作业 → 库存单据」并列放置客户来料入库和调整库存，核对货主、权限、操作日志。
+- 已整合 develop 的客户视图，保留客户单据筛选和只读明细。通过 scripts/verify_kferp.sh changed、backend 和 frontend-build，含 Go 102 个测试包、Vite 构建。Vue 定向 75 项、全量 2,337 项、隔离 PostgreSQL 和 API 等定向 11 项、本地 Chrome 桌面和窄屏模拟通过。
+- 详见 orderapp-remote/docs/acceptance/2026-12-28-factory-customer-inventory.md。待合并与开发环境 ERP 部署，保留小程序。
+
 ### PR-841-OWNER-VIEW
 
 - 分支 codex/owner-view-1228，开发 Codex，验收 Van。目标 develop 与开发环境。

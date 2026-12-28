@@ -14,6 +14,8 @@ func TestCustomerStockConfigurationAndEmployeeDirectShipPermissions(t *testing.T
 		{"POST", "/api/customer-fulfillment/74/settlements/issue", "stock.write"},
 		{"POST", "/api/customer-fulfillment/74/billing/bills/9/payment", "stock.write"},
 		{"POST", "/api/customer-fulfillment/74/custody-adjustments", "stock.write"},
+		{"POST", "/api/stock/customer-material-receipts", "stock.write"},
+		{"GET", "/api/customer-fulfillment/74/options", "stock.read"},
 		{"GET", "/api/customer-fulfillment/74/settings", "customers.read"},
 		{"GET", "/api/customer-fulfillment/74/overview", "stock.read"},
 		{"PUT", "/api/customer-fulfillment/74/settings", "customers.write"},

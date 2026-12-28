@@ -285,20 +285,35 @@ test('the actual workstation action preserves current scope and source task', as
   }
 })
 
-test('stock documents receive customer materials in the selected employee workspace and open the submitted SE', async () => {
+test('only factory stock writers get both actions and a receipt opens its submitted SE', async () => {
   const { props, state, html, writes, reads } = await harness()
   props.actor = { permissions: ['stock.read'] }
-  const entryButton = />客户来料入库<\/button>/
-  assert.doesNotMatch(await html(), entryButton)
+  const buttons = [/>客户来料入库<\/button>/, />调整库存<\/button>/]
+  async function checkActions(allowed) {
+    const markup = await html()
+    for (const pattern of buttons) (allowed ? assert.match : assert.doesNotMatch)(markup, pattern)
+  }
+  props.workspaceMode = 'factory'
+  await checkActions(false)
   props.actor = { permissions: ['stock.write'] }
-  assert.match(await html(), entryButton)
+  await checkActions(true)
   props.customerAccountActor = true
-  assert.doesNotMatch(await html(), entryButton)
+  await checkActions(false)
   props.customerAccountActor = false
+  props.workspaceMode = 'customer'
   props.customerContextId = 27
   props.customerContextLabel = '客户甲'
-  state.openCustomerReceipt()
-  assert.match(await html(), /客户甲/)
+  await checkActions(false)
+  await state.openCustomerReceipt()
+  assert.equal(reads.length, 0)
+  props.workspaceMode = 'factory'
+  props.actor = { account_type: 'channel_customer', permissions: ['stock.write'] }
+  await checkActions(false)
+  props.actor = { basic_auth_admin: true }
+  await checkActions(true)
+  await state.openCustomerReceipt()
+  assert.match(await html(), /归属客户/)
+  assert.equal(state.receiptCustomerId.value, 0, '工厂不得沿用之前工作台客户')
   const doc = document({ purpose: 'customer_receipt', status: 'submitted', source_type: 'customer_material_delivery', work_order_id: 0, note: '客户来料批号 QA-27' })
   await state.customerMaterialReceived(doc)
   assert.equal(state.form.id, doc.id)

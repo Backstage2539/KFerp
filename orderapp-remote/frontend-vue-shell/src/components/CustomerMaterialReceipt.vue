@@ -95,7 +95,12 @@ async function receive() {
 }
 </script>
 <style scoped>
-.receipt-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: end; gap: 12px }
-.receipt-form label { display: grid; gap: 6px }
-.receipt-form p { grid-column: 1 / -1 }
+.receipt-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 14px 12px; }
+.receipt-form label { display: grid; min-width: 0; gap: 6px; font-size: 14px; }
+.receipt-form input, .receipt-form select, .receipt-form button { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; font: inherit; border: 1px solid #d1d5db; border-radius: 6px; padding: 7px 10px; }
+.receipt-form button { background: #111; color: white; border: 0; cursor: pointer; }
+.receipt-form button:disabled { opacity: .45; cursor: default; }
+.receipt-form p { grid-column: 1 / -1; margin: 0; }
+.receipt-form .error { color: #b91c1c; }
+@media (max-width: 480px) { .receipt-form { grid-template-columns: minmax(0, 1fr); } }
 </style>

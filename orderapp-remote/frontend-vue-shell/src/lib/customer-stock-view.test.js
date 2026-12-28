@@ -56,17 +56,16 @@ test('customer inventory tabs honor view access', async t => {
   assert.equal(button('库存批次'), undefined)
 })
 
-test('customer stock entry ignores factory tabs and locks incoming receipt owner', async t => {
+test('customer stock entry is read-only even when the employee has factory write access', async t => {
   const requests = await mount(t, 'StockOperations', {
     ...customer, actor: { permissions: ['stock.write'] }, viewParams: { tab: 'adjustments', action: 'issue' },
   }, ['StockEntries'])
   assert.equal(button('盘点调整'), undefined)
   assert.equal(button('新建库存单据'), undefined)
-  button('客户来料入库').click()
-  await settle()
-  assert.match(document.body.textContent, /甲客户/)
+  assert.equal(button('客户来料入库'), undefined)
+  assert.equal(button('调整库存'), undefined)
   assert.ok(requests.some(row => row.pathname.endsWith('/stock-documents')))
-  assert.ok(requests.some(row => row.pathname.endsWith('/stock/warehouses')))
+  assert.ok(!requests.some(row => row.pathname.endsWith('/stock/warehouses')))
   for (const row of requests) assert.equal(row.searchParams.get('customer_id'), '12', row.toString())
 })
 
@@ -82,9 +81,13 @@ test('outbound search does not mix same-name customers or retain a factory filte
 })
 
 test('factory stock operations have the original adjustment and full-document actions', async t => {
-  const requests = await mount(t, 'StockOperations', { workspaceMode: 'factory', customerContextId: 12 }, ['StockEntries'])
+  const requests = await mount(t, 'StockOperations', { workspaceMode: 'factory', customerContextId: 12, actor: { permissions: ['stock.write'] } }, ['StockEntries'])
   assert.ok(button('盘点调整'))
   assert.ok(button('新建库存单据'))
+  assert.ok(button('调整库存'))
+  button('客户来料入库').click()
+  await settle()
+  assert.ok(requests.some(row => row.pathname.endsWith('/stock/warehouses')))
   assert.ok(requests.length > 0)
   for (const row of requests) assert.equal(row.searchParams.has('customer_id'), false, row.toString())
 })

@@ -19,10 +19,9 @@ test('inventory tabs use business identity and still allow the original physical
  assert.equal(stock.fulfillmentInventoryTab({inventory_type:'packaging'}), 'packaging')
 })
 
-test('after a receipt the refresh uses its material identity rather than a stale search or dispatch options',()=>{
- const workspace=source('../views/CustomerFulfillmentView.vue')
- assert.match(workspace, /@received="refreshReceivedInventory"/)
- assert.match(workspace, /:receipt-focus="receiptFocus"/)
- const inventory=source('../components/FulfillmentInventory.vue')
- assert.match(inventory,/watch\(\(\) => props.receiptFocus/)
+test('inventory writes no longer mount or fetch adjustment options in the fulfillment workspace', () => {
+ const workspace = source('../views/CustomerFulfillmentView.vue')
+ assert.match(workspace, /<FulfillmentInventory /)
+ assert.doesNotMatch(workspace, /CustomerMaterialReceipt|adjustCustomerFulfillmentCustodyInventory|fetchCustomerFulfillmentOptions|receiptFocus/)
+ assert.doesNotMatch(source('../components/FulfillmentInventory.vue'), /receiptFocus/)
 })
