@@ -566,6 +566,3 @@ func TestSaveProcessRouteIgnoresCapacityWorkstationMismatch(t *testing.T) {
 		t.Fatalf("route operation should clear mismatched capacity fields: %+v", route.Operations[0])
 	}
 }
-func (r *fakeRepo) ListProcessingSpecs(context.Context) ([]OperationProcessingSpec, error) {
-	return nil, nil
-}

@@ -919,7 +919,7 @@ export function productionPlanCapacityReadiness(preview = {}, overAcknowledged =
   }
 }
 
-const COUNT_CAPACITY_UNITS = new Set(['件', '个', '袋', '盒', 'unit', 'units', 'pc', 'pcs'])
+const COUNT_CAPACITY_UNITS = new Set(['件', '个', '袋', '盒', '条', '包', 'unit', 'units', 'pc', 'pcs', 'piece', 'pieces'])
 const MATERIAL_WEIGHT_UNITS = new Set(['g', 'kg', '克', '千克', '公斤'])
 
 function normalizedCapacityUnit(unit) {
@@ -1266,17 +1266,24 @@ function processingCapacityError(item, operation, capacity, split) {
       return `须按客户确认的${custom ? '自定义烘焙量' : '烘焙档'} ${grams} g 整批安排 1 批`
     }
   }
-  const rules = item?.processing_minimums?.filter(row => Number(row.operation_id) === operationIDOf(operation))
-  if (!rules?.length) return ''
-  const rule = rules.find(row => Number(row.workstation_id) === Number(capacity.workstation_id))
+  if (item?.output_type !== 'product') return ''
+  const snapshot = parsedProductionPlanSnapshot(item.sales_spec_snapshot_json)
+  if (!Number(snapshot.roast_request_id) || snapshot.roast_input_g > 0) return ''
+  // Only the last operation produces the confirmed count. Use route sequence, not array order.
+  let last
+  for (const step of productionPlanItemOperations(item)) {
+    if (operationIDOf(step) > 0 && operationSeqOf(step) >= operationSeqOf(last)) last = step
+  }
+  if (!last || !capacitySplitMatchesOperation(operation, last)) return ''
   const unit = normalizedCapacityUnit(capacity.batch_size_unit)
-  if (!rule || capacity.scheduling_mode !== 'quantity' || !isCountCapacityUnit(unit) || (['袋', '包', '条', '盒'].includes(unit) && rule.unit !== unit)) {
+  const outputUnit = item.inventory_unit
+  if (capacity.scheduling_mode !== 'quantity' || !isCountCapacityUnit(unit) || (['袋', '包', '条', '盒'].includes(unit) && outputUnit !== unit)) {
     return '该工位产能不适用于本次代加工规格'
   }
   const target = Number(item.sales_spec_count || item.planned_inventory_qty || item.output_qty || 0)
   const qty = Number(split?.planned_qty ?? target)
-  if (!Number.isSafeInteger(qty) || qty < rule.minimum_qty) return `该工位每次最低生产量为 ${rule.minimum_qty} ${rule.unit}，请整件安排`
-  if (qty > target) return `本次代加工已确认 ${target} ${rule.unit}，请按确认数量安排`
+  if (!Number.isSafeInteger(qty) || qty <= 0) return '请按正整数件数安排'
+  if (qty > target) return `本次代加工已确认 ${target} ${outputUnit}，请按确认数量安排`
   return ''
 }
 
@@ -1293,7 +1300,6 @@ export function operationCapacityAutoSplitError(item = {}, operation = {}, capac
   if (productionPlanItemTargetG(item) <= 0 && Number(item.sales_spec_count || 0) <= 0) return '当前计划行缺少计划产量，无法自动拆分'
   if (!applicableOperationCapacities(operation, capacities, item).length) {
     if (processingRoastGrams(item, operation)) return '没有匹配客户烘焙档的启用产能，请检查工位设置'
-    if (item.processing_minimums?.some(row => Number(row.operation_id) === operationIDOf(operation))) return '当前数量没有满足最低生产量的可用工位，请检查工位设置'
     return '当前工序没有可用的工位产能，或工位产能未绑定该工序'
   }
   return ''

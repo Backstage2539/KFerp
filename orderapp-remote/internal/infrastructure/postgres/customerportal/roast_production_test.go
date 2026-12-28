@@ -49,6 +49,25 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 	if err != nil || len(j.Items) != 4 {
 		t.Fatalf("request %d %v", len(j.Items), err)
 	}
+	if roasted == 2434 {
+		// An old confirmed order can carry obsolete rules in both snapshots.
+		// Its valid quantity and recipe still drive scheduling and billing.
+		_, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_job_requests
+ SET roast_batch=jsonb_set(roast_batch,'{options,2,minimum_qty}','100'),
+ roast_plan=jsonb_set(roast_plan,'{nodes,4,minimums}','[{"workstation_id":9999,"operation_id":9999,"minimum_qty":100,"unit":"袋"}]')
+ WHERE id=$1`, schema), j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := portal.GetProcessingRequest(ctx, cmd.CustomerID, j.ID)
+		if err != nil || old.RoastBatch == nil || len(old.RoastBatch.Lines) != 3 || old.RoastBatch.Lines[2].Qty != 173 {
+			t.Fatalf("historical request: %+v %v", old.RoastBatch, err)
+		}
+		raw, err := json.Marshal(old.RoastBatch)
+		if err != nil || strings.Contains(string(raw), `"minimum_qty"`) {
+			t.Fatalf("obsolete rule returned: %s %v", raw, err)
+		}
+	}
 	prod := dbprod.NewRepository(pool, schema)
 	c := app.CreateProductionPlanCommand{SourceType: "customer_processing", CustomerID: cmd.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{}, Operator: "测试", RequestID: "plan-roast-batch"}
 	for i, line := range j.Items {
@@ -72,7 +91,7 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 	err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT
  count(*) FILTER(WHERE sales_spec_snapshot_json?'roast_input_g' AND planned_g=4000 AND planned_output_g=3200),
  count(*) FILTER(WHERE output_type='material' AND planned_output_g=$1),
- count(*) FILTER(WHERE processing_minimums_json<>'[]'::jsonb),
+ count(*) FILTER(WHERE output_type='product'),
  (SELECT sum(r.reserved_g) FROM %[1]s.customer_processing_material_reservations r JOIN %[1]s.production_plan_items i ON i.id=r.production_plan_item_id WHERE i.sales_spec_snapshot_json?'roast_input_g'),
  (SELECT sum(d.required_g) FROM %[1]s.production_plan_item_dependencies d JOIN %[1]s.production_plan_items i ON i.id=d.depends_on_plan_item_id WHERE i.sales_spec_snapshot_json?'roast_input_g'),
  (SELECT sum(d.required_units) FROM %[1]s.production_plan_item_dependencies d WHERE d.component_type='product')
@@ -148,12 +167,6 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 					t.Fatal("未确认少产直接开工")
 				}
 				err = prod.ConfirmRoastShortfall(ctx, app.ConfirmRoastShortfallCommand{ID: w.ID, Suggested: *suggested, Note: "实际烘焙损耗", Operator: "员工"})
-				if roasted == 2434 {
-					if err == nil || !strings.Contains(err.Error(), "最低生产量") {
-						t.Fatal("未拦截 98 袋", err)
-					}
-					return
-				}
 				if err != nil {
 					t.Fatal("调整生产量", *suggested, err)
 				}
@@ -204,9 +217,6 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 		}
 	}
 
-	if roasted == 2434 {
-		t.Fatal("应暂停未开工任务")
-	}
 	var workIDs []int64
 	for _, w := range released.WorkOrders {
 		workIDs = append(workIDs, w.ID)
@@ -215,7 +225,7 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 	if err != nil {
 		t.Fatal("结算预览", err)
 	}
-	if fewerSingles {
+	if fewerSingles || roasted == 2434 {
 		if fee.TotalAmount != 61 {
 			t.Fatalf("实际98袋账单 %+v", fee.Lines)
 		}

@@ -7,10 +7,11 @@ import (
 
 func TestRoastAllocation(t *testing.T) {
 	options := []app.RoastOption{
-		{TypeID: 1, Kind: "bean", WeightG: 500, ConsumptionG: 500, MinimumQty: 1},
-		{TypeID: 2, Kind: "bean", WeightG: 227, ConsumptionG: 227, MinimumQty: 1},
-		{TypeID: 3, Kind: "filter", WeightG: 10, ConsumptionG: 10, MinimumQty: 100},
-		{TypeID: 4, Kind: "carton", ParentTypeID: 3, BagsPerBox: 10, MinimumQty: 1},
+		{TypeID: 1, Kind: "bean", WeightG: 500, ConsumptionG: 500},
+		{TypeID: 2, Kind: "bean", WeightG: 227, ConsumptionG: 227},
+		{TypeID: 3, Kind: "filter", WeightG: 10, ConsumptionG: 10},
+		{TypeID: 4, Kind: "carton", ParentTypeID: 3, BagsPerBox: 10},
+		{TypeID: 5, Kind: "carton", ParentTypeID: 3, BagsPerBox: 10, Unavailable: true},
 	}
 	run := func(g int64, lines ...app.RoastChoice) app.RoastPreview {
 		b := app.RoastPreview{OutputG: g, Options: append([]app.RoastOption(nil), options...)}
@@ -31,13 +32,17 @@ func TestRoastAllocation(t *testing.T) {
 	if b.RemainingG != 900 || b.Options[2].MaximumQty != 90 || b.Options[1].MaximumQty != 3 || b.Error != "" {
 		t.Fatal(b)
 	}
-	for _, q := range []int64{99, 100, 101} {
+	for _, q := range []int64{9, 10, 99, 100, 101} {
 		f.Qty = q
-		if b = run(2000, a, f); (b.Error == "") != (q == 100) {
+		if b = run(2000, a, f); (b.Error == "") != (q >= 10 && q <= 100) {
 			t.Fatal(b)
 		}
 	}
-	for _, line := range []app.RoastChoice{a, {TypeID: 99}, {TypeID: 4, Qty: 1}, {TypeID: 2, Qty: 1, BoxTypeID: 4}, {TypeID: 3, Qty: -1}} {
+	b = run(510, app.RoastChoice{TypeID: 1, Qty: 1}, app.RoastChoice{TypeID: 3, Qty: 1})
+	if b.Error != "" || b.RemainingG != 0 || b.Lines[1].LooseQty != 1 {
+		t.Fatal("single bag allocation", b)
+	}
+	for _, line := range []app.RoastChoice{a, {TypeID: 99}, {TypeID: 4, Qty: 1}, {TypeID: 2, Qty: 1, BoxTypeID: 4}, {TypeID: 3, Qty: -1}, {TypeID: 3, Qty: 10, BoxTypeID: 5}} {
 		if b = run(3200, a, line); b.Error == "" {
 			t.Fatal(b)
 		}

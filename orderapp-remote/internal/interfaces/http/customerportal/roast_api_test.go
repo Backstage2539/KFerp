@@ -42,7 +42,7 @@ func TestMiniRoastPreviewSubmitAndReplace(t *testing.T) {
 	lines := []app.RoastChoice{{TypeID: 2, Qty: 2}, {TypeID: 3, Qty: 2}, {TypeID: 4, Fill: true, BoxTypeID: 5}}
 	want := app.ProcessingWorkOrderInput{ProductID: 21, BomSpecID: 302, WorkOrderTypeID: 2, TypeVersionID: 20, RoastBatch: &app.RoastInput{InputG: 4000, Revision: "rev-1", Lines: lines}}
 	preview := &app.RoastPreview{InputG: 4000, CapacityG: []int64{3000, 4000}, OutputG: 3200, RemainingG: 6, Revision: "rev-1",
-		Options: []app.RoastOption{{TypeID: 4, Kind: "filter", WeightG: 10, MinimumQty: 100, MaximumQty: 174}, {TypeID: 5, Kind: "carton", BagsPerBox: 10, ParentTypeID: 4, MinimumQty: 1}},
+		Options: []app.RoastOption{{TypeID: 4, Kind: "filter", WeightG: 10, MaximumQty: 174}, {TypeID: 5, Kind: "carton", BagsPerBox: 10, ParentTypeID: 4}, {TypeID: 6, Kind: "bean", Unavailable: true}},
 		Lines:   []app.RoastLine{{RoastChoice: lines[0], UsedG: 1000, RemainingG: 2200}, {RoastChoice: lines[1], UsedG: 454, RemainingG: 1746}, {RoastChoice: app.RoastChoice{TypeID: 4, Qty: 174, Fill: true, BoxTypeID: 5}, UsedG: 1740, RemainingG: 6, BoxQty: 17, LooseQty: 4}}}
 	for _, replace := range []bool{false, true} {
 		body := miniRoastPayload
@@ -59,7 +59,10 @@ func TestMiniRoastPreviewSubmitAndReplace(t *testing.T) {
 		if err := json.Unmarshal(raw, &quote); err != nil || !quote.CanSubmit || !reflect.DeepEqual(quote.RoastBatch, preview) || !reflect.DeepEqual(cmd.ProcessingWorkOrderInput, want) {
 			t.Fatalf("preview %s command=%+v err=%v", raw, cmd, err)
 		}
-		for _, key := range []string{`"capacity_g":[3000,4000]`, `"minimum_qty":100`, `"box_qty":17`, `"loose_qty":4`, `"remaining_g":6`} {
+		if strings.Contains(string(raw), `"minimum_qty"`) {
+			t.Fatalf("obsolete production rule in preview: %s", raw)
+		}
+		for _, key := range []string{`"capacity_g":[3000,4000]`, `"unavailable":true`, `"box_qty":17`, `"loose_qty":4`, `"remaining_g":6`} {
 			if !strings.Contains(string(raw), key) {
 				t.Fatalf("missing %s: %s", key, raw)
 			}

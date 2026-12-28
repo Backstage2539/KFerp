@@ -17,7 +17,7 @@ const body = payload => ({
 const order = reactive(new RoastOrder(payload =>
   apiSend(props.base + '/processing-requests/preview', {body:body(payload)})))
 const missingSpecifications = computed(() => (order.catalog?.options || [])
-  .filter(o => !o.minimum_qty)
+  .filter(o => o.unavailable)
   .map(o => [o.product_name, o.spec_name].filter(Boolean).join(' ')))
 let active = true
 if (props.previous || props.products.length === 1) order.start(props.products[0],props.previous?.roast_batch)
@@ -94,7 +94,7 @@ async function submit() {
         </div>
       </div>
       <p v-if="row.error" class="alert" role="alert">{{ row.error }}</p>
-      <p v-else-if="order.plan">最低 {{ row.minimum }} 袋　·　最多 {{ row.maximum }} 袋　·　用豆 {{ row.used }} g</p>
+      <p v-else-if="order.plan">最多 {{ row.maximum }} 袋　·　用豆 {{ row.used }} g</p>
       <div v-if="row.boxes.length && order.plan" class="boxing">
         <div class="group">
           <span>装盒规格</span>
@@ -109,18 +109,17 @@ async function submit() {
       <h4>还可生产</h4>
       <div class="group">
         <button v-for="offer in order.offers" :key="offer.id" type="button" @click="order.add(offer.id)">
-          ＋ {{ offer.label }}<small>最多 {{ offer.maximum }} 袋 · 最低 {{ offer.minimum }} 袋</small>
+          ＋ {{ offer.label }}<small>最多 {{ offer.maximum }} 袋</small>
         </button>
       </div>
     </section>
-    <p v-for="notice in order.notices" :key="notice">{{ notice }}</p>
     <div v-if="order.pending" role="status">正在试算…</div>
     <div v-if="order.problem" class="alert" role="alert">{{ order.problem }}
       <button v-if="order.error || !order.capacities.length" type="button" @click="order.refresh()">重新试算</button>
     </div>
     <aside v-if="canConfigureWorkstations && order.catalog && !order.pending && (!order.capacities.length || missingSpecifications.length)">
       <p v-if="!order.capacities.length">请核对已启用的烘焙工位和整批投料档。</p>
-      <p v-if="missingSpecifications.length">请核对以下规格的工位及最低生产量：{{ missingSpecifications.join('、') }}</p>
+      <p v-if="missingSpecifications.length">请核对以下规格的工位和按数量产能：{{ missingSpecifications.join('、') }}</p>
       <a :href="appURL('/vue-shell?view=manufacturingWorkstations')" target="_blank" rel="noopener">打开工位/设备</a>
     </aside>
     <template v-if="order.input">

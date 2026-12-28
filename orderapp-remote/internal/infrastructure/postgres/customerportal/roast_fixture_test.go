@@ -45,23 +45,17 @@ func seedRoastExample(t *testing.T) (*pgxpool.Pool, string, app.CreateProcessing
 	exec(`UPDATE %s.materials SET owner_customer_id=$2,kind='pack' WHERE id=$1`, f.BagID, f.CustomerID)
 	exec(`UPDATE %s.material_batches SET owner_customer_id=$1 WHERE material_id IN ($2,$3)`, f.CustomerID, f.BeanID, f.BagID)
 	exec(`UPDATE %s.material_batch_locations SET warehouse='PR819-RAW' WHERE material_id IN ($1,$2)`, f.BeanID, f.BagID)
-	station := func(name, unit string, min int64) int64 {
+	station := func(name, unit, mode string) int64 {
 		route := id(`INSERT INTO %s.process_routes(name,status) VALUES($1,'active') RETURNING id`, name)
 		op := id(`INSERT INTO %s.manufacturing_operations(name,code) VALUES($1,$1) RETURNING id`, name)
 		exec(`INSERT INTO %s.process_route_operations(route_id,operation,operation_id,seq) VALUES($1,$2,$3,1)`, route, name, op)
-		rules := "[]"
-		mode := "batch"
-		if min > 0 {
-			rules = fmt.Sprintf(`[{"operation_id":%d,"unit":"%s","minimum_qty":%d}]`, op, unit, min)
-			mode = "quantity"
-		}
-		w := id(`INSERT INTO %s.manufacturing_workstations(code,name,status,minimum_rules) VALUES($1,$1,'active',$2) RETURNING id`, name, rules)
+		w := id(`INSERT INTO %s.manufacturing_workstations(code,name,status) VALUES($1,$1,'active') RETURNING id`, name)
 		exec(`INSERT INTO %s.manufacturing_workstation_operations(workstation_id,operation_id) VALUES($1,$2)`, w, op)
 		exec(`INSERT INTO %s.manufacturing_workstation_capacities(workstation_id,code,name,status,batch_size_qty,batch_size_unit,standard_minutes,cost_method,production_capacity,scheduling_mode) VALUES($1,$2,$2,'active',4,$3,18,'time',1,$4)`, w, name, unit, mode)
 		return route
 	}
 	semi := func(name string, from int64, loss float64) int64 {
-		route := station(name, "kg", 0)
+		route := station(name, "kg", "batch")
 		mat := id(`INSERT INTO %s.materials(code,name,unit,cost_unit,is_semi_finished,owner_customer_id) VALUES($1,$1,'kg','kg',true,$2) RETURNING id`, name, f.CustomerID)
 		bom := id(`INSERT INTO %s.production_boms(code,name,output_type,output_material_id,status) VALUES($1,$1,'material',$2,'active') RETURNING id`, name, mat)
 		v := id(`INSERT INTO %s.production_bom_versions(bom_id,version_no,status,output_qty,output_unit,process_route_id,material_loss_rate) VALUES($1,'v1','published',1,'kg',$2,$3) RETURNING id`, bom, route, loss)
@@ -71,7 +65,7 @@ func seedRoastExample(t *testing.T) (*pgxpool.Pool, string, app.CreateProcessing
 	}
 	raw := semi("咖啡烘焙", f.BeanID, .2)
 	powder := semi("研磨", raw, 0)
-	pack := station("熟豆分装", "袋", 1)
+	pack := station("熟豆分装", "袋", "quantity")
 	makeType := func(name, unit string, n, from, weight, route int64) app.ProcessingWorkOrderType {
 		pid, bom, ver, spec, variant := f.ProductID, f.BomID, f.VersionID, f.BomSpecID, f.BomVariantID
 		if n > 2 {
@@ -104,8 +98,8 @@ func seedRoastExample(t *testing.T) (*pgxpool.Pool, string, app.CreateProcessing
 	}
 	p := makeType("500g", "袋", 1, raw, 500, pack)
 	q := makeType("227g", "袋", 2, raw, 227, pack)
-	d := makeType("10g", "袋", 3, powder, 10, station("挂耳制袋", "袋", 100))
-	b := makeType("10袋装", "盒", 4, d.ProductID, d.BomSpecID, station("挂耳装盒", "盒", 1))
+	d := makeType("10g", "袋", 3, powder, 10, station("挂耳制袋", "袋", "quantity"))
+	b := makeType("10袋装", "盒", 4, d.ProductID, d.BomSpecID, station("挂耳装盒", "盒", "quantity"))
 	exec(`INSERT INTO %s.outsource_templates(id,name,active) VALUES(819,'代加工费用',true)`)
 	exec(`INSERT INTO %s.outsource_template_versions(id,template_id,version_no,status)VALUES(819,819,1,'published')`)
 	exec(`INSERT INTO %s.outsource_template_rules(version_id,fee_type,name,basis,unit_price,pricing_json)VALUES(819,'processing','包装','actual_units',1,'{}'),(819,'processing','烘焙','actual_input_kg',10,'{}')`)
@@ -157,7 +151,7 @@ func TestRoastChangeRevalidatesAndRollsBack(t *testing.T) {
 	legacy.RoastBatch = nil
 	legacy.Qty = 1
 	if _, e := r.CreateProcessingRequest(ctx, legacy); e == nil {
-		t.Fatal("legacy request bypassed minimums")
+		t.Fatal("legacy request bypassed roast batch selection")
 	}
 	preview()
 	original, e := r.CreateProcessingRequest(ctx, c)
@@ -178,7 +172,7 @@ func TestRoastChangeRevalidatesAndRollsBack(t *testing.T) {
 	c.IdempotencyKey = "replace"
 	c.RoastBatch.Lines = []app.RoastChoice{{TypeID: c.WorkOrderTypeID, Fill: true}}
 	preview()
-	if _, e = pool.Exec(ctx, fmt.Sprintf("UPDATE %s.manufacturing_workstations SET minimum_rules=jsonb_set(minimum_rules,'{0,minimum_qty}','2') WHERE name='熟豆分装'", schema)); e != nil {
+	if _, e = pool.Exec(ctx, fmt.Sprintf("UPDATE %s.outsource_template_rules SET unit_price=2 WHERE version_id=819 AND name='包装'", schema)); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = r.CreateProcessingRequest(ctx, c); e == nil {
@@ -234,11 +228,7 @@ func TestRoastCustomerBoundaryAndStock(t *testing.T) {
 		t.Fatal(p)
 	}
 	c.RoastBatch.Lines = append(c.RoastBatch.Lines, app.RoastChoice{TypeID: choices[2].TypeID, Fill: true, BoxTypeID: choices[2].BoxTypeID})
-	if p = preview(); p.CanSubmit || p.RoastBatch.Error == "" || p.RoastBatch.Lines[1].MaximumQty != 90 {
-		t.Fatal(p)
-	}
-	exec(`UPDATE %s.manufacturing_workstations SET minimum_rules=jsonb_set(minimum_rules,'{0,minimum_qty}','90') WHERE name='挂耳制袋'`)
-	if p = preview(); !p.CanSubmit || p.RoastBatch.Lines[1].BoxQty != 9 || p.RoastBatch.RemainingG != 0 || p.PricingQuote.TotalAmount != 42 {
+	if p = preview(); !p.CanSubmit || p.RoastBatch.Lines[1].MaximumQty != 90 || p.RoastBatch.Lines[1].BoxQty != 9 || p.RoastBatch.RemainingG != 0 || p.PricingQuote.TotalAmount != 42 {
 		t.Fatal(p.RoastBatch, p.PricingQuote)
 	}
 	c.RoastBatch.Revision = p.RoastBatch.Revision

@@ -51,11 +51,11 @@ export function replacementProducts(batch, catalog) {
 function compatibleBoxes(options, id, quantity, selected) {
   return options.filter(o => o.kind === 'carton' && o.parent_type_id === id && o.bags_per_box > 0)
     .map(o => {
-      const fits = o.minimum_qty > 0 && quantity >= o.bags_per_box * o.minimum_qty
+      const fits = !o.unavailable && quantity >= o.bags_per_box
       return {
         id:o.work_order_type_id, label:o.spec_name || o.bags_per_box + ' 袋/盒', fits,
         selected:o.work_order_type_id === selected,
-        hint:fits ? '' : o.minimum_qty > 0 ? '最低 ' + o.minimum_qty + ' 盒，需 ' + o.bags_per_box * o.minimum_qty + ' 袋' : '暂不可生产',
+        hint:o.unavailable ? '暂不可生产' : fits ? '' : '装满一盒需 ' + o.bags_per_box + ' 袋',
       }
     })
 }
@@ -129,33 +129,23 @@ export class RoastOrder {
       const amount = line.fill ? result?.qty ?? '' : line.qty
       const boxes = spec?.kind === 'filter' ? compatibleBoxes(options,id,Number(amount),line.box_type_id) : []
       const variants = index && spec?.kind === 'filter'
-        ? options.filter(o=>o.kind === 'filter' && o.work_order_type_id !== id && o.minimum_qty > 0 && !this.chosen(o))
+        ? options.filter(o=>o.kind === 'filter' && !o.unavailable && !this.chosen(o))
           .map(o=>({id:o.work_order_type_id,label:label(o)})) : []
       const used = result?.used_g || 0
       const share = this.plan?.output_g > 0 ? Math.min(100, used / this.plan.output_g * 100) : 0
       return { id, index, label:label(spec || (index === 0 && this.product)), amount, fill:line.fill,
-        minimum:spec?.minimum_qty, maximum:result?.maximum_qty, used, share:share+'%', color:colors[index%colors.length],
+        maximum:result?.maximum_qty, used, share:share+'%', color:colors[index%colors.length],
         error:quantityError(line,index) || result?.error || '', variants, boxes, box:line.box_type_id,
         packing:result && line.box_type_id ? (result.box_qty || 0)+' 盒 · 散袋 '+(result.loose_qty || 0)+' 袋' : '',
       }
     })
   }
   chosen(option) { return this.draft.some(row=>row.work_order_type_id === option.work_order_type_id) }
-  get candidates() {
-    if (this.plan?.lines?.some(line=>line.error)) return []
-    return (this.plan?.options || []).filter(o=> (o.kind==='bean'||o.kind==='filter') &&
-      !this.chosen(o) && o.maximum_qty > 0 && o.minimum_qty > 0)
-  }
   get offers() {
-    return this.candidates.filter(o=>o.maximum_qty >= o.minimum_qty)
-      .map(o=>({id:o.work_order_type_id,label:label(o),maximum:o.maximum_qty,minimum:o.minimum_qty}))
-  }
-  get notices() {
-    if (!this.offers.length) return []
-    return this.candidates.filter(o=>o.maximum_qty < o.minimum_qty).map(o=>{
-      const missing = Math.ceil(o.minimum_qty * (o.consumption_g || o.weight_g) - this.plan.remaining_g - 1e-8)
-      return label(o)+' 最多 '+o.maximum_qty+' 袋，最低 '+o.minimum_qty+' 袋，还差 '+(o.minimum_qty-o.maximum_qty)+' 袋'+(missing>0?'（'+missing+' g 熟豆）':'')+'。'
-    })
+    if (this.plan?.lines?.some(line=>line.error)) return []
+    return (this.plan?.options || [])
+      .filter(o=>(o.kind==='bean'||o.kind==='filter') && !o.unavailable && !this.chosen(o) && o.maximum_qty > 0)
+      .map(o=>({id:o.work_order_type_id,label:label(o),maximum:o.maximum_qty}))
   }
 
   start(product, previous) {

@@ -1,3 +1,10 @@
+### PR-833-REMOVE-PRODUCTION-MINIMUM
+
+- 分支 codex/remove-production-minimum，目标 develop 及开发环境，Van 验收。
+- DEV-PR833-STATION 工位和接口，DEV-PR833-ROAST ERP 及小程序工单，DEV-PR833-PLAN 排产与实产调整。
+- 默认 Go 102 包、Vue 2,246 项、小程序 834 项及构建通过。隔离库扩展测试 63 项通过、6 项既有失败在 6867c4ad1 复现。Chrome 组件预览检查 14 kg 分配和工位设置。
+- 验证命令、手册及证据见 orderapp-remote/docs/acceptance/2026-12-28-remove-production-minimum.md。待合并 develop 并执行开发部署，未发布生产或微信。
+
 ### PR-832-PRODUCTION-CREDIT
 
 - 分支 codex/production-credit-1228，目标 develop / 开发环境，Van 验收。

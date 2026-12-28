@@ -89,14 +89,13 @@
         <section class="shortfall-metrics">
           <div><span>原计划</span><strong>{{ shortfallReview.info.planned }} {{ shortfallReview.info.output_unit }}</strong></div>
           <div><span>按实收可做</span><strong>{{ shortfallReview.info.suggested }} {{ shortfallReview.info.output_unit }}</strong></div>
-          <div><span>最低生产量</span><strong>{{ shortfallReview.info.minimum }} {{ shortfallReview.info.output_unit }}</strong></div>
         </section>
         <section v-if="shortfallReview.info.downstream.length">
           <h3>下游预计产量</h3>
           <small>本次只调整当前工单。下游在收到实际产出后再核对。</small>
           <p v-for="(task,i) in shortfallReview.info.downstream" :key="i"
-             :class="{ 'danger-text': task.suggested <= 0 || task.suggested < task.minimum }">
-            {{ task.name || '下游工单' }}　{{ task.planned }} → {{ task.suggested }} {{ task.output_unit }}，最低 {{ task.minimum }} {{ task.output_unit }}
+             :class="{ 'danger-text': task.suggested <= 0 }">
+            {{ task.name || '下游工单' }}　{{ task.planned }} → {{ task.suggested }} {{ task.output_unit }}
           </p>
         </section>
         <p v-if="!shortfallReview.info.canConfirm" class="error" role="alert">

@@ -9,8 +9,6 @@ import (
 	"math"
 	app "orderapp/internal/application/production"
 	domain "orderapp/internal/domain/production"
-
-	pgm "orderapp/internal/infrastructure/postgres/manufacturing"
 )
 
 // RoastBatchPlan is the frozen production graph approved with one processing request.
@@ -27,17 +25,16 @@ type RoastBatchPlan struct {
 }
 
 type RoastBatchNode struct {
-	MaterialSnapshot json.RawMessage         `json:"material_snapshot,omitempty"`
-	RequestItemID    int64                   `json:"request_item_id"`
-	OutputType       string                  `json:"output_type"`
-	OutputID         int64                   `json:"output_id"`
-	BomVersionID     int64                   `json:"bom_version_id"`
-	BomSpecID        int64                   `json:"bom_spec_id"`
-	BomVariantID     int64                   `json:"bom_variant_id"`
-	Qty              float64                 `json:"qty"`
-	Unit             string                  `json:"unit"`
-	Fill             bool                    `json:"fill"`
-	Minimums         []pgm.ProcessingMinimum `json:"minimums,omitempty"`
+	MaterialSnapshot json.RawMessage `json:"material_snapshot,omitempty"`
+	RequestItemID    int64           `json:"request_item_id"`
+	OutputType       string          `json:"output_type"`
+	OutputID         int64           `json:"output_id"`
+	BomVersionID     int64           `json:"bom_version_id"`
+	BomSpecID        int64           `json:"bom_spec_id"`
+	BomVariantID     int64           `json:"bom_variant_id"`
+	Qty              float64         `json:"qty"`
+	Unit             string          `json:"unit"`
+	Fill             bool            `json:"fill"`
 }
 
 func (p RoastBatchPlan) checkSelection(selected map[int64]bool) error {
@@ -182,8 +179,8 @@ func (e *manufacturingExpansion) addRoastBatchTx(ctx context.Context, tx pgx.Tx,
 		var item app.ProductionPlanItem
 		switch n.OutputType {
 		case "product":
-			if root.ProductID != n.OutputID || root.BomVersionID != n.BomVersionID || root.BomSpecID != n.BomSpecID || root.BomVariantID != n.BomVariantID || math.Abs(root.PlannedInventoryQty-n.Qty) > 0.000001 || root.InventoryUnit != n.Unit || len(n.Minimums) == 0 {
-				return fmt.Errorf("%s 与客户确认的商品、规格、数量或工位配置不一致", root.ProductName)
+			if root.ProductID != n.OutputID || root.BomVersionID != n.BomVersionID || root.BomSpecID != n.BomSpecID || root.BomVariantID != n.BomVariantID || math.Abs(root.PlannedInventoryQty-n.Qty) > 0.000001 || root.InventoryUnit != n.Unit {
+				return fmt.Errorf("%s 与客户确认的商品、规格、数量或单位不一致", root.ProductName)
 			}
 			item = root
 			ref.Name = root.ProductName
@@ -309,7 +306,6 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 			return err
 		}
 		it.SalesSpecSnapshotJSON = string(raw)
-		it.ProcessingMinimums = n.Minimums
 		items[k] = it
 		for i := range result {
 			if result[i].ID == it.ID {
@@ -322,11 +318,6 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		}
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET sales_spec_snapshot_json=$2::jsonb,planned_g=$3 WHERE id=$1`, schema), it.ID, raw, it.PlannedG); err != nil {
 			return err
-		}
-		if len(n.Minimums) > 0 {
-			if err = pgm.FreezePlanMinimums(ctx, tx, schema, it.ID, n.Minimums); err != nil {
-				return err
-			}
 		}
 		if n.OutputType == "material" {
 			needs, err := productionPlanItemConsumptionNeeds(it)

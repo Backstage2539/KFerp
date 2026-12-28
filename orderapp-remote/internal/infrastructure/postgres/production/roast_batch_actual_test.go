@@ -47,14 +47,12 @@ func TestRoastBatchShortfallAndRemainder(t *testing.T) {
 	_, err = tx.Exec(ctx, fmt.Sprintf(`
  CREATE TABLE %[1]s.processing_job_requests(id bigint,customer_id bigint,roast_batch jsonb);
  CREATE TABLE %[1]s.work_orders(id bigint,customer_id bigint,status text,sales_spec_snapshot_json jsonb,planned_inventory_qty numeric,inventory_unit text,output_type text,production_plan_item_id bigint);
- CREATE TABLE %[1]s.production_plan_items(id bigint,processing_minimums_json jsonb);
  CREATE TABLE %[1]s.production_material_receipts(work_order_id bigint,finished_g bigint);
  CREATE TABLE %[1]s.work_order_dependencies(work_order_id bigint,depends_on_work_order_id bigint,component_type text,component_id bigint,required_g bigint,required_units bigint,delivered_g bigint,delivered_units bigint);
  CREATE TABLE %[1]s.work_order_material_reservations(work_order_id bigint,component_type text,component_id bigint,consumed_g bigint);
  INSERT INTO %[1]s.processing_job_requests VALUES(7,12,'{}');
  INSERT INTO %[1]s.work_orders VALUES (1,12,'completed','{"roast_request_id":7,"roast_input_g":4000}',3.2,'kg','material',1),
  (2,12,'released','{"roast_request_id":7}',100,'袋','product',2),(3,12,'completed','{"roast_request_id":7}',4,'袋','product',3);
- INSERT INTO %[1]s.production_plan_items VALUES(2,'[{"minimum_qty":100}]');
  INSERT INTO %[1]s.production_material_receipts VALUES(1,2000),(1,980),(99,10000);
  INSERT INTO %[1]s.work_order_dependencies VALUES (2,1,'material',42,1000,0,980,0),(3,1,'material',42,2000,0,2000,0);
  INSERT INTO %[1]s.work_order_material_reservations VALUES(2,'material',42,0),(3,'material',42,2000);`, schema))
@@ -71,7 +69,7 @@ func TestRoastBatchShortfallAndRemainder(t *testing.T) {
 		t.Fatal(actual, remaining, err)
 	}
 	var shortage roastShortfall
-	if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT sales_spec_snapshot_json->'roast_shortfall' FROM %s.work_orders WHERE id=2", schema)).Scan(&shortage); err != nil || shortage.Suggested != 98 || shortage.Minimum != 100 {
+	if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT sales_spec_snapshot_json->'roast_shortfall' FROM %s.work_orders WHERE id=2", schema)).Scan(&shortage); err != nil || shortage.Suggested != 98 {
 		t.Fatal(shortage, err)
 	}
 	if _, err = tx.Exec(ctx, "UPDATE "+schema+".work_orders SET status='cancelled' WHERE id=2"); err != nil {

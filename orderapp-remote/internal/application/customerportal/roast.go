@@ -24,7 +24,7 @@ type RoastOption struct {
 	Kind         string  `json:"kind"`
 	WeightG      int64   `json:"weight_g"`
 	ConsumptionG float64 `json:"consumption_g"`
-	MinimumQty   int64   `json:"minimum_qty"`
+	Unavailable  bool    `json:"unavailable,omitempty"`
 	BagsPerBox   int64   `json:"bags_per_box"`
 	ParentTypeID int64   `json:"parent_type_id"`
 	MaximumQty   int64   `json:"maximum_qty"`

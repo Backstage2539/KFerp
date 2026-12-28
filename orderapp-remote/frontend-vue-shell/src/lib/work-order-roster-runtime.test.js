@@ -185,7 +185,7 @@ test('an older load cannot overwrite a newly saved roster', async () => {
 
 test('roast shortages take priority over opening a workstation and require a reason and production rights', async () => {
   const {state,rows,events,sends,calls} = await setup()
-  const info = {required:1100, delivered:1010, unit:'g', planned:110, suggested:101, minimum:100, output_unit:'袋'}
+  const info = {required:1100, delivered:1010, unit:'g', planned:110, suggested:101, output_unit:'袋'}
   const row=rows[0]
   row.sales_spec_snapshot_json=JSON.stringify({roast_shortfall:info})
   assert.equal(state.primaryActionLabel(row),'核对少产差额')
@@ -203,9 +203,9 @@ test('roast shortages take priority over opening a workstation and require a rea
   assert.deepEqual(sends,[{path:'/api/produce/work-orders/19/confirm-roast-shortfall',body:{suggested:101,note:'按实收熟豆确认'}}])
   assert.equal(state.shortfallReview.value,null)
   assert.ok(calls.filter(url=>url.includes('/api/produce/work-orders')).length>=2)
-  row.sales_spec_snapshot_json=JSON.stringify({roast_shortfall:{...info,suggested:98}})
+  row.sales_spec_snapshot_json=JSON.stringify({roast_shortfall:{...info,suggested:0}})
   await state.openPrimaryAction(row)
-  state.shortfallReview.value.note='确实低于最低量'
+  state.shortfallReview.value.note='无法完成一袋'
   await state.confirmShortfall()
   assert.equal(sends.length,1)
 })

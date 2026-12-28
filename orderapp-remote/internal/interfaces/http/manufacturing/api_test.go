@@ -449,37 +449,31 @@ func TestBatchPresetAPIValidatesAndCreates(t *testing.T) {
 		}
 	}
 }
-func (r *apiRepo) ListProcessingSpecs(context.Context) ([]manufacturingapp.OperationProcessingSpec, error) {
-	return []manufacturingapp.OperationProcessingSpec{{OperationID: 42, ProcessingSpec: manufacturingapp.ProcessingSpec{Kind: "filter", Unit: "袋", WeightG: 10}}}, nil
-}
-func TestProcessingMinimumWorkstationAPI(t *testing.T) {
+func TestWorkstationNoProcessingThresholdsAPI(t *testing.T) {
 	repo := &apiRepo{}
 	e := echo.New()
 	RegisterRoutes(e, Dependencies{Manufacturing: manufacturingapp.NewService(repo)})
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/manufacturing-workstations/processing-specs", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"weight_g":10`) {
-		t.Fatal(rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("retired configuration returned %d", rec.Code)
 	}
-	for _, tc := range []struct {
-		rule   string
-		status int
-	}{
-		{`{"operation_id":42,"unit":"袋","minimum_qty":100}`, 200},
-		{`{"operation_id":42,"unit":"袋","minimum_qty":0}`, 400},
-		{`{"operation_id":43,"unit":"袋","minimum_qty":1}`, 400},
-		{`{"operation_id":42,"unit":"盒","minimum_qty":1.1}`, 400},
-	} {
-		body := `{"id":1,"name":"挂耳机","applicable_operation_ids":[42],"primary_employee_id":7,"workstation_revision":3,"minimum_rules":[` + tc.rule + `]}`
-		req := httptest.NewRequest(http.MethodPost, "/api/manufacturing-workstations", strings.NewReader(body))
-		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-		rec = httptest.NewRecorder()
-		e.ServeHTTP(rec, req)
-		if rec.Code != tc.status {
-			t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
-		}
+	// Stale clients may still send invalid or obsolete overrides. Only the
+	// workstation fields should be bound, validated and returned.
+	body := `{"id":1,"name":"挂耳机","applicable_operation_ids":[42],"primary_employee_id":7,"workstation_revision":3,"minimum_rules":[{"operation_id":43,"unit":"袋","minimum_qty":0}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/manufacturing-workstations", strings.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "minimum_rules") {
+		t.Fatalf("save status=%d %s", rec.Code, rec.Body.String())
 	}
-	if cmd := repo.workstationSaved; cmd.WorkstationRevision != 3 || len(cmd.MinimumRules) != 1 || cmd.MinimumRules[0].MinimumQty != 100 {
+	if cmd := repo.workstationSaved; cmd.WorkstationRevision != 3 || len(cmd.ApplicableOperationIDs) != 1 || cmd.ApplicableOperationIDs[0] != 42 {
 		t.Fatalf("saved %+v", cmd)
+	}
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/manufacturing-workstations", nil))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "minimum_rules") {
+		t.Fatalf("list status=%d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -20,7 +20,6 @@ type roastShortfall struct {
 	Unit       string           `json:"unit"`
 	Planned    float64          `json:"planned"`
 	Suggested  float64          `json:"suggested"`
-	Minimum    int64            `json:"minimum"`
 	OutputUnit string           `json:"output_unit"`
 }
 
@@ -98,10 +97,8 @@ func refreshRoastActualsTx(ctx context.Context, tx pgx.Tx, schema string, workID
 func recordRoastShortfallsTx(ctx context.Context, tx pgx.Tx, schema string, workID, batch, owner int64) error {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT w.id,w.planned_inventory_qty::float8,w.inventory_unit,
  CASE WHEN d.required_units>0 THEN d.required_units ELSE d.required_g END,CASE WHEN d.required_units>0 THEN d.delivered_units ELSE d.delivered_g END,
- CASE WHEN d.required_units>0 THEN '袋' ELSE 'g' END,
- coalesce((SELECT min((v->>'minimum_qty')::bigint) FROM jsonb_array_elements(i.processing_minimums_json) v),0)
+ CASE WHEN d.required_units>0 THEN '袋' ELSE 'g' END
  FROM %[1]s.work_order_dependencies d JOIN %[1]s.work_orders w ON w.id=d.work_order_id
- JOIN %[1]s.production_plan_items i ON i.id=w.production_plan_item_id
  WHERE d.depends_on_work_order_id=$1 AND w.sales_spec_snapshot_json->>'roast_request_id'=$2::bigint::text AND w.customer_id=$3 AND w.status='released'
  AND (d.required_g>d.delivered_g OR d.required_units>d.delivered_units) ORDER BY w.id FOR UPDATE OF w`, schema), workID, batch, owner)
 	if err != nil {
@@ -114,7 +111,7 @@ func recordRoastShortfallsTx(ctx context.Context, tx pgx.Tx, schema string, work
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (affected, error) {
 		var a affected
 		s := &a.s
-		err := row.Scan(&a.id, &s.Planned, &s.OutputUnit, &s.Required, &s.Delivered, &s.Unit, &s.Minimum)
+		err := row.Scan(&a.id, &s.Planned, &s.OutputUnit, &s.Required, &s.Delivered, &s.Unit)
 		return a, err
 	})
 	if err != nil {
@@ -141,10 +138,8 @@ func projectRoastDownstreamTx(ctx context.Context, tx pgx.Tx, schema string, wor
 		return nil, fmt.Errorf("烘焙工单的生产依赖异常")
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT w.id,coalesce(to_jsonb(w)->>'output_name',to_jsonb(w)->>'product_name',''),w.planned_inventory_qty::float8,w.inventory_unit,
- CASE WHEN d.required_units>0 THEN d.required_units ELSE d.required_g END,
- coalesce((SELECT min((v->>'minimum_qty')::bigint) FROM jsonb_array_elements(i.processing_minimums_json) v),0)
+ CASE WHEN d.required_units>0 THEN d.required_units ELSE d.required_g END
  FROM %[1]s.work_order_dependencies d JOIN %[1]s.work_orders w ON w.id=d.work_order_id
- JOIN %[1]s.production_plan_items i ON i.id=w.production_plan_item_id
  WHERE d.depends_on_work_order_id=$1 AND w.status='released' AND w.sales_spec_snapshot_json?'roast_request_id'
  ORDER BY (w.sales_spec_snapshot_json->>'roast_priority')::bigint,w.id`, schema), workID)
 	if err != nil {
@@ -156,7 +151,7 @@ func projectRoastDownstreamTx(ctx context.Context, tx pgx.Tx, schema string, wor
 	}
 	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (child, error) {
 		var c child
-		err := row.Scan(&c.id, &c.s.Name, &c.s.Planned, &c.s.OutputUnit, &c.s.Required, &c.s.Minimum)
+		err := row.Scan(&c.id, &c.s.Name, &c.s.Planned, &c.s.OutputUnit, &c.s.Required)
 		return c, err
 	})
 	if err != nil {
@@ -209,9 +204,9 @@ func (r Repository) ConfirmRoastShortfall(ctx context.Context, c app.ConfirmRoas
 	if err != nil {
 		return err
 	}
-	for _, line := range append(downstream, s) {
-		if line.Suggested <= 0 || line.Suggested < float64(line.Minimum) {
-			return fmt.Errorf("%s 本批最多生产 %g %s，低于最低生产量 %d %s，请先调整下游工单", line.Name, line.Suggested, line.OutputUnit, line.Minimum, line.OutputUnit)
+	for _, line := range downstream {
+		if line.Suggested <= 0 {
+			return fmt.Errorf("%s 本批可生产数量为零，请先调整下游工单", line.Name)
 		}
 	}
 	if err = resizeProcessingPlanTx(ctx, tx, r.schema, planItemID, c.ID, requestItemID, s.Planned, s.Suggested); err != nil {
