@@ -474,16 +474,18 @@ export type ProcessingRequest = {
     completed_at?: string
     current_operation?: string
     target_warehouse?: string
+    target_warehouse_name?: string
     bom_version_no?: string
     material_reserved_g?: number
     material_reserved_units?: number
+    material_reserved_by_unit?: Record<string,number>
     materials?: ProcessingMaterialPreview[]
     output_reserved_qty?: number
     output_converted_qty?: number
     output_released_qty?: number
     output_shortfall_qty?: number
     supply_reserved_qty?: number
-    supply_links?: Array<{ replenishment_plans?: Array<{ plan_no:string; status:string }>; id: number; source_request_no: string; source_warehouse: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
+    supply_links?: Array<{ replenishment_plans?: Array<{ plan_no:string; status:string }>; id: number; source_request_no: string; source_warehouse: string; source_warehouse_name?: string; consumer_request_no: string; component_name: string; unit: string; required:number; converted:number; shortfall:number; status:string }>
     related_orders?: Array<{
       order_id: number
       order_no: string
@@ -610,7 +612,21 @@ export type CreateProcessingRequestPayload = {
   expected_completion_date?: string
 }
 
+export type ProcessingReservationLink = { id: number; request_no: string }
+
 export type ProcessingMaterialPreview = {
+  reserved_by?: ProcessingReservationLink[]
+  is_semi_finished?: boolean
+  upstream?: {
+    material_id: number
+    material_name: string
+    required_g: number
+    available_g: number
+    reserved_g?: number
+    reserved_by?: ProcessingReservationLink[]
+    shortage_g: number
+    output_g: number
+  }
   owner_type?: 'customer' | 'factory'
   ratio_pct?: number
   virtual_available_g?: number

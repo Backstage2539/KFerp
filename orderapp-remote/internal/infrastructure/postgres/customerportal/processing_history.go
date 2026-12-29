@@ -196,8 +196,9 @@ func operationHistoryWeightFactor(unit string) string {
 
 const expectedHistorySQL = `
  SELECT (r.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,concat(v.id,'/',n.unit) AS key,COALESCE(m.name,p.name,si.product_name) AS product,concat_ws(' ',sr.request_no,r.request_no) AS document,v.status,0::bigint AS bill_id,
- jsonb_build_array((r.created_at AT TIME ZONE 'Asia/Shanghai')::date,COALESCE(sr.request_no,NULLIF(v.source_warehouse,'')),r.request_no,COALESCE(m.name,p.name,si.product_name),n.unit,n.required,n.converted,n.shortfall,v.status) AS cells
+ jsonb_build_array((r.created_at AT TIME ZONE 'Asia/Shanghai')::date,COALESCE(NULLIF(sr.request_no,''),NULLIF(NULLIF(wh.name,v.source_warehouse),''),'仓库名称未记录'),r.request_no,COALESCE(m.name,p.name,si.product_name),n.unit,n.required,n.converted,n.shortfall,v.status) AS cells
  FROM @.customer_processing_supply_reservations v
+ LEFT JOIN @.warehouses wh ON wh.code=v.source_warehouse AND wh.customer_id=$1 AND wh.active
  LEFT JOIN @.processing_job_request_items si ON si.id=v.supplier_request_item_id LEFT JOIN @.processing_job_requests sr ON sr.id=si.request_id AND sr.customer_id=$1
  JOIN @.processing_job_request_items i ON i.id=v.consumer_request_item_id JOIN @.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1
  LEFT JOIN @.materials m ON m.id=v.component_id AND v.component_type='material' LEFT JOIN @.products p ON p.id=v.component_id AND v.component_type<>'material'

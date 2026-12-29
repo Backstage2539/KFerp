@@ -9,7 +9,7 @@ import {
   type CustomerAssetInventoryScopeWarehouse,
 } from '../api/customerPortal'
 import { useInventoryShipPrefillStore } from '../stores/inventoryShipPrefill'
-import { customerInventoryDetailPath, customerInventoryTypeOptions } from '../utils/customerInventory'
+import { customerInventoryDetailPath, customerInventoryTypeOptions, customerUnit } from '../utils/customerInventory'
 
 const props = defineProps<{ token: string; customerId: number; customerName?: string; refreshRevision?: number; readOnly?: boolean }>()
 const inventoryShipPrefill = useInventoryShipPrefillStore()
@@ -44,7 +44,7 @@ function itemKey(item: CustomerAssetInventory): string {
 }
 
 function quantity(value: number, unit: string): string {
-  return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} ${unit || ''}`.trim()
+  return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} ${customerUnit(unit)}`
 }
 
 function thumbnail(item: CustomerAssetInventory): string {

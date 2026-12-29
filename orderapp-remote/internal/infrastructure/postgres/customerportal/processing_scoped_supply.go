@@ -20,6 +20,10 @@ func (r Repository) processingScopedSupplyTx(ctx context.Context, tx pgx.Tx, cus
 }
 
 func (r Repository) processingOwnerScopedSupplyTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID, specG int64, lock bool, owner string, exactVariant ...int64) ([]processingAvailabilitySource, app.ProcessingMaterialPreview, error) {
+	return r.processingOwnerSupplyWithRefsTx(ctx, tx, customerID, id, kind, specID, specG, lock, owner, nil, exactVariant...)
+}
+
+func (r Repository) processingOwnerSupplyWithRefsTx(ctx context.Context, tx pgx.Tx, customerID, id int64, kind string, specID, specG int64, lock bool, owner string, refs *processingReservationRefs, exactVariant ...int64) ([]processingAvailabilitySource, app.ProcessingMaterialPreview, error) {
 	var summary app.ProcessingMaterialPreview
 	if lock {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)),pg_advisory_xact_lock(hashtextextended($2,0))`, fmt.Sprintf("mini-direct-ship:%d", customerID), fmt.Sprintf("customer-processing:%s:%d:%d", kind, id, specG)); err != nil {
@@ -77,20 +81,29 @@ func (r Repository) processingOwnerScopedSupplyTx(ctx context.Context, tx pgx.Tx
 	}
 	for i := range sources {
 		s := &sources[i]
+		trace := refs != nil && owner == "customer" && s.SourceCustomerID == customerID && kind == "material"
 		var reservedG, reservedN int64
 		holds, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, r.schema, kind, id, specID, s.SourceCustomerID, s.WarehouseCode, 0, 0)
 		for _, h := range holds {
 			reservedG += h.G
 			reservedN += h.Units
+			if trace && h.RequestItemID > 0 && (h.G > 0 || h.Units > 0) {
+				refs.add(processingComponentKey(kind, id, specG, specID), h.RequestItemID, 0)
+			}
 		}
 		if err != nil {
 			return nil, summary, err
 		}
 		var otherG, otherN int64
-		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(GREATEST(0,b.reserved_g-b.consumed_g-b.returned_g)),0)::bigint,COALESCE(SUM(GREATEST(0,b.reserved_units-b.consumed_units-b.returned_units)),0)::bigint
-   FROM %[1]s.work_order_material_reservation_batches b WHERE b.component_id=$1 AND b.component_type=CASE WHEN $2='finished_product' THEN 'product' ELSE $2 END AND b.component_bom_spec_id=$3 AND b.owner_customer_id=$4 AND b.warehouse=$5 AND b.status='reserved'`, r.schema), id, kind, specID, s.SourceCustomerID, s.WarehouseCode).Scan(&otherG, &otherN)
+		var workIDs []int64
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(SUM(GREATEST(0,b.reserved_g-b.consumed_g-b.returned_g)),0)::bigint,COALESCE(SUM(GREATEST(0,b.reserved_units-b.consumed_units-b.returned_units)),0)::bigint,
+   array_agg(b.work_order_id) FILTER (WHERE $6 AND b.work_order_id>0 AND (b.reserved_g>b.consumed_g+b.returned_g OR b.reserved_units>b.consumed_units+b.returned_units))
+   FROM %[1]s.work_order_material_reservation_batches b WHERE b.component_id=$1 AND b.component_type=CASE WHEN $2='finished_product' THEN 'product' ELSE $2 END AND b.component_bom_spec_id=$3 AND b.owner_customer_id=$4 AND b.warehouse=$5 AND b.status='reserved'`, r.schema), id, kind, specID, s.SourceCustomerID, s.WarehouseCode, trace).Scan(&otherG, &otherN, &workIDs)
 		if err != nil {
 			return nil, summary, err
+		}
+		for _, workID := range workIDs {
+			refs.add(processingComponentKey(kind, id, specG, specID), 0, workID)
 		}
 		reservedG += otherG
 		reservedN += otherN
@@ -315,7 +328,7 @@ func (r Repository) reserveProcessingVirtualSourceTx(ctx context.Context, tx pgx
 		if recipe.material != s.SupplierMaterialID || recipe.factor != s.SupplierUnitFactor {
 			return app.ErrProcessingStockRouteUnavailable
 		}
-		options, err = r.processingCustomerInputSourcesTx(ctx, tx, customerID, recipe, true)
+		options, _, err = r.processingCustomerInputSourcesTx(ctx, tx, customerID, recipe, true, nil)
 	} else if s.StockInputType != "" {
 		source := app.ProcessingStockSource{SupplierRequestItemID: s.SupplierItemID, InventoryType: s.StockInputType, ItemID: s.SupplierProductID, ProductID: s.SupplierProductID, BomSpecID: s.SupplierSpecID, BomVariantID: s.SupplierVariantID}
 		if s.SupplierMaterialID > 0 {

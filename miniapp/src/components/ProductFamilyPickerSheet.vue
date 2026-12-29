@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { EmployeeOrderProductFamily } from '../api/customerPortal'
+import type { EmployeeOrderProductFamily, EmployeeOrderProductSpec } from '../api/customerPortal'
+import { customerUnit } from '../utils/customerInventory'
+import { stockScenarioMetrics, stockReservableQuantity } from '../utils/directShipScenario'
 import {
+  customerProductFamilies,
   employeeOrderProductCategories,
   employeeOrderProductCategoriesForFamilies,
   employeeOrderProductCategory,
@@ -19,6 +22,7 @@ const props = withDefaults(defineProps<{
   keepMounted?: boolean
   customerFacingNames?: boolean
   browseOnly?: boolean
+  stockScenario?: boolean
 }>(), { loading: false, customerFacingNames: false })
 
 const openedOnce = ref(props.visible)
@@ -30,17 +34,28 @@ const emit = defineEmits<{
 
 const query = ref('')
 const category = ref<EmployeeOrderProductCategory>('all')
-const categories = computed(() => employeeOrderProductCategoriesForFamilies(props.families, props.customerId))
+const categories = computed(() => {
+  if (!props.stockScenario) return employeeOrderProductCategoriesForFamilies(props.families, props.customerId)
+  const options = new Map<EmployeeOrderProductCategory, string>([['all', '全部']])
+  for (const family of customerProductFamilies(props.families, props.customerId)) {
+    const label = stockCategoryLabel(family)
+    options.set(`type:${label}`, label)
+  }
+  return [...options].map(([key, label]) => ({ key, label }))
+})
 const pageSize = 30
 const shown = ref(pageSize)
-const matches = computed(() => filterEmployeeOrderProductFamilies(
-  props.families,
-  props.customerId,
-  query.value,
-  category.value,
-  props.browseOnly ? props.families.length : undefined,
-))
-const filteredFamilies = computed(() => props.browseOnly ? matches.value.slice(0, shown.value) : matches.value)
+const paginated = computed(() => props.browseOnly || props.stockScenario)
+const matches = computed(() => {
+  const rows = filterEmployeeOrderProductFamilies(
+    props.families, props.customerId, query.value,
+    props.stockScenario ? 'all' : category.value,
+    paginated.value ? props.families.length : undefined,
+  )
+  if (!props.stockScenario || category.value === 'all') return rows
+  return rows.filter(family => `type:${stockCategoryLabel(family)}` === category.value)
+})
+const filteredFamilies = computed(() => matches.value.slice(0, shown.value))
 watch([query, category], () => { shown.value = pageSize })
 
 watch(() => props.visible, (visible) => {
@@ -53,6 +68,31 @@ watch(() => props.visible, (visible) => {
 watch(categories, (options) => {
   if (!options.some(option => option.key === category.value)) category.value = 'all'
 })
+
+function stockCategoryLabel(family: EmployeeOrderProductFamily): string {
+  // Preserve a customer-defined category. Legacy coffee orders often have
+  // "默认熟豆" even for 10g drip bags, so resolve those from the actual SKU.
+  const type = family.product_type_name?.trim() || ''
+  if (type && !/^(默认(熟豆|生豆|挂耳|分类|商品)?|通用商品|其他商品|未分类)$/.test(type)) return type
+  const kind = employeeOrderProductCategory({ ...family, product_type_name: '' })
+  const explicit = employeeOrderProductCategories.find(row => row.key === kind)
+  const specs = family.specs.map(spec => spec.spec_name || spec.spec_label || '')
+  if (kind === 'roasted' && type === '默认熟豆' && specs.length && specs.every(name => name.includes('挂耳'))) return '挂耳'
+  if (explicit) return explicit.label
+  const names = [family.parent_product_name, family.name, displayName(family), ...specs].join(' ')
+  if (/挂耳/.test(names)) return '挂耳'
+  if (/生豆/.test(names)) return '生豆'
+  if (/熟豆|烘焙豆|深烘|浅烘|中烘/.test(names)) return '熟豆'
+  return type.replace(/^默认/, '') || '其他商品'
+}
+
+function stockSummary(spec: EmployeeOrderProductSpec): string {
+  if (spec.physical_available_qty == null && spec.stock_available_qty == null) return '现货待核对'
+  const { physical } = stockScenarioMetrics(spec)
+  const unit = customerUnit(spec.inventory_unit || spec.sales_unit)
+  const reservable = stockReservableQuantity(spec)
+  return `现货 ${physical}${unit} · 可预订 ${reservable}${unit}`
+}
 
 function categoryLabel(family: EmployeeOrderProductFamily): string {
   if (family.price_table_categories?.length) return family.price_table_categories.map(row => row.label).join(' / ')
@@ -104,10 +144,19 @@ function displayName(family: EmployeeOrderProductFamily): string {
           class="option-row product-row"
           @tap="!browseOnly && emit('select', family)"
         >
-          <view v-if="browseOnly" class="catalog-row">
+          <template v-if="stockScenario">
+            <text class="option-name">{{ displayName(family) }}</text>
+            <text class="option-meta">{{ stockCategoryLabel(family) }} · {{ family.specs.length }} 个规格</text>
+            <view v-for="spec in family.specs" :key="`${spec.product_id}:${spec.bom_spec_id || 0}:${spec.bom_variant_id || 0}:${spec.spec_label || spec.net_content_qty || 0}`" class="stock-spec">
+              <text class="spec-tag">{{ productSpecLabel(spec) }}</text>
+              <text class="stock-count">{{ stockSummary(spec) }}</text>
+            </view>
+            <text v-if="!family.specs.length" class="option-specs">暂无规格</text>
+          </template>
+          <view v-else-if="browseOnly" class="catalog-row">
             <text class="option-name">{{ displayName(family) }}</text>
             <view class="catalog-specs">
-              <text v-for="spec in family.specs" :key="`${spec.product_id}:${spec.bom_spec_id || 0}:${spec.bom_variant_id || 0}`" class="spec-tag">{{ productSpecLabel(spec) }}</text>
+              <text v-for="spec in family.specs" :key="`${spec.product_id}:${spec.bom_spec_id || 0}:${spec.bom_variant_id || 0}:${spec.spec_label || spec.net_content_qty || 0}`" class="spec-tag">{{ productSpecLabel(spec) }}</text>
               <text v-if="!family.specs.length" class="option-specs">暂无规格</text>
             </view>
           </view>
@@ -117,7 +166,7 @@ function displayName(family: EmployeeOrderProductFamily): string {
             <text class="option-specs">{{ family.specs.map(productSpecLabel).join('、') || '暂无规格' }}</text>
           </template>
         </view>
-        <button v-if="browseOnly && matches.length > shown" class="more" @tap="shown += pageSize">加载更多（剩余 {{ matches.length - shown }} 款）</button>
+        <button v-if="paginated && matches.length > shown" class="more" @tap="shown += pageSize">加载更多（剩余 {{ matches.length - shown }} 款）</button>
         <text v-if="loading" class="empty-state">商品目录加载中...</text>
         <text v-else-if="!filteredFamilies.length" class="empty-state">没有找到符合条件的商品</text>
       </scroll-view>
@@ -131,6 +180,8 @@ function displayName(family: EmployeeOrderProductFamily): string {
 .overlay-hidden{display:none}
 .sheet-heading { display: flex; align-items: center; gap: 16rpx; }
 .count { font-size: 24rpx; color: #64766b; }
+.stock-spec { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8rpx 16rpx; }
+.stock-count { color: #315640; font-size: 24rpx; line-height: 1.5; overflow-wrap: anywhere; }
 .catalog-row { display: flex; justify-content: space-between; align-items: center; gap: 20rpx; }
 .catalog-row .option-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .catalog-specs { display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: 58%; gap: 10rpx; }

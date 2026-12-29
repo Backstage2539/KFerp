@@ -2,6 +2,7 @@
 import { roastWeight, roastSummary } from '../utils/roastOrder'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchProcessingRequests, type ProcessingRequest } from '../api/customerPortal'
+import { customerUnit } from '../utils/customerInventory'
 import { productionStatusLabel } from '../utils/customerFulfillment'
 
 const props = defineProps<{ token: string }>()
@@ -43,9 +44,8 @@ function targetSpecLabel(item: {
   return String(item.spec_label || '').trim() || `${Number(item.spec_g || 0)}g`
 }
 
-function targetQtyLabel(item: { qty?: number; inventory_unit?: string; bom_spec_id?: number }): string {
-  const unit = Number(item.bom_spec_id || 0) > 0 ? String(item.inventory_unit || '').trim() : '件'
-  return `${Number(item.qty || 0)} ${unit || '件'}`
+function targetQtyLabel(item: { qty?: number; inventory_unit?: string }): string {
+  return String(Number(item.qty || 0)) + ' ' + customerUnit(item.inventory_unit)
 }
 
 function openDetail(requestID: number) {
@@ -72,7 +72,7 @@ onBeforeUnmount(() => { loadVersion++ })
         <view v-for="target in item.items || []" :key="target.id || target.line_no" class="preview-row">
           <text>{{ target.product_name }} · {{ targetSpecLabel(target) }} · {{ targetQtyLabel(target) }}</text>
           <text class="hint">{{ productionStatusLabel(target.status,item.work_order_type_name) }}{{ target.work_order_no ? ` · ${target.work_order_no}` : '' }}</text>
-          <text class="hint">申请 {{ target.qty }} {{ target.inventory_unit || '件' }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ target.inventory_unit || '件' }}<template v-if="target.status === 'completed' && Number(target.actual_inbound_qty || 0) < target.qty">（已完工，少产 {{ Number((target.qty - Number(target.actual_inbound_qty || 0)).toFixed(3)) }} {{ target.inventory_unit || '件' }}）</template><template v-else-if="Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty) < target.qty">（部分完成）</template></text>
+          <text class="hint">申请 {{ target.qty }} {{ customerUnit(target.inventory_unit) }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ customerUnit(target.inventory_unit) }}<template v-if="target.status === 'completed' && Number(target.actual_inbound_qty || 0) < target.qty">（已完工，少产 {{ Number((target.qty - Number(target.actual_inbound_qty || 0)).toFixed(3)) }} {{ customerUnit(target.inventory_unit) }}）</template><template v-else-if="Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty) < target.qty">（部分完成）</template></text>
         </view>
       </view>
       <view v-if="currentPage>1 || hasNext" class="request-head"><button class="secondary compact" :disabled="loading || currentPage===1" @tap="load(currentPage-1)">上一页</button><text>第 {{currentPage}} 页</text><button class="secondary compact" :disabled="loading || !hasNext" @tap="load(currentPage+1)">下一页</button></view>

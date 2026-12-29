@@ -12,6 +12,7 @@ import (
 	app "orderapp/internal/application/customerfulfillment"
 	inventorydomain "orderapp/internal/domain/inventory"
 	customerstock "orderapp/internal/infrastructure/postgres/customerstock"
+	"orderapp/internal/infrastructure/postgres/materials"
 )
 
 type customerAssetState struct {
@@ -37,7 +38,7 @@ func (r *Repository) ListCustomerAssetInventory(ctx context.Context, query app.C
 		states = append(states, finished...)
 	}
 	if query.InventoryType == "" || query.InventoryType == "raw_material" || query.InventoryType == "green_bean" || query.InventoryType == "packaging" || query.InventoryType == "semi_finished" {
-		materials, err := r.customerMaterialAssetInventory(ctx, query.CustomerID, query.InventoryType, codes)
+		materials, err := r.customerMaterialAssetInventory(ctx, query.CustomerID, query.InventoryType, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -319,94 +320,133 @@ func (r *Repository) customerFinishedAssetInventory(ctx context.Context, custome
 	return states, nil
 }
 
-func (r *Repository) customerMaterialAssetInventory(ctx context.Context, customerID int64, inventoryType string, codes []string) ([]*customerAssetState, error) {
+type materialHoldKey struct {
+	material  int64
+	warehouse string
+	batch     int64 // Zero is an unallocated hold at the source warehouse.
+}
+
+type materialHolds map[materialHoldKey][2]int64
+
+// A lot-specific commitment cannot take stock from a later replenishment.
+// Only the still unassigned balance can draw from any eligible lot.
+func (held materialHolds) take(material int64, warehouse string, batch, grams, units int64) (int64, int64) {
+	bound := held[materialHoldKey{material, warehouse, batch}]
+	key := materialHoldKey{material, warehouse, 0}
+	open := held[key]
+	g, n := min(grams, bound[0]), min(units, bound[1])
+	otherG, otherN := min(grams-g, open[0]), min(units-n, open[1])
+	if otherG > 0 || otherN > 0 {
+		held[key] = [2]int64{open[0] - otherG, open[1] - otherN}
+	}
+	return g + otherG, n + otherN
+}
+
+func (r *Repository) customerMaterialHoldsTx(ctx context.Context, tx pgx.Tx, customerID int64, codes []string) (materialHolds, error) {
+	reserved := materialHolds{}
+	var sources []string
+	if relationExists(ctx, tx, r.schema+".customer_processing_material_reservations") {
+		sources = append(sources, `SELECT material_id,source_warehouse_code,0::bigint,
+			       SUM(GREATEST(reserved_g-consumed_g-returned_g,0))::bigint,
+			       SUM(GREATEST(reserved_units-consumed_units-returned_units,0))::bigint,
+			       bool_or(coalesce((to_jsonb(m)->>'work_order_id')::bigint,0)>0)
+			FROM %[1]s.customer_processing_material_reservations m
+			WHERE source_customer_id=$1 AND status='reserved' AND component_type='material' AND source_warehouse_code=ANY($2::text[])
+			GROUP BY material_id,source_warehouse_code`)
+	}
+	if relationExists(ctx, tx, r.schema+".customer_processing_supply_batch_holds") {
+		sources = append(sources, `SELECT DISTINCT (to_jsonb(s)->>'supplier_material_id')::bigint,h.warehouse,0::bigint,0::bigint,0::bigint,true
+			FROM %[1]s.customer_processing_supply_reservations s JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=s.id
+			WHERE s.customer_id=$1 AND (to_jsonb(s)->>'supplier_material_id')::bigint>0
+			AND s.status IN ('reserved','partially_converted') AND h.warehouse=ANY($2::text[])`)
+	}
+	if relationExists(ctx, tx, r.schema+".work_order_material_reservation_batches") {
+		sources = append(sources, `SELECT component_id,warehouse,material_batch_id,
+			       SUM(GREATEST(reserved_g-consumed_g-returned_g,0))::bigint,
+			       SUM(GREATEST(reserved_units-consumed_units-returned_units,0))::bigint,true
+			FROM %[1]s.work_order_material_reservation_batches
+			WHERE owner_customer_id=$1 AND warehouse=ANY($2::text[]) AND component_type='material'
+			  AND component_bom_spec_id=0 AND material_batch_id>0 AND status='reserved'
+			GROUP BY component_id,warehouse,material_batch_id`)
+	}
+	if len(sources) == 0 {
+		return reserved, nil
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(strings.Join(sources, " UNION ALL "), r.schema), customerID, codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	reconcile := map[materialHoldKey]bool{}
+	for rows.Next() {
+		var k materialHoldKey
+		var qty [2]int64
+		var linked bool
+		if err := rows.Scan(&k.material, &k.warehouse, &k.batch, &qty[0], &qty[1], &linked); err != nil {
+			return nil, err
+		}
+		if k.batch > 0 || !linked {
+			reserved[k] = qty
+		}
+		if linked {
+			k.batch = 0
+			reconcile[k] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The request and the batch reserved for its work order describe the
+	// same demand. The shared resolver returns only the unfulfilled part.
+	for k := range reconcile {
+		delete(reserved, k)
+		holds, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, r.schema, "material", k.material, 0, customerID, k.warehouse, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range holds {
+			key := materialHoldKey{k.material, k.warehouse, h.BatchID}
+			qty := reserved[key]
+			reserved[key] = [2]int64{qty[0] + h.G, qty[1] + h.Units}
+		}
+	}
+	return reserved, nil
+}
+
+func (r *Repository) customerMaterialAssetInventory(ctx context.Context, customerID int64, inventoryType string, scope app.CustomerInventoryScope) ([]*customerAssetState, error) {
+	codes := customerInventoryWarehouseCodes(scope)
 	if !relationExists(ctx, r.pool, fmt.Sprintf("%s.material_batches", r.schema)) || !relationExists(ctx, r.pool, fmt.Sprintf("%s.material_batch_locations", r.schema)) {
 		return []*customerAssetState{}, nil
 	}
-	type materialWarehouse struct {
-		material  int64
-		warehouse string
+	catalogOwner, err := r.customerMaterialCatalogOwner(ctx, customerID, scope)
+	if err != nil {
+		return nil, err
 	}
-	reserved := map[materialWarehouse][2]int64{}
-	if relationExists(ctx, r.pool, fmt.Sprintf("%s.customer_processing_material_reservations", r.schema)) {
-		rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-			SELECT material_id,source_warehouse_code,
-			       SUM(GREATEST(reserved_g-consumed_g-returned_g,0))::bigint,
-			       SUM(GREATEST(reserved_units-consumed_units-returned_units,0))::bigint
-			FROM %s.customer_processing_material_reservations
-			WHERE source_customer_id=$1 AND status='reserved' AND component_type='material' AND source_warehouse_code=ANY($2::text[])
-			GROUP BY material_id,source_warehouse_code
-		`, r.schema), customerID, codes)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var k materialWarehouse
-			var qtyG, qtyUnits int64
-			if err := rows.Scan(&k.material, &k.warehouse, &qtyG, &qtyUnits); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			reserved[k] = [2]int64{qtyG, qtyUnits}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+	// Stock and its commitments must be read from the same snapshot.
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
 	}
-	if relationExists(ctx, r.pool, r.schema+".customer_processing_supply_batch_holds") {
-		// Only materials with a grinding booking need a second balance. Within
-		// each warehouse the booking follows its posted transfers and work order.
-		tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback(ctx)
-		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT DISTINCT (to_jsonb(s)->>'supplier_material_id')::bigint,h.warehouse
-            FROM %[1]s.customer_processing_supply_reservations s JOIN %[1]s.customer_processing_supply_batch_holds h ON h.reservation_id=s.id
-            WHERE s.customer_id=$1 AND (to_jsonb(s)->>'supplier_material_id')::bigint>0
-            AND s.status IN ('reserved','partially_converted') AND h.warehouse=ANY($2::text[])`, r.schema), customerID, codes)
-		if err != nil {
-			return nil, err
-		}
-		keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (materialWarehouse, error) {
-			var k materialWarehouse
-			err := row.Scan(&k.material, &k.warehouse)
-			return k, err
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range keys {
-			holds, err := customerstock.ProcessingWarehouseHoldRowsTx(ctx, tx, r.schema, "material", k.material, 0, customerID, k.warehouse, 0, 0, true)
-			if err != nil {
-				return nil, err
-			}
-			v := reserved[k]
-			for _, h := range holds {
-				v[0] += h.G
-				v[1] += h.Units
-			}
-			reserved[k] = v
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
+	defer tx.Rollback(ctx)
+	reserved, err := r.customerMaterialHoldsTx(ctx, tx, customerID, codes)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-        SELECT m.id,COALESCE(m.code,''),m.name,COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false),
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT m.id,COALESCE(m.code,''),m.name,COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false),
+		       %s,
 		       b.id,b.batch_code,COALESCE(NULLIF(b.quality_status,''),'unchecked'),
 		       to_char(b.received_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
 		       l.warehouse,COALESCE(NULLIF(w.name,''),l.warehouse),GREATEST(l.qty_g,0),GREATEST(l.qty_units,0)
 		FROM %s.material_batches b
 		JOIN %s.materials m ON m.id=b.material_id AND m.deprecated_at IS NULL
+		%s
 		JOIN %s.material_batch_locations l ON l.material_batch_id=b.id AND (l.qty_g>0 OR l.qty_units>0)
 		JOIN %s.warehouses w ON w.code=l.warehouse AND w.customer_id=$1 AND w.is_virtual AND w.active AND w.code=ANY($2::text[])
 		WHERE COALESCE(NULLIF(b.owner_customer_id,0),m.owner_customer_id)=$1
 		  AND (m.kind<>'other' OR m.is_semi_finished OR w.kind IN ('raw','raw_materials'))
 		ORDER BY m.name,b.received_at DESC,b.id DESC,l.warehouse
-	`, r.schema, r.schema, r.schema, r.schema), customerID, codes)
+	`, customerMaterialClassificationSQL, r.schema, r.schema, fmt.Sprintf(customerMaterialGroupsSQL, r.schema), r.schema, r.schema), customerID, codes, catalogOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -415,12 +455,12 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 	states := make([]*customerAssetState, 0)
 	for rows.Next() {
 		var materialID, batchID, qtyG, qtyUnits int64
-		var code, name, unit, kind, batchNo, quality, inbound, warehouse, warehouseName string
+		var code, name, unit, kind, classification, batchNo, quality, inbound, warehouse, warehouseName string
 		var semi bool
-		if err := rows.Scan(&materialID, &code, &name, &unit, &kind, &semi, &batchID, &batchNo, &quality, &inbound, &warehouse, &warehouseName, &qtyG, &qtyUnits); err != nil {
+		if err := rows.Scan(&materialID, &code, &name, &unit, &kind, &semi, &classification, &batchID, &batchNo, &quality, &inbound, &warehouse, &warehouseName, &qtyG, &qtyUnits); err != nil {
 			return nil, err
 		}
-		typeKey := customerMaterialAssetType(kind, semi)
+		typeKey := customerMaterialGroup(scope, kind, semi, unit, name, classification)
 		if typeKey == "" {
 			continue
 		}
@@ -437,14 +477,15 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 			states = append(states, state)
 		}
 		qty := customerAssetQuantity(unit, qtyG, qtyUnits)
-		inProduction := float64(0)
-		available := qty
+		var inProduction, available, occupied float64
 		if strings.EqualFold(strings.TrimSpace(warehouse), "wip") {
 			inProduction = qty
-			available = 0
-		} else if !miniDirectShipQualityAvailable(quality) {
-			available = 0
+		} else if miniDirectShipQualityAvailable(quality) {
+			heldG, heldN := reserved.take(materialID, warehouse, batchID, qtyG, qtyUnits)
+			available = customerAssetQuantity(unit, qtyG-heldG, qtyUnits-heldN)
+			occupied = customerAssetQuantity(unit, heldG, heldN)
 		}
+		state.row.OccupiedQty += occupied
 		state.row.TotalQty += qty
 		state.row.AvailableQty += available
 		state.row.InProductionQty += inProduction
@@ -455,11 +496,12 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 			state.row.Warehouses = append(state.row.Warehouses, app.CustomerAssetWarehouseBalance{WarehouseCode: warehouse, WarehouseName: warehouseName})
 		}
 		state.row.Warehouses[idx].TotalQty += qty
+		state.row.Warehouses[idx].OccupiedQty += occupied
 		state.row.Warehouses[idx].AvailableQty += available
 		state.row.Warehouses[idx].InProductionQty += inProduction
 		state.row.Batches = append(state.row.Batches, app.CustomerAssetInventoryBatch{
 			BatchID: batchID, BatchNo: batchNo, WarehouseCode: warehouse, WarehouseName: warehouseName,
-			TotalQty: qty, AvailableQty: available, InProductionQty: inProduction, QualityStatus: quality, InboundAt: inbound,
+			TotalQty: qty, AvailableQty: available, OccupiedQty: occupied, InProductionQty: inProduction, QualityStatus: quality, InboundAt: inbound,
 		})
 		if !miniDirectShipQualityAvailable(quality) {
 			state.row.QualityStatus = quality
@@ -468,26 +510,10 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for materialID, state := range byID {
-		for i := range state.row.Warehouses {
-			warehouse := &state.row.Warehouses[i]
-			held := reserved[materialWarehouse{materialID, warehouse.WarehouseCode}]
-			remaining := min(warehouse.AvailableQty, customerAssetQuantity(state.row.Unit, held[0], held[1]))
-			warehouse.OccupiedQty = remaining
-			warehouse.AvailableQty -= remaining
-			state.row.OccupiedQty += remaining
-			for n := range state.row.Batches {
-				batch := &state.row.Batches[n]
-				if batch.WarehouseCode != warehouse.WarehouseCode || remaining <= 0 {
-					continue
-				}
-				take := min(remaining, batch.AvailableQty)
-				batch.AvailableQty -= take
-				batch.OccupiedQty += take
-				remaining -= take
-			}
-		}
-		state.row.AvailableQty -= state.row.OccupiedQty
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	for _, state := range byID {
 		state.row.PhysicalAvailableQty = state.row.AvailableQty
 	}
 	return states, nil
@@ -563,27 +589,34 @@ func (r *Repository) ListCustomerAssetInventoryLedger(ctx context.Context, query
 	if query.InventoryType == "finished_product" {
 		return r.customerFinishedAssetLedger(ctx, query, codes)
 	}
-	return r.customerMaterialAssetLedger(ctx, query, codes)
+	return r.customerMaterialAssetLedger(ctx, query, scope)
 }
 
-func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.CustomerAssetInventoryLedgerQuery, codes []string) ([]app.CustomerAssetInventoryLedgerEntry, error) {
+func (r *Repository) customerMaterialAssetLedger(ctx context.Context, query app.CustomerAssetInventoryLedgerQuery, scope app.CustomerInventoryScope) ([]app.CustomerAssetInventoryLedgerEntry, error) {
+	codes := customerInventoryWarehouseCodes(scope)
 	unit := "kg"
-	var kind string
+	catalogOwner, err := r.customerMaterialCatalogOwner(ctx, query.CustomerID, scope)
+	if err != nil {
+		return nil, err
+	}
+	var kind, name, classification string
 	var semi bool
 	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false) FROM %s.materials m
+		SELECT COALESCE(NULLIF(m.unit,''),'kg'),COALESCE(m.kind,''),COALESCE(m.is_semi_finished,false),m.name,%s
+		FROM %s.materials m
+		%s
 		WHERE m.id=$1 AND (
 		  m.owner_customer_id=$2 OR EXISTS(
 		    SELECT 1 FROM %s.material_batches b WHERE b.material_id=m.id AND b.owner_customer_id=$2
 		  )
 		)
-	`, r.schema, r.schema), query.ItemID, query.CustomerID).Scan(&unit, &kind, &semi); err != nil {
+	`, customerMaterialClassificationSQL, r.schema, fmt.Sprintf(customerMaterialGroupsSQL, r.schema), r.schema), query.ItemID, query.CustomerID, catalogOwner).Scan(&unit, &kind, &semi, &name, &classification); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return []app.CustomerAssetInventoryLedgerEntry{}, nil
 		}
 		return nil, err
 	}
-	if customerMaterialAssetType(kind, semi) != query.InventoryType {
+	if customerMaterialGroup(scope, kind, semi, unit, name, classification) != query.InventoryType {
 		return []app.CustomerAssetInventoryLedgerEntry{}, nil
 	}
 	ledgerItems := "SELECT $1::bigint AS item_id, NULL::text AS batch_code, false AS migrated"
@@ -758,6 +791,57 @@ func ledgerQuantity(unit string, specG, grams, units int64) float64 {
 	return float64(units)
 }
 
+func (r *Repository) customerMaterialCatalogOwner(ctx context.Context, customerID int64, scope app.CustomerInventoryScope) (int64, error) {
+	if !customerInventoryScopeAllowsType(scope, "raw_material") || !customerInventoryScopeAllowsType(scope, "packaging") {
+		return 0, nil
+	}
+	mode, _, err := materials.NewRepository(r.pool, r.schema).CustomerClassificationMode(ctx, customerID)
+	if err != nil || mode != "customer" {
+		return 0, err
+	}
+	return customerID, nil
+}
+
+// The same scoped classification is needed for the list and the detail ledger.
+// Assignment keys are unique so a join cannot multiply a batch or its balance.
+const customerMaterialClassificationSQL = `COALESCE(NULLIF(mn.name,''),NULLIF(concat_ws(' ',bg.name,bi.name),''),concat_ws(' ',mg.name,mc.name))`
+const customerMaterialGroupsSQL = `
+	LEFT JOIN %[1]s.business_group_assignments ba ON ba.object_id=m.id AND lower(ba.usage_key)='material_catalog' AND lower(ba.object_key)='material' AND ba.object_ref=''
+	LEFT JOIN %[1]s.business_groups bg ON bg.id=ba.group_id AND bg.active
+	LEFT JOIN %[1]s.business_group_items bi ON bi.group_id=bg.id AND bi.id=ba.group_item_id AND bi.active
+	LEFT JOIN %[1]s.customer_product_catalog_nodes mn ON mn.customer_id=$3 AND mn.customer_id=m.owner_customer_id
+		AND mn.source_group_id=ba.group_id AND mn.source_item_id=ba.group_item_id
+	LEFT JOIN %[1]s.material_classification_assignments ma ON ma.material_id=m.id
+	LEFT JOIN %[1]s.material_classification_groups mg ON mg.id=ma.group_id
+	LEFT JOIN %[1]s.material_classification_group_categories mc ON mc.id=ma.category_id AND mc.group_id=ma.group_id`
+
+// Legacy customer-supplied bags can be stored as "other" in a raw warehouse.
+// Keep warehouse authorization, balances and batch identity independent of the display grouping.
+func customerMaterialGroup(scope app.CustomerInventoryScope, kind string, semi bool, unit, name, classification string) string {
+	base := customerMaterialAssetType(kind, semi)
+	if base != "raw_material" || !customerInventoryScopeAllowsType(scope, base) || !customerInventoryScopeAllowsType(scope, "packaging") {
+		return base
+	}
+	if strings.Contains(classification, "包材") || strings.Contains(classification, "包装材料") {
+		return "packaging"
+	}
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "pic", "pc", "pcs", "piece", "pieces", "unit", "units", "个", "件", "只", "袋", "张":
+		// Only the unassigned/default buckets may use a legacy material name.
+		label := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(classification), "物料档案默认分组"))
+		switch label {
+		case "", "默认", "默认分组", "通用物料", "其他", "其他物料", "未分类":
+			label = name
+		}
+		for _, marker := range []string{"豆袋", "咖啡袋", "挂耳包", "挂耳袋", "滤袋", "包装袋", "包装盒"} {
+			if strings.Contains(label, marker) {
+				return "packaging"
+			}
+		}
+	}
+	return base
+}
+
 func customerMaterialAssetType(kind string, semi bool) string {
 	if semi {
 		return "semi_finished"
@@ -788,6 +872,8 @@ func customerAssetDisplayUnit(unit string) string {
 		return "kg"
 	case "g", "克":
 		return "g"
+	case "pic", "pc":
+		return "个"
 	case "unit", "units", "piece", "pcs":
 		return "件"
 	default:

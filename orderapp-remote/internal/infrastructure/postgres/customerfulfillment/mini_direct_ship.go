@@ -216,10 +216,17 @@ func (r *Repository) MiniDirectShipCatalog(ctx context.Context, query app.MiniDi
 		NetContentUnit  string
 		DefaultSKU      bool
 		ProductKind     string
-		CategoryID      int64
+		CategoryKey     string
 		CategoryName    string
 		AliasName       string
 		CustomerCode    string
+	}
+	categorySelect := "COALESCE(pc.id::text,''), COALESCE(pc.name,'')"
+	categoryJoin := ""
+	if query.FulfillmentMode == "stock" {
+		categorySelect = "COALESCE('customer:'||cn.id::text,pc.id::text,''), COALESCE(NULLIF(cn.name,''),pc.name,'')"
+		categoryJoin = fmt.Sprintf(`LEFT JOIN %[1]s.product_customer_references cr ON cr.product_id=COALESCE(parent.id,p.id) AND cr.customer_id=$2 AND cr.active
+			LEFT JOIN %[1]s.customer_product_catalog_nodes cn ON cn.id=cr.customer_catalog_node_id AND cn.customer_id=cr.customer_id`, r.schema)
 	}
 	aliasSelect := "'' AS alias_name, '' AS customer_code"
 	aliasJoin := ""
@@ -242,15 +249,15 @@ func (r *Repository) MiniDirectShipCatalog(ctx context.Context, query app.MiniDi
 		       COALESCE(p.sku_code,''), COALESCE(p.spec_label,''),
 		       COALESCE(p.net_content_qty,0)::float8, COALESCE(p.net_content_unit,''),
 		       COALESCE(p.is_default_sku,false), COALESCE(p.product_kind,''),
-		       COALESCE(pc.id,0), COALESCE(pc.name,''),
-		       %s
+		       %s, %s
 		FROM %s.products p
 		LEFT JOIN %s.products parent ON parent.id=COALESCE(NULLIF(p.parent_product_id,0), NULLIF(p.base_product_id,0))
 		LEFT JOIN %s.product_categories pc ON pc.id=p.product_category_id
 		%s
+		%s
 		WHERE p.id=ANY($1::bigint[]) AND p.active=true
 		ORDER BY COALESCE(parent.name,p.name), p.net_content_qty, p.id
-	`, aliasSelect, r.schema, r.schema, r.schema, aliasJoin), productIDs, query.CustomerID)
+	`, categorySelect, aliasSelect, r.schema, r.schema, r.schema, categoryJoin, aliasJoin), productIDs, query.CustomerID)
 	if err != nil {
 		return app.MiniDirectShipCatalog{}, err
 	}
@@ -258,7 +265,7 @@ func (r *Repository) MiniDirectShipCatalog(ctx context.Context, query app.MiniDi
 	meta := make(map[int64]catalogRow, len(productIDs))
 	for rows.Next() {
 		var row catalogRow
-		if err := rows.Scan(&row.ProductID, &row.ParentProductID, &row.ParentName, &row.ProductName, &row.SKUName, &row.SKUCode, &row.SpecLabel, &row.NetContentQty, &row.NetContentUnit, &row.DefaultSKU, &row.ProductKind, &row.CategoryID, &row.CategoryName, &row.AliasName, &row.CustomerCode); err != nil {
+		if err := rows.Scan(&row.ProductID, &row.ParentProductID, &row.ParentName, &row.ProductName, &row.SKUName, &row.SKUCode, &row.SpecLabel, &row.NetContentQty, &row.NetContentUnit, &row.DefaultSKU, &row.ProductKind, &row.CategoryKey, &row.CategoryName, &row.AliasName, &row.CustomerCode); err != nil {
 			return app.MiniDirectShipCatalog{}, err
 		}
 		meta[row.ProductID] = row
@@ -285,13 +292,10 @@ func (r *Repository) MiniDirectShipCatalog(ctx context.Context, query app.MiniDi
 		if !ok || query.UsageCode != "product_order" && inventorydomain.IsLooseRoastedStock(row.ProductKind, inventory.InventoryUnit) {
 			continue
 		}
-		categoryKey := ""
-		if row.CategoryID > 0 {
-			categoryKey = strconv.FormatInt(row.CategoryID, 10)
-			if !seenCategories[categoryKey] {
-				seenCategories[categoryKey] = true
-				categories = append(categories, app.MiniDirectShipCategory{Key: categoryKey, Label: row.CategoryName})
-			}
+		categoryKey := row.CategoryKey
+		if categoryKey != "" && !seenCategories[categoryKey] {
+			seenCategories[categoryKey] = true
+			categories = append(categories, app.MiniDirectShipCategory{Key: categoryKey, Label: row.CategoryName})
 		}
 		if categoryFilter != "" && categoryFilter != categoryKey && !strings.EqualFold(categoryFilter, row.CategoryName) {
 			continue

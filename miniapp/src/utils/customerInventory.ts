@@ -4,6 +4,16 @@ import type {
 } from '../api/customerPortal'
 import { productSpecLabel, productSpecWeightG } from './employeeOrder'
 
+export function customerUnit(unit?: string): string {
+  const value = String(unit || '').trim()
+  switch (value.toLowerCase()) {
+    case 'pic': case 'pc': case 'pcs': case 'piece': case 'pieces': return '个'
+    case 'bag': case 'bags': return '袋'
+    case 'unit': case 'units': case '': return '件'
+    default: return value
+  }
+}
+
 export type ProcessingPrefillItem = {
   product_id: number
   bom_spec_id?: number

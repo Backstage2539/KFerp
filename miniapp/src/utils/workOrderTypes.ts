@@ -1,6 +1,7 @@
 import { validProcessingQuantity } from './customerFulfillment'
 
 export type WorkOrderBomComponent = {
+  is_semi_finished?: boolean
   material_id: number
   name: string
   owner_type: 'customer' | 'factory'

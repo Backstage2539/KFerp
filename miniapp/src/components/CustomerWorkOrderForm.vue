@@ -16,6 +16,19 @@ const previewing = ref(false)
 const error = ref('')
 const preview = ref<ProcessingRequestPreview|null>(null)
 const receipt = ref<ProcessingRequest|null>(null)
+const operationNames = computed(() => (preview.value?.items?.[0]?.operations || []).map(op => op.operation_name))
+const upstreamAction = computed(() => operationNames.value.some(name => /磨粉|研磨/.test(name)) ? '磨粉' : '前道加工')
+const hasShortage = computed(() => preview.value?.materials?.some(m => m.shortage_g || m.shortage_units || m.upstream?.shortage_g))
+function viewReservation(id: number) {
+  if (busy.value || !Number.isSafeInteger(id) || id <= 0) return
+  uni.navigateTo({
+    url: '/pages/processing-request-detail/processing-request-detail?id=' + id,
+    fail: () => uni.showToast({ title: '工单打开失败，请重试', icon: 'none' }),
+  })
+}
+function kg(grams: number) {
+  return Math.max(0, grams) / 1000 + ' kg'
+}
 let timer: ReturnType<typeof setTimeout> | undefined
 let revision = 0
 let retryKey = ''
@@ -76,20 +89,32 @@ onBeforeUnmount(() => { revision++; clearTimeout(timer) })
       <view v-if="product.bom_components?.length && !preview" class="quote">
         <text class="name">BOM 组成</text>
         <view v-for="(component,index) in product.bom_components" :key="index" class="row">
-          <text>{{ component.name }} · {{ supplyOwnerLabel(component.owner_type) }}</text>
+          <text>{{ component.name }} · {{ component.is_semi_finished ? '加工半成品' : supplyOwnerLabel(component.owner_type) }}</text>
           <text v-if="component.ratio_pct != null">{{ component.ratio_pct }}%</text>
         </view>
       </view>
       <text v-if="previewing" class="hint">正在试算…</text>
       <view v-if="preview" class="quote">
         <text class="name">BOM 组成与用料试算</text>
-        <view v-for="(material,index) in preview.materials || []" :key="material.component_type+':'+material.material_id+':'+index" class="row">
-          <text>{{ material.material_name }}<template v-if="material.owner_type"> · {{ supplyOwnerLabel(material.owner_type) }}</template><template v-if="material.ratio_pct != null"> · {{ material.ratio_pct }}%</template></text>
-          <text>{{ processingMaterialAmount(material,'required') }}<template v-if="material.shortage_g || material.shortage_units"> · 缺 {{ processingMaterialAmount(material,'shortage') }}</template></text>
+        <text v-if="operationNames.length" class="hint">{{ operationNames.join(' → ') }}</text>
+        <view v-for="(material,index) in preview.materials || []" :key="material.component_type+':'+material.material_id+':'+index" class="material">
+          <text class="material-title">{{ material.material_name }}<template v-if="material.is_semi_finished || material.upstream"> · 加工半成品</template><template v-else-if="material.owner_type"> · {{ supplyOwnerLabel(material.owner_type) }}</template><template v-if="material.ratio_pct != null"> · {{ material.ratio_pct }}%</template></text>
+          <template v-if="material.upstream">
+            <text>需 {{ processingMaterialAmount(material,'required') }} · 现有可用 {{ kg(material.available_g - (material.virtual_available_g || 0)) }} · 需{{ upstreamAction }} {{ kg(material.upstream.output_g) }}</text>
+            <text class="material-title">{{ material.upstream.material_name }} · 客户提供</text>
+            <text>需 {{ kg(material.upstream.required_g) }} · 可用 {{ kg(material.upstream.available_g) }}<template v-if="material.upstream.reserved_g"> · 已占用 {{ kg(material.upstream.reserved_g) }}</template></text>
+            <button v-for="link in material.upstream.reserved_by" :key="link.id" class="link reservation" :disabled="busy" @tap="viewReservation(link.id)">查看占用工单 {{ link.request_no }}</button>
+            <text v-if="material.upstream.shortage_g" class="warning">需补 {{ kg(material.upstream.shortage_g) }} {{ material.upstream.material_name }}</text>
+            <text v-else class="hint">提交后由工厂安排{{ upstreamAction }}，无需另送半成品。</text>
+          </template>
+          <template v-else>
+            <text>需 {{ processingMaterialAmount(material,'required') }}<template v-if="material.owner_type === 'customer'"> · 可用 {{ processingMaterialAmount(material,'available') }}<template v-if="material.reserved_g || material.reserved_units"> · 已占用 {{ processingMaterialAmount(material,'reserved') }}</template></template></text>
+            <text v-if="material.shortage_g || material.shortage_units" class="warning">{{ material.is_semi_finished ? '请联系工厂核对前道供料，尚缺' : material.owner_type === 'customer' ? '需补' : '工厂缺料' }} {{ processingMaterialAmount(material,'shortage') }}</text>
+          </template>
+          <button v-for="link in material.reserved_by" :key="link.id" class="link reservation" :disabled="busy" @tap="viewReservation(link.id)">查看占用工单 {{ link.request_no }}</button>
         </view>
-        <text v-if="preview.items?.[0]?.operations?.length" class="hint">{{ preview.items[0].operations.map(op=>op.operation_name).join(' → ') }}</text>
         <CustomerProcessingQuote v-if="showFees" :quote="preview.pricing_quote" split-material-fees/>
-        <text v-if="!preview.can_submit" class="warning">当前用料或配置不足，无法提交</text>
+        <text v-if="!preview.can_submit" class="warning">{{ hasShortage ? '可用量已扣除占用，请补足缺料后再提交。' : '暂不能提交，请联系工厂核对生产配置。' }}</text>
       </view>
       <button v-if="error && valid && !preview" class="link" @tap="calculate()">重新试算</button>
       <button class="primary" :disabled="busy || !preview?.can_submit" @tap="submit">{{ busy ? '提交中…' : '确认提交' }}</button>
@@ -108,6 +133,9 @@ onBeforeUnmount(() => { revision++; clearTimeout(timer) })
 .link::after,.primary::after{border:0}
 .name,.label{font-size:29rpx;font-weight:650}
 .field input{flex:1;min-width:0}
+.material{display:flex;flex-direction:column;gap:8rpx;border-top:1rpx solid #cbded2;padding-top:16rpx;overflow-wrap:anywhere;line-height:1.5}
+.material-title{font-weight:600}
+.reservation{align-self:flex-start;text-align:left;max-width:100%;white-space:normal;word-break:break-all}
 .quote{gap:15rpx;background:#edf6f0;border-radius:14rpx;padding:24rpx;font-size:26rpx}
 .primary{margin:18rpx 0 0;width:100%;background:#278456;color:white;font-size:30rpx}
 .primary[disabled]{background:#e3e9e5;color:#65726b}

@@ -588,6 +588,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 	}
 
 	basketSupply := processingPreviewBudget{}
+	var refs processingReservationRefs
 	for _, key := range keys {
 		need := aggregated[key]
 		parts := strings.Split(key, ":")
@@ -596,6 +597,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		var sources []processingAvailabilitySource
 		var preview customerportalapp.ProcessingMaterialPreview
 		var recipe processingIntermediateRecipe
+		var reservedRawG int64
 		var err error
 		if binding, bound := bindings[key]; bound {
 			sources, preview, err = r.processingStockSupplyTx(ctx, tx, cmd.CustomerID, postgresproduction.CustomerProcessingNeed{
@@ -606,14 +608,14 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 			if roast != nil {
 				physicalOnly = []int64{0}
 			}
-			sources, preview, err = r.processingOwnerScopedSupplyTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType, physicalOnly...)
+			sources, preview, err = r.processingOwnerSupplyWithRefsTx(ctx, tx, cmd.CustomerID, materialID, need.ComponentType, need.ComponentBOMSpecID, need.ComponentSpecG, lock, component.OwnerType, &refs, physicalOnly...)
 			preview.OwnerType, preview.RatioPct = component.OwnerType, processingDisplayRatio(component)
 			preview.IsSemiFinished = component.IsSemiFinished
 			if err == nil && roast == nil && component.IsSemiFinished && component.OwnerType == "customer" && need.RequiredG > 0 {
 				recipe, err = r.intermediateRecipeTx(ctx, tx, cmd.CustomerID, materialID, true)
 				if err == nil && recipe.material > 0 && recipe.factor > 0 {
 					var upstream []processingAvailabilitySource
-					upstream, err = r.processingCustomerInputSourcesTx(ctx, tx, cmd.CustomerID, recipe, lock)
+					upstream, reservedRawG, err = r.processingCustomerInputSourcesTx(ctx, tx, cmd.CustomerID, recipe, lock, &refs)
 					for _, s := range upstream {
 						preview.VirtualAvailableG += s.AvailableG
 						preview.AvailableG += s.AvailableG
@@ -657,7 +659,7 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 				AvailableG: rawAvailableG,
 			}
 		}
-		preview.Upstream = processingUpstreamPreview(recipe, sources, need.RequiredG)
+		preview.Upstream = processingUpstreamPreview(recipe, sources, need.RequiredG, reservedRawG)
 		if recipe.material > 0 && preview.Upstream == nil {
 			stockedIntermediates[materialID] = true
 		}
@@ -671,6 +673,24 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		materials = append(materials, preview)
 	}
 
+	// Only return links for a preview or a conflict. Never persist them in an order snapshot.
+	if len(refs.components) > 0 && (!lock || !materialsReady) {
+		links, err := r.reservedProcessingRequestsTx(ctx, tx, cmd.CustomerID, refs)
+		if err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		for idx, key := range keys {
+			m := &materials[idx]
+			if m.OwnerType != "customer" {
+				continue
+			}
+			m.ReservedBy = links[key]
+			if u := m.Upstream; u != nil {
+				u.ReservedBy = links[processingComponentKey("material", u.MaterialID, 0, 0)]
+			}
+			previewByKey[key] = *m
+		}
+	}
 	physicalByKey := map[string]int64{}
 	for key, m := range previewByKey {
 		physicalByKey[key] = m.AvailableG - m.VirtualAvailableG
@@ -1132,7 +1152,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT i.request_id,i.id,i.line_no,i.product_id,i.parent_product_id,i.bom_spec_id,i.bom_variant_id,
 		       i.product_name,i.spec_name,i.inventory_unit,i.spec_g,i.target_qty,i.need_g,
-		       i.target_warehouse,i.bom_version_id,i.bom_version_no,i.bom_source_product_id,i.bom_inherited,
+		       i.target_warehouse,COALESCE(NULLIF(tw.name,i.target_warehouse),''),i.bom_version_id,i.bom_version_no,i.bom_source_product_id,i.bom_inherited,
 		       COALESCE(i.material_snapshot_json,'[]'::jsonb)::text,COALESCE(i.operation_selection,'[]'::jsonb)::text,
 		       i.production_plan_id,i.production_plan_item_id,i.linked_work_order_id,COALESCE(wo.work_order_no,''),
 		       COALESCE(receipt.actual_inbound_qty,0)::float8,
@@ -1140,7 +1160,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		       COALESCE(to_char(progress.started_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),''),
 		       COALESCE(to_char(receipt.completed_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),''),
 		       COALESCE(progress.current_operation,''),
-		       COALESCE(materials.reserved_g,0),COALESCE(materials.reserved_units,0),
+		       COALESCE(materials.reserved_g,0),COALESCE(materials.reserved_units,0),COALESCE(materials.by_unit,'{}'::jsonb),
 		       COALESCE(output.reserved_qty,0),COALESCE(output.converted_qty,0),COALESCE(output.released_qty,0),COALESCE(output.shortfall_qty,0),
 		       COALESCE(output.related_orders,'[]'::jsonb)::text, COALESCE(pp.source_type='customer_processing',false),
 		       CASE
@@ -1189,10 +1209,18 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 			  )
 		) receipt ON true
 		LEFT JOIN LATERAL (
-			SELECT SUM(GREATEST(reserved_g-consumed_g-returned_g,0))::bigint AS reserved_g,
-			       SUM(GREATEST(reserved_units-consumed_units-returned_units,0))::bigint AS reserved_units
-			FROM %s.customer_processing_material_reservations mr
-			WHERE mr.request_item_id=i.id AND mr.status NOT IN ('cancelled','released')
+			SELECT SUM(reserved_g)::bigint AS reserved_g, SUM(reserved_units)::bigint AS reserved_units,
+			       jsonb_object_agg(unit,reserved_units) FILTER (WHERE reserved_units>0) AS by_unit
+			FROM (
+				SELECT COALESCE(NULLIF(m.unit,''),NULLIF(spec.inventory_unit,''),'件') AS unit,
+				       SUM(GREATEST(mr.reserved_g-mr.consumed_g-mr.returned_g,0))::bigint AS reserved_g,
+				       SUM(GREATEST(mr.reserved_units-mr.consumed_units-mr.returned_units,0))::bigint AS reserved_units
+				FROM %s.customer_processing_material_reservations mr
+				LEFT JOIN %s.materials m ON mr.component_type='material' AND m.id=mr.material_id
+				LEFT JOIN %s.production_bom_specs spec ON mr.component_type='finished_product' AND spec.id=mr.component_bom_spec_id
+				WHERE mr.request_item_id=i.id AND mr.status NOT IN ('cancelled','released')
+				GROUP BY 1
+			) grouped
 		) materials ON true
 		LEFT JOIN LATERAL (
 			SELECT SUM(orow.reserved_qty)::bigint AS reserved_qty,
@@ -1213,9 +1241,10 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 				WHERE reservation.processing_request_item_id=i.id
 			) orow
 		) output ON true
+		LEFT JOIN %s.warehouses tw ON tw.code=i.target_warehouse AND tw.customer_id=$1 AND tw.active
 		WHERE i.request_id=ANY($2::bigint[])
 		ORDER BY i.request_id,i.line_no,i.id
-	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), customerID, requestIDs)
+	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), customerID, requestIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1227,10 +1256,10 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		var relatedOrdersJSON, operationJSON string
 		if err := rows.Scan(&requestID, &row.ID, &row.LineNo, &row.ProductID, &row.ParentProductID, &row.BomSpecID, &row.BomVariantID,
 			&row.ProductName, &row.SpecName, &row.InventoryUnit, &row.SpecG, &row.Qty, &row.NeedG,
-			&row.TargetWarehouse, &row.BomVersionID, &row.BomVersionNo,
+			&row.TargetWarehouse, &row.TargetWarehouseName, &row.BomVersionID, &row.BomVersionNo,
 			&row.BomSourceProductID, &row.BomInherited, &row.MaterialSnapshot, &operationJSON,
 			&row.ProductionPlanID, &row.ProductionPlanItemID, &row.LinkedWorkOrderID, &row.WorkOrderNo, &row.ActualInboundQty,
-			&row.AcceptedAt, &row.StartedAt, &row.CompletedAt, &row.CurrentOperation, &row.MaterialReservedG, &row.MaterialReservedUnits,
+			&row.AcceptedAt, &row.StartedAt, &row.CompletedAt, &row.CurrentOperation, &row.MaterialReservedG, &row.MaterialReservedUnits, &row.MaterialReservedByUnit,
 			&row.OutputReservedQty, &row.OutputConvertedQty, &row.OutputReleasedQty, &row.OutputShortfallQty,
 			&relatedOrdersJSON, &pairedProduction, &row.Status); err != nil {
 			return nil, err
