@@ -303,7 +303,7 @@ func TestProductionBomDraftWorkspaceAPINormalizesRecipeBranchByOutputType(t *tes
 	req = httptest.NewRequest(http.MethodPut, "/api/production-boms/11/draft-workspace", strings.NewReader(`{
 		"name":"商品草稿","output_type":"product","output_id":7,"version_id":103,
 		"specification_mode":"spec_group","spec_template_version_id":17,"main_input_material_id":7,
-		"variants":[{"spec_key":"spec-1","name":"227g","inventory_unit":"袋","is_default":true}]
+		"variants":[{"bom_spec_id":21,"barcode":"BAR-1","sort_order":20,"spec_key":"spec-2","name":"227g","inventory_unit":"袋","is_default":true}]
 	}`))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec = httptest.NewRecorder()
@@ -313,6 +313,9 @@ func TestProductionBomDraftWorkspaceAPINormalizesRecipeBranchByOutputType(t *tes
 	}
 	if repo.workspaceCommand.Version.Items != nil || len(repo.workspaceCommand.Version.Variants) != 1 {
 		t.Fatalf("product workspace recipe branch = items=%#v variants=%+v", repo.workspaceCommand.Version.Items, repo.workspaceCommand.Version.Variants)
+	}
+	if kept := repo.workspaceCommand.Version.Variants[0]; kept.BomSpecID != 21 || kept.Barcode != "BAR-1" || kept.SortOrder != 20 || !kept.IsDefault {
+		t.Fatalf("retained draft specification = %+v", kept)
 	}
 }
 
