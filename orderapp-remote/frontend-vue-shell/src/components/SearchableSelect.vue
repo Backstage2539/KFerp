@@ -72,6 +72,7 @@ const props = defineProps({
   emptyValue: { type: [Number, String], default: 0 },
   maxOptions: { type: Number, default: 80 },
   remote: { type: Boolean, default: false },
+  preserveSelectionOnSearch: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
 })
 
@@ -152,7 +153,7 @@ function handleInput(event) {
   open.value = true
   emit('input', query.value)
   const selectedLabel = selectedOption.value ? labelOf(selectedOption.value) : ''
-  if (selectedOption.value && query.value !== selectedLabel) {
+  if (!props.preserveSelectionOnSearch && selectedOption.value && query.value !== selectedLabel) {
     emit('update:modelValue', props.emptyValue)
   }
 }
