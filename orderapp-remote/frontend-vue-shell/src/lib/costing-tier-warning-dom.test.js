@@ -30,8 +30,9 @@ test('tier warnings follow the exact selected product and spec despite colliding
     priceListTierTemplateCompatibilityForItem: item => ({ compatible: !item.missing, message: '规格缺失' }),
   }
   const names = ['itemProductID', 'isPdfProductSelected', 'isPdfProductSpecSelected', 'priceListProductTierTemplateWarning']
-  const methods = new Function(...Object.keys(bindings), names.map(viewFunction).join('\n') + `\nreturn {${names.join(',')}}`)(...Object.values(bindings))
-  const app = Vue.createApp({ render, setup: () => ({ row, ...selection, ...methods,
+  const indexSource = source.slice(source.indexOf('const selectedSkuIDsByParent ='), source.indexOf('function isPdfProductSelected('))
+  const methods = new Function(...Object.keys(bindings), 'computed', indexSource + names.map(viewFunction).join('\n') + `\nreturn {${names.join(',')}}`)(...Object.values(bindings), Vue.computed)
+  const app = Vue.createApp({ render, components: { PriceListAmountInput: () => null }, setup: () => ({ row, ...selection, ...methods,
     priceListResolvedTemplateForItem: () => ({ pricing_mode: 'tier_template' }),
     priceListProductSpecPricingResolution: () => ({}), priceListProductFixedTiers: () => [],
     priceListProductSpecPricingWarning: () => '', togglePdfProductSpec: () => {},
@@ -57,7 +58,7 @@ test('规格计价组锁定已选和未选规格，退出组模式后恢复手�
   ] })
   const mode = Vue.ref('spec_pricing_group')
   const selected = Vue.ref(new Set([72, 219]))
-  const app = Vue.createApp({ render, setup: () => ({ row, ...selection,
+  const app = Vue.createApp({ render, components: { PriceListAmountInput: () => null }, setup: () => ({ row, ...selection,
     priceListResolvedTemplateForItem: () => ({ pricing_mode: mode.value }),
     isPdfProductSpecSelected: (_row, spec) => selected.value.has(spec.sku_id),
     priceListProductSpecPricingResolution: () => ({}), priceListProductFixedTiers: () => [],

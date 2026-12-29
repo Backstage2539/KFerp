@@ -79,3 +79,49 @@ func TestIsCurrentDefaultOrderPublicationTxMatchesCustomerAndOfficialFallbackRul
 		t.Fatal(err)
 	}
 }
+
+func TestSingleTablePublicationExplicitChoiceAndHeader(t *testing.T) {
+	pool, schema := newSalesPostgresTestDB(t)
+	ctx := context.Background()
+	defer pool.Close()
+	defer pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+    CREATE TABLE %[1]s.bean_list_publications (
+      id bigint PRIMARY KEY,owner_type text, owner_key text, list_type text DEFAULT 'commercial', status text DEFAULT 'published',
+      publication_purpose text DEFAULT 'factory_supply', classification_template_id bigint DEFAULT 55, product_type_category_id bigint DEFAULT 0,
+      config_json jsonb, published_at timestamptz DEFAULT now(), version_no text DEFAULT 'V1'
+    );
+    INSERT INTO %[1]s.bean_list_publications(id,owner_type,owner_key,config_json) VALUES
+      (1,'customer','42','{"publication_batch":{"release_id":"old","table_key":"deleted","is_default_table":true}}'),
+      (2,'customer','42','{"publication_batch":{"release_id":"full","table_key":"a","is_default_table":true}}'),
+      (3,'customer','42','{"publication_batch":{"release_id":"full","table_key":"b","is_default_table":false}}'),
+      (4,'customer','42','{"publication_batch":{"release_id":"one","table_key":"b","single_table":true,"default_table_key":"a"}}'),
+      (5,'official','','{"publication_batch":{"release_id":"pub","table_key":"a","is_default_table":true}}')
+    `, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, tc := range []struct {
+		id             int64
+		explicit, want bool
+	}{
+		{1, true, false}, {2, true, true}, {2, false, true}, {3, true, false}, {4, true, true}, {4, false, true}, {5, true, true}, {5, false, false},
+	} {
+		got, err := isCurrentDefaultOrderPublicationTx(ctx, tx, schema, 42, tc.id, "commercial", tc.explicit)
+		if err != nil || got != tc.want {
+			t.Errorf("id=%d explicit=%v got=%v err=%v", tc.id, tc.explicit, got, err)
+		}
+	}
+	repo := NewRepository(pool, schema)
+	for requested, want := range map[int64]int64{0: 2, 3: 3, 4: 4} {
+		got, _, err := repo.resolveOrderBeanListPublicationTx(ctx, tx, 42, requested, "commercial")
+		if err != nil || got != want {
+			t.Errorf("header %d got=%d want=%d err=%v", requested, got, want, err)
+		}
+	}
+}

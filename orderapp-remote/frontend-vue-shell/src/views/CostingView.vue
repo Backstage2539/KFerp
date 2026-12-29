@@ -61,7 +61,7 @@
           <input v-model.trim="publicationListSearch" type="search" placeholder="搜索名称/版本/客户/说明" />
         </label>
         <div class="version-summary">
-          <span>当前发布</span>
+          <span>默认表版本</span>
           <strong>{{ versionListCurrentPublication?.version || '暂无' }}</strong>
         </div>
         <div class="version-summary">
@@ -281,7 +281,7 @@
       <div class="bean-list-generate-bar">
         <div>
           <div class="section-title">生成价格表</div>
-          <p class="muted">同一商品类型可维护多张命名价格表，共用一个版本发布。先选择当前编辑的表，再分别设置商品、规格、价格和样式。</p>
+          <p class="muted">同一商品类型可维护多张命名价格表。发布只更新当前表，其他表保留原价。</p>
         </div>
       </div>
     </section>
@@ -308,14 +308,14 @@
         <button class="secondary named-price-table-config-button" type="button" :disabled="namedEditorBlocked || beanListPublishing" @click="openNamedTableConfig">价格表配置</button>
       </div>
       <div class="named-price-table-toolbar-details">
-        <span>共 {{ namedPriceTableBatch.tables.length }} 张 · 统一版本 {{ pdfTheme.version }} · 发布时整组保存</span>
+        <span>共 {{ namedPriceTableBatch.tables.length }} 张 · 本次版本 {{ pdfTheme.version }} · 仅发布当前表</span>
         <button v-if="activeBeanListCustomerID > 0 && isBeanListAdmin" class="secondary" type="button" :disabled="namedEditorBlocked || beanListPublishing" @click="openPublicationCopy()">复制其他价格表</button>
         <button v-if="activeBeanListCustomerID > 0" class="secondary" type="button" :disabled="namedEditorBlocked || beanListPublishing" @click="openPublicationProductPicker">从已发布价格表选品</button>
       </div>
     </section>
 
     <PublicationProductPicker v-if="publicationProductPickerOpen" :customer-id="Number(activeBeanListCustomerID)" :sources="officialPriceSourcePublications" :existing-names="(namedPriceTableBatch?.tables || []).map((table) => table.name)" :create-draft="createDraftFromPublicationProducts" @close="publicationProductPickerOpen = false" @created="publicationProductPickerOpen = false" />
-    <fieldset class="price-table-editor-fields" :disabled="namedEditorBlocked">
+    <fieldset class="price-table-editor-fields" :disabled="namedEditorBlocked || beanListPublishing">
     <div v-if="unavailableEditorSelections.length" class="panel" role="alert">
       <p>有 {{ unavailableEditorSelections.length }} 个已选规格所属商品已不在当前范围内，已保留原选择。请处理后再发布。</p>
       <button class="secondary" type="button" @click="removeUnavailableEditorSelections">移除不可用商品的选择</button>
@@ -416,7 +416,7 @@
       </div>
     </div>
 
-    <fieldset class="price-table-editor-fields" :disabled="namedEditorBlocked">
+    <fieldset class="price-table-editor-fields" :disabled="namedEditorBlocked || beanListPublishing">
     <section class="panel price-list-page-config">
       <div class="pdf-picker productSelection">
         <div class="picker-head">
@@ -600,12 +600,9 @@
                     class="product-spec-fixed-price"
                   >
                     <span>固定价（元/{{ priceListProductSpecLabel(spec) }}）</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                    <PriceListAmountInput
                       :value="priceListProductFixedPrice(row, spec)"
-                      @input="setPriceListProductFixedPrice(row, spec, $event.target.value)"
+                      @commit="setPriceListProductFixedPrice(row, spec, $event.target.value)"
                     />
                   </label>
                   <div
@@ -618,12 +615,9 @@
                       :class="['product-spec-fixed-price', { invalid: !(priceListProductTierFixedPrice(row, spec, tier) > 0) }]"
                     >
                       <span>{{ priceListSalesSpecCountTierLabel(tier) || tier.label }}固定价（元/{{ priceListProductSpecLabel(spec) }}）</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <PriceListAmountInput
                         :value="priceListProductTierFixedPrice(row, spec, tier)"
-                        @input="setPriceListProductTierFixedPrice(row, spec, tier, $event.target.value)"
+                        @commit="setPriceListProductTierFixedPrice(row, spec, tier, $event.target.value)"
                       />
                     </label>
                   </div>
@@ -656,7 +650,7 @@
                 <div v-if="pdfTheme.listType === 'green' && greenTierPriceRows(spec).length" class="green-tier-price-editor">
                   <label v-for="tier in greenTierPriceRows(spec)" :key="`green-price-${priceListSkuID(spec)}-${greenTierOverrideKey(tier)}`">
                     <span>{{ tier.label }}</span>
-                    <input type="number" min="0" step="0.01" :value="greenTierPriceValue(priceListSkuID(spec), tier)" @input="setGreenBeanTierPrice(priceListSkuID(spec), tier, $event.target.value)" />
+                    <PriceListAmountInput :value="greenTierPriceValue(priceListSkuID(spec), tier)" @commit="setGreenBeanTierPrice(priceListSkuID(spec), tier, $event.target.value)" />
                     <small>/{{ greenTierPriceUnit(tier) }}</small>
                   </label>
                 </div>
@@ -729,7 +723,7 @@
               <span v-if="row.pricing_rule_id">计算模板：{{ priceListSourceLabel(row.pricing_rule_source) }}</span>
             </div>
             <label>
-              <input type="number" min="0" step="0.01" :value="row.final_unit_price" :disabled="priceListFlatRowHasLegacyUnitMismatch(row)" @input="setPriceListFlatRowPrice(row, $event.target.value)" />
+              <PriceListAmountInput :value="row.final_unit_price" :disabled="priceListFlatRowHasLegacyUnitMismatch(row)" @commit="setPriceListFlatRowPrice(row, $event.target.value)" />
               <small>/{{ priceListFlatRowPriceUnitLabel(row) }}</small>
             </label>
             <div>
@@ -841,7 +835,7 @@
           <span>{{ pdfTotalItems }} 款</span>
           <div class="pdf-actions">
             <button v-if="isBeanListAdmin" class="secondary" type="button" :disabled="beanListWithdrawing || !currentBeanListPublication" @click="withdrawBeanList()">撤回发布</button>
-            <button v-if="isBeanListAdmin" class="primary" type="button" :disabled="beanListPublishing || priceListRefresh.busy" @click="publishBeanList">发布价格表</button>
+            <button v-if="isBeanListAdmin" class="primary" type="button" :disabled="beanListPublishing || priceListRefresh.busy" @click="publishBeanList">{{ beanListPublishing ? '处理中…' : '发布当前价格表' }}</button>
             <button v-else class="primary" type="button" :disabled="beanListPublishing || priceListRefresh.busy || !pdfGroups.length || !pdfTheme.version || !customerScopeReady" @click="saveBeanListDraft">保存修改</button>
             <button class="secondary" type="button" :disabled="beanListPdfGenerating || priceListRefresh.busy || !pdfGroups.length" @click="generateBeanListPdf">{{ beanListPdfGenerating ? '生成中' : '生成 PDF' }}</button>
           </div>
@@ -1109,11 +1103,11 @@
         <div class="drawer-head">
           <div>
             <h3>价格表配置</h3>
-            <p>同一商品类型、版本可发布多张价格表。先选择表名，再在主页面配置该表的商品、规格和价格。</p>
+            <p>同一商品类型可维护多张价格表。切换到要更新的表，在主页面单独发布。</p>
             <p v-if="currentBeanListPublication" class="publish-state">当前已发布：{{ currentBeanListPublication.version }} · {{ currentBeanListPublication.published_at }}</p>
             <p v-else class="publish-state">当前暂无已发布版本</p>
             <div v-if="publicBeanListURL" class="public-link-box">
-              <span>客户访问链接</span>
+              <span>默认价格表访问链接</span>
               <a :href="publicBeanListURL" target="_blank" rel="noopener">{{ publicBeanListURL }}</a>
               <button class="secondary compact" type="button" @click="copyPublicBeanListURL">复制链接</button>
             </div>
@@ -1139,7 +1133,7 @@
         </div>
 
         <section v-if="namedPriceTableBatch" class="named-price-table-config">
-          <div class="section-bar"><strong>本版本的价格表</strong><button class="secondary compact" type="button" @click="addNamedPriceTable(false)">新增价格表</button></div>
+          <div class="section-bar"><strong>本类型的价格表</strong><button class="secondary compact" type="button" @click="addNamedPriceTable(false)">新增价格表</button></div>
           <div v-for="table in namedPriceTableBatch.tables" :key="table.key" class="named-price-table-config-row">
             <label class="named-default"><input v-model="namedPriceTableBatch.default_table_key" type="radio" :value="table.key" name="default-price-table" />默认价格表</label>
             <input v-model="table.name" :aria-label="`价格表名称 ${table.key}`" placeholder="例如：227g价格表" />
@@ -1149,7 +1143,7 @@
               <button class="secondary compact" type="button" :disabled="namedPriceTableBatch.tables.length <= 1" @click="deleteNamedPriceTable(table.key)">删除</button>
             </div>
           </div>
-          <p class="muted">版本、归属和更新说明为整组共用；下方样式只属于当前编辑的价格表。</p>
+          <p class="muted">版本号和更新说明用于本次发布，下方样式只属于当前表。</p>
           <button class="secondary" type="button" :disabled="beanListPublishing || priceListRefresh.busy" @click="saveBeanListDraft">保存全部草稿</button>
         </section>
         <div class="pdf-form">
@@ -1336,6 +1330,7 @@ import { apiFetch, apiGet, apiSend } from '../api/client'
 import { buildPublicationSummaryURL, createInFlightRequestDeduper, createLatestRequestGate } from '../lib/publication-summary-client.js'
 import PaginationControls from '../components/PaginationControls.vue'
 import PricingRuleEditorForm from '../components/PricingRuleEditorForm.vue'
+import PriceListAmountInput from '../components/PriceListAmountInput.vue'
 import {
   DEFAULT_BEAN_LIST_PDF_VERSION,
   applyCustomerProductAliasesToBeanListItems,
@@ -1423,6 +1418,7 @@ import {
   priceTablePricingModeOptions,
   priceTablePricingResolutionWarning,
   resolvePriceTableTemplateInheritance,
+  priceTableTemplateIndex,
   pricingRuleEditorForm,
   pricingRuleEditorLegacyBlocked,
   pricingRuleEditorLegacyMethodLabel,
@@ -1781,6 +1777,7 @@ const normalizedPriceListGroups = computed(() => normalizePriceListPublicationGr
   pdfProductSpecSelections.value,
 ))
 const priceListGroupTemplateRows = computed(() => priceListTemplateGroupRows(categoryProductGroups.value))
+const priceListPricingIndex = computed(() => priceTableTemplateIndex(priceListTemplateAssignments(), priceListProductOverridesForSnapshot()))
 const generatedPriceListFlatRows = computed(() => dedupePriceListFlatRows(normalizePriceListPublicationRows(
   priceListFlatRowsFromGroups(normalizedPriceListGroups.value),
   pdfProductSpecSelections.value,
@@ -1806,8 +1803,9 @@ const priceListPricingRuleTrialFailedCount = computed(() => priceListFlatRows.va
   && priceListFlatRowVisibleErrors(row).some((message) => message.includes('价格计算失败') || message.includes('BOM成本不完整'))
 )).length)
 
-function currentPriceListPricingRuleTrialRequests(sourceRows = []) {
+function currentPriceListPricingRuleTrialRequests(sourceRows = [], includeLoading = false) {
   return buildPriceListPricingRuleTrialRequests(sourceRows, {
+    includeLoading,
     customerID: activeBeanListCustomerID.value,
     cache: priceListPricingRuleTrialCache.value,
     payloadForRow: priceTablePricingRuleTrialPayload,
@@ -2022,7 +2020,13 @@ const currentPagePublicationArchiveSomeSelected = computed(() => archiveSelectab
 const currentPageArchivedDeleteAllSelected = computed(() => paginatedArchivedPublicationRows.value.length > 0 && paginatedArchivedPublicationRows.value.every((row) => selectedArchivedPublicationDeleteIDs.value.includes(Number(row.id || 0))))
 const currentScopeArchivedCount = computed(() => Number(currentPublicationSummaryMeta.value?.archived_total ?? archivedPublicationSummaryMeta.value?.total ?? 0))
 const publicationScopeRows = computed(() => publicationRows(publicationScope.value, pdfTheme.value.listType, activeProductTypeCategoryID.value, 'factory_supply'))
-const currentBeanListPublication = computed(() => publicationSummaryMeta(publicationScope.value, pdfTheme.value.listType, activeProductTypeCategoryID.value, 'active')?.current || preferredPublicationForPriceListType(publicationScopeRows.value, selectedProductPriceListType.value || {}))
+const currentBeanListPublication = computed(() => {
+  const summary = publicationSummaryMeta(publicationScope.value, pdfTheme.value.listType, activeProductTypeCategoryID.value, 'active')
+  if (summary?.current_tables?.length && activeNamedPriceTable.value) {
+    return summary.current_tables.find(row => row.table_key === activeNamedPriceTable.value.key) || null
+  }
+  return summary?.current || preferredPublicationForPriceListType(publicationScopeRows.value, selectedProductPriceListType.value || {})
+})
 const officialPriceSourcePublications = computed(() => publicationRows('official', pdfTheme.value.listType, activeProductTypeCategoryID.value, 'factory_supply').filter((row) => row.status === 'published'))
 const selectedPriceSourcePublication = computed(() => officialPriceSourcePublications.value.find((row) => String(row.id) === String(selectedPriceSourcePublicationID.value)) || null)
 const currentPublicationOwnerLabel = computed(() => publicationScopeLabel(publicationScope.value))
@@ -2583,8 +2587,7 @@ function priceListResolvedTemplateForItem(item = {}) {
   }
   return resolvePriceTableTemplateInheritance({
     defaults: priceListTemplateDefaults.value,
-    groupAssignments: priceListTemplateAssignments(),
-    productOverrides: priceListProductOverridesForSnapshot(),
+    index: priceListPricingIndex.value,
     product,
   })
 }
@@ -2907,8 +2910,7 @@ function priceListTemplateResolutionForItem(item = {}) {
   const groupRow = priceListGroupForItem(item)
   return resolvePriceTableTemplateInheritance({
     defaults: priceListTemplateDefaults.value,
-    groupAssignments: priceListTemplateAssignments(),
-    productOverrides: priceListProductOverridesForSnapshot(),
+    index: priceListPricingIndex.value,
     product: {
       id: productID,
       product_id: productID,
@@ -3585,8 +3587,7 @@ function priceListFlatRowsFromGroups(groups = []) {
       }
       const resolved = resolvePriceTableTemplateInheritance({
         defaults: priceListTemplateDefaults.value,
-        groupAssignments: priceListTemplateAssignments(),
-        productOverrides: priceListProductOverridesForSnapshot(),
+        index: priceListPricingIndex.value,
         product,
       })
       const tiers = Array.isArray(item?.[tierKey]) ? item[tierKey] : []
@@ -3884,13 +3885,15 @@ function clearPriceListPricingRuleTrialErrorCache(rows = []) {
   )
 }
 
-const priceListPricingRuleTasks = new Set()
+const priceListPricingRuleTasks = new Map()
 async function loadPriceListPricingRuleTrials(requests = []) {
-  const pending = (Array.isArray(requests) ? requests : []).filter(({ key }) => {
-    const cached = priceListPricingRuleTrialCache.value[key]
-    return key && cached?.status !== 'loading' && cached?.status !== 'success' && cached?.status !== 'error'
+  const waiting = new Set()
+  const pending = requests.filter(({ key }) => {
+    const status = priceListPricingRuleTrialCache.value[key]?.status
+    if (status === 'loading' && priceListPricingRuleTasks.has(key)) waiting.add(priceListPricingRuleTasks.get(key))
+    return key && !status
   })
-  if (!pending.length) return
+  if (!pending.length) return Promise.all(waiting)
   const generations = new Map(pending.map(({ key }) => [key, priceListPricingRuleTrialGeneration.get(key) || 0]))
   mergePriceListPricingRuleTrialCache(Object.fromEntries(pending.map(({ key }) => [key, { status: 'loading' }])))
   const task = executePriceListPricingRuleTrialBatches(pending, {
@@ -3903,13 +3906,18 @@ async function loadPriceListPricingRuleTrials(requests = []) {
         signal,
       })
     ),
+  }).then(completed => {
+    mergePriceListPricingRuleTrialCache(Object.fromEntries(Object.entries(completed).filter(([key]) => (
+      (priceListPricingRuleTrialGeneration.get(key) || 0) === generations.get(key)
+    ))))
+  }).finally(() => {
+    for (const { key } of pending) {
+      if (priceListPricingRuleTasks.get(key) === task) priceListPricingRuleTasks.delete(key)
+    }
   })
-  priceListPricingRuleTasks.add(task)
-  let completed
-  try { completed = await task } finally { priceListPricingRuleTasks.delete(task) }
-  mergePriceListPricingRuleTrialCache(Object.fromEntries(Object.entries(completed).filter(([key]) => (
-    (priceListPricingRuleTrialGeneration.get(key) || 0) === generations.get(key)
-  ))))
+  for (const { key } of pending) priceListPricingRuleTasks.set(key, task)
+  waiting.add(task)
+  await Promise.all(waiting)
 }
 
 function priceListGroupSnapshot(group = {}) {
@@ -4543,9 +4551,11 @@ function startBeanListFromPublication(row) {
 }
 
 function beanListPublicationIsCurrent(row) {
-  const current = versionListCurrentPublication.value
   const releaseID = publicationTableMetadata(row).release_id
-  return Boolean(releaseID && releaseID === publicationTableMetadata(current).release_id) || (Number(row?.id || 0) > 0 && Number(current?.id || 0) === Number(row.id || 0))
+  // Archiving any member of a historical batch affects its entire release.
+  const effective = currentPublicationSummaryMeta.value?.current_tables || [versionListCurrentPublication.value]
+  return effective.some(current => (releaseID && releaseID === publicationTableMetadata(current).release_id)
+    || (Number(row?.id || 0) > 0 && Number(current?.id || 0) === Number(row.id)))
 }
 
 function canArchiveBeanListPublication(row) {
@@ -4945,25 +4955,27 @@ function selectProductTypeFromPublication(row) {
   selectedProductTypeCategoryID.value = productTypeSelectionIDForPublication(row)
 }
 
+const selectedSkuIDsByParent = computed(() => {
+  const byParent = new Map()
+  for (const row of pdfProductSpecSelections.value) {
+    const parentID = Number(row.parent_product_id || 0)
+    if (!byParent.has(parentID)) byParent.set(parentID, new Set())
+    byParent.get(parentID).add(Number(row.sku_id || 0))
+  }
+  return byParent
+})
+
 function isPdfProductSelected(parentProductID) {
-  const normalizedParentID = Number(parentProductID || 0)
-  return pdfProductSpecSelections.value.some((row) => Number(row.parent_product_id || 0) === normalizedParentID)
+  return selectedSkuIDsByParent.value.has(Number(parentProductID || 0))
 }
 
 function selectedSpecsForProduct(family = {}) {
-  const parentProductID = priceListParentProductID(family)
-  const selectedSkuIDs = new Set(pdfProductSpecSelections.value
-    .filter((row) => Number(row.parent_product_id || 0) === parentProductID)
-    .map((row) => Number(row.sku_id || 0)))
-  return (Array.isArray(family.sku_options) ? family.sku_options : []).filter((spec) => selectedSkuIDs.has(priceListSkuID(spec)))
+  const selected = selectedSkuIDsByParent.value.get(priceListParentProductID(family))
+  return selected ? (family.sku_options || []).filter(spec => selected.has(priceListSkuID(spec))) : []
 }
 
 function isPdfProductSpecSelected(family = {}, spec = {}) {
-  const parentProductID = priceListParentProductID(family)
-  const skuID = priceListSkuID(spec)
-  return pdfProductSpecSelections.value.some((row) => (
-    Number(row.parent_product_id || 0) === parentProductID && Number(row.sku_id || 0) === skuID
-  ))
+  return selectedSkuIDsByParent.value.get(priceListParentProductID(family))?.has(priceListSkuID(spec)) || false
 }
 
 function productSpecSelectionIssueForFamily(family = {}) {
@@ -6367,68 +6379,97 @@ async function saveNamedPriceTableBatch(publish) {
   if (priceListRefresh.value.busy) { error.value = '正在刷新，请等待刷新完成后保存或发布。'; return }
   const revision = namedEditorRevision
   const scope = namedPriceTableScope.value
-  const current = () => revision === namedEditorRevision && scope === namedPriceTableScope.value && scope === priceListGenerationDraftBaseKey()
+  const active = activeNamedPriceTable.value
+  if (!active) return
+  const current = () => revision === namedEditorRevision && scope === namedPriceTableScope.value
+    && scope === priceListGenerationDraftBaseKey() && (!publish || active === activeNamedPriceTable.value)
   beanListPublishing.value = true
   error.value = ''; message.value = ''
   try {
-    await restoreNamedPriceTableBatch()
-    if (!current()) return
-    await nextTick()
-    if (!current()) return
-    await persistNamedPriceTableBatch()
-    if (!current()) return
-    const unresolved = namedPriceTableBatch.value?.tables.find(table => editorTableConflict(table, publishedEditorBatch.value?.tables.find(row => row.key === table.key)))
+    const batch = namedPriceTableBatch.value
+    const tables = publish ? [active] : batch.tables
+    const unresolved = tables.find(table => editorTableConflict(table, publishedEditorBatch.value?.tables.find(row => row.key === table.key)))
     if (unresolved) { error.value = `请先处理价格表「${unresolved.name}」的草稿版本冲突`; return }
-    const invalid = validatePriceTableBatch(namedPriceTableBatch.value)
+    const invalid = validatePriceTableBatch(batch, { activeOnly: publish })
     if (invalid) { error.value = invalid; return }
-    // Both draft and publication batches need current identities for every table,
-    // including tables the user has not opened since the catalogue changed.
-    {
-      const activeKey = namedPriceTableBatch.value.active_table_key
-      try {
-        for (const table of namedPriceTableBatch.value.tables) {
-          if (!current()) return
-          namedPriceTableBatch.value.active_table_key = table.key
-          if (activeNamedTableConflict.value) { error.value = `请先处理价格表「${table.name}」的草稿版本冲突`; return }
-          await applyNamedPriceTablePayload()
-          if (!current()) return
-          if (publish) {
-            await loadPriceListPricingRuleTrials(currentPriceListPricingRuleTrialRequests(priceListFlatRows.value))
-            if (!current()) return
-            await Promise.allSettled([...priceListPricingRuleTasks])
-          }
-          await nextTick()
-          if (!current()) return
-          table.payload = captureNamedPriceTablePayload()
-          if (publish && (table.payload.blocked_reason || !table.payload.content?.groups?.length)) {
-            error.value = `价格表「${table.name}」：${table.payload.blocked_reason || '请选择商品和规格'}`
-            return
-          }
+    if (publish) {
+      // Keep the live editor intact. Reapplying a serialized draft resets the
+      // pricing inputs and can start new trials just before validation.
+      const selected = pdfProductSpecSelections.value
+      const normalized = normalizePriceListProductSpecSelections(selected, pdfAvailableItems.value, { preserveMissing: true })
+      if (JSON.stringify(normalized) !== JSON.stringify(selected)) {
+        productSpecSelectionsByType.value = { ...productSpecSelectionsByType.value, [activePriceListTypeKey.value]: normalized }
+      }
+      await nextTick()
+      if (!current()) return
+      // A watcher can start another batch as the previous result is applied.
+      // Join only this table's requests. Terminal errors stay visible.
+      const waited = new Set()
+      while (current()) {
+        const requests = currentPriceListPricingRuleTrialRequests(priceListFlatRows.value, true)
+        if (!requests.length) break
+        if (requests.every(({ key }) => waited.has(key))) {
+          error.value = '价格计算未完成，请刷新价格后重试。'
+          return
         }
-        namedPriceTableBatch.value.active_table_key = activeKey
-        await applyNamedPriceTablePayload()
-        if (!current()) return
-      } catch (cause) { if (current()) error.value = cause.message || '价格计算失败'; return }
+        requests.forEach(({ key }) => waited.add(key))
+        await loadPriceListPricingRuleTrials(requests)
+        await nextTick()
+      }
+      if (!current()) return
       await persistNamedPriceTableBatch()
       if (!current()) return
+      if (active.payload.blocked_reason || !active.payload.content?.groups?.length) {
+        error.value = `价格表「${active.name}」：${active.payload.blocked_reason || '请选择商品和规格'}`
+        return
+      }
+    } else {
+      // Saving all drafts still normalizes the identities of unopened tables.
+      await persistNamedPriceTableBatch()
+      if (!current()) return
+      try {
+        for (const table of tables) {
+          batch.active_table_key = table.key
+          await applyNamedPriceTablePayload()
+          if (!current()) return
+          table.payload = captureNamedPriceTablePayload()
+        }
+      } finally {
+        if (current()) {
+          batch.active_table_key = active.key
+          await applyNamedPriceTablePayload()
+        }
+      }
+      if (!current()) return
     }
-    const batch = clonePriceTable(namedPriceTableBatch.value)
-    const common = beanListPublicationPayload()
+    // Config and content are large and are consumed only inside tables[].
+    const { config, content, draft, editor, blocked_reason, ...common } = active.payload
     const payload = { ...common, version: batch.version, changelog: batch.changelog, default_table_key: batch.default_table_key,
-      tables: batch.tables.map(table => ({ key: table.key, name: table.name.trim(), direct_ship_enabled: Boolean(table.direct_ship_enabled), config: table.payload?.config || {}, content: table.payload?.content || {},
+      ...(publish ? { single_table: true } : {}),
+      tables: tables.map(table => ({ key: table.key, name: table.name.trim(), direct_ship_enabled: Boolean(table.direct_ship_enabled), config: table.payload?.config || {}, content: table.payload?.content || {},
         price_source_publication_id: table.payload?.price_source_publication_id || 0, style_source_publication_id: table.payload?.style_source_publication_id || 0, source_version: table.payload?.source_version || '' })) }
     const result = await apiSend(publish ? '/api/costing/bean-list/publication-batches' : '/api/costing/bean-list/draft-batches', { body: payload })
     if (!current()) return
     if (publish) {
-      for (const row of result.tables || []) {
-        const meta = publicationTableMetadata(row)
-        const table = namedPriceTableBatch.value.tables.find(table => table.key === meta.table_key)
-        if (table) { table.source_publication = publicationEditorBaseline(row); delete table.acknowledged_publication_id; delete table.is_new_table }
+      const row = result.tables?.find(row => publicationTableMetadata(row).table_key === active.key)
+      if (row) {
+        active.source_publication = publicationEditorBaseline(row)
+        delete active.acknowledged_publication_id
+        delete active.is_new_table
+        // A sibling may contain unsaved changes or an unresolved conflict.
+        // Its published baseline must never be copied from the local draft.
+        const published = publishedEditorBatch.value
+        const updated = { key: active.key, name: active.name.trim(), source_publication: active.source_publication,
+          direct_ship_enabled: active.direct_ship_enabled, payload: row }
+        publishedEditorBatch.value = {
+          ...published, version: result.version, default_table_key: batch.default_table_key,
+          tables: [...(published?.tables || []).filter(t => t.key !== active.key), updated],
+        }
       }
-      publishedEditorBatch.value = clonePriceTable(namedPriceTableBatch.value)
     }
     const pdfFailures = Object.keys(result.pdf_errors || {}).length
-    message.value = `${publish ? '已发布' : '已保存草稿'} ${result.tables.length} 张价格表，统一版本 ${result.version}${pdfFailures ? `；${pdfFailures} 张 PDF 暂未生成，可在版本列表重新下载，无需再次发布` : ''}`
+    message.value = publish ? `已发布「${active.name.trim()}」 ${result.version}${pdfFailures ? '，PDF 暂未生成，可在版本列表重新下载，无需再次发布' : ''}`
+      : `已保存草稿 ${result.tables.length} 张价格表，版本 ${result.version}`
     await loadBeanListPublications(pdfTheme.value.listType, publicationScope.value, activeProductTypeCategoryID.value, 'factory_supply')
     if (!current()) return
     if (publish) pdfOptions.value.version = defaultBeanListVersionForScope(pdfTheme.value.listType, activeProductTypeCategoryID.value)
@@ -6436,7 +6477,7 @@ async function saveNamedPriceTableBatch(publish) {
   } catch (err) {
     if (!current()) return
     error.value = err.message || '保存价格表失败'
-    const bad = namedPriceTableBatch.value.tables.find(table => error.value.includes(`「${table.name.trim()}」`))
+    const bad = !publish && namedPriceTableBatch.value.tables.find(table => error.value.includes(`「${table.name.trim()}」`))
     if (bad) { namedPriceTableBatch.value.active_table_key = bad.key; await applyNamedPriceTablePayload() }
   } finally {
     if (current()) await persistNamedPriceTableBatch()
@@ -6448,7 +6489,9 @@ watch([activePriceListTypeKey, activeBeanListCustomerID, publicationScope, loadi
   if (!loading.value) { await nextTick(); await restoreNamedPriceTableBatch() }
 }, { flush: 'post' })
 watch([priceListDisplayOrder, pdfOptions, pdfCustomizers, priceListTemplateDefaults, priceListParentTemplateSelections, priceListGroupTemplateSelections,
-  priceListProductTemplateOverrides, priceListFlatRowOverrides, priceListTierFixedPrices, customerPriceConfiguredSources, pdfProductSpecSelections, pdfGroups], persistNamedPriceTableBatch, { deep: true, flush: 'post' })
+  priceListProductTemplateOverrides, priceListFlatRowOverrides, priceListTierFixedPrices, customerPriceConfiguredSources, pdfProductSpecSelections, pdfGroups], () => {
+  if (!beanListPublishing.value) persistNamedPriceTableBatch()
+}, { deep: true, flush: 'post' })
 watch(() => JSON.stringify([namedPriceTableBatch.value?.default_table_key, namedPriceTableBatch.value?.tables.map(table => [table.key, table.name, table.direct_ship_enabled])]), persistNamedPriceTableBatch)
 watch(() => JSON.stringify([namedPriceTableBatch.value?.active_table_key, namedPriceTableBatch.value?.tables.map(table => [table.key, table.name])]), async () => {
   await nextTick()

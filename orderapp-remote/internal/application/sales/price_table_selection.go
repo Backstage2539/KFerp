@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"orderapp/internal/domain/pricepublication"
 )
 
 var ErrOrderPriceTableUpdated = errors.New("价格表已更新，请选择当前版本中的价格表")
@@ -24,25 +26,68 @@ func OrderPriceTableTypeKey(option BeanListVersionOption) string {
 	return "legacy:" + listType
 }
 
-func orderPriceTableCustomerKey(option BeanListVersionOption) string {
-	return fmt.Sprintf("%d:%s:%s", option.CustomerID, OrderPriceTableTypeKey(option), option.ListType)
-}
-
-// SQL determines the current release; its explicit default flag picks the table.
+// SQL marks the newest publication in each eligible owner/type as the
+// default candidate and orders rows by publication time, then ID. Named tables
+// may now span releases. Keep every historical option for explicit bindings.
 func ApplyNamedPriceTableDefaults(options []BeanListVersionOption) []BeanListVersionOption {
 	rows := append([]BeanListVersionOption(nil), options...)
-	current := map[string]string{}
-	for _, row := range rows {
-		if row.IsDefault && row.ReleaseID != "" {
-			current[orderPriceTableCustomerKey(row)] = row.ReleaseID
-		}
+	type group struct {
+		customer  int64
+		ownerType string
 	}
-	for i := range rows {
-		if release := current[orderPriceTableCustomerKey(rows[i])]; release != "" {
-			rows[i].IsDefault = rows[i].ReleaseID == release && rows[i].IsDefaultTable
+	groups := make(map[group][]int)
+	for i, row := range rows {
+		key := group{row.CustomerID, orderPriceTableOwnerTypeKey(row)}
+		groups[key] = append(groups[key], i)
+	}
+	for _, indices := range groups {
+		var candidate BeanListVersionOption
+		for _, i := range indices {
+			if rows[i].IsDefault {
+				candidate = rows[i]
+				break
+			}
+		}
+		if candidate.ID == 0 {
+			continue
+		}
+		// A complete release supersedes all older tables. Also support callers
+		// that supply complete releases outside database order.
+		if !candidate.SingleTable {
+			for _, i := range indices {
+				row := &rows[i]
+				row.CurrentTable = row.ID == candidate.ID || candidate.ReleaseID != "" && row.ReleaseID == candidate.ReleaseID
+				if candidate.ReleaseID != "" {
+					row.IsDefault = row.CurrentTable && row.IsDefaultTable
+				}
+			}
+			continue
+		}
+		tables := make([]pricepublication.Table, 0, len(indices))
+		for _, i := range indices {
+			row := rows[i]
+			tables = append(tables, pricepublication.Table{ID: row.ID, ReleaseID: row.ReleaseID, TableKey: row.TableKey,
+				DefaultTableKey: row.DefaultTableKey, SingleTable: row.SingleTable, IsDefaultTable: row.IsDefaultTable})
+		}
+		ids, defaultID := pricepublication.CurrentTables(tables)
+		current := make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			current[id] = true
+		}
+		for _, i := range indices {
+			rows[i].IsDefault = rows[i].ID == defaultID
+			rows[i].CurrentTable = current[rows[i].ID]
 		}
 	}
 	return rows
+}
+
+func isCurrentPriceTable(row, latest BeanListVersionOption) bool {
+	if latest.CurrentTable {
+		return row.CurrentTable
+	}
+	// Legacy callers provide only the release and its default.
+	return row.ID == latest.ID || row.ReleaseID != "" && row.ReleaseID == latest.ReleaseID
 }
 
 // Available tables include the customer's tables and public tables. Public
@@ -107,7 +152,7 @@ func ResolveOrderPriceTableSelection(options []BeanListVersionOption, customerID
 		explicit[key] = true
 		if currentOnly {
 			latest, ok := current[orderPriceTableOwnerTypeKey(row)]
-			if !ok || !(row.ID == latest.ID || row.ReleaseID != "" && row.ReleaseID == latest.ReleaseID) {
+			if !ok || !isCurrentPriceTable(row, latest) {
 				return nil, ErrOrderPriceTableUpdated
 			}
 		}
@@ -146,7 +191,7 @@ func CurrentOrderPriceTableOptions(options []BeanListVersionOption, customerID i
 	}
 	for _, row := range choices {
 		latest, ok := current[orderPriceTableOwnerTypeKey(row)]
-		if ok && (row.ID == latest.ID || row.ReleaseID != "" && row.ReleaseID == latest.ReleaseID) {
+		if ok && isCurrentPriceTable(row, latest) {
 			row.IsDefault = defaultIDs[row.ID]
 			if !row.IsCustomerOwned && owned[OrderPriceTableTypeKey(row)] {
 				row.IsDefault = false

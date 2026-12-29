@@ -30,17 +30,20 @@ export function removePriceTable(batch, key) {
   return next
 }
 
-export function validatePriceTableBatch(batch) {
+export function validatePriceTableBatch(batch, { activeOnly = false } = {}) {
   if (!batch?.tables?.length) return '至少保留一张价格表'
+  const tables = activeOnly ? batch.tables.filter(table => table.key === batch.active_table_key) : batch.tables
+  if (activeOnly && tables.length !== 1) return '当前价格表标识无效，请重新选择'
   const names = new Set(); const keys = new Set()
-  for (const table of batch.tables) {
+  for (const table of tables) {
     const name = String(table.name || '').trim()
     if (!name) return '请填写价格表名称'
-    if (names.has(name)) return `价格表名称重复：${name}`
+    if (names.has(name) || (activeOnly && batch.tables.some(other =>
+      other.key !== table.key && String(other.name || '').trim() === name))) return `价格表名称重复：${name}`
     if (!table.key || keys.has(table.key)) return '价格表标识重复，请重新添加'
     names.add(name); keys.add(table.key)
   }
-  return keys.has(batch.default_table_key) ? '' : '请选择本版本的默认价格表'
+  return batch.default_table_key && batch.tables.some(table => table.key === batch.default_table_key) ? '' : '请选择默认价格表'
 }
 
 const storageOrDefault = storage => storage || (typeof window !== 'undefined' ? window.localStorage : null)

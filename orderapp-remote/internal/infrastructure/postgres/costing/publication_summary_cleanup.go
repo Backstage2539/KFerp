@@ -42,14 +42,18 @@ const publicationSummaryColumns = `
 	publication_has_content, changelog,
 	to_char(published_at,'YYYY-MM-DD HH24:MI'), COALESCE(to_char(withdrawn_at,'YYYY-MM-DD HH24:MI'),''), to_char(created_at,'YYYY-MM-DD HH24:MI')`
 
-func scanPublicationSummary(row publicationSummaryScanner) (appcosting.BeanListPublicationSummary, error) {
+func scanPublicationSummary(row publicationSummaryScanner, includeMode bool) (appcosting.BeanListPublicationSummary, error) {
 	var out appcosting.BeanListPublicationSummary
-	err := row.Scan(&out.ID, &out.PublicationPurpose, &out.ListType,
+	fields := []any{&out.ID, &out.PublicationPurpose, &out.ListType,
 		&out.ProductTypeCategoryID, &out.ProductTypeName, &out.ClassificationTemplateID, &out.ClassificationTemplateName,
 		&out.ClassificationCategoryID, &out.ClassificationCategoryName, &out.Version, &out.Status, &out.OwnerType, &out.OwnerKey,
 		&out.PriceSourcePublicationID, &out.StyleSourcePublicationID, &out.SourceVersion,
 		&out.ReleaseID, &out.TableKey, &out.TableName, &out.IsDefaultTable, &out.HasContent, &out.Changelog,
-		&out.PublishedAt, &out.WithdrawnAt, &out.CreatedAt)
+		&out.PublishedAt, &out.WithdrawnAt, &out.CreatedAt}
+	if includeMode {
+		fields = append(fields, &out.SingleTable, &out.DefaultTableKey)
+	}
+	err := row.Scan(fields...)
 	return out, err
 }
 
@@ -114,7 +118,7 @@ func (r Repository) ListBeanListPublicationSummaries(ctx context.Context, query 
 	defer rows.Close()
 	out := appcosting.BeanListPublicationSummaryPage{Rows: []appcosting.BeanListPublicationSummary{}, Page: query.Page, PageSize: query.PageSize}
 	for rows.Next() {
-		row, err := scanPublicationSummary(rows)
+		row, err := scanPublicationSummary(rows, false)
 		if err != nil {
 			return out, err
 		}
@@ -131,11 +135,8 @@ func (r Repository) ListBeanListPublicationSummaries(ctx context.Context, query 
 	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.bean_list_publications WHERE %s`, r.schema, archivedWhere), archivedArgs...).Scan(&out.ArchivedTotal); err != nil {
 		return out, err
 	}
-	publishedWhere, publishedArgs := publicationSummaryScope(query.BeanListPublicationQuery, "published")
-	current, err := scanPublicationSummary(r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT %s FROM %s.bean_list_publications WHERE %s ORDER BY %s published_at DESC,publication_is_default_table DESC,id DESC LIMIT 1`, publicationSummaryColumns, r.schema, publishedWhere, publicationSummaryPreferenceOrder(query.BeanListPublicationQuery)), publishedArgs...))
-	if err == nil {
-		out.Current = &current
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	out.CurrentTables, out.Current, err = r.currentPublications(ctx, query.BeanListPublicationQuery)
+	if err != nil {
 		return out, err
 	}
 	versionWhere, versionArgs := publicationSummaryBaseScope(query.BeanListPublicationQuery, true)
@@ -158,31 +159,29 @@ func (r Repository) ListBeanListPublicationSummaries(ctx context.Context, query 
 }
 
 func (r Repository) ListBeanListPriceSources(ctx context.Context, query appcosting.BeanListPublicationQuery) ([]appcosting.BeanListPublication, error) {
-	ids := []int64{}
-	for _, candidate := range []struct{ ownerType, ownerKey, statuses string }{
-		{"customer", query.OwnerKey, "status IN ('draft','published')"},
-		{"official", "", "status='published'"},
-	} {
-		q := query
-		q.OwnerType, q.OwnerKey = candidate.ownerType, candidate.ownerKey
-		where, args := publicationSummaryScope(q, "active")
-		where = strings.ReplaceAll(where, "status<>'archived'", candidate.statuses)
-		var id int64
-		err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.bean_list_publications WHERE %s ORDER BY CASE WHEN status='draft' THEN 0 ELSE 1 END,%s created_at DESC,publication_is_default_table DESC,id DESC LIMIT 1`, r.schema, where, publicationSummaryPreferenceOrder(q)), args...).Scan(&id)
-		if err == nil {
-			ids = append(ids, id)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
 	result := []appcosting.BeanListPublication{}
-	for _, id := range ids {
-		var ownerType, ownerKey string
-		if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT owner_type,owner_key FROM %s.bean_list_publications WHERE id=$1`, r.schema), id).Scan(&ownerType, &ownerKey); err != nil {
-			return nil, err
-		}
+	for _, owner := range []struct{ kind, key string }{{"customer", query.OwnerKey}, {"official", ""}} {
 		q := query
-		q.OwnerType, q.OwnerKey = ownerType, ownerKey
+		q.OwnerType, q.OwnerKey = owner.kind, owner.key
+		var id int64
+		if owner.kind == "customer" {
+			where, args := publicationSummaryBaseScope(q, false)
+			err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.bean_list_publications WHERE %s AND status='draft'
+				ORDER BY %s created_at DESC,publication_is_default_table DESC,id DESC LIMIT 1`, r.schema, where, publicationSummaryPreferenceOrder(q)), args...).Scan(&id)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
+		if id == 0 {
+			_, current, err := r.currentPublications(ctx, q)
+			if err != nil {
+				return nil, err
+			}
+			if current == nil {
+				continue
+			}
+			id = current.ID
+		}
 		row, err := r.LoadBeanListPublication(ctx, q, id)
 		if err != nil {
 			return nil, err

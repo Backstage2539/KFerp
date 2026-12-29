@@ -456,6 +456,9 @@ type ProductOption struct {
 }
 
 type BeanListVersionOption struct {
+	SingleTable                bool   `json:"single_table,omitempty"`
+	DefaultTableKey            string `json:"default_table_key,omitempty"`
+	CurrentTable               bool   `json:"current_table,omitempty"`
 	ReleaseID                  string `json:"release_id,omitempty"`
 	TableKey                   string `json:"table_key,omitempty"`
 	TableName                  string `json:"table_name,omitempty"`

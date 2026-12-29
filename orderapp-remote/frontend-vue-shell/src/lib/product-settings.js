@@ -1080,6 +1080,10 @@ export function applyPricingRuleTrialToPriceTableRow(row = {}, trial = {}) {
     : trialPrice
   return {
     ...row,
+    // The resolved route belongs to the result snapshot. Retain the original
+    // request identity (including automatic selection) for cache lookups.
+    process_route_id: Number(row.process_route_id ?? row.processRouteID ?? sourceSnapshot.process_route_id ?? sourceSnapshot.processRouteID ?? 0) || 0,
+    operation_template_id: Number(row.operation_template_id ?? row.operationTemplateID ?? sourceSnapshot.operation_template_id ?? sourceSnapshot.operationTemplateID ?? 0) || 0,
     ...(trial.pricing_rule_fingerprint ? { pricing_rule_fingerprint: String(trial.pricing_rule_fingerprint) } : {}),
     price_unit: priceUnit,
     final_unit_price: manualFinal,
@@ -1257,30 +1261,25 @@ function normalizePriceTableProductOverrideScope(row = {}) {
   return ''
 }
 
-function priceTableSKUOverride(productOverrides = [], skuID = 0) {
-  const rows = Array.isArray(productOverrides) ? productOverrides : []
-  const explicit = rows.find((row) => {
-    if (normalizePriceTableProductOverrideScope(row) !== 'sku') return false
-    return Number(row.sku_id || row.skuID || row.product_id || row.productID || 0) === skuID
-  })
-  if (explicit) return { row: explicit, source: 'sku' }
-
-  // Historical snapshots only had product_id. Keep treating an unscoped row
-  // as an override of the concrete SKU so old price lists retain semantics.
-  const legacy = rows.find((row) => {
-    if (normalizePriceTableProductOverrideScope(row)) return false
-    return Number(row.product_id || row.productID || 0) === skuID
-  })
-  return { row: legacy, source: 'product' }
-}
-
-function priceTableParentProductOverride(productOverrides = [], parentProductID = 0) {
-  if (!(parentProductID > 0)) return undefined
-  const rows = Array.isArray(productOverrides) ? productOverrides : []
-  return rows.find((row) => {
-    if (normalizePriceTableProductOverrideScope(row) !== 'parent_product') return false
-    return Number(row.parent_product_id || row.parentProductID || row.product_id || row.productID || 0) === parentProductID
-  })
+// Build once per editor configuration. Explicit SKU amounts outrank legacy
+// unscoped amounts, and the first row at a given level wins.
+export function priceTableTemplateIndex(groupAssignments = [], productOverrides = []) {
+  const parents = new Map()
+  const skus = new Map()
+  for (const row of Array.isArray(productOverrides) ? productOverrides : []) {
+    const scope = normalizePriceTableProductOverrideScope(row)
+    const productID = Number(row.product_id || row.productID || 0)
+    if (scope === 'parent_product') {
+      const parentID = Number(row.parent_product_id || row.parentProductID || productID)
+      if (parentID > 0 && !parents.has(parentID)) parents.set(parentID, row)
+    } else if (scope === 'sku') {
+      const skuID = Number(row.sku_id || row.skuID || productID)
+      if (skus.get(skuID)?.source !== 'sku') skus.set(skuID, { row, source: 'sku' })
+    } else if (!skus.has(productID)) {
+      skus.set(productID, { row, source: 'product' })
+    }
+  }
+  return { parents, skus, groups: coalescePriceTableGroupAssignments(groupAssignments) }
 }
 
 function priceTableGroupAssignmentID(row = {}) {
@@ -1323,8 +1322,7 @@ function coalescePriceTableGroupAssignments(groupAssignments = []) {
   return assignmentsByID
 }
 
-function priceTableGroupAssignmentChain(groupAssignments = [], groupItemID = 0, fallbackParentID = 0) {
-  const assignmentsByID = coalescePriceTableGroupAssignments(groupAssignments)
+function priceTableGroupAssignmentChain(assignmentsByID, groupItemID = 0, fallbackParentID = 0) {
   const chain = []
   const visited = new Set()
   const startingGroupItemID = Number(groupItemID || 0)
@@ -1372,17 +1370,18 @@ export function resolvePriceTableTemplateInheritance({
   defaults = {},
   groupAssignments = [],
   productOverrides = [],
+  index = priceTableTemplateIndex(groupAssignments, productOverrides),
   product = {},
 } = {}) {
   const skuID = Number(product.sku_id || product.skuID || product.id || product.product_id || 0)
   const parentProductID = Number(product.parent_product_id || product.parentProductID || 0)
   const groupItemID = Number(product.group_item_id || product.groupItemID || 0)
-  const skuOverrideMatch = priceTableSKUOverride(productOverrides, skuID)
+  const skuOverrideMatch = index.skus.get(skuID) || {}
   const skuOverride = skuOverrideMatch.row
   const skuSource = skuOverrideMatch.source
-  const parentProductOverride = priceTableParentProductOverride(productOverrides, parentProductID)
+  const parentProductOverride = index.parents.get(parentProductID)
   const fallbackParentID = Number(product.parent_group_item_id || product.parentGroupItemID || 0)
-  const categoryChain = priceTableGroupAssignmentChain(groupAssignments, groupItemID, fallbackParentID)
+  const categoryChain = priceTableGroupAssignmentChain(index.groups, groupItemID, fallbackParentID)
   const categoryCandidates = categoryChain.map(({ row, depth }) => ({
     row,
     depth,

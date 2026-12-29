@@ -3884,7 +3884,6 @@ func (r Repository) resolveOrderBeanListPublicationTx(ctx context.Context, tx pg
 	if listType == "" {
 		listType = orderbeans.ListTypeCommercial
 	}
-	var err error
 	if requestedID > 0 {
 		var version string
 		err := tx.QueryRow(ctx, fmt.Sprintf(`
@@ -3917,31 +3916,22 @@ func (r Repository) resolveOrderBeanListPublicationTx(ctx context.Context, tx pg
 		}
 	}
 	if requestedID <= 0 {
-		err = tx.QueryRow(ctx, fmt.Sprintf(`
-				SELECT id
-				FROM %s.bean_list_publications
-				WHERE owner_type='customer' AND owner_key=$1 AND status='published'
-				  AND publication_purpose='factory_supply' AND list_type=$2
-				ORDER BY published_at DESC, id DESC
-				LIMIT 1
-			`, r.schema), customerKey, listType).Scan(&requestedID)
-		if err != nil {
-			_ = tx.QueryRow(ctx, fmt.Sprintf(`
-					SELECT id
-					FROM %s.bean_list_publications
-					WHERE owner_type='official' AND status='published'
-					  AND publication_purpose='factory_supply' AND list_type=$1
-					ORDER BY published_at DESC, id DESC
-					LIMIT 1
-				`, r.schema), listType).Scan(&requestedID)
+		ids, err := orderbeans.CurrentPublicationIDs(ctx, tx, r.schema, customerKey, listType)
+		if err != nil || len(ids) == 0 {
+			return 0, "", err
 		}
-	}
-	if requestedID <= 0 {
-		return 0, "", nil
+		requestedID = ids[0]
 	}
 	var version string
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT version_no FROM %s.bean_list_publications WHERE id=$1`, r.schema), requestedID).Scan(&version); err != nil {
-		return 0, "", nil
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT version_no FROM %s.bean_list_publications WHERE id=$1
+		  AND status='published' AND publication_purpose='factory_supply' AND list_type=$2
+		  AND (owner_type='official' OR (owner_type='customer' AND owner_key=$3))
+	`, r.schema), requestedID, listType, customerKey).Scan(&version); err != nil {
+		if err == pgx.ErrNoRows {
+			return 0, "", nil
+		}
+		return 0, "", err
 	}
 	return requestedID, version, nil
 }

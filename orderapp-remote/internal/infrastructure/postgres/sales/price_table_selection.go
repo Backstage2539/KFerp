@@ -45,6 +45,8 @@ func (r Repository) loadNamedPriceTableOptions(ctx context.Context, options []sa
 	for i := range options {
 		m := meta[options[i].ID]
 		options[i].ReleaseID = m.ReleaseID
+		options[i].SingleTable = m.SingleTable
+		options[i].DefaultTableKey = m.DefaultTableKey
 		options[i].TableKey = m.TableKey
 		options[i].TableName = m.TableName
 		options[i].IsDefaultTable = m.IsDefaultTable

@@ -3005,3 +3005,17 @@ test('shipment batch confirmation displays count quantities instead of zero gram
   assert.equal(orderEntry.stockBatchQuantity({ bom_spec_id: 3 }, { allocated_units: 23, allocated_g: 0 }), '23件')
   assert.equal(orderEntry.stockBatchQuantity({ need_g: 227 }, { allocated_g: 227 }), '227g')
 })
+
+test('a single release updates one named table without expiring a sibling or changing its default', () => {
+  const base = { list_type: 'commercial', classification_template_id: 12 }
+  const options = [
+    { ...base, id: 21, release_id: 'full', table_key: 'A', current_table: true, is_default: true, is_default_table: true },
+    { ...base, id: 22, release_id: 'full', table_key: 'B', is_default: false },
+    { ...base, id: 23, release_id: 'only-B', table_key: 'B', current_table: true, is_default: false },
+  ]
+  const stale = id => rowUsesStaleBeanListPublication({ product_id: 7, bean_list_publication_id: id }, options)
+  assert.equal(stale(21), false)
+  assert.equal(stale(22), true)
+  assert.equal(stale(23), false)
+  assert.equal(latestProductPriceListVersionOption(options, base).id, 21)
+})

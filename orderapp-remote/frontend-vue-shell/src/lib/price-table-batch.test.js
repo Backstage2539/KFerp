@@ -83,3 +83,16 @@ test('order drafts retain per-type selections and only submit visible group sele
   assert.match(source, /Object.assign\(selectedBeanListPublicationIDs, draft.selectedPriceTableIDs \|\| \{\}\)/)
   assert.match(source, /payload.selected_price_table_ids = .*beanListVersionGroups.value.map/)
 })
+
+test('single publication validates its name and actual default without requiring sibling drafts to be complete', () => {
+  const batch = { default_table_key: 'a', active_table_key: 'b', tables: [
+    { key: 'a', name: '' }, { key: 'b', name: '商用 KG' },
+  ] }
+  assert.equal(validatePriceTableBatch(batch, { activeOnly: true }), '')
+  assert.match(validatePriceTableBatch(batch), /名称/)
+  batch.tables[0].name = ' 商用 KG '
+  assert.match(validatePriceTableBatch(batch, { activeOnly: true }), /重复/)
+  batch.tables[0].name = '零售'
+  batch.default_table_key = 'gone'
+  assert.match(validatePriceTableBatch(batch, { activeOnly: true }), /默认/)
+})

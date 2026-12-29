@@ -5555,3 +5555,36 @@ test('ownership-filtered rows rename the customer reference without touching the
   assert.match(saveBlock, /\/api\/product-customer-references\//, 'saving the rename must update the customer reference')
   assert.match(saveBlock, /delete basicsPayload\.name/, 'factory product basics must not carry the customer display name')
 })
+
+test('resolved BOM process metadata must not start another trial for the same draft row', () => {
+  const row = { product_id: 123, parent_product_id: 123, bom_id: 41, bom_version_id: 51, bom_spec_id: 301, bom_variant_id: 303,
+    pricing_mode: 'pricing_rule', pricing_rule_id: 2, price_unit: '袋', inventory_unit: '袋',
+    cost_source_snapshot: { bom_id: 41, bom_version_id: 51, bom_spec_id: 301, bom_variant_id: 303 } }
+  const trial = { pricing_rule_id: 2, product_id: 123, process_route_id: 100, operation_template_id: 101, final_unit_price: 65 }
+  const priced = applyPricingRuleTrialToPriceTableRow(row, trial)
+  assert.equal(priced.cost_source_snapshot.process_route_id, 100)
+  assert.equal(priced.cost_source_snapshot.operation_template_id, 101)
+  assert.deepEqual(priceTablePricingRuleTrialPayload(priced), priceTablePricingRuleTrialPayload(row))
+  const explicit = { ...row, process_route_id: 30, operation_template_id: 31 }
+  assert.notDeepEqual(priceTablePricingRuleTrialPayload(priced), priceTablePricingRuleTrialPayload(explicit))
+})
+
+test('indexed price-list inheritance matches explicit SKU, legacy, parent and duplicate group precedence', () => {
+  const groupAssignments = [
+    { group_item_id: 2, parent_group_item_id: 1 }, { group_item_id: 1 },
+    { group_item_id: 1, pricing_mode: 'fixed_price' },
+  ]
+  const productOverrides = [
+    { product_id: 9, fixed_unit_price: 72 },
+    { scope: 'sku', sku_id: 9, fixed_unit_price: 66 },
+    { scope: 'sku', sku_id: 9, fixed_unit_price: 88 },
+    { product_id: 10, fixed_unit_price: 73 },
+    { scope: 'parent_product', parent_product_id: 12, pricing_mode: 'pricing_rule', pricing_rule_id: 8 },
+  ]
+  const index = productSettings.priceTableTemplateIndex(groupAssignments, productOverrides)
+  for (const sku_id of [9,10,11]) for (const parent_product_id of [12,13]) {
+    const product = { sku_id, parent_product_id, group_item_id: 2 }
+    assert.deepEqual(productSettings.resolvePriceTableTemplateInheritance({ product, index }),
+      productSettings.resolvePriceTableTemplateInheritance({ product, groupAssignments, productOverrides }))
+  }
+})

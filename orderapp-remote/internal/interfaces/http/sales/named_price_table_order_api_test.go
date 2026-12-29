@@ -7,6 +7,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"net/http"
 	"net/http/httptest"
+	messagepg "orderapp/internal/infrastructure/postgres/messagecenter"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
 	"strings"
 	"testing"
@@ -16,6 +17,9 @@ func TestNamedPriceTableOrderAPIUsesSelectedSnapshotAndBlocksBypass(t *testing.T
 	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
 	seedOrderAPITestData(t, ctx, pool, schema)
+	if err := messagepg.EnsureBusinessEventSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
 	seedOrderAPIBOMSpecIdentity(t, ctx, pool, schema)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`ALTER TABLE %[1]s.orders ADD COLUMN prepayment_amount NUMERIC(12,2) NOT NULL DEFAULT 0;
 	ALTER TABLE %[1]s.orders ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'ship', ADD COLUMN delivery_warehouse_code TEXT NOT NULL DEFAULT '', ADD COLUMN delivery_status TEXT NOT NULL DEFAULT '', ADD COLUMN fulfillment_mode TEXT NOT NULL DEFAULT '';

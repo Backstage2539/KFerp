@@ -85,6 +85,10 @@ export async function loadPublishedEditorBatch({ loadSummary, loadDetail, isCurr
     if (!isCurrent()) return undefined
     if (!first) { first = result; current = result.current }
     if (!current || current.status !== 'published') return null
+    if (first.current_tables?.length) {
+      rows = first.current_tables
+      break
+    }
     rows = (result.rows || []).filter(row => row.status === 'published' && releaseKey(row) === releaseKey(current))
     // Summary pagination groups by release: a release is never split between pages.
     if (rows.some(row => number(row.id) === number(current.id))) break
@@ -93,13 +97,15 @@ export async function loadPublishedEditorBatch({ loadSummary, loadDetail, isCurr
   } while (true)
   const details = await Promise.all(rows.map(loadDetail))
   if (!isCurrent()) return undefined
-  if (details.some(row => row.status !== 'published' || releaseKey(row) !== releaseKey(current))) throw new Error('价格表发布状态已变化，请重试')
+  if (details.some((row, i) => row.status !== 'published' || number(row.id) !== number(rows[i].id) || releaseKey(row) !== releaseKey(rows[i]))) throw new Error('价格表发布状态已变化，请重试')
   const tables = details.map(row => {
     const meta = publicationTableMetadata(row)
     return { key: meta.table_key || 'legacy:' + row.id, name: meta.table_name || row.version || '价格表',
       direct_ship_enabled: Boolean(meta.direct_ship_enabled), source_publication: publicationEditorBaseline(row), payload: clonePriceTable(row) }
   })
-  const defaultRow = details.find(row => publicationTableMetadata(row).is_default_table) || details[0]
+  const defaultSummary = first.current_tables?.find(row => publicationTableMetadata(row).is_default_table)
+  const defaultRow = details.find(row => number(row.id) === number(defaultSummary?.id))
+    || details.find(row => publicationTableMetadata(row).is_default_table) || details[0]
   const defaultKey = publicationTableMetadata(defaultRow).table_key || 'legacy:' + defaultRow.id
   return { schema_version: 1, version: first.suggested_version || current.version, changelog: '',
     default_table_key: defaultKey, active_table_key: defaultKey, tables }

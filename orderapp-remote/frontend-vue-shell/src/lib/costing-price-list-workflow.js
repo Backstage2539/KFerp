@@ -15,7 +15,7 @@ export function priceListPricingRuleTrialRequestsForRows(sourceRows = [], option
     const key = cacheKeyForPayload(payload)
     if (!key || seen.has(key)) return
     const cached = cache[key]
-    if (cached?.status === 'loading' || cached?.status === 'success' || cached?.status === 'error' || cached?.status === 'incomplete') return
+    if ((!options.includeLoading && cached?.status === 'loading') || cached?.status === 'success' || cached?.status === 'error' || cached?.status === 'incomplete') return
     seen.add(key)
     requests.push({ row, key, payload })
   })

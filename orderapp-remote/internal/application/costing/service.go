@@ -642,6 +642,7 @@ type BeanListPublicationSummaryPage struct {
 	Page             int                          `json:"page"`
 	PageSize         int                          `json:"page_size"`
 	Current          *BeanListPublicationSummary  `json:"current,omitempty"`
+	CurrentTables    []BeanListPublicationSummary `json:"current_tables,omitempty"`
 	SuggestedVersion string                       `json:"suggested_version"`
 }
 
@@ -3816,7 +3817,27 @@ func beanListFlatRowProductName(row map[string]any, position int) string {
 	return fmt.Sprintf("第%d行商品", position)
 }
 
+// One table's selections and price tiers refer to the same BOM identities.
+// Orderability and transaction checks still resolve their own current data.
+type beanListBOMSpecCache map[[3]int64]ProductBOMSpecIdentity
+
+func (cache beanListBOMSpecCache) resolve(ctx context.Context, resolver productBOMSpecIdentityRepository, parentProductID, bomSpecID, bomVariantID int64) (ProductBOMSpecIdentity, error) {
+	key := [3]int64{parentProductID, bomSpecID, bomVariantID}
+	if identity, ok := cache[key]; ok {
+		return identity, nil
+	}
+	identity, err := resolver.ResolveProductBOMSpecIdentity(ctx, parentProductID, bomSpecID, bomVariantID)
+	if err == nil && cache != nil {
+		cache[key] = identity
+	}
+	return identity, err
+}
+
 func (s *Service) applyProductSalesUnitSnapshots(ctx context.Context, cmd *PublishBeanListCommand) error {
+	return s.applyProductSalesUnitSnapshotsWithCache(ctx, cmd, nil)
+}
+
+func (s *Service) applyProductSalesUnitSnapshotsWithCache(ctx context.Context, cmd *PublishBeanListCommand, specs beanListBOMSpecCache) error {
 	resolver, hasLegacyResolver := s.repo.(productSalesUnitRuleRepository)
 	bomSpecResolver, hasBOMSpecResolver := s.repo.(productBOMSpecIdentityRepository)
 	if (!hasLegacyResolver && !hasBOMSpecResolver) || cmd == nil || cmd.Content == nil {
@@ -3843,7 +3864,7 @@ func (s *Service) applyProductSalesUnitSnapshots(ctx context.Context, cmd *Publi
 			if !hasBOMSpecResolver {
 				return fmt.Errorf("商品 BOM 规格校验不可用：服务缺少当前默认已发布规格解析能力")
 			}
-			identity, err := bomSpecResolver.ResolveProductBOMSpecIdentity(ctx, parentProductID, bomSpecID, bomVariantID)
+			identity, err := specs.resolve(ctx, bomSpecResolver, parentProductID, bomSpecID, bomVariantID)
 			if err != nil {
 				if errors.Is(err, ErrProductBOMSpecIdentityNotFound) {
 					return fmt.Errorf("商品 BOM 规格不存在或已不属于当前默认已发布 BOM：父商品 %d，规格 %d", parentProductID, bomSpecID)
@@ -4648,6 +4669,10 @@ func beanListOptionalNumbersEqual(left, right *float64) bool {
 }
 
 func (s *Service) validateProductSpecSelections(ctx context.Context, cmd *PublishBeanListCommand) error {
+	return s.validateProductSpecSelectionsWithCache(ctx, cmd, nil)
+}
+
+func (s *Service) validateProductSpecSelectionsWithCache(ctx context.Context, cmd *PublishBeanListCommand, specs beanListBOMSpecCache) error {
 	if cmd == nil || cmd.Config == nil {
 		return nil
 	}
@@ -4720,7 +4745,7 @@ func (s *Service) validateProductSpecSelections(ctx context.Context, cmd *Publis
 			if !hasBOMSpecResolver {
 				return fmt.Errorf("商品规格选择校验不可用：服务缺少当前默认已发布 BOM 规格身份校验能力")
 			}
-			identity, err := bomSpecResolver.ResolveProductBOMSpecIdentity(ctx, selection.ParentProductID, selection.BomSpecID, selection.BomVariantID)
+			identity, err := specs.resolve(ctx, bomSpecResolver, selection.ParentProductID, selection.BomSpecID, selection.BomVariantID)
 			if err != nil {
 				if errors.Is(err, ErrProductBOMSpecIdentityNotFound) {
 					return fmt.Errorf("商品规格选择无效：第%d项 BOM规格不属于父商品当前默认已发布 BOM", idx+1)

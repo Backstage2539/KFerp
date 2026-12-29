@@ -3841,6 +3841,15 @@ func (r Repository) PublishedBeanList(ctx context.Context, query appcosting.Bean
 		}
 		return nil, err
 	}
+	if row.SingleTable {
+		_, current, err := r.currentPublications(ctx, query)
+		if err != nil || current == nil {
+			return nil, err
+		}
+		if current.ID != row.ID {
+			return r.LoadBeanListPublication(ctx, query, current.ID)
+		}
+	}
 	return &row, nil
 }
 
@@ -4239,6 +4248,9 @@ func (r Repository) ArchiveBeanListPublications(ctx context.Context, cmd appcost
 	if err := r.rejectBoundCustomerOrderPriceTablePublications(ctx, tx, cmd.IDs); err != nil {
 		return err
 	}
+	if err := r.rejectCurrentPublicationArchive(ctx, tx, cmd); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		WITH selected AS (
 			SELECT id, COALESCE(NULLIF(publication_purpose,''),'factory_supply') AS publication_purpose,
@@ -4365,7 +4377,7 @@ func (r Repository) UnarchiveBeanListPublications(ctx context.Context, cmd appco
 	}
 	for releaseID := range releases {
 		var hasDefault bool
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.bean_list_publications WHERE publication_release_id=$1 AND status<>'deleted' AND deleted_at IS NULL AND publication_is_default_table=true)`, r.schema), releaseID).Scan(&hasDefault); err != nil {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s.bean_list_publications WHERE publication_release_id=$1 AND status<>'deleted' AND deleted_at IS NULL AND (publication_is_default_table=true OR config_json->'publication_batch'->>'single_table'='true'))`, r.schema), releaseID).Scan(&hasDefault); err != nil {
 			return err
 		}
 		if hasDefault {

@@ -14,6 +14,8 @@ type PublicationTableMetadata struct {
 	TableKey          string `json:"table_key,omitempty"`
 	TableName         string `json:"table_name,omitempty"`
 	IsDefaultTable    bool   `json:"is_default_table"`
+	SingleTable       bool   `json:"single_table,omitempty"`
+	DefaultTableKey   string `json:"default_table_key,omitempty"`
 	DirectShipEnabled bool   `json:"direct_ship_enabled"`
 	// Copy metadata is an audit/idempotency marker only. It never drives price
 	// synchronization or a source-publication relationship.
@@ -52,6 +54,7 @@ type BeanListBatchTable struct {
 
 type BeanListBatchCommand struct {
 	PublishBeanListCommand
+	SingleTable     bool                 `json:"single_table,omitempty"`
 	DefaultTableKey string               `json:"default_table_key"`
 	Tables          []BeanListBatchTable `json:"tables"`
 }
@@ -79,7 +82,7 @@ func BeanListBatchMetadata(config map[string]any) PublicationTableMetadata {
 }
 
 func SetBeanListBatchMetadata(config map[string]any, meta PublicationTableMetadata) {
-	config["publication_batch"] = map[string]any{
+	batch := map[string]any{
 		"release_id": meta.ReleaseID, "table_key": meta.TableKey, "table_name": meta.TableName,
 		"is_default_table": meta.IsDefaultTable, "direct_ship_enabled": meta.DirectShipEnabled,
 		"copy_request_id": meta.CopyRequestID, "copy_actor": meta.CopyActor,
@@ -88,6 +91,11 @@ func SetBeanListBatchMetadata(config map[string]any, meta PublicationTableMetada
 		"copy_product_count": meta.CopyProductCount, "copy_spec_count": meta.CopySpecCount,
 		"copy_skip_product_count": meta.CopySkipProductCount, "copy_skip_spec_count": meta.CopySkipSpecCount,
 	}
+	if meta.SingleTable {
+		batch["single_table"] = true
+		batch["default_table_key"] = meta.DefaultTableKey
+	}
+	config["publication_batch"] = batch
 }
 
 func copyBeanListMap(source map[string]any) (map[string]any, error) {
@@ -119,6 +127,9 @@ func (s *Service) saveBeanListBatch(ctx context.Context, cmd BeanListBatchComman
 	if len(cmd.Tables) == 0 {
 		return nil, fmt.Errorf("至少保留一张价格表")
 	}
+	if cmd.SingleTable && (!publish || len(cmd.Tables) != 1) {
+		return nil, fmt.Errorf("单表发布只能提交当前一张价格表")
+	}
 	defaultKey := strings.TrimSpace(cmd.DefaultTableKey)
 	keys, names := map[string]bool{}, map[string]bool{}
 	for _, table := range cmd.Tables {
@@ -131,7 +142,7 @@ func (s *Service) saveBeanListBatch(ctx context.Context, cmd BeanListBatchComman
 		}
 		keys[key], names[name] = true, true
 	}
-	if !keys[defaultKey] {
+	if defaultKey == "" || (!cmd.SingleTable && !keys[defaultKey]) {
 		return nil, fmt.Errorf("请选择本版本的默认价格表")
 	}
 	commands := make([]PublishBeanListCommand, 0, len(cmd.Tables))
@@ -154,9 +165,13 @@ func (s *Service) saveBeanListBatch(ctx context.Context, cmd BeanListBatchComman
 		item.Content["title"] = name
 		item.Config["version"] = cmd.Version
 		item.Config["changelog"] = cmd.Changelog
+		var specs beanListBOMSpecCache
+		if publish {
+			specs = make(beanListBOMSpecCache)
+		}
 		item, err = normalizeBeanListCommand(item)
 		if err == nil {
-			err = s.validateProductSpecSelections(ctx, &item)
+			err = s.validateProductSpecSelectionsWithCache(ctx, &item, specs)
 		}
 		if err == nil && publish {
 			err = s.ValidateSpecPricingGroups(ctx, &item)
@@ -165,7 +180,7 @@ func (s *Service) saveBeanListBatch(ctx context.Context, cmd BeanListBatchComman
 			err = s.validatePriceTierTemplateUnitCompatibility(ctx, &item)
 		}
 		if err == nil {
-			err = s.applyProductSalesUnitSnapshots(ctx, &item)
+			err = s.applyProductSalesUnitSnapshotsWithCache(ctx, &item, specs)
 		}
 		if err == nil && publish {
 			if !beanListBatchHasContent(item.Content) {
@@ -186,6 +201,7 @@ func (s *Service) saveBeanListBatch(ctx context.Context, cmd BeanListBatchComman
 		}
 		SetBeanListBatchMetadata(item.Config, PublicationTableMetadata{
 			TableKey: strings.TrimSpace(table.Key), TableName: name,
+			SingleTable: cmd.SingleTable, DefaultTableKey: defaultKey,
 			IsDefaultTable: strings.TrimSpace(table.Key) == defaultKey, DirectShipEnabled: table.DirectShipEnabled,
 			CopyRequestID: table.CopyRequestID, CopyActor: table.CopyActor,
 			CopySourcePublicationID: table.CopySourcePublicationID, CopySourceVersion: table.CopySourceVersion,

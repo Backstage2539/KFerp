@@ -317,7 +317,8 @@ test('product price-list publish action reports blocked reasons instead of doing
 
   for (const expected of [
     'blocked_reason: priceListPublishBlockedReason.value',
-    'table.payload.blocked_reason',
+    'active.payload.blocked_reason',
+    '发布当前价格表',
     '暂无可发布的价格表预览',
     '请填写价格表版本号',
     '请选择客户',

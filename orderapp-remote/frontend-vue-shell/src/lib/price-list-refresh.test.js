@@ -34,7 +34,7 @@ function setup() {
     pdfProductSpecSelectionIssues: ref([]),
     priceListFlatRows: ref([{ row_key: 'auto', pricing_mode: 'pricing_rule', pricing_rule_id: 2 }]),
     priceListPricingRuleTrialCache: ref({ old: { status: 'loading' }, auto: { status: 'success', result: { price: 10 } } }),
-    priceListPricingRuleTrialGeneration: new Map(), priceListPricingRuleTasks: new Set(),
+    priceListPricingRuleTrialGeneration: new Map(), priceListPricingRuleTasks: new Map(),
     visibleRowsForProductSpecMigration: rows => rows,
     defaultPriceTierTemplateForm: row => row,
     priceListFlatRowVisibleErrors: () => [], priceListFlatRowPricingTrialStatus: () => 'success',
@@ -210,5 +210,30 @@ test('a superseded trial response cannot overwrite the newly requested price', a
   assert.equal(state.priceListPricingRuleTrialCache.value['same-rule-and-spec'].status, 'loading')
   fresh.resolve({ 'same-rule-and-spec': { status: 'success', result: { final_unit_price: 66 } } }); await current
   assert.equal(state.priceListPricingRuleTrialCache.value['same-rule-and-spec'].result.final_unit_price, 66)
+  stop()
+})
+
+test('publish joins only the active trial and reuses its in-flight request', async () => {
+  const { state, stop } = setup()
+  const a = deferred(), b = deferred(), calls = []
+  state.priceListPricingRuleTrialCache.value = {}
+  const context = vm.createContext({ ...state, executePriceListPricingRuleTrialBatches: ([{ key }]) => {
+    calls.push(key)
+    return key === 'A' ? a.promise : b.promise
+  } })
+  vm.runInContext(fn('mergePriceListPricingRuleTrialCache') + fn('loadPriceListPricingRuleTrials'), context)
+  const first = context.loadPriceListPricingRuleTrials([{ key: 'A' }])
+  const second = context.loadPriceListPricingRuleTrials([{ key: 'B' }])
+  let ready = false
+  const publish = context.loadPriceListPricingRuleTrials([{ key: 'B' }]).then(() => { ready = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ready, false)
+  b.resolve({ B: { status: 'success', result: { final_unit_price: 66 } } })
+  await second
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ready, true)
+  assert.deepEqual(calls, ['A','B'])
+  a.resolve({ A: { status: 'error' } })
+  await Promise.all([first, publish])
   stop()
 })

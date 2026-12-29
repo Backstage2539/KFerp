@@ -267,3 +267,19 @@ test('legacy non-named cache is retained as an unproven draft instead of silentl
   assert.deepEqual(next.tables[0].payload.draft, draft)
   assert.deepEqual(reconcileEditorBatch(null, null, draft).tables[0].payload.draft, draft)
 })
+
+test('active published tables can span releases and default is resolved by the summary', async () => {
+  const oldA = { ...beans, id: 111, table_key: 'A', is_default_table: true }
+  const newB = { ...beans, id: 222, table_key: 'B', release_id: 'new-B', is_default_table: false }
+  const calls = []
+  const batch = await loadPublishedEditorBatch({
+    loadSummary: async () => ({ current: newB, current_tables: [
+      { ...oldA, is_default_table: false }, { ...newB, is_default_table: true },
+    ], rows: [newB], suggested_version: 'V3.0.77' }),
+    loadDetail: async row => { calls.push(row.id); return row.id === 111 ? oldA : newB },
+  })
+  assert.deepEqual(calls, [111,222])
+  assert.equal(batch.active_table_key, 'B')
+  assert.deepEqual(batch.tables.map(t => t.source_publication.id), [111,222])
+  assert.equal(batch.version, 'V3.0.77')
+})

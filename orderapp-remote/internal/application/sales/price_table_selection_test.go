@@ -151,3 +151,30 @@ func TestExplicitPublicBindingGrantsOnlyPublishedPublicRows(t *testing.T) {
 		t.Fatalf("explicit public authorization=%+v error=%v", rows, err)
 	}
 }
+
+func TestSingleTablePublicationDefaultMovesWithoutReplacingOtherTables(t *testing.T) {
+	options := ApplyNamedPriceTableDefaults([]BeanListVersionOption{
+		{ID: 17, ListType: "commercial", ReleaseID: "update-a", SingleTable: true, TableKey: "a", DefaultTableKey: "b", IsDefault: true},
+		{ID: 16, ListType: "commercial", ReleaseID: "update-c", SingleTable: true, TableKey: "c", DefaultTableKey: "a"},
+		{ID: 15, ListType: "commercial", ReleaseID: "base", TableKey: "b"},
+		{ID: 14, ListType: "commercial", ReleaseID: "base", TableKey: "a", IsDefaultTable: true},
+		{ID: 13, ListType: "commercial", ReleaseID: "old", TableKey: "deleted"},
+		{ID: 12, ListType: "commercial", ReleaseID: "private", TableKey: "a", CustomerID: 42, IsCustomerOwned: true, IsDefaultTable: true, IsDefault: true},
+	})
+	for customer, want := range map[int64]int64{41: 15, 42: 12} {
+		selected, err := ResolveOrderPriceTableSelection(options, customer, nil, true)
+		if err != nil || len(selected) != 1 || selected[0].ID != want {
+			t.Fatalf("default customer %d: %+v err=%v", customer, selected, err)
+		}
+	}
+	for _, id := range []int64{17, 16, 15, 14, 13} {
+		_, err := ResolveOrderPriceTableSelection(options, 42, []int64{id}, true)
+		if (err == nil) != (id >= 15) {
+			t.Errorf("current table %d: %v", id, err)
+		}
+	}
+	explicit, err := ResolveExactCustomerOrderPriceTableSelection(options, 42, []int64{14})
+	if err != nil || len(explicit) != 1 || explicit[0].ID != 14 {
+		t.Fatalf("explicit existing binding changed: %+v err=%v", explicit, err)
+	}
+}

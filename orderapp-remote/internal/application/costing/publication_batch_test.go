@@ -2,6 +2,7 @@ package costing
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -151,5 +152,53 @@ func TestBeanListBatchPublishesOneTwoAndManyTables(t *testing.T) {
 		if err != nil || len(result.Tables) != count || repo.calls != 1 {
 			t.Fatalf("count=%d result=%+v err=%v", count, result, err)
 		}
+	}
+}
+
+func TestSingleTablePublicationPreservesRequestedDefaultAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		count                     int
+		def                       string
+		draft, invalid, wantError bool
+	}{
+		{"non-default", 1, "table-2", false, false, false},
+		{"invalid price", 1, "table-1", false, true, true},
+		{"multiple tables", 2, "table-1", false, false, true},
+		{"no default", 1, " ", false, false, true},
+		{"draft remains a batch", 1, "table-1", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := batchFixture(tc.count)
+			cmd.DefaultTableKey = tc.def
+			if err := json.Unmarshal([]byte(`{"single_table":true}`), &cmd); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Tables[0].Config["publication_batch"] = map[string]any{"table_key": "forged", "single_table": false}
+			if tc.invalid {
+				cmd.Tables[0].Content["price_rows"].([]any)[0].(map[string]any)["final_unit_price"] = 0
+			}
+			r := &batchRepoFake{}
+			s := NewService(r)
+			var err error
+			if tc.draft {
+				_, err = s.SaveBeanListDraftBatch(context.Background(), cmd)
+			} else {
+				_, err = s.PublishBeanListBatch(context.Background(), cmd)
+			}
+			if tc.wantError {
+				if err == nil || r.calls != 0 {
+					t.Fatalf("error=%v writes=%d", err, r.calls)
+				}
+				return
+			}
+			if err != nil || len(r.commands) != 1 {
+				t.Fatalf("err=%v commands=%d", err, len(r.commands))
+			}
+			meta := r.commands[0].Config["publication_batch"].(map[string]any)
+			if meta["single_table"] != true || meta["default_table_key"] != tc.def || meta["is_default_table"] != false || meta["table_key"] != "table-1" {
+				t.Fatalf("metadata=%+v", meta)
+			}
+		})
 	}
 }

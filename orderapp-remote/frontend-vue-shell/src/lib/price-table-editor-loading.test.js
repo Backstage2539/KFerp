@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ref, computed, nextTick } from 'vue'
-import { publicationEditorPayload, loadPublishedEditorBatch, reconcileEditorBatch, editorTableConflict, resolveEditorTableConflict } from './price-table-editor-restore.js'
+import { publicationEditorPayload, publicationEditorBaseline, loadPublishedEditorBatch, reconcileEditorBatch, editorTableConflict, resolveEditorTableConflict } from './price-table-editor-restore.js'
 import { clonePriceTable, createPriceTableBatch, savePriceTableBatchDraft, readPriceTableBatchDraft, validatePriceTableBatch, publicationTableMetadata } from './price-table-batch.js'
 import { defaultPriceListProductSpecSelections, normalizePriceListProductSpecSelections, priceListProductSpecSelectionIssue } from './product-price-list-selection.js'
 import { buildPublicationSummaryURL } from './publication-summary-client.js'
@@ -33,7 +33,7 @@ const publication = { id: 152, version: 'V3.0.14', status: 'published', release_
   content: { price_rows: [{ ...spec, pricing_mode: 'fixed_price', final_unit_price: 32.8, price_unit: '盒' }] },
 }
 
-function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, readDraft, normalizeSpecs = false, customerFixedQuote = false } = {}) {
+function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, readDraft, normalizeSpecs = false, customerFixedQuote = false, trialLoader, trialKeys, publishedRow, blockedReason } = {}) {
   const scope = ref('customer:471:drip'), state = ref({}), storageData = new Map(), writes = [], pending = []
   const storage = { getItem: k => storageData.get(k), setItem: (k,v) => { writes.push(k); storageData.set(k,v) } }
   const refs = {
@@ -51,6 +51,11 @@ function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, read
     priceListTierFixedPrices: ref({}), productSpecSelectionsByType: ref({}), beanListPublishing: ref(false),
     priceListRefresh: ref({ busy: false }), priceListFlatRows: ref([]), activeProductTypeCategoryID: ref(56),
   }
+  refs.pdfProductSpecSelections = computed(() => state.value.product_spec_selections || [])
+  refs.productSpecSelectionsByType = computed({
+    get: () => ({ drip: refs.pdfProductSpecSelections.value }),
+    set: rows => { state.value.product_spec_selections = rows.drip },
+  })
   refs.activeNamedPriceTable = computed(() => refs.namedPriceTableBatch.value?.tables.find(t => t.key === refs.namedPriceTableBatch.value.active_table_key))
   refs.activePublishedEditorTable = computed(() => refs.publishedEditorBatch.value?.tables.find(t => t.key === refs.activeNamedPriceTable.value?.key))
   refs.namedEditorReady = computed(() => refs.namedEditorReadyScope.value === scope.value && !refs.namedEditorLoading.value && !refs.namedEditorError.value)
@@ -59,7 +64,7 @@ function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, read
   refs.namedEditorBlocked = computed(() => refs.loading.value || !refs.namedEditorReady.value || refs.activeNamedTableConflict.value)
   const bindings = { ...refs, nextTick, clonePriceTable, createPriceTableBatch, publicationEditorPayload,
     loadPublishedEditorBatch, reconcileEditorBatch, buildPublicationSummaryURL, defaultPriceListProductSpecSelections,
-    validatePriceTableBatch, publicationTableMetadata,
+    validatePriceTableBatch, publicationTableMetadata, publicationEditorBaseline, normalizePriceListProductSpecSelections,
     resolveEditorTableConflict: resolveConflict,
     priceListGenerationDraftBaseKey: () => scope.value, activePublicationProductTypeCategoryID: () => 0,
     activePublicationClassificationTemplateID: () => 163, FACTORY_SUPPLY_PUBLICATION_PURPOSE: 'factory_supply',
@@ -68,7 +73,7 @@ function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, read
     readPriceListGenerationDraft: () => null,
     readPriceTableBatchDraft: key => readDraft ? readDraft(key) : readPriceTableBatchDraft(key, storage),
     savePriceTableBatchDraft: (key,batch) => saveDraft ? saveDraft(key,batch) : savePriceTableBatchDraft(key,batch,storage),
-    captureNamedPriceTablePayload: () => ({ draft: clonePriceTable(state.value), content: { groups: [{ name: '商品' }],
+    captureNamedPriceTablePayload: () => ({ scope: refs.publicationScope.value, list_type: 'commercial', blocked_reason: blockedReason?.() || '', draft: clonePriceTable(state.value), content: { groups: [{ name: '商品' }],
       ...(customerFixedQuote ? { price_rows: state.value.quoteRows || [] } : {}) },
       ...(customerFixedQuote ? { blocked_reason: priceListFlatRowsReady(state.value.quoteRows || []) ? '' : '缺少固定价' } : {}),
       ...(normalizeSpecs ? { config: { product_spec_selections: clonePriceTable(state.value.product_spec_selections || []) },
@@ -86,9 +91,9 @@ function harness({ resolveConflict = resolveEditorTableConflict, saveDraft, read
     },
     keepActiveNamedPriceTableTabVisible: () => {},
     editorTableConflict,
-    loadPriceListPricingRuleTrials: async () => {}, currentPriceListPricingRuleTrialRequests: () => [],
+    loadPriceListPricingRuleTrials: trialLoader || (async () => {}), currentPriceListPricingRuleTrialRequests: trialKeys || (() => []),
     priceListPricingRuleTasks: new Set(), beanListPublicationPayload: () => ({}),
-    apiSend: async (url, options) => { requests.push({ url, ...options }); return { tables: [], version: 'V3.0.15' } },
+    apiSend: async (url, options) => { requests.push({ url, ...options }); return { tables: publishedRow ? [publishedRow] : [], version: 'V3.0.15' } },
     loadBeanListPublications: async () => {}, defaultBeanListVersionForScope: () => 'V3.0.16',
   }
   const requests = []
@@ -107,6 +112,8 @@ test('publishing a customer fixed-price draft preserves its entered price during
     row_key: '527:fixed_price', pricing_mode: 'fixed_price', quantity_basis: 'sales_spec_count', price_unit: '袋',
     inventory_unit: '袋', group_snapshot: { group_item_name: '咖啡豆' } }
   h.state.value = { ...h.state.value, generatedRows: [row], customerPriceSeedRows: [], flatRowOverrides: { '527:fixed_price': 88 } }
+  // The entered price is reflected in the live computed rows, before any rehydration.
+  h.state.value.quoteRows = applyCustomerPriceRows([row], [], h.state.value.flatRowOverrides, 471)
   await h.saveNamedPriceTableBatch(true)
   assert.equal(h.error.value, '')
   assert.equal(h.requests.length, 1)
@@ -311,7 +318,7 @@ test('actual view rejects late customer responses and preserves cache on failed 
   assert.equal(h.writes.length, 0)
 })
 
-for (const publish of [false, true]) test(`actual view ${publish ? 'publishes' : 'saves'} all named tables with current spec identities and no obsolete default warnings`, async () => {
+for (const publish of [false, true]) test(`actual view ${publish ? 'publishes only the active table' : 'saves all named tables'} with current spec identities and no obsolete default warnings`, async () => {
   const h = harness({ normalizeSpecs: true })
   const second = { ...publication, id: 153, table_key: 'second', table_name: '另一张挂耳表', is_default_table: false }
   const load = h.restoreNamedPriceTableBatch()
@@ -329,7 +336,7 @@ for (const publish of [false, true]) test(`actual view ${publish ? 'publishes' :
   assert.equal(h.error.value, '')
   assert.equal(h.requests.length, 1)
   const tables = h.requests[0].body.tables
-  assert.equal(tables.length, 2)
+  assert.deepEqual(tables.map(table => table.key), publish ? ['drip'] : ['drip', 'second'])
   for (const table of tables) {
     const selected = table.config.product_spec_selections[0]
     assert.equal(selected.bom_spec_id, 309)
@@ -477,4 +484,76 @@ test('generate-new-version entry preserves the hydrated customer table brand', (
   const open = new Function(...Object.keys(bindings), block('function openBeanListDrawer(', '\nfunction defaultBeanListVersionForScope') + '\nreturn openBeanListDrawer;')(...Object.values(bindings))
   open()
   assert.equal(pdfOptions.value.brandName, '客户自定义抬头')
+})
+
+test('publishing a non-default public table leaves the other draft and its conflict intact', async () => {
+  const second = { ...publication, id: 153, table_key: 'kg', table_name: '商用-KG-烘焙咖啡豆', is_default_table: false }
+  const updated = { ...second, release_id: 'only-kg', id: 160, version: 'V3.0.15' }
+  const h = harness({ publishedRow: updated })
+  h.publicationScope.value = 'official'
+  h.activeBeanListCustomerID.value = 0
+  const load = h.restoreNamedPriceTableBatch()
+  await nextTick()
+  h.pending[0].resolve({ current: publication, rows: [publication, second], total: 1 })
+  await load
+  await h.selectNamedPriceTable('kg')
+  const other = h.namedPriceTableBatch.value.tables[0]
+  other.source_publication.id = 99
+  other.payload.draft.product_spec_selections = []
+  other.payload.blocked_reason = '未填写固定价'
+  const before = clonePriceTable(other)
+  const writesBefore = h.writes.length
+  assert.equal(await h.saveNamedPriceTableBatch(true), true, h.error.value)
+  assert.equal(h.requests.length, 1)
+  const { body } = h.requests[0]
+  assert.equal(body.single_table, true)
+  assert.equal(body.scope, 'official')
+  assert.equal(body.default_table_key, 'drip')
+  assert.deepEqual(body.tables.map(t => t.key), ['kg'])
+  for (const field of ['config','content','draft','editor','blocked_reason']) assert.equal(field in body, false)
+  assert.equal(h.activeNamedPriceTable.value.source_publication.id, 160)
+  assert.equal(h.activePublishedEditorTable.value.source_publication.id, 160)
+  assert.deepEqual(clonePriceTable(other), before)
+  assert.equal(h.namedPriceTableBatch.value.active_table_key, 'kg')
+  assert.equal(h.publishedEditorBatch.value.tables.find(t => t.key === 'drip').source_publication.id, 152)
+  assert.ok(h.writes.length - writesBefore <= 2)
+  await h.selectNamedPriceTable('drip')
+  assert.equal(h.activeNamedTableConflict.value, true)
+})
+
+test('first click waits for active row trials started during the preceding response', async () => {
+  let round = 0
+  const h = harness({
+    trialKeys: () => round < 2 ? [{ key: 'trial-' + round }] : [],
+    trialLoader: async requests => { if (requests.length) round++ },
+    blockedReason: () => round === 2 ? '' : '平铺价格行存在未完成项目，请按红色行提示补齐。',
+  })
+  const load = h.restoreNamedPriceTableBatch()
+  await nextTick()
+  h.pending[0].resolve({ current: publication, rows: [publication], total: 1 })
+  await load
+  await h.saveNamedPriceTableBatch(true)
+  assert.equal(h.error.value, '')
+  assert.equal(h.requests.length, 1)
+})
+
+test('the current table still blocks a real missing price', async () => {
+  const h = harness({ blockedReason: () => '固定价未填写' })
+  const load = h.restoreNamedPriceTableBatch()
+  await nextTick()
+  h.pending[0].resolve({ current: publication, rows: [publication], total: 1 })
+  await load
+  await h.saveNamedPriceTableBatch(true)
+  assert.match(h.error.value, /挂耳.*固定价未填写/)
+  assert.equal(h.requests.length, 0)
+})
+
+test('archive guard covers each effective table and its original release', () => {
+  const current = { id: 160, release_id: 'only-kg' }
+  const summary = { current, current_tables: [current, publication] }
+  const isCurrent = new Function('versionListCurrentPublication', 'currentPublicationSummaryMeta', 'publicationTableMetadata',
+    fn('beanListPublicationIsCurrent') + '\nreturn beanListPublicationIsCurrent;')(ref(current), ref(summary), publicationTableMetadata)
+  assert.equal(isCurrent(publication), true)
+  assert.equal(isCurrent({ ...publication, id: 153 }), true)
+  assert.equal(isCurrent({ ...publication, id: 2, release_id: 'previous' }), false)
 })

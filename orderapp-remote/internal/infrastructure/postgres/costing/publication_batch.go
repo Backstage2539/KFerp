@@ -136,6 +136,10 @@ func (r Repository) insertBeanListBatchTable(ctx context.Context, tx pgx.Tx, cmd
 		"publication_purpose": row.PublicationPurpose, "list_type": row.ListType,
 		"product_type_category_id": row.ProductTypeCategoryID, "classification_template_id": row.ClassificationTemplateID,
 	}
+	if row.SingleTable {
+		auditMeta["single_table"] = true
+		auditMeta["default_table_key"] = row.DefaultTableKey
+	}
 	if row.CopyRequestID != "" {
 		auditMeta["copy_request_id"] = row.CopyRequestID
 		auditMeta["copy_source_publication_id"] = row.CopySourcePublicationID

@@ -670,3 +670,13 @@ describe('costing price-list workflow helpers', () => {
     assert.match(flatRowEditor, /revertPriceListFlatRowPrice\(row\)/)
     assert.match(flatRowEditor, /撤销人工修改/)
   })
+
+it('publication includes in-flight rows once without retrying failed or incomplete prices', () => {
+  const rows = ['loading','loading','success','error','incomplete','new']
+  const options = {
+    payloadForRow: key => ({ key }), cacheKeyForPayload: payload => payload.key,
+    cache: Object.fromEntries(rows.slice(0,-1).map(status => [status, { status }])),
+  }
+  assert.deepEqual(priceListPricingRuleTrialRequestsForRows(rows, options).map(r => r.key), ['new'])
+  assert.deepEqual(priceListPricingRuleTrialRequestsForRows(rows, { ...options, includeLoading: true }).map(r => r.key), ['loading','new'])
+})

@@ -63,7 +63,7 @@ test('价格表展开三个规格分别使用组内对应模板', () => {
     itemSkuID:(item, fallback) => item.sku_id || fallback, itemProductID:item => item.product_id,
     itemParentProductID:item => item.parent_product_id, priceListParentProductID,
     priceListGroupForItem:() => ({}), resolvePriceTableTemplateInheritance:() => ({pricing_mode:'spec_pricing_group', spec_pricing_group_id:1, pricing_mode_source:'subgroup'}),
-    priceListTemplateDefaults:ref({}), priceListTemplateAssignments:() => [], priceListProductOverridesForSnapshot:() => [],
+    priceListTemplateDefaults:ref({}), priceListPricingIndex:ref({}),
     specPricingGroups:ref([group]), pdfAvailableItems:ref([family]), resolveSpecPricingGroup, priceListSkuID,
     priceListFlatRowFromSource: args => ({ pricing_rule_id: args.pricingRuleID, bom_spec_id: args.item.bom_spec_id, row_key:args.rowKey, max_qty:args.maxQty }),
     pricingRuleByID:id => ({id}),

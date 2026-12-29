@@ -317,10 +317,17 @@ func ResolveUsageForPublication(ctx context.Context, q rowQuerier, schema string
 		return usage, nil
 	}
 
+	ids, err := CurrentPublicationIDs(ctx, q, schema, customerKey, listType)
+	if err != nil && !isMissingBeanListSchema(err) {
+		return Usage{}, err
+	}
+	if len(ids) == 0 {
+		return Usage{}, nil
+	}
 	sql := fmt.Sprintf(`
 		SELECT id, COALESCE(version_no,'')
 		FROM %s.bean_list_publications blp
-		WHERE blp.status='published'
+		WHERE blp.status='published' AND blp.id=ANY($4::bigint[])
 		  AND blp.list_type=$1
 		  AND blp.publication_purpose='factory_supply'
 		  AND (
@@ -352,13 +359,10 @@ func ResolveUsageForPublication(ctx context.Context, q rowQuerier, schema string
 		      END = $3
 		    )
 		  )
-		ORDER BY CASE WHEN $2 <> '' AND blp.owner_type='customer' AND blp.owner_key=$2 THEN 0 ELSE 1 END,
-		         blp.published_at DESC,
- COALESCE((blp.config_json->'publication_batch'->>'is_default_table')::boolean,true) DESC,
-		         blp.id DESC
+		ORDER BY array_position($4::bigint[], blp.id)
 		LIMIT 1
 	`, schema)
-	if err := q.QueryRow(ctx, sql, listType, customerKey, productID).Scan(&usage.PublicationID, &usage.VersionNo); err != nil {
+	if err := q.QueryRow(ctx, sql, listType, customerKey, productID, ids).Scan(&usage.PublicationID, &usage.VersionNo); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || isMissingBeanListSchema(err) {
 			return Usage{}, nil
 		}

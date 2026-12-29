@@ -1235,8 +1235,8 @@ func TestOrderBeanListPublicationResolverRejectsCustomerResalePurpose(t *testing
 	if start < 0 || end <= start {
 		t.Fatal("order bean-list publication resolver not found")
 	}
-	if count := strings.Count(text[start:end], "publication_purpose='factory_supply'"); count < 4 {
-		t.Fatalf("order bean-list resolver must require factory_supply for explicit, fixed, customer and official publication selection; filter count=%d", count)
+	if count := strings.Count(text[start:end], "publication_purpose='factory_supply'"); count < 3 || !strings.Contains(text[start:end], "orderbeans.CurrentPublicationIDs(") {
+		t.Fatalf("order header must validate explicit, fixed and final factory supply versions and resolve automatic defaults through the shared selector; filter count=%d", count)
 	}
 }
 

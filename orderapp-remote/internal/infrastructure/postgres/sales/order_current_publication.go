@@ -2,8 +2,12 @@ package sales
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+
+	"orderapp/internal/domain/pricepublication"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -19,9 +23,7 @@ func isCurrentDefaultOrderPublicationTx(ctx context.Context, tx pgx.Tx, schema s
 	query := fmt.Sprintf(`
 		WITH selected AS (
 			SELECT b.id, b.owner_type, b.owner_key, b.list_type,
-			       COALESCE(NULLIF(b.classification_template_id,0), NULLIF(b.product_type_category_id,0), 0) AS group_id,
-			       b.published_at, NULLIF(b.config_json->'publication_batch'->>'release_id','') AS release_id,
-			       COALESCE(b.config_json->'publication_batch'->>'table_key','') AS table_key
+			       COALESCE(NULLIF(b.classification_template_id,0), NULLIF(b.product_type_category_id,0), 0) AS group_id
 			FROM %[1]s.bean_list_publications b
 			WHERE b.id=$2
 			  AND b.list_type=$3
@@ -34,20 +36,6 @@ func isCurrentDefaultOrderPublicationTx(ctx context.Context, tx pgx.Tx, schema s
 			WHERE (
 				s.owner_type='customer'
 				AND s.owner_key=($1::bigint)::text
-				AND NOT EXISTS (
-					SELECT 1 FROM %[1]s.bean_list_publications newer
-					WHERE newer.owner_type='customer' AND newer.owner_key=($1::bigint)::text
-					  AND newer.list_type=s.list_type AND newer.status='published'
-					  AND newer.publication_purpose='factory_supply'
-					  AND COALESCE(NULLIF(newer.classification_template_id,0), NULLIF(newer.product_type_category_id,0), 0)=s.group_id
-					  AND (NOT $4::boolean OR s.table_key='' OR COALESCE(newer.config_json->'publication_batch'->>'table_key','')=s.table_key)
-					  AND (s.release_id IS NULL OR NULLIF(newer.config_json->'publication_batch'->>'release_id','') IS DISTINCT FROM s.release_id)
-					  AND (
-						newer.published_at > s.published_at
-						OR (newer.published_at IS NOT NULL AND s.published_at IS NULL)
-						OR (newer.published_at IS NOT DISTINCT FROM s.published_at AND newer.id > s.id)
-					  )
-				)
 				AND (
 					s.group_id>0 OR NOT EXISTS (
 						SELECT 1 FROM %[1]s.bean_list_publications classified
@@ -59,19 +47,6 @@ func isCurrentDefaultOrderPublicationTx(ctx context.Context, tx pgx.Tx, schema s
 				)
 			) OR (
 				s.owner_type='official'
-				AND NOT EXISTS (
-					SELECT 1 FROM %[1]s.bean_list_publications newer
-					WHERE newer.owner_type='official' AND newer.list_type=s.list_type
-					  AND newer.status='published' AND newer.publication_purpose='factory_supply'
-					  AND COALESCE(NULLIF(newer.classification_template_id,0), NULLIF(newer.product_type_category_id,0), 0)=s.group_id
-					  AND (NOT $4::boolean OR s.table_key='' OR COALESCE(newer.config_json->'publication_batch'->>'table_key','')=s.table_key)
-					  AND (s.release_id IS NULL OR NULLIF(newer.config_json->'publication_batch'->>'release_id','') IS DISTINCT FROM s.release_id)
-					  AND (
-						newer.published_at > s.published_at
-						OR (newer.published_at IS NOT NULL AND s.published_at IS NULL)
-						OR (newer.published_at IS NOT DISTINCT FROM s.published_at AND newer.id > s.id)
-					  )
-				)
 				AND (
 					s.group_id>0 OR NOT EXISTS (
 						SELECT 1 FROM %[1]s.bean_list_publications classified
@@ -101,11 +76,35 @@ func isCurrentDefaultOrderPublicationTx(ctx context.Context, tx pgx.Tx, schema s
 				))
 			)
 		)
-		SELECT EXISTS(SELECT 1 FROM eligible)
+		SELECT b.id, COALESCE(b.config_json->'publication_batch','{}'::jsonb)
+		FROM eligible s JOIN %[1]s.bean_list_publications b
+		  ON b.list_type=s.list_type AND b.owner_type=s.owner_type AND b.owner_key=s.owner_key
+		  AND b.status='published' AND b.publication_purpose='factory_supply'
+		  AND COALESCE(NULLIF(b.classification_template_id,0), NULLIF(b.product_type_category_id,0), 0)=s.group_id
+		ORDER BY b.published_at DESC NULLS LAST, b.id DESC
 	`, schema)
-	var current bool
-	if err := tx.QueryRow(ctx, query, customerID, publicationID, strings.TrimSpace(listType), len(explicitPublic) > 0 && explicitPublic[0]).Scan(&current); err != nil {
+	rows, err := tx.Query(ctx, query, customerID, publicationID, strings.TrimSpace(listType), len(explicitPublic) > 0 && explicitPublic[0])
+	if err != nil {
 		return false, err
 	}
-	return current, nil
+	defer rows.Close()
+	var tables []pricepublication.Table
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return false, err
+		}
+		var table pricepublication.Table
+		if err := json.Unmarshal(raw, &table); err != nil {
+			return false, err
+		}
+		table.ID = id
+		tables = append(tables, table)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	ids, _ := pricepublication.CurrentTables(tables)
+	return slices.Contains(ids, publicationID), nil
 }

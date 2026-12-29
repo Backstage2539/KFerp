@@ -28,8 +28,9 @@ test('real picker markup shows the current default badge while preserving old ch
   ], [row.value]))
   const bindings = { ...selection, pdfProductSpecSelections, priceListPricingPopover: Vue.ref({ type: '' }), closePriceListPricingPopover() {},
     updatePdfProductSpecSelections: rows => { pdfProductSpecSelections.value = selection.normalizePriceListProductSpecSelections(rows, [row.value]) } }
-  const methods = new Function(...Object.keys(bindings), ['isPdfProductSpecSelected', 'productSpecSelectionIssueForFamily', 'resolveProductSpecSelectionIssue', 'togglePdfProductSpec'].map(viewFunction).join('\n') + '\nreturn {isPdfProductSpecSelected,productSpecSelectionIssueForFamily,resolveProductSpecSelectionIssue,togglePdfProductSpec}')(...Object.values(bindings))
-  const app = Vue.createApp({ render, setup: () => ({ row, ...selection, ...methods,
+  const indexSource = source.slice(source.indexOf('const selectedSkuIDsByParent ='), source.indexOf('function isPdfProductSelected('))
+  const methods = new Function(...Object.keys(bindings), 'computed', indexSource + ['isPdfProductSpecSelected', 'productSpecSelectionIssueForFamily', 'resolveProductSpecSelectionIssue', 'togglePdfProductSpec'].map(viewFunction).join('\n') + '\nreturn {isPdfProductSpecSelected,productSpecSelectionIssueForFamily,resolveProductSpecSelectionIssue,togglePdfProductSpec}')(...Object.values(bindings), Vue.computed)
+  const app = Vue.createApp({ render, components: { PriceListAmountInput: () => null }, setup: () => ({ row, ...selection, ...methods,
     priceListResolvedTemplateForItem: () => ({ pricing_mode: 'pricing_rule' }),
     priceListProductSpecPricingResolution: () => ({}), priceListProductFixedTiers: () => [],
     priceListProductSpecPricingWarning: () => '', priceListProductTierTemplateWarning: () => '',

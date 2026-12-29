@@ -1524,6 +1524,10 @@ function compareVersionNumbers(a, b) {
 function compareBeanListVersionOption(a, b) {
   const ownerDelta = Number(!!a?.is_customer_owned) - Number(!!b?.is_customer_owned)
   if (ownerDelta) return ownerDelta
+  if ((a?.current_table || b?.current_table) && beanListVersionGroupIdentity(a).key === beanListVersionGroupIdentity(b).key) {
+    if (Boolean(a.current_table) !== Boolean(b.current_table)) return a.current_table ? 1 : -1
+    if (Boolean(a.is_default) !== Boolean(b.is_default)) return a.is_default ? 1 : -1
+  }
   if (a?.release_id && a.release_id === b?.release_id && Boolean(a.is_default_table) !== Boolean(b.is_default_table)) {
     return a.is_default_table ? 1 : -1
   }
@@ -1750,6 +1754,7 @@ export function rowUsesStaleBeanListPublication(row, options, listType = product
   const publicationID = toInt(row?.bean_list_publication_id)
   if (publicationID <= 0) return false
   const selected = (options || []).find(item => toInt(item?.id) === publicationID)
+  if (selected?.current_table) return false
   const sameOwnerOptions = selected
     ? (options || []).filter(item => Boolean(item?.is_customer_owned) === Boolean(selected.is_customer_owned))
     : options

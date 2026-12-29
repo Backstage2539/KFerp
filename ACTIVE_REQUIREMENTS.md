@@ -1,3 +1,9 @@
+### PR-864-PUBLIC-PRICE-LIST
+
+- 分支 codex/public-price-list-publish，Van 验收。公共价格表按当前表发布与固定价输入优化。
+- DEV-PR864-PUBLISH 等待本表试算完成并仅提交当前表，保留其他表的草稿与发布记录。DEV-PR864-CATALOG 兼容整批历史版本，录单及恢复按表保留有效报价。DEV-PR864-INPUT 固定价连续输入时避免逐键整表计算。
+- Chrome 已复现并验证修复。40 项定向测试、103 个 Go 测试包、2,437 项 Vue 测试及构建通过。目标为 develop 和开发环境 ERP，Van 业务验收待确认。见 orderapp-remote/docs/acceptance/2026-12-30-public-price-list.md。
+
 ### PR-863-ORDER-PRICE-PRODUCTION
 
 - 分支 codex/order-unit-price-production，Van 验收。内部员工可更正未发货、未对账无库存代发订单原行单价，已排产仅可改价，生产数量、规格和加工安排不变。

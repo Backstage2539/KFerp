@@ -355,6 +355,7 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 			       b.changelog,
 			       true AS is_customer_owned,
 			       (b.group_rank=1 AND (b.classification_template_id > 0 OR NOT b.has_classified_publication)) AS is_default,
+			       b.group_rank,
 			       b.price_list_group_key,
 			       b.has_classified_publication
 			FROM customer_ranked b
@@ -399,7 +400,8 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 			       b.published_at,
 			       b.changelog,
 			       (b.group_rank=1 AND (b.classification_template_id > 0 OR NOT b.has_classified_publication)) AS is_default,
-			       b.price_list_group_key
+			       b.price_list_group_key,
+			       b.group_rank
 			FROM official_ranked b
 		),
 		global_public_versions AS (
@@ -415,7 +417,8 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 			       o.changelog,
 			       false AS is_customer_owned,
 			       o.is_default,
-			       o.price_list_group_key
+			       o.price_list_group_key,
+			       o.group_rank
 			FROM official_versions o
 		),
 		public_fallback AS (
@@ -431,7 +434,8 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 			       o.changelog,
 			       false AS is_customer_owned,
 			       o.is_default,
-			       o.price_list_group_key
+			       o.price_list_group_key,
+			       o.group_rank
 			FROM active_customers c
 			CROSS JOIN official_versions o
 			WHERE NOT EXISTS (
@@ -442,18 +446,18 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 				       OR (cv.classification_template_id=0 AND NOT cv.has_classified_publication))
 			)
 		)
-		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
+		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default, group_rank
 		FROM customer_versions
 		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
 		UNION ALL
-		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
+		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default, group_rank
 		FROM global_public_versions
 		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
 		UNION ALL
-		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default
+		SELECT customer_id, list_type, product_type_category_id, product_type_name, classification_template_id, classification_template_name, id, version_no, published_at, changelog, is_customer_owned, is_default, group_rank
 		FROM public_fallback
 		WHERE ($2::bigint[] IS NULL OR id=ANY($2))
-		ORDER BY customer_id, list_type, classification_template_id, is_customer_owned DESC, is_default DESC, published_at DESC, id DESC
+		ORDER BY customer_id, list_type, classification_template_id, is_customer_owned DESC, group_rank
 	`, r.schema)
 	rows, err := r.pool.Query(ctx, q, r.entryCustomerID, r.entryPublicationIDs)
 	if err != nil {
@@ -463,7 +467,7 @@ func (r Repository) fetchOrderBeanListVersionOptions(ctx context.Context) ([]sal
 	out := make([]salesapp.BeanListVersionOption, 0)
 	for rows.Next() {
 		var row salesapp.BeanListVersionOption
-		if err := rows.Scan(&row.CustomerID, &row.ListType, &row.ProductTypeCategoryID, &row.ProductTypeName, &row.ClassificationTemplateID, &row.ClassificationTemplateName, &row.ID, &row.VersionNo, &row.PublishedAt, &row.Changelog, &row.IsCustomerOwned, &row.IsDefault); err != nil {
+		if err := rows.Scan(&row.CustomerID, &row.ListType, &row.ProductTypeCategoryID, &row.ProductTypeName, &row.ClassificationTemplateID, &row.ClassificationTemplateName, &row.ID, &row.VersionNo, &row.PublishedAt, &row.Changelog, &row.IsCustomerOwned, &row.IsDefault, nil); err != nil {
 			return nil, err
 		}
 		ownerLabel := "公共豆单"
