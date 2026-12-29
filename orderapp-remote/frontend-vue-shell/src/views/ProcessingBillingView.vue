@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <ProductionReturnLink :source="viewParams.return_navigation" />
     <section v-if="!billingAccessDenied" class="panel">
       <div class="panel-head">
         <div>
@@ -136,12 +137,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 
+import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
 import { customerOptionMeta } from '../lib/workspace-mode'
 import { processingBatchSummaries } from '../lib/processing-batch-summary'
 import { basisLabel } from '../lib/processing-fee-basis'
 
 const props = defineProps({
+  viewParams: { type: Object, default: () => ({}) },
   customerContextId: { type: Number, default: 0 },
   customerContextLabel: { type: String, default: '' },
 })

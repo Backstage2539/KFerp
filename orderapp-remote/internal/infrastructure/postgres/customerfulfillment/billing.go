@@ -30,7 +30,7 @@ type billingReader interface {
 }
 
 func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQuery) (app.BillingPage, error) {
-	includeProcessing := query.IncludePurchaseProcessing && (query.FeeType == "" || query.FeeType == purchaseProcessingCharge)
+	includeProcessing := query.IncludePurchaseProcessing
 	if includeProcessing {
 		capabilities, err := r.listCustomerCapabilityCodes(ctx, query.CustomerID)
 		if err != nil {
@@ -43,33 +43,51 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		return app.BillingPage{}, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := r.loadUnbilledCharges(ctx, tx, query)
+	// Options describe the entire date range, including other types and pages.
+	allTypes := query
+	allTypes.FeeType = ""
+	rows, err := r.loadUnbilledCharges(ctx, tx, allTypes)
 	if err != nil {
 		return app.BillingPage{}, err
 	}
-	selectable := len(rows)
-	var pending map[int64]pendingDripWork
-	if includeProcessing && relationExists(ctx, tx, r.schema+".order_purchase_processing") {
-		var processing []app.BillingCharge
-		processing, pending, err = r.unbilledDripRows(ctx, tx, query)
+	sales := salespg.NewRepository(r.pool, r.schema)
+	if includeProcessing && relationExists(ctx, tx, r.schema+".processing_job_requests") &&
+		relationExists(ctx, tx, r.schema+".customer_processing_production_demands") &&
+		relationExists(ctx, tx, r.schema+".processing_billing_work_orders") && relationExists(ctx, tx, r.schema+".work_orders") {
+		work, err := sales.UnbilledProcessingWork(ctx, tx, query.CustomerID, query.DateFrom, query.DateTo)
 		if err != nil {
 			return app.BillingPage{}, err
 		}
-		rows = append(rows, processing...)
+		rows = appendProcessingCharges(rows, work)
 	}
-	sortBillingCharges(rows)
-	page := pageBillingCharges(rows, query.Page, query.Limit)
-	page.SelectableTotal = selectable
-	for i := range page.Rows {
-		row := &page.Rows[i]
-		if row.SourceType == "purchase_processing_item" {
-			if work, ok := pending[row.SourceID]; ok {
-				amount, err := salespg.NewRepository(r.pool, r.schema).UnbilledPurchaseProcessingAmount(ctx, tx, query.CustomerID, work.version, work.ids)
+	if includeProcessing && relationExists(ctx, tx, r.schema+".order_purchase_processing") {
+		processing, pending, err := r.unbilledDripRows(ctx, tx, query)
+		if err != nil {
+			return app.BillingPage{}, err
+		}
+		// Only completed work contributes to the filtered subtotal, even
+		// when its sales order falls beyond the visible page.
+		if query.FeeType == "" || query.FeeType == purchaseProcessingCharge {
+			for i := range processing {
+				row := &processing[i]
+				work, ok := pending[row.SourceID]
+				if !ok {
+					continue
+				}
+				amount, err := sales.UnbilledPurchaseProcessingAmount(ctx, tx, query.CustomerID, work.version, work.ids)
 				if err != nil {
 					return app.BillingPage{}, err
 				}
 				row.DisplayAmountCents = int64(math.Round(amount * 100))
 			}
+		}
+		rows = append(rows, processing...)
+	}
+	sortBillingCharges(rows)
+	page := filterBillingCharges(rows, query)
+	for i := range page.Rows {
+		row := &page.Rows[i]
+		if row.Processing != nil || row.SourceType == "purchase_processing_item" {
 			continue
 		}
 		line := app.SettlementLineSummary{ChargeType: row.ChargeType, SourceType: row.SourceType, SourceID: row.SourceID, AmountCents: row.DueCents}
@@ -80,6 +98,9 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		if detail != nil && detail.OrderID > 0 {
 			row.Detail = detail
 		}
+	}
+	if err := r.attachBillingServiceFees(ctx, tx, query.CustomerID, page.Rows); err != nil {
+		return app.BillingPage{}, err
 	}
 	return page, nil
 }

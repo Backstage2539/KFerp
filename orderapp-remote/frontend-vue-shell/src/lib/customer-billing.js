@@ -70,7 +70,7 @@ export function visibleChargeSelection(rows = [], selected = new Set()) {
 }
 
 export function isSelectableBillingRow(row) {
-  if (row?.charge_type === 'purchase_processing') return false
+  if (row?.charge_type === 'purchase_processing' || row?.charge_type === 'processing_work') return false
   const amount = row?.due_cents ?? row?.amount_cents
   return row?.confirmation_status !== 'pending_billing' && (amount === undefined || Number(amount) > 0)
 }

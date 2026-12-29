@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	app "orderapp/internal/application/sales"
 )
 
-func TestDynamicProcessingBillingActualReceiptsAndLockedParent(t *testing.T) {
+func dynamicProcessingBillingFixture(t *testing.T) (*pgxpool.Pool, string, app.OutsourceTemplate) {
+	t.Helper()
 	pool, s := processingBillingFixture(t)
 	ctx := context.Background()
 	exec := func(query string, args ...any) {
@@ -73,6 +76,13 @@ func TestDynamicProcessingBillingActualReceiptsAndLockedParent(t *testing.T) {
 	if err := app.NewService(repo).SaveOutsourceTemplate(ctx, cmd); err != nil {
 		t.Fatal(err)
 	}
+	return pool, s, tpl
+}
+
+func TestDynamicProcessingBillingActualReceiptsAndLockedParent(t *testing.T) {
+	pool, s, tpl := dynamicProcessingBillingFixture(t)
+	ctx := context.Background()
+	repo := NewRepository(pool, s)
 	rows, err := repo.ListProcessingBillingCandidates(ctx, 19)
 	if err != nil || len(rows) != 1 || rows[0].WorkOrderID != 100 {
 		t.Fatalf("only parent should be billable: %v %v", rows, err)
