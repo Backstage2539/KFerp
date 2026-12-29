@@ -676,7 +676,7 @@
                     :class="{ active: selectedBomVariant === variant }"
                     :aria-pressed="selectedBomVariant === variant"
                     @click="selectBomVariant(variant)">
-                    {{ variant.name || variant.spec_name || variant.spec_key }} · 1 {{ variant.inventory_unit }}<template v-if="variant.is_default"> · 默认</template>
+                    {{ variant.name || variant.spec_name || variant.spec_key }} <span class="bom-variant-unit">· 1 {{ variant.inventory_unit }}</span><template v-if="variant.is_default"> · 默认</template>
                   </button>
                   <button
                     v-if="canEditCurrentBomItems"
@@ -3542,6 +3542,8 @@ async function saveProductionBomRecord() {
       const workspaceRecipe = isSpecGroupOutput
         ? { variants: validatedProductionBomDraftVariantPayloads() }
         : { items: detailItems.value.map(productionBomDraftItemPayloadFromItem) }
+      // Saving rebuilds the version rows, but existing and newly added specifications keep their keys.
+      const selectedSpecKey = isSpecGroupOutput ? selectedBomVariant.value?.spec_key : null
       const workspaceBody = {
         ...payload,
         ...workspaceRecipe,
@@ -3566,6 +3568,10 @@ async function saveProductionBomRecord() {
       const savedRecord = productionBoms.value.find((row) => Number(row.id || row.production_bom_id || 0) === savedBomID)
         || { ...saved, id: savedBomID, production_bom_id: savedBomID }
       await openEditProductionBomRecord(savedRecord)
+      if (selectedSpecKey && !replacement && currentProductionBomID.value === sourceBomID) {
+        const selected = bomVariants.value.find(row => row.spec_key === selectedSpecKey)
+        if (selected && selected !== selectedBomVariant.value) selectBomVariant(selected)
+      }
       ok.value = replacement
         ? '已创建替代 BOM 草稿；原已发布 BOM 与历史版本保持不变'
         : '已保存 BOM 草稿；发布仍需单独操作'
@@ -3940,6 +3946,7 @@ tbody tr.active { background: #f3f7fb; }
 .version-row-list, .bom-variant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
 .bom-spec-group-panel > .section-title-row > button { flex: none; white-space: nowrap; }
 .bom-variant-tabs.editable { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.bom-variant-unit { display: inline-block; }
 .bom-variant-row { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
 .bom-variant-tab { position: relative; min-width: 0; flex: 1; }
 .bom-variant-tabs.editable .secondary { width: 100%; text-align: left; }
@@ -4031,6 +4038,7 @@ tbody tr.active { background: #f3f7fb; }
   .bom-settings-drawer { width: 100vw; padding: 12px; }
   .bom-settings-detail, .bom-spec-group-panel { padding: 8px; }
   .bom-variant-row { gap: 6px; }
+  .identity-action-spacer, .reapply-action-spacer { display: none; }
   .bom-create-spec-row { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; gap: 10px; }
   .bom-create-spec-row > label:first-child, .bom-create-spec-actions { grid-column: 1 / -1; }
   .bom-create-spec-actions { justify-content: space-between; }

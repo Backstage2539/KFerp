@@ -35,6 +35,7 @@ async function mount(t, status = 'draft') {
       const body = JSON.parse(init.body)
       writes.push({ method: init.method, path, body })
       variants = structuredClone(body.variants).sort((a, b) => a.sort_order - b.sort_order)
+        .map((row, index) => ({ ...row, bom_variant_id: 100 + index }))
       data = bom
     }
     return { ok: true, status: 200, json: async () => data }
@@ -163,4 +164,24 @@ test('草稿移动当前项或其他项不切换编辑对象，保存一次按�
     [21, '中袋', false, 'BAR-1', 10, 31], [22, '500g', false, 'BAR-2', 20, 32], [20, '100g', true, 'BAR-0', 30, 30],
   ])
   assert.match(tabs()[2].textContent, /100g.*默认/)
+  assert.equal(nameInput().value, '中袋')
+})
+
+test('移动新增规格后可准确删除相邻规格，保存时保留选中的新规格', async t => {
+  const writes = await mount(t)
+  button('添加规格').click()
+  await flush()
+  nameInput().value = '大袋'
+  nameInput().dispatchEvent(new Event('input'))
+  await flush()
+  moves('上')[3].click()
+  await flush()
+  removeButtons()[3].click()
+  await flush()
+  assert.equal(nameInput().value, '大袋')
+  assert.equal(writes.length, 0)
+  button('保存 BOM 草稿').click()
+  await flush()
+  assert.deepEqual(writes[0].body.variants.map(v => [v.spec_key, v.sort_order]), [['spec-1', 10], ['spec-2', 20], ['spec-4', 30]])
+  assert.equal(nameInput().value, '大袋')
 })
