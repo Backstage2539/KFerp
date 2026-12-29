@@ -7,7 +7,8 @@ test('fulfillment settings preserve both modes and require explicit fee amounts'
   const form = fulfillmentSettingsForm(data)
   assert.equal(form.modes.length, 2)
   assert.equal(form.modes[0].fixed_fee, '3.00')
-  assert.equal(fulfillmentSettingsPayload(form).modes[0].per_package_fee_cents, 50)
+  assert.equal('per_package_fee' in form.modes[0], false)
+  assert.equal('per_package_fee_cents' in fulfillmentSettingsPayload(form).modes[0], false)
   form.modes[0].fixed_fee = ''
   assert.throws(() => fulfillmentSettingsPayload(form), /明确填写/)
   form.modes[0].fixed_fee = '0'
@@ -43,7 +44,6 @@ test('unified save carries each enabled mode policy revision without ordinary sa
 test('disabled mode does not validate or submit its hidden configuration', () => {
   const form = fulfillmentSettingsForm({ customer_id: 147 })
   form.modes[0].fixed_fee = '-1'
-  form.modes[0].per_package_fee = 'bad'
   form.modes[0].surcharge = 'bad'
   assert.deepEqual(fulfillmentSettingsPayload(form).modes[0], { mode: 'stock', enabled: false })
 })

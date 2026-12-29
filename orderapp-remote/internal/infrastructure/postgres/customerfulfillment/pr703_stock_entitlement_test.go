@@ -140,7 +140,7 @@ func TestPR703RetainedSaleReservesConvertsAndBlocksShipment(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if !preview.CanSubmit || preview.StockReady || preview.TotalAmount != 0 || preview.Fees == nil || preview.Fees.NetWeightG != 5448 || preview.Fees.ServiceFeeCents != 900 || preview.Fees.ShippingFeeCents != 0 || preview.Fees.Freight == nil || preview.Fees.Freight.EstimatedTotalCents != 1800 || preview.PriceQuoteToken == "" || preview.FeeQuoteToken == "" {
+	if !preview.CanSubmit || preview.StockReady || preview.TotalAmount != 0 || preview.Fees == nil || preview.Fees.NetWeightG != 5448 || preview.Fees.ServiceFeeCents != 300 || preview.Fees.ShippingFeeCents != 0 || preview.Fees.Freight == nil || preview.Fees.Freight.EstimatedTotalCents != 1800 || preview.PriceQuoteToken == "" || preview.FeeQuoteToken == "" {
 		t.Fatalf("real service pending preview=%+v", preview)
 	}
 	cmd.PriceQuoteToken, cmd.FeeQuoteToken = preview.PriceQuoteToken, "tampered-fee-token"
@@ -341,7 +341,7 @@ func configurePR703StockFees(t *testing.T, pool *pgxpool.Pool, schema string, bo
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = repo.SaveFulfillmentSettings(ctx, app.SaveFulfillmentSettingsCommand{Actor: "employee:703", ExpectedRevision: settings.Revision, Settings: app.FulfillmentSettings{CustomerID: 501, Modes: []app.FulfillmentModeSettings{{Mode: "stock", Enabled: true, WarehouseCode: "DEV-E2E-A1", FeeConfigured: true, FixedFeeCents: 300, PerPackageFeeCents: 50, ShippingTemplateID: tm.ID}}}})
+	_, e = repo.SaveFulfillmentSettings(ctx, app.SaveFulfillmentSettingsCommand{Actor: "employee:703", ExpectedRevision: settings.Revision, Settings: app.FulfillmentSettings{CustomerID: 501, Modes: []app.FulfillmentModeSettings{{Mode: "stock", Enabled: true, WarehouseCode: "DEV-E2E-A1", FeeConfigured: true, FixedFeeCents: 300, ShippingTemplateID: tm.ID}}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -653,7 +653,7 @@ func TestPR703OnDemandRealServiceUsesPublicFixedPriceAndCreatesSalesOrder(t *tes
 	if e != nil {
 		t.Fatalf("real on-demand preview: %v", e)
 	}
-	if !preview.CanSubmit || preview.TotalAmount != 360 || len(preview.Items) != 1 || preview.Items[0].UnitPrice != 30 || preview.Fees == nil || preview.Fees.ServiceFeeCents != 900 || preview.Fees.ShippingFeeCents != 0 || preview.Fees.Freight == nil || preview.Fees.Freight.EstimatedTotalCents != 1400 {
+	if !preview.CanSubmit || preview.TotalAmount != 360 || len(preview.Items) != 1 || preview.Items[0].UnitPrice != 30 || preview.Fees == nil || preview.Fees.ServiceFeeCents != 300 || preview.Fees.ShippingFeeCents != 0 || preview.Fees.Freight == nil || preview.Fees.Freight.EstimatedTotalCents != 1400 {
 		t.Fatalf("real on-demand preview=%+v", preview)
 	}
 	cmd.PriceQuoteToken, cmd.FeeQuoteToken = preview.PriceQuoteToken, preview.FeeQuoteToken
@@ -676,15 +676,15 @@ func TestPR703OnDemandRealServiceUsesPublicFixedPriceAndCreatesSalesOrder(t *tes
 	if e = pool.QueryRow(ctx, fmt.Sprintf(`SELECT SUM(amount) FROM %s.customer_fee_items WHERE source_type='order' AND source_id=$1 AND fee_type='direct_ship_service'`, schema), request.OrderID).Scan(&fee); e != nil {
 		t.Fatal(e)
 	}
-	if request.Freight == nil || request.Freight.ServiceFeeCents != 900 || request.Freight.ServiceDueCents != 900 {
+	if request.Freight == nil || request.Freight.ServiceFeeCents != 300 || request.Freight.ServiceDueCents != 300 {
 		t.Fatalf("service payable %+v", request.Freight)
 	}
-	if goods != 360 || shipping != 0 || grand != 360 || fee != 9 || modeName != "on_demand" || qty != 12 || linePrice != 30 {
+	if goods != 360 || shipping != 0 || grand != 360 || fee != 3 || modeName != "on_demand" || qty != 12 || linePrice != 30 {
 		t.Fatalf("on-demand persisted goods=%v freight=%v grand=%v service=%v mode=%s qty%d price%v", goods, shipping, grand, fee, modeName, qty, linePrice)
 	}
 	assertMiniDirectShipCount(t, pool, schema, "customer_stock_supply_reservations", "customer_id=501", 0)
 	assertMiniDirectShipCount(t, pool, schema, "customer_direct_ship_request_allocations", "request_id="+fmt.Sprint(request.ID), 0)
-	t.Logf("real app.Service->sales.SaveOrder %s: public fixed30 x12 =360, service9 + pending freight estimate14, goods/pricing snapshots frozen, no stock entitlement consumption", request.OrderNo)
+	t.Logf("real app.Service->sales.SaveOrder %s: public fixed30 x12 =360, service3 + pending freight estimate14, goods/pricing snapshots frozen, no stock entitlement consumption", request.OrderNo)
 }
 
 func TestPR703InternalOrderListIncludesRetainedSaleAndDropshipWithoutCustomerLogin(t *testing.T) {

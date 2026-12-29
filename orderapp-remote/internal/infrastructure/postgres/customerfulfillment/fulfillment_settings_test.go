@@ -23,7 +23,7 @@ func TestFulfillmentSettingsPersistValidateWarehouseQuoteAndBillOnce(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := app.FulfillmentSettings{CustomerID: customerID, Modes: []app.FulfillmentModeSettings{{Mode: "stock", Enabled: true, WarehouseCode: "fees-other", FeeConfigured: true, FixedFeeCents: 300, PerPackageFeeCents: 50, ShippingTemplateID: tm.ID}}}
+	settings := app.FulfillmentSettings{CustomerID: customerID, Modes: []app.FulfillmentModeSettings{{Mode: "stock", Enabled: true, WarehouseCode: "fees-other", FeeConfigured: true, FixedFeeCents: 300, ShippingTemplateID: tm.ID}}}
 	if _, err = r.SaveFulfillmentSettings(ctx, app.SaveFulfillmentSettingsCommand{Actor: "tester", Settings: settings}); err == nil {
 		t.Fatal("foreign warehouse accepted")
 	}
@@ -42,11 +42,15 @@ func TestFulfillmentSettingsPersistValidateWarehouseQuoteAndBillOnce(t *testing.
 		t.Fatal(err)
 	}
 	specID, variantID := seedManualFreightWeight(t, pool, schema, productID, 454)
+	// A customer saved before the fixed-only rule must get the new rate without resaving.
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_fulfillment_settings SET modes_json=jsonb_set(modes_json,'{0,per_package_fee_cents}','50') WHERE customer_id=$1`, schema), customerID); err != nil {
+		t.Fatal(err)
+	}
 	quote, err := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: customerID, FulfillmentMode: "stock", Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: productID, BomSpecID: specID, BomVariantID: variantID, Qty: 12}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if quote.NetWeightG != 5448 || quote.ServiceFeeCents != 900 || quote.ShippingFeeCents != 0 || quote.Freight == nil || quote.Freight.EstimatedTotalCents != 1800 {
+	if quote.NetWeightG != 5448 || quote.ServiceFeeCents != 300 || quote.CalculatedServiceFeeCents != 300 || quote.PerPackageFeeCents != 0 || quote.ShippingFeeCents != 0 || quote.Freight == nil || quote.Freight.EstimatedTotalCents != 1800 {
 		t.Fatalf("quote=%+v", quote)
 	}
 	if err = pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.orders(order_no,customer_id,total_amount,grand_total) VALUES('FEE-ONCE',$1,0,0) RETURNING id`, schema), customerID).Scan(&orderID); err != nil {
@@ -74,7 +78,7 @@ func TestFulfillmentSettingsPersistValidateWarehouseQuoteAndBillOnce(t *testing.
 	if err = pool.QueryRow(ctx, fmt.Sprintf(`SELECT shipping_amount::float8,grand_total::float8 FROM %s.orders WHERE id=$1`, schema), orderID).Scan(&ship, &total); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || fee != 9 || ship != 0 || total != 0 {
+	if count != 1 || fee != 3 || ship != 0 || total != 0 {
 		t.Fatalf("count=%d fee=%v ship=%v total=%v", count, fee, ship, total)
 	}
 	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.orders SET shipping_amount=99 WHERE id=$1`, schema), orderID); err == nil {

@@ -55,3 +55,27 @@ func TestFulfillmentSettingsAPIScopesCustomerAndReturnsFeeBreakdown(t *testing.T
 		t.Fatalf("scope=%+v %+v %+v", s.saved, s.quote, s.template)
 	}
 }
+
+func TestFulfillmentSettingsAPIIgnoresRetiredPackageFee(t *testing.T) {
+	s := &fulfillmentSettingsAPIStub{}
+	e := echo.New()
+	registerFulfillmentSettingsRoutes(e, s)
+	body := `{"expected_revision":5,"defaults_revision":8,"modes":[
+		{"mode":"on_demand","enabled":true,"fee_configured":true,"fixed_fee_cents":0,
+		"per_package_fee_cents":99,"inherited_fields":["per_package_fee_cents","shipping_template_id"],
+		"field_sources":{"per_package_fee_cents":"default","shipping_template_id":"default"},
+		"shipping_policy":{"surcharge_cents":300,"expected_revision":2}}
+	]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/customer-fulfillment/147/settings", strings.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "per_package_fee_cents") || len(s.saved.Settings.Modes) != 1 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	mode := s.saved.Settings.Modes[0]
+	if s.saved.ExpectedRevision != 5 || s.saved.Settings.DefaultsRevision != 8 || mode.Mode != "on_demand" || !mode.Enabled || !mode.FeeConfigured || mode.FixedFeeCents != 0 ||
+		len(mode.InheritedFields) != 1 || mode.InheritedFields[0] != "shipping_template_id" || mode.ShippingPolicy == nil || mode.ShippingPolicy.SurchargeCents != 300 || mode.ShippingPolicy.ExpectedRevision == nil || *mode.ShippingPolicy.ExpectedRevision != 2 {
+		t.Fatalf("settings changed: %+v", s.saved)
+	}
+}

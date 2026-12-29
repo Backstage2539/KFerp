@@ -22,6 +22,12 @@
 - DEV-PR862-ORDER 分离履约下单和生产安排，保留配方、报价和权限校验。DEV-PR862-PLAN 生产计划核料、按可做量安排并防重复。DEV-PR862-VIEW 更新履约和生产入口及操作手册。
 - 已通过常规 Go、Vue 测试和构建，另用隔离库与浏览器验证。目标为 develop 的 ERP 开发环境，生产与小程序不发布。详见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-order-planning.md。
 
+### PR-861-FULFILLMENT-FIXED-FEE
+
+- 分支 codex/fulfillment-fixed-fee，按 Van 追加要求，与最新 develop 合并后同步 main 并发布生产环境，业务验收由 Van 确认。
+- DEV-PR861-FORM 库存代发和现做现发直接改值，保留未改字段继承和全部恢复默认。DEV-PR861-FEE 客户和共享默认移除按包装件服务费，新单只按每单固定费计算，保留历史快照。
+- Go 单元及 HTTP 7 项、隔离数据库及相关订单回归 42 项、常规 102 个 Go 测试包，Vue 2,427 项及构建、Chrome 四种宽度、小程序类型检查及 891 项、生产配置 36 页包校验通过。微信不上传或发布。见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-fixed-fee.md。
+
 ### PR-860-PENDING-PROCESSING
 
 - 分支 codex/pending-processing-discovery，Van 验收。在生产计划与生产流程的选需求页查询已提交但缺料未安排的客户加工母单，单独列出未安排数量及上次核料缺口，防止误排。

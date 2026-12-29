@@ -37,7 +37,7 @@ func (s *Service) SaveFulfillmentDefaults(ctx context.Context, c SaveFulfillment
 	return r.SaveFulfillmentDefaults(ctx, c)
 }
 func FulfillmentDefaultFields() []string {
-	return []string{"fixed_fee_cents", "per_package_fee_cents", "shipping_template_id", "shipping_surcharge_cents", "shipping_free"}
+	return []string{"fixed_fee_cents", "shipping_template_id", "shipping_surcharge_cents", "shipping_free"}
 }
 func ValidateFulfillmentInheritedFields(fields []string) error {
 	allowed := map[string]bool{}
@@ -76,14 +76,7 @@ func ResolveFulfillmentModeDefaults(m, d FulfillmentModeSettings) FulfillmentMod
 		switch f {
 		case "fixed_fee_cents":
 			m.FixedFeeCents = d.FixedFeeCents
-			if !d.FeeConfigured {
-				m.FeeConfigured = false
-			}
-		case "per_package_fee_cents":
-			m.PerPackageFeeCents = d.PerPackageFeeCents
-			if !d.FeeConfigured {
-				m.FeeConfigured = false
-			}
+			m.FeeConfigured = d.FeeConfigured
 		case "shipping_template_id":
 			m.ShippingPolicy.TemplateID = d.ShippingTemplateID
 		case "shipping_free":
@@ -95,17 +88,6 @@ func ResolveFulfillmentModeDefaults(m, d FulfillmentModeSettings) FulfillmentMod
 			}
 		}
 	}
-	if containsDefaultField(m.InheritedFields, "fixed_fee_cents") && containsDefaultField(m.InheritedFields, "per_package_fee_cents") {
-		m.FeeConfigured = d.FeeConfigured
-	}
 	m.ShippingTemplateID, m.ShippingFree = m.ShippingPolicy.TemplateID, m.ShippingPolicy.FreeShipping
 	return m
-}
-func containsDefaultField(fields []string, field string) bool {
-	for _, f := range fields {
-		if f == field {
-			return true
-		}
-	}
-	return false
 }

@@ -459,11 +459,10 @@ func (r *Repository) QuoteFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, c ap
 			return out, fmt.Errorf("员工调整费用必须填写原因")
 		}
 	}
-	if qty <= 0 || qty > 1000000 || mode.PerPackageFeeCents > freightdomain.MaxCents/qty {
+	if qty <= 0 || qty > 1000000 {
 		return out, fmt.Errorf("服务费超出范围")
 	}
-	service := mode.FixedFeeCents + mode.PerPackageFeeCents*qty
-	out = app.FulfillmentFeeQuote{CustomerID: c.CustomerID, FulfillmentMode: c.FulfillmentMode, SettingsRevision: s.Revision, ShippingTemplateID: f.TemplateID, ShippingTemplateRevision: f.TemplateRevision, Province: c.Province, City: c.City, District: c.District, PackageQty: qty, NetWeightG: grams, PackagingWeightG: f.PackagingWeightG, ChargeableWeightG: f.Estimate.WeightG, FixedFeeCents: mode.FixedFeeCents, PerPackageFeeCents: mode.PerPackageFeeCents, CalculatedServiceFeeCents: service, ServiceFeeCents: service, CalculatedShippingFeeCents: f.EstimatedTotalCents, Freight: &f}
+	out = app.FulfillmentFeeQuote{CustomerID: c.CustomerID, FulfillmentMode: c.FulfillmentMode, SettingsRevision: s.Revision, ShippingTemplateID: f.TemplateID, ShippingTemplateRevision: f.TemplateRevision, Province: c.Province, City: c.City, District: c.District, PackageQty: qty, NetWeightG: grams, PackagingWeightG: f.PackagingWeightG, ChargeableWeightG: f.Estimate.WeightG, FixedFeeCents: mode.FixedFeeCents, CalculatedServiceFeeCents: mode.FixedFeeCents, ServiceFeeCents: mode.FixedFeeCents, CalculatedShippingFeeCents: f.EstimatedTotalCents, Freight: &f}
 	if c.ServiceOverrideCents != nil {
 		out.ServiceFeeCents = *c.ServiceOverrideCents
 	}

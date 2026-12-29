@@ -35,6 +35,86 @@ async function loadComponent(relative) {
 const response = data => ({ok:true,status:200,json:async()=>data})
 async function flush(){for(let i=0;i<5;i++){await nextTick();await new Promise(r=>setImmediate(r))}}
 const button = text => [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text)
+const inheritedRules = ['fixed_fee_cents', 'shipping_template_id', 'shipping_surcharge_cents', 'shipping_free']
+const sampleModes = ['stock', 'on_demand'].map(mode => ({
+  mode, enabled: true, warehouse_code: mode === 'stock' ? 'own' : '',
+  fee_configured: true, fixed_fee_cents: 300, per_package_fee_cents: 85,
+  inherited_fields: [...inheritedRules, 'per_package_fee_cents'],
+  shipping_template_id: 7, shipping_free: true,
+  shipping_policy: { template_id: 7, surcharge_cents: 150, free_shipping: true, revision: 9 }
+}))
+const templates = [7, 8].map(id => ({ id, name: '运费模板' + id, active: true, revision: 1 }))
+
+test('两种代发直接编辑规则，只取消已改项的继承，整组恢复不影响仓库', async t => {
+  const { component } = await loadComponent('../components/CustomerFulfillmentSettings.vue')
+  const saved = []
+  const defaults = { modes: sampleModes, revision: 2 }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/stock/warehouses')) return response({ rows: [{ customer_id: 8, kind: 'finished', code: 'own' }] })
+    if (options.method === 'PUT') saved.push(JSON.parse(options.body))
+    return response({ customer_id: 8, revision: 5, defaults, defaults_revision: 2, modes: sampleModes, shipping_templates: templates })
+  })
+  const app = createApp(component, { customerId: 8, embedded: true })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  const [stock, demand] = [...document.querySelectorAll('fieldset')].filter(row => row.textContent.includes('每单固定服务费'))
+  const control = (row, text) => [...row.querySelectorAll('label')].find(label => label.textContent.includes(text)).querySelector('select,input')
+  for (const row of [stock, demand]) {
+    assert.equal(row.querySelectorAll('input[type=checkbox]').length, 2, '只保留启用和包邮')
+    assert.doesNotMatch(row.textContent, /包装件|使用默认包邮|自定义 5 项/)
+    for (const text of ['默认运费模板', '每票固定附加运费', '客户包邮', '每单固定服务费']) assert.equal(control(row, text).disabled, false)
+  }
+  const edit = (row, text, value) => {
+    const el = control(row, text)
+    el.value = value
+    el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+  }
+  edit(stock, '每单固定服务费', '0')
+  control(stock, '客户包邮').click()
+  edit(demand, '默认运费模板', '8')
+  edit(demand, '每票固定附加运费', '2.45')
+  await flush()
+  assert.match(stock.textContent, /自定义 2 项/)
+  assert.match(demand.textContent, /自定义 2 项/)
+  button('保存履约设置').click()
+  await flush()
+  const [a, b] = saved[0].modes
+  assert.deepEqual(a.inherited_fields, ['shipping_template_id', 'shipping_surcharge_cents'])
+  assert.equal(a.fixed_fee_cents, 0)
+  assert.equal(a.shipping_policy.free_shipping, false)
+  assert.deepEqual(b.inherited_fields, ['fixed_fee_cents', 'shipping_free'])
+  assert.deepEqual(b.shipping_policy, { template_id: 8, surcharge_cents: 245, free_shipping: true, expected_revision: 9 })
+  assert.doesNotMatch(JSON.stringify(saved), /per_package_fee/)
+  edit(stock, '每单固定服务费', '5')
+  button('全部恢复默认').click()
+  await flush()
+  assert.equal(control(stock, '每单固定服务费').value, '3.00')
+  assert.equal(control(stock, '客户成品仓').value, 'own')
+  button('保存履约设置').click()
+  await flush()
+  assert.deepEqual(saved[1].modes[0].inherited_fields, inheritedRules)
+})
+
+test('共享默认只需每单固定服务费，旧的包装件费不展示也不提交', async t => {
+  const { component } = await loadComponent('../components/FulfillmentDefaultsEditor.vue')
+  let saved
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/shipping-templates')) return response({ templates })
+    if (options.method === 'PUT') saved = JSON.parse(options.body)
+    return response({ modes: sampleModes, revision: 2 })
+  })
+  const app = createApp(component)
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  assert.doesNotMatch(document.body.textContent, /包装件/)
+  button('保存共享默认配置').click()
+  await flush()
+  assert.deepEqual(saved.modes.map(m => m.fixed_fee_cents), [300, 300])
+  assert.doesNotMatch(JSON.stringify(saved), /per_package_fee/)
+})
+
 test('库存代发显示客户绑定仓名称和类型，缺名时保留可辨认的仓库代号', async t => {
   const { component } = await loadComponent('../components/CustomerDirectShipForm.vue')
   const customerId = ref(8)

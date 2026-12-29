@@ -3,7 +3,7 @@ import { stockOverviewRows, stockTopupFromCatalog, purchaseDeliveryMode } from '
 import { createDirectShipDraftLine } from './directShipDraft'
 import type { DirectShipCatalog, CustomerFulfillmentSettings } from '../api/customerPortal'
 
-const settings: CustomerFulfillmentSettings = { customer_id: 9, revision: 1, modes: [{ mode: 'stock', enabled: true, warehouse_code: 'C9', fixed_fee_cents: 0, per_package_fee_cents: 0, fee_configured: true, shipping_template_id: 1 }] }
+const settings: CustomerFulfillmentSettings = { customer_id: 9, revision: 1, modes: [{ mode: 'stock', enabled: true, warehouse_code: 'C9', fixed_fee_cents: 0, fee_configured: true, shipping_template_id: 1 }] }
 const catalog = { current_customer_id: 9, product_families: [{ name: '曜石', parent_product_id: 5, specs: [{ product_id: 5, sku_id: 5, bom_spec_id: 10, bom_variant_id: 2, spec_label: '454g', inventory_unit: '袋', purchased_qty: 20, received_qty: 8, physical_available_qty: 4, pending_inbound_qty: 42, pending_reserved_qty: 26 }] }] } as DirectShipCatalog
 const line = { ...createDirectShipDraftLine(), product_id: 5, bom_spec_id: 10, bom_variant_id: 2, spec_label: '454g', product_name: '曜石', inventory_unit: '袋', qty: 12 }
 

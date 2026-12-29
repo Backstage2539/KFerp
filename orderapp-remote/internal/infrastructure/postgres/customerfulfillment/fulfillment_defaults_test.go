@@ -20,13 +20,13 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 	pool, schema := newMiniDirectShipTestDB(t)
 	ctx := context.Background()
 	seedMiniDirectShipStock(t, pool, schema)
-	seedManualFreightWeight(t, pool, schema, 911, 1000)
+	specID, variantID := seedManualFreightWeight(t, pool, schema, 910, 1000)
 	r := NewRepository(pool, schema)
 	legacy, err := r.LoadFulfillmentSettings(ctx, 501)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := r.SaveFulfillmentDefaults(ctx, app.SaveFulfillmentDefaultsCommand{Actor: "PR718", Defaults: app.FulfillmentDefaults{Modes: []app.FulfillmentModeSettings{{Mode: "stock", FeeConfigured: true, FixedFeeCents: 300, PerPackageFeeCents: 20, ShippingFree: true}, {Mode: "on_demand", FeeConfigured: true, ShippingFree: true}}}})
+	d, err := r.SaveFulfillmentDefaults(ctx, app.SaveFulfillmentDefaultsCommand{Actor: "PR718", Defaults: app.FulfillmentDefaults{Modes: []app.FulfillmentModeSettings{{Mode: "stock", FeeConfigured: true, FixedFeeCents: 300, ShippingFree: true}, {Mode: "on_demand", FeeConfigured: true, ShippingFree: true}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +55,13 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	stats, err := r.LoadFulfillmentDefaults(ctx)
+	if err != nil || stats.InheritingCustomers != 1 {
+		t.Fatalf("active inheritance not counted: %+v err=%v", stats, err)
+	}
 	quote := func() app.FulfillmentFeeQuote {
 		t.Helper()
-		q, e := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: "stock", Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: 911, Qty: 1}}})
+		q, e := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: "stock", Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: 910, BomSpecID: specID, BomVariantID: variantID, Qty: 1}}})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -78,7 +82,7 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 		t.Fatalf("rejected legacy edit persisted: %+v %v", policyAfter, err)
 	}
 	q1 := quote()
-	if q1.ServiceFeeCents != 320 || !q1.Freight.Policy.FreeShipping {
+	if q1.ServiceFeeCents != 300 || !q1.Freight.Policy.FreeShipping {
 		t.Fatalf("quote=%+v", q1)
 	}
 	d.Modes[0].FixedFeeCents = 600
@@ -96,7 +100,7 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 		}
 	}
 	q2 := quote()
-	if q2.ServiceFeeCents != 620 || q1.FeeQuoteToken == q2.FeeQuoteToken {
+	if q2.ServiceFeeCents != 600 || q1.FeeQuoteToken == q2.FeeQuoteToken {
 		t.Fatalf("stale quote: %+v", q2)
 	}
 	if _, err = r.SaveFulfillmentSettings(ctx, app.SaveFulfillmentSettingsCommand{Actor: "PR718", ExpectedRevision: saved.Revision, Settings: saved}); err == nil {
@@ -110,7 +114,7 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 		t.Fatal(err)
 	}
 	custom := live.Modes[0]
-	custom.InheritedFields = []string{"per_package_fee_cents"}
+	custom.InheritedFields = []string{}
 	custom.FixedFeeCents = 0
 	custom.ShippingFree = true
 	rev = custom.ShippingPolicy.Revision
@@ -119,8 +123,18 @@ func TestSharedFulfillmentDefaultsPreserveLegacyAndInvalidateNewQuotes(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if quote().ServiceFeeCents != 20 {
+	if quote().ServiceFeeCents != 0 {
 		t.Fatal("explicit zero override lost")
+	}
+	if _, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_fulfillment_settings SET modes_json=jsonb_set(modes_json,'{0,inherited_fields}','["per_package_fee_cents"]') WHERE customer_id=501`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = r.LoadFulfillmentDefaults(ctx)
+	if err != nil || stats.InheritingCustomers != 0 {
+		t.Fatalf("obsolete field counted as inheritance: %+v err=%v", stats, err)
+	}
+	if q := quote(); q.ServiceFeeCents != 0 || q.DefaultsRevision != 0 || q.Freight.Policy.FulfillmentDefaultsRevision != 0 {
+		t.Fatalf("obsolete package inheritance changed quote: %+v", q)
 	}
 	p, err := freightpg.NewRepository(pool, schema).ResolvePolicy(ctx, pool, 501, "stock", false)
 	if err != nil || !p.FreeShipping {
@@ -140,7 +154,7 @@ func TestFulfillmentDefaultsAPIConcurrencyAndFrozenHistory(t *testing.T) {
 	customerID, orderID, original := seedConcurrentFulfillmentFeeOrder(t, pool, schema, r, "PR718-FROZEN")
 	e := echo.New()
 	fulfillmenthttp.RegisterRoutes(e, fulfillmenthttp.Dependencies{CustomerFulfillment: app.NewService(r)})
-	request := map[string]any{"expected_revision": 0, "modes": []map[string]any{{"mode": "stock", "fee_configured": true, "fixed_fee_cents": 0, "per_package_fee_cents": 0, "shipping_free": false}, {"mode": "on_demand", "fee_configured": true, "fixed_fee_cents": 0, "per_package_fee_cents": 0, "shipping_free": false}}}
+	request := map[string]any{"expected_revision": 0, "modes": []map[string]any{{"mode": "stock", "fee_configured": true, "fixed_fee_cents": 0, "per_package_fee_cents": 95, "shipping_free": false}, {"mode": "on_demand", "fee_configured": true, "fixed_fee_cents": 0, "shipping_free": false}}}
 	raw, _ := json.Marshal(request)
 	results := make(chan int, 2)
 	for i := 0; i < 2; i++ {
@@ -168,7 +182,7 @@ func TestFulfillmentDefaultsAPIConcurrencyAndFrozenHistory(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings/logistics/fulfillment-defaults", nil))
-	if rec.Code != 200 {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "per_package_fee_cents") {
 		t.Fatal(rec.Body.String())
 	}
 	var defaults app.FulfillmentDefaults

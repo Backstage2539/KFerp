@@ -1,12 +1,18 @@
 package customerfulfillment
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestCalculateFulfillmentFeesUsesModeAndRoundedContinuationWeight(t *testing.T) {
-	settings := FulfillmentSettings{CustomerID: 1, Revision: 2, Modes: []FulfillmentModeSettings{{Mode: "stock", Enabled: true, WarehouseCode: "cust_1_finished", FeeConfigured: true, FixedFeeCents: 300, PerPackageFeeCents: 50, ShippingTemplateID: 8}}}
+	var settings FulfillmentSettings
+	if err := json.Unmarshal([]byte(`{"customer_id":1,"revision":2,"modes":[{"mode":"stock","enabled":true,"warehouse_code":"cust_1_finished","fee_configured":true,"fixed_fee_cents":300,"per_package_fee_cents":50,"shipping_template_id":8}]}`), &settings); err != nil {
+		t.Fatal(err)
+	}
 	template := ShippingFeeTemplate{ID: 8, Revision: 3, Name: "云南", Active: true, PackagingWeightG: 200, Rules: []ShippingFeeRegionRule{{Province: "云南省", FirstWeightG: 1000, FirstFeeCents: 800, AdditionalWeightG: 1000, AdditionalFeeCents: 200}}}
 	quote, err := CalculateFulfillmentFees(settings, template, FulfillmentFeeQuoteCommand{CustomerID: 1, FulfillmentMode: "stock", Province: "云南省", City: "大理市"}, 12, 454*12)
-	if err != nil || quote.ServiceFeeCents != 900 || quote.ShippingFeeCents != 1800 || quote.ChargeableWeightG != 5648 || quote.FeeQuoteToken == "" {
+	if err != nil || quote.PackageQty != 12 || quote.ServiceFeeCents != 300 || quote.CalculatedServiceFeeCents != 300 || quote.PerPackageFeeCents != 0 || quote.ShippingFeeCents != 1800 || quote.ChargeableWeightG != 5648 || quote.FeeQuoteToken == "" {
 		t.Fatalf("quote=%+v err=%v", quote, err)
 	}
 	for _, grams := range []int64{800, 801, 1800, 1801} {
