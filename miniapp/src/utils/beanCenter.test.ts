@@ -22,3 +22,25 @@ describe('bean centre visitor flow',()=>{
  expect(safeLoginReturn('/pages/bean-list-center/bean-list-center?url=https://evil.example')).toBe('')
  })
 })
+
+describe('processing customer price tab', () => {
+  const processing = { code: 'processing', enabled: true }
+  const stock = [
+    processing, { code: 'direct_ship', enabled: true },
+    { code: 'product_order', enabled: true, config: { required_by_fulfillment: true } },
+    { code: 'settlement', enabled: true },
+  ]
+
+  it('does not advertise prices for processing or an automatically enabled stock purchase', () => {
+    expect(customerMainTabs(true, [processing]).map(t => t.key)).toEqual(['home', 'orders', 'mine'])
+    expect(customerMainTabs(true, stock, 'customer').map(t => t.key)).toEqual(['home', 'orders', 'billing', 'mine'])
+    expect(customerMainTabs(true, stock, 'preview', false).map(t => t.key)).toEqual(['home', 'orders', 'billing', 'mine'])
+  })
+
+  it('keeps mixed customers with a binding and leaves other accounts unchanged', () => {
+    expect(customerMainTabs(true, stock, 'customer', true).map(t => t.key)).toEqual(['home', 'beans', 'orders', 'billing', 'mine'])
+    expect(customerMainTabs(true, [{...processing, enabled: false}], 'customer', false).map(t => t.key)).toEqual(['home', 'beans', 'orders', 'mine'])
+    expect(customerMainTabs(false, stock, '', false).map(t => t.key)).toEqual(['home', 'beans', 'mine'])
+    expect(customerMainTabs(true, stock, 'employee', true)).toEqual([])
+  })
+})

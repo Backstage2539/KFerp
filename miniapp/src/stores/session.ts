@@ -57,6 +57,7 @@ export const useSessionStore = defineStore('session', {
     bindings: [] as CustomerBinding[],
     capabilities: [] as Capability[],
     hasProcessingHistory: false,
+    hasBoundPriceTable: undefined as boolean | undefined,
     fulfillmentModes: [] as ('stock' | 'on_demand')[],
     accountType: '' as string,
     employeeID: 0,
@@ -153,6 +154,7 @@ export const useSessionStore = defineStore('session', {
       this.bindings = []
       this.capabilities = []
       this.hasProcessingHistory = false
+      this.hasBoundPriceTable = undefined
       this.fulfillmentModes = []
       this.accountType = ''
       this.employeeID = 0
@@ -174,6 +176,7 @@ export const useSessionStore = defineStore('session', {
       bindings: CustomerBinding[]
       capabilities: Capability[]
       has_processing_history?: boolean
+      has_bound_price_table?: boolean
       fulfillment_modes?: ('stock' | 'on_demand')[]
       account_type?: string
       can_act_for_customer?: boolean
@@ -198,6 +201,10 @@ export const useSessionStore = defineStore('session', {
         clearGreenPhotoFiles()
       }
       if(!this.isCustomerPreview && context.registration_complete!==undefined){this.registrationComplete=context.registration_complete;this.registration=context.registration||null;this.registrationKnown=context.registration_complete;uni.setStorageSync(miniappStorageKey('registered',configuredMiniappEnvironment()),context.registration_complete)}
+      // Partial service-page updates have no binding field. Never reuse another customer's hint.
+      if (context.has_bound_price_table !== undefined || context.current_customer_id !== this.currentCustomerID) {
+        this.hasBoundPriceTable = context.has_bound_price_table
+      }
       if (context.fulfillment_modes !== undefined) this.fulfillmentModes = context.fulfillment_modes
       else if (this.currentCustomerID !== context.current_customer_id) this.fulfillmentModes = []
  this.miniUserID = context.mini_user_id

@@ -170,6 +170,7 @@ type CurrentContext struct {
 	ActingEmployeeID       int64                `json:"acting_employee_id,omitempty"`
 	ResponsibleEmployeeID  int64                `json:"-"`
 	HasProcessingHistory   bool                 `json:"has_processing_history,omitempty"`
+	HasBoundPriceTable     *bool                `json:"has_bound_price_table,omitempty"`
 	FulfillmentModes       []string             `json:"fulfillment_modes"`
 	RegistrationComplete   bool                 `json:"registration_complete"`
 	Registration           *RegistrationProfile `json:"registration,omitempty"`
@@ -1710,6 +1711,7 @@ func (s *Service) SwitchCurrentCustomer(ctx context.Context, token string, custo
 	if err != nil {
 		return CurrentContext{}, err
 	}
+	s.setProcessingPriceTableHint(ctx, &current)
 	return normalizeCurrentContext(current), nil
 }
 
