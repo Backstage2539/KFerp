@@ -38,15 +38,19 @@ func TestPublishProductBOMVersionGuardsOnlyRemovedSpecsPostgres(t *testing.T) {
 	ddl := []string{
 		fmt.Sprintf(`CREATE TABLE %s.production_boms(
 			id BIGINT PRIMARY KEY,output_type TEXT NOT NULL,output_product_id BIGINT NOT NULL DEFAULT 0,
-			output_material_id BIGINT NOT NULL DEFAULT 0
+			output_material_id BIGINT NOT NULL DEFAULT 0,specification_mode TEXT NOT NULL
 		)`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.production_bom_versions(
 			id BIGINT PRIMARY KEY,bom_id BIGINT NOT NULL,status TEXT NOT NULL,process_route_id BIGINT NOT NULL DEFAULT 0,
 			output_unit TEXT NOT NULL DEFAULT 'unit',published_at TIMESTAMPTZ,published_by TEXT NOT NULL DEFAULT '',
-			source_spec_template_version_id BIGINT NOT NULL DEFAULT 0,main_input_material_id BIGINT NOT NULL DEFAULT 0
+			source_spec_template_version_id BIGINT NOT NULL DEFAULT 0,main_input_material_id BIGINT NOT NULL DEFAULT 0,
+			main_input_component_type TEXT NOT NULL DEFAULT 'material',
+			main_input_product_id BIGINT NOT NULL DEFAULT 0,main_input_bom_spec_id BIGINT NOT NULL DEFAULT 0
 		)`, schema),
+		fmt.Sprintf(`CREATE TABLE %s.products(id BIGINT PRIMARY KEY,customer_id BIGINT NOT NULL)`, schema),
+		fmt.Sprintf(`CREATE TABLE %s.production_bom_spec_templates(id BIGINT PRIMARY KEY,owner_customer_id BIGINT NOT NULL)`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.production_bom_spec_template_versions(
-			id BIGINT PRIMARY KEY,status TEXT NOT NULL,published_at TIMESTAMPTZ
+			id BIGINT PRIMARY KEY,template_id BIGINT NOT NULL,status TEXT NOT NULL,published_at TIMESTAMPTZ
 		)`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.materials(
 			id BIGINT PRIMARY KEY,deprecated_at TIMESTAMPTZ
@@ -56,9 +60,14 @@ func TestPublishProductBOMVersionGuardsOnlyRemovedSpecsPostgres(t *testing.T) {
 		)`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.production_bom_version_variants(
 			id BIGINT PRIMARY KEY,version_id BIGINT NOT NULL,bom_spec_id BIGINT NOT NULL,
-			is_default BOOLEAN NOT NULL DEFAULT false
+			is_default BOOLEAN NOT NULL DEFAULT false,process_route_id BIGINT NOT NULL DEFAULT 0,
+			inventory_unit TEXT NOT NULL DEFAULT '袋'
 		)`, schema),
-		fmt.Sprintf(`CREATE TABLE %s.production_bom_version_operation_costs(version_id BIGINT NOT NULL)`, schema),
+		fmt.Sprintf(`CREATE TABLE %s.process_routes(id BIGINT PRIMARY KEY,name TEXT NOT NULL)`, schema),
+		fmt.Sprintf(`CREATE TABLE %s.production_bom_version_operation_costs(
+			version_id BIGINT NOT NULL,variant_id BIGINT NOT NULL,operation_name TEXT NOT NULL,
+			cost_method TEXT NOT NULL,operation_cost_unit TEXT NOT NULL,cost_unavailable BOOLEAN NOT NULL
+		)`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.production_bom_output_bindings(
 			output_type TEXT NOT NULL,output_id BIGINT NOT NULL,bom_id BIGINT NOT NULL,bom_version_id BIGINT NOT NULL,
 			is_default BOOLEAN NOT NULL DEFAULT false,updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_by TEXT NOT NULL DEFAULT ''
@@ -87,8 +96,10 @@ func TestPublishProductBOMVersionGuardsOnlyRemovedSpecsPostgres(t *testing.T) {
 		}
 	}
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
-		INSERT INTO %[1]s.production_boms VALUES(10,'product',42,0),(20,'product',43,0);
-		INSERT INTO %[1]s.production_bom_spec_template_versions VALUES(900,'published',now());
+		INSERT INTO %[1]s.products VALUES(42,0),(43,0);
+		INSERT INTO %[1]s.production_boms VALUES(10,'product',42,0,'spec_group'),(20,'product',43,0,'single');
+		INSERT INTO %[1]s.production_bom_spec_templates VALUES(800,0);
+		INSERT INTO %[1]s.production_bom_spec_template_versions VALUES(900,800,'published',now());
 		INSERT INTO %[1]s.materials VALUES(901,NULL);
 		INSERT INTO %[1]s.production_bom_versions(id,bom_id,status,source_spec_template_version_id,main_input_material_id) VALUES
 			(11,10,'published',900,901),(12,10,'draft',900,901),(13,10,'draft',900,901),
