@@ -8,7 +8,7 @@
 
 - 分支 codex/bom-spec-tab-remove，目标 develop 及开发环境 ERP，Van 验收。
 - DEV-PR851-TABS 按标签直接移除对应规格，保留至少一个及唯一默认规格。DEV-PR851-FORM 精简规格组表单，保留已有条码和排序。
-- 验证计划包括 Vue 交互和请求、草稿保存接口、前端构建、生产手册和开发环境部署。开发中。
+- Vue 2367 项和构建、Node 20.20.2 定向 87 项、Go 默认测试 102 包、草稿保存接口、隔离 PostgreSQL 3 项和 Chrome 五种宽度验证通过。手册及复查命令见 orderapp-remote/docs/acceptance/2026-12-29-bom-spec-tab-remove.md。待合并及开发部署。
 
 ### PR-850-RETAIL-CUSTOMER-DEFAULTS
 

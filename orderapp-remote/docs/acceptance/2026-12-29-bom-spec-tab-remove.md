@@ -15,5 +15,6 @@
 3. 在 `orderapp-remote` 运行 `go test -count=1 ./internal/interfaces/http/bom -run 'TestProductionBomDraftWorkspaceAPI|TestPR706BOMDraftAPI'`，草稿接口保留剩余规格的身份、条码、顺序和默认值，物流重量验证通过。
 4. 将 `ORDERAPP_TEST_DATABASE_URL` 指向独立的本机 PostgreSQL 后，运行 `go test -count=1 ./internal/infrastructure/postgres/bom -run 'TestProductionBomSpecChangesWriteFieldAuditsInSameTransactionPostgres|TestPublishProductBOMVersionGuardsOnlyRemovedSpecsPostgres|TestProductionBomDraftWorkspaceReplaces'`。原发布保护测试的临时表缺少当前规格模式等字段，补全测试表和示例数据后原断言通过。3 项通过，包括移出草稿的审计记录和发布时对已移除规格的引用检查。
 5. 在本地 Chrome 用模拟接口加载实际 Vue 组件，检查 1440、1024、930、768、390 像素宽度。调整中等宽度的编码显示和手机上的添加按钮，复查 × 位置、规格组布局、删除和保存请求，未写入真实 BOM。
+6. 仓库根目录的 `scripts/verify_kferp.sh changed`、`scripts/verify_kferp.sh backend` 和 `scripts/verify_kferp.sh frontend` 通过。Go 默认测试共 102 个测试包，Vue 共 2367 项及 Vite 构建。同步 #410 的测试兼容修复后，使用服务器同版 Node 20.20.2 再跑 87 项 BOM 相关测试，全部通过。
 
-[生产手册中的商品 BOM 统一规格组](../OP_MANUAL_PRODUCTION.md#商品-bom-统一规格组pr-622取代-pr-608pr-619-迁移期口径)由 Vue 的 productionManual 入口读取。
+在 Vue 工作台的“生产手册”中查看[商品 BOM 统一规格组](../OP_MANUAL_PRODUCTION.md#商品-bom-统一规格组pr-622取代-pr-608pr-619-迁移期口径)。
