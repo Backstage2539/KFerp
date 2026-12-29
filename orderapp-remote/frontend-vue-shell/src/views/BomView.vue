@@ -157,7 +157,8 @@
                     <input type="radio" name="create-bom-default-spec" :checked="variant.is_default === true" @change="makeCreateBomVariantDefault(variant)" />
                     默认规格
                   </label>
-                  <button class="text-button danger-text" type="button" :disabled="bomVariants.length <= 1" @click="removeCreateBomVariant(variant)">删除</button>
+                  <BomVariantMoveButtons :index="index" :count="bomVariants.length" :name="variant.name" :disabled="loading" @move="moveBomVariant(index, $event)" />
+                  <button class="text-button danger-text" type="button" :disabled="loading || bomVariants.length <= 1" @click="removeCreateBomVariant(variant)">删除</button>
                 </div>
               </div>
             </template>
@@ -612,7 +613,7 @@
             <div class="section-title-row">
               <div>
                 <h3>规格组</h3>
-                <p class="muted left">当前版本包含 {{ bomVariants.length }} 个 BOM 专属规格；规格、路线和配方统一保存，发布仍单独操作。</p>
+                <p class="muted left">共 {{ bomVariants.length }} 个规格。<template v-if="canEditCurrentBomItems">上移或下移只调整顺序，默认规格不变。修改后请保存 BOM 草稿。</template></p>
               </div>
               <button v-if="canEditCurrentBomItems" class="secondary compact-action" type="button" :disabled="loading" @click="addProductionBomDraftVariant">添加规格</button>
             </div>
@@ -672,27 +673,36 @@
                 <button class="secondary" type="button" :disabled="loading || !Number(reapplySpecTemplateVersionID || 0) || !reapplyMainInputReady" @click="reapplyProductionBomSpecTemplate">重新套用模板</button>
               </div>
             </div>
-            <div class="bom-variant-tabs">
+            <div class="bom-variant-tabs" :class="{ editable: canEditCurrentBomItems }">
               <div
-                v-for="variant in bomVariants"
+                v-for="(variant, index) in bomVariants"
                 :key="variant.local_key || variant.bom_variant_id || variant.id || variant.spec_key"
-                class="bom-variant-tab">
-                <button
-                  type="button"
-                  class="secondary"
-                  :class="{ active: selectedBomVariant === variant }"
-                  :aria-pressed="selectedBomVariant === variant"
-                  @click="selectBomVariant(variant)">
-                  {{ variant.name || variant.spec_name || variant.spec_key }} · 1 {{ variant.inventory_unit }}<template v-if="variant.is_default"> · 默认</template>
-                </button>
-                <button
+                class="bom-variant-row">
+                <div class="bom-variant-tab">
+                  <button
+                    type="button"
+                    class="secondary"
+                    :class="{ active: selectedBomVariant === variant }"
+                    :aria-pressed="selectedBomVariant === variant"
+                    @click="selectBomVariant(variant)">
+                    {{ variant.name || variant.spec_name || variant.spec_key }} <span class="bom-variant-unit">· 1 {{ variant.inventory_unit }}</span><template v-if="variant.is_default"> · 默认</template>
+                  </button>
+                  <button
+                    v-if="canEditCurrentBomItems"
+                    type="button"
+                    class="bom-variant-remove"
+                    :aria-label="`删除规格 ${variant.name || variant.spec_name || variant.spec_key}`"
+                    :title="bomVariants.length <= 1 ? '至少保留一个规格' : '删除规格'"
+                    :disabled="loading || bomVariants.length <= 1"
+                    @click="removeProductionBomDraftVariant(variant)">×</button>
+                </div>
+                <BomVariantMoveButtons
                   v-if="canEditCurrentBomItems"
-                  type="button"
-                  class="bom-variant-remove"
-                  :aria-label="`删除规格 ${variant.name || variant.spec_name || variant.spec_key}`"
-                  :title="bomVariants.length <= 1 ? '至少保留一个规格' : '删除规格'"
-                  :disabled="loading || bomVariants.length <= 1"
-                  @click="removeProductionBomDraftVariant(variant)">×</button>
+                  :index="index"
+                  :count="bomVariants.length"
+                  :name="variant.name || variant.spec_name || variant.spec_key"
+                  :disabled="loading"
+                  @move="moveBomVariant(index, $event)" />
               </div>
             </div>
             <div v-if="canEditCurrentBomItems" data-bom-template-feedback aria-live="polite">
@@ -896,10 +906,11 @@ import { customerClassificationNodeID, fetchCustomerCatalogProjection } from '..
 import BusinessGroupInlineWorkspace from '../components/BusinessGroupInlineWorkspace.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
+import BomVariantMoveButtons from '../components/BomVariantMoveButtons.vue'
 import LogisticsWeightEditor from '../components/LogisticsWeightEditor.vue'
 import SpecTemplateRollout from '../components/SpecTemplateRollout.vue'
 import { logisticsWeightGrams, validateLogisticsWeights } from '../lib/logistics-weight.js'
-import { applyVersionMaterialLossRate, assignVariantSpecKeys, bomProductOptionLabel, filterProductionBomCatalog, isBomProductCandidate, isProductionBomOutputProductCandidate, materialLossAdjustedRatioPct, materialOptionLabel, nextSpecKey, productionBomDetailAsRecipeDetail, productionBomDraftItemKey, productionBomLabel, productionBomListName, productionBomOutputIdentity, productionBomOutputLabel, productionBomOutputPayload, productionBomSpecTemplateReapplyStrategy, productionBomVersionWarning, removeProductionBomDraftItem } from '../lib/bom'
+import { applyVersionMaterialLossRate, assignVariantSpecKeys, bomProductOptionLabel, filterProductionBomCatalog, isBomProductCandidate, isProductionBomOutputProductCandidate, materialLossAdjustedRatioPct, materialOptionLabel, moveBomDraftVariant, nextSpecKey, productionBomDetailAsRecipeDetail, productionBomDraftItemKey, productionBomLabel, productionBomListName, productionBomOutputIdentity, productionBomOutputLabel, productionBomOutputPayload, productionBomSpecTemplateReapplyStrategy, productionBomVersionWarning, removeProductionBomDraftItem } from '../lib/bom'
 import {
   businessGroupControlOptions,
   businessGroupFeatureSelectionIDs,
@@ -2016,6 +2027,11 @@ function addProductionBomDraftVariant() {
   bomVariants.value.push(variant)
   selectBomVariant(variant)
   bomWorkspaceDirty.value = true
+}
+
+function moveBomVariant(index, step) {
+  if (loading.value || (bomForm.mode !== 'create' && !canEditCurrentBomItems.value)) return
+  if (moveBomDraftVariant(bomVariants.value, index, step)) markBomWorkspaceDirty()
 }
 
 function makeCreateBomVariantDefault(selected) {
@@ -3514,6 +3530,8 @@ async function saveProductionBomRecord() {
       const workspaceRecipe = isSpecGroupOutput
         ? { variants: validatedProductionBomDraftVariantPayloads() }
         : { items: detailItems.value.map(productionBomDraftItemPayloadFromItem) }
+      // Saving rebuilds the version rows, but existing and newly added specifications keep their keys.
+      const selectedSpecKey = isSpecGroupOutput ? selectedBomVariant.value?.spec_key : null
       const workspaceBody = {
         ...payload,
         ...workspaceRecipe,
@@ -3538,6 +3556,10 @@ async function saveProductionBomRecord() {
       const savedRecord = productionBoms.value.find((row) => Number(row.id || row.production_bom_id || 0) === savedBomID)
         || { ...saved, id: savedBomID, production_bom_id: savedBomID }
       await openEditProductionBomRecord(savedRecord)
+      if (selectedSpecKey && !replacement && currentProductionBomID.value === sourceBomID) {
+        const selected = bomVariants.value.find(row => row.spec_key === selectedSpecKey)
+        if (selected && selected !== selectedBomVariant.value) selectBomVariant(selected)
+      }
       ok.value = replacement
         ? '已创建替代 BOM 草稿；原已发布 BOM 与历史版本保持不变'
         : '已保存 BOM 草稿；发布仍需单独操作'
@@ -3829,11 +3851,11 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   border-radius: 6px; padding: 7px 9px; font: inherit; background: #fff;
 }
 .bom-create-spec-row :deep(.logistics-weight-input input) { min-width: 96px; }
-.bom-create-spec-actions { display: flex; align-items: center; gap: 18px; padding-top: 23px; white-space: nowrap; font-size: 14px; }
+.bom-create-spec-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-top: 23px; white-space: nowrap; font-size: 14px; }
 .bom-create-spec-actions label { cursor: pointer; }
 .bom-create-spec-actions input { margin: 0; accent-color: #1f4f82; }
-.bom-create-spec-actions button { margin: 0; color: #9d2626; }
-.bom-create-spec-actions button:disabled { color: #76716b; }
+.bom-create-spec-actions > button { margin: 0; color: #9d2626; }
+.bom-create-spec-actions > button:disabled { color: #76716b; }
 .bom-record-form-action { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding-top: 14px; border-top: 1px solid #e6e0d8; background: #fff; }
 .bom-record-form-action span { font-size: 13px; }
 .bom-focus-filter { align-self: stretch; display: inline-flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #dbeafe; border-radius: 8px; background: #eff6ff; color: #1d4ed8; font-size: 13px; }
@@ -3911,7 +3933,11 @@ tbody tr.active { background: #f3f7fb; }
 .spec-template-list-row { white-space: normal; }
 .version-row-list, .bom-variant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
 .bom-spec-group-panel > .section-title-row > button { flex: none; white-space: nowrap; }
-.bom-variant-tab { position: relative; max-width: 100%; }
+.bom-variant-tabs.editable { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.bom-variant-unit { display: inline-block; }
+.bom-variant-row { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
+.bom-variant-tab { position: relative; min-width: 0; flex: 1; }
+.bom-variant-tabs.editable .secondary { width: 100%; text-align: left; }
 .bom-variant-tab .secondary { max-width: 100%; height: auto; min-height: 38px; padding-block: 7px; white-space: normal; overflow-wrap: anywhere; }
 .bom-variant-tab .secondary:not(:only-child) { padding-right: 29px; }
 .bom-variant-remove { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: #56514d; font-size: 18px; line-height: 1; }
@@ -3919,6 +3945,11 @@ tbody tr.active { background: #f3f7fb; }
 .bom-variant-tab .bom-variant-remove:enabled:is(:hover, :focus-visible) { background: #a42525; color: white; }
 .bom-spec-identity-form { display: grid; grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(0, 1fr)) minmax(230px, 1.2fr) auto; gap: 10px; align-items: start; margin: 10px 0 14px; padding: 12px; border: 1px solid #e6e0d8; border-radius: 8px; background: #fff; }
 .bom-spec-identity-form label { min-width: 0; }
+.bom-spec-identity-form > label > span:first-child, .identity-action-spacer { line-height: 18px; }
+.bom-spec-identity-form :deep(.logistics-weight-input) { min-width: 0; }
+.bom-spec-identity-form :deep(.logistics-weight-input input) { min-width: 0; }
+.bom-spec-identity-form :deep(.logistics-weight-input select) { width: 64px; }
+.bom-spec-identity-form .identity-action-cell > :is(button, .status-pill) { height: 38px; }
 .bom-spec-identity-form :deep(.logistics-weight-editor > span:first-child) { color: #666; font-size: 12px; }
 .bom-spec-identity-form :deep(.logistics-weight-input :is(input, select)) { height: 38px; border: 1px solid #cfc8bf; border-radius: 6px; padding: 0 6px; background: #fff; font: inherit; }
 .bom-spec-identity-form input, .bom-spec-identity-form select { width: 100%; min-width: 0; }
@@ -3971,8 +4002,6 @@ tbody tr.active { background: #f3f7fb; }
   .grid, .feature-group-selection { grid-template-columns: 1fr; }
   .feature-group-selection-actions { justify-content: flex-start; }
   .bom-spec-identity-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 980px) {
   .bom-create-spec-head > div { flex-basis: 100%; }
   .bom-spec-template-field { flex: 1; }
   .bom-spec-template-field select { flex: 1; }
@@ -3982,6 +4011,8 @@ tbody tr.active { background: #f3f7fb; }
 }
 @media (max-width: 900px) {
   .page { padding: 12px; }
+  .bom-create-spec-row :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
+  .bom-create-spec-actions { grid-column: 1 / -1; padding-top: 0; }
   .attrs-grid { grid-template-columns: 1fr; }
   .bom-record-form, .bom-create-form.bom-material-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .spec-template-workspace { grid-template-columns: 1fr; }
@@ -3997,13 +4028,21 @@ tbody tr.active { background: #f3f7fb; }
   .bom-spec-template-field { flex-basis: 100%; display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); }
   .bom-spec-template-field select { width: 100%; }
   .bom-create-spec-head button { width: 100%; }
+  .bom-settings-drawer { width: 100vw; padding: 12px; }
+  .bom-settings-detail, .bom-spec-group-panel { padding: 8px; }
+  .bom-variant-row { gap: 6px; }
+  .identity-action-spacer, .reapply-action-spacer { display: none; }
   .bom-create-spec-row { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; gap: 10px; }
   .bom-create-spec-row > label:first-child, .bom-create-spec-actions { grid-column: 1 / -1; }
-  .bom-create-spec-actions { padding-top: 0; justify-content: space-between; }
+  .bom-create-spec-actions { justify-content: space-between; }
   .bom-record-form-action { flex-wrap: wrap; gap: 8px; }
   .bom-record-form-action > button { flex: 1; }
   .spec-variant-grid, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: minmax(0, 1fr); }
   .spec-variant-grid :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
   .bom-spec-template-reapply-form > button { width: 100%; justify-self: stretch; }
+}
+@media (max-width: 360px) {
+  .bom-variant-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .bom-variant-moves { justify-content: flex-end; }
 }
 </style>

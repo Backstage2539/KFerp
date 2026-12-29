@@ -100,3 +100,62 @@ func TestProductBOMSpecGroupRejectsPartialTemplateProvenancePostgres(t *testing.
 		t.Fatalf("partial specification-template provenance error=%v", err)
 	}
 }
+
+func TestProductBOMDraftReordersSpecificationsPostgres(t *testing.T) {
+	ctx, pool, schema := newPR600BomMaintenanceTestDB(t)
+	ensurePR600ProductPublishTestTables(t, ctx, pool, schema)
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.product_unit_definitions(code) VALUES('盒'),('条') ON CONFLICT(code) DO NOTHING;
+		INSERT INTO %[1]s.products(id,name,active) VALUES(1001,'速溶咖啡',true);
+		INSERT INTO %[1]s.materials(id,code,name,kind,unit,cost_unit,purchase_price)
+		VALUES(1101,'PR853-INSTANT','速溶咖啡条','finished','条','条',1);
+	`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	variants := []bomapp.ProductionBomDraftVariant{
+		{SpecKey: "box", Name: "盒装", Barcode: "6900000000853", InventoryUnit: "盒", IsDefault: true, SortOrder: 10,
+			Items: []bomapp.ProductionBomDraftItem{{MaterialID: 1101, ComponentType: "material", ConsumeUnit: "条", QtyPerUnit: 10}}},
+		{SpecKey: "stick", Name: "条装", Barcode: "6900000000854", InventoryUnit: "条", SortOrder: 20,
+			Items: []bomapp.ProductionBomDraftItem{{MaterialID: 1101, ComponentType: "material", ConsumeUnit: "条", QtyPerUnit: 1}}},
+	}
+	repo := NewRepository(pool, schema)
+	created, err := repo.CreateProductionBom(ctx, bomapp.CreateProductionBomCommand{
+		Name: "速溶咖啡", OutputType: "product", SpecificationMode: bomapp.ProductionBomSpecificationModeSpecGroup,
+		OutputID: 1001, OutputProductID: 1001, OutputQty: 1, OutputUnit: "盒", Actor: "test", Variants: variants,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() []bomapp.ProductionBomVersionVariant {
+		t.Helper()
+		detail, err := repo.GetProductionBomDetail(ctx, created.ID, created.LatestVersionID)
+		if err != nil || len(detail.Variants) != 2 {
+			t.Fatalf("read variants=%+v err=%v", detail.Variants, err)
+		}
+		return detail.Variants
+	}
+	for i, row := range read() {
+		if row.SpecKey != variants[i].SpecKey || row.BomSpecID <= 0 {
+			t.Fatalf("initial specification %d: %+v", i, row)
+		}
+		variants[i].BomSpecID, variants[i].BomVariantID = row.BomSpecID, row.ID
+	}
+
+	// Keep the request in its original order so that insertion order cannot mask a missing sort.
+	variants[0].SortOrder, variants[1].SortOrder = 20, 10
+	_, err = repo.UpdateProductionBomDraftWorkspace(ctx, bomapp.ProductionBomDraftWorkspaceCommand{
+		Bom:     bomapp.UpdateProductionBomCommand{ID: created.ID, Actor: "test"},
+		Version: bomapp.UpdateProductionBomVersionDraftCommand{VersionID: created.LatestVersionID, Actor: "test", Variants: variants},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, got := range read() {
+		want := variants[1-i]
+		if got.BomSpecID != want.BomSpecID || got.SpecKey != want.SpecKey || got.Barcode != want.Barcode ||
+			got.SortOrder != want.SortOrder || got.IsDefault != want.IsDefault || len(got.Items) != 1 ||
+			got.Items[0].MaterialID != want.Items[0].MaterialID || got.Items[0].QtyPerUnit != want.Items[0].QtyPerUnit {
+			t.Errorf("specification %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
