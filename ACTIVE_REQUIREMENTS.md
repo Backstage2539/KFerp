@@ -4,6 +4,12 @@
 - DEV-PR851-OPTIONS 根据模板归属查可选仓库和仓内物料。DEV-PR851-PICKER 逐行选仓筛物料，保留不按仓查档案的用法。
 - 复现本公司模板无法查客户包材、客户模板缺少仓库选项。验证隔离 PostgreSQL、接口权限、Vue 交互、Chrome 和构建。待完成。
 
+### PR-850-RETAIL-CUSTOMER-DEFAULTS
+
+- 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。
+- DEV-PR850-NAME 新建零售客户时按收件人填写可编辑的客户名称。DEV-PR850-DEFAULTS 来源优先微信，负责人默认当前员工。
+- 小程序 844 项、类型检查、36 页构建，网页 2363 项与构建，Go 102 个测试包和单独 16 项接口、权限、操作日志等验证通过。验收记录见 orderapp-remote/docs/acceptance/2026-12-29-retail-customer-defaults.md。待合并和开发部署。
+
 ### PR-849-SPEC-PACKAGING-BY-CUSTOMER
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
