@@ -1,7 +1,7 @@
-### PR-863-PENDING-PROCESSING-FEES
+### PR-864-PENDING-PROCESSING-FEES
 
 - 分支 codex/pending-processing-fees，Van 验收。待出账逐项核对加工费用和代发服务费，区分可出账金额与预计费用。
-- DEV-PR863-LEDGER 核对加工工单计费来源与权限。DEV-PR863-FILTER 从实际账目生成费用类型及工序选项。DEV-PR863-VIEW 突出主账目，展开查看计费依据。
+- DEV-PR864-LEDGER 核对加工工单计费来源与权限。DEV-PR864-FILTER 从实际账目生成费用类型及工序选项。DEV-PR864-VIEW 突出主账目，展开查看计费依据。
 - 隔离 PostgreSQL 和 HTTP 定向 27 项、Vue 实际挂载、Chrome 桌面及窄屏核对通过。常规检查用 scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build。见 orderapp-remote/docs/acceptance/2026-12-30-pending-processing-fees.md。目标为 develop 的 ERP 开发环境。
 
 ### PR-862-FULFILLMENT-ORDER-PLANNING
