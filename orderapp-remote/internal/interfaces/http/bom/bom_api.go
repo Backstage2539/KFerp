@@ -358,7 +358,7 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 		}
 		if ownerID != nil && row.OwnerCustomerID != *ownerID {
-			return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该规格模板"})
+			return c.JSON(http.StatusNotFound, ErrorResponse{Error: "所选归属下找不到该规格与包材模板"})
 		}
 		return c.JSON(http.StatusOK, row)
 	})

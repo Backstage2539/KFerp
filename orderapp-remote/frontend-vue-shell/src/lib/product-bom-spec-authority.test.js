@@ -15,7 +15,7 @@ test('product archive exposes only default BOM specifications and no legacy migr
 
 test('product BOM creation owns specifications and inventory units', () => {
   assert.ok(!bomSource.includes('v-model="bomForm.specification_mode"'))
-  assert.ok(bomSource.includes('规格模板（可选）'))
+  assert.ok(bomSource.includes('规格与包材模板（可选）'))
   assert.ok(bomSource.includes('activeUnitDefinitions'))
   assert.ok(bomSource.includes('variants: bomVariants'))
 })

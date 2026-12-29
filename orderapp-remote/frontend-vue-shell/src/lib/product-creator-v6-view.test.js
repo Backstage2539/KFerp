@@ -31,7 +31,7 @@ test('V6 classification drawer scopes active choices to the object type and rout
   assert.match(runtime, /classification_customer_node_id: customerNodeID/)
   assert.match(runtime, /使用连线工艺/)
   assert.match(runtime, /使用模板预设工艺/)
-  assert.match(runtime, /使用规格模板工艺/)
+  assert.match(runtime, /使用规格与包材模板工艺/)
   assert.match(runtime, /来源配方对象 \*/)
 })
 

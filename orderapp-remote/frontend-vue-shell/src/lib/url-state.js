@@ -8,6 +8,9 @@ const viewScopedParams = [
   'request_id',
   'mini_user_id',
   'owner_customer_id',
+  'ownerCustomerId',
+  'createSpecTemplate',
+  'run_id',
   'owner_type',
   'spec_template_id',
   'spec_template_version_id',
@@ -77,6 +80,7 @@ export function viewNavigationURL(currentURL, key, params = {}) {
     url.searchParams.delete(name)
   }
   Object.entries(params || {}).forEach(([name, value]) => {
+    if (name === 'createSpecTemplate') return
     if (value !== undefined && value !== null && String(value) !== '') {
       url.searchParams.set(name, String(value))
     }

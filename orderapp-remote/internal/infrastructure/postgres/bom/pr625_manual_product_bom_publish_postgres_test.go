@@ -96,7 +96,7 @@ func TestProductBOMSpecGroupRejectsPartialTemplateProvenancePostgres(t *testing.
 		t.Fatal(err)
 	}
 	err = publishProductionBOMVersionForMaintenanceTest(ctx, pool, repo, created.LatestVersionID, "pr625-auditor")
-	if err == nil || !strings.Contains(err.Error(), "规格模板来源和规格主体物料必须同时配置") {
+	if err == nil || !strings.Contains(err.Error(), "规格与包材模板来源和规格主体物料必须同时配置") {
 		t.Fatalf("partial specification-template provenance error=%v", err)
 	}
 }

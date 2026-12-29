@@ -54,7 +54,7 @@ func finalizeReadiness(counts readinessCounts) productspecmigrationapp.Readiness
 	} else {
 		add("unpublished_specs", unpublished, fmt.Sprintf("%d 个有效规格尚未出现在默认已发布 BOM 版本中", unpublished))
 	}
-	add("missing_published_spec_template_provenance", counts.InvalidSpecTemplateProvenance, "当前默认已发布 BOM 版本不是从曾发布的规格模板复制，不能切换")
+	add("missing_published_spec_template_provenance", counts.InvalidSpecTemplateProvenance, "当前默认已发布 BOM 版本不是从曾发布的规格与包材模板复制，不能切换")
 	add("inactive_main_input_material", counts.InactiveMainInputMaterial, "当前默认已发布 BOM 版本未配置有效的主投入物料")
 	add("ambiguous_legacy_specs", counts.AmbiguousLegacySpecs, "旧子商品存在同规格键但库存单位不一致，不能自动合并")
 	add("legacy_unit_mismatch", counts.LegacyUnitMismatches, "旧规格库存单位为空或与 BOM 规格库存单位不一致")

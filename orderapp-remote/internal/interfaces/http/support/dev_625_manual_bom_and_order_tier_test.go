@@ -23,7 +23,7 @@ func TestDev625ManualBOMAndOrderTierDeliveryContracts(t *testing.T) {
 			"商品-速溶-黑咖",
 		},
 		filepath.Join("docs", "OP_MANUAL_PRODUCTION.md"): {
-			"手工维护的规格组不要求规格模板来源",
+			"手工维护的规格组不要求规格与包材模板来源",
 		},
 		filepath.Join("docs", "OP_MANUAL_ORDER_SALES.md"): {
 			"件数阶梯按接口返回的起止数量匹配",

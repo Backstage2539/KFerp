@@ -54,7 +54,7 @@ func TestV4SpecTemplateFieldIsRequiredOnlyForProductOutputBOM(t *testing.T) {
 	}
 
 	productTemplate, found := fieldFor("product", "spec_template_version_id")
-	if !found || productTemplate.Required {
+	if !found || productTemplate.Required || productTemplate.Label != "规格与包材模板" {
 		t.Fatalf("product output BOM must expose an optional template selector, got found=%t field=%+v", found, productTemplate)
 	}
 	if materialTemplate, found := fieldFor("material", "spec_template_version_id"); found {

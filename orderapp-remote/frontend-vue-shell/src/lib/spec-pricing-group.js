@@ -6,7 +6,7 @@ function token(value) {
 export function resolveSpecPricingGroup(group, specs = []) {
   const result = { items: [], errors: [] }
   if (!group || group.active === false) return { ...result, errors: ['规格计价组不存在或已停用'] }
-  if (group.template_available === false) return { ...result, errors: ['规格模板已停用或发布版本不可用'] }
+  if (group.template_available === false) return { ...result, errors: ['规格与包材模板已停用或发布版本不可用'] }
   if (!Array.isArray(group.items) || !group.items.length) return { ...result, errors: ['规格计价组没有配置规格'] }
   for (const item of group.items) {
     const matches = specs.filter((spec) =>

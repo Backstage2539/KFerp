@@ -10,7 +10,7 @@ import (
 // Read back fields supported by the order form. Reject other business edits
 // before regenerating the draft so customer-specific inputs cannot disappear.
 func checkTypeCanvasEdits(original, edited creator.Workflow, bulk bool) error {
-	invalid := fmt.Errorf("商品创建器的画布已更改。工单类型支持修改工艺、规格模板、研磨损耗、名称及布局。新增用料请维护到规格模板，其他节点、连线、条件和字段请在画布恢复后再发布")
+	invalid := fmt.Errorf("商品创建器的画布已更改。工单类型支持修改工艺、规格与包材模板、研磨损耗、名称及布局。新增用料请维护到规格与包材模板，其他节点、连线、条件和字段请在画布恢复后再发布")
 	if original.Version != edited.Version || len(original.Nodes) != len(edited.Nodes) || len(original.Edges) != len(edited.Edges) {
 		return invalid
 	}

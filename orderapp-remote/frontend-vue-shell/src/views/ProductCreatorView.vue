@@ -243,38 +243,47 @@
               <label class="pc-field-label">产出类型</label>
               <select class="pc-control" :value="selectedNode.data.config.output_type || 'material'" @change="changeBOMOutputType($event.target.value)"><option value="material">物料／半成品</option><option value="product">成品商品</option></select>
               <template v-if="templateWorkflowVersion >= 4 && selectedNode.data.config.output_type === 'product'">
-                <label class="pc-field-label">规格模板</label>
+                <label class="pc-field-label">筛选模板归属</label>
+                <ProductCreatorCustomerPicker
+                  :key="'template-owner-' + selectedNode.id"
+                  :owner="specificationTemplateOwnerID ? 'customer' : 'factory'"
+                  :model-value="specificationTemplateOwnerID"
+                  :options="customerOptions"
+                  @select="rememberTemplateCustomer"
+                  @owner-change="filterTemplateOwner($event.customer_id)" />
+                <label class="pc-field-label">规格与包材模板</label>
                 <SearchableSelect
                   :model-value="Number(selectedNode.data.config.spec_template_version_id || 0)"
                   :options="publishedSpecificationTemplateVersions"
                   :option-label="specificationTemplateOptionLabel"
                   :option-meta="specificationTemplateOptionMeta"
-                  option-value="version_id"
-                  placeholder="使用时选择，或搜索已发布的规格模板"
-                  empty-text="没有匹配的已发布规格模板"
+                  option-value="id"
+                  placeholder="使用时选择，或搜索已发布的规格与包材模板"
+                  empty-text="没有匹配的已发布规格与包材模板"
                   @select="selectSpecificationTemplate" />
+                <p v-if="selectedSpecificationTemplateVersion" class="pc-muted">已固定 {{ specificationTemplateOptionLabel(selectedSpecificationTemplateVersion) }}。切换筛选只改变候选列表。</p>
                 <button v-if="selectedNode.data.config.spec_template_version_id" class="pc-secondary" type="button" @click="selectSpecificationTemplate(null)">改为使用时选择</button>
                 <div v-if="selectedNode.data.config.legacy_spec_configuration_pending" class="pc-legacy-template-conflict">
                   <strong>需要核对旧商品 BOM 配置</strong>
-                  <span>旧手工规格 {{ selectedNode.data.config.legacy_spec_configuration?.variants?.length || 0 }} 项、配方 {{ selectedNode.data.config.legacy_spec_configuration?.components?.length || 0 }} 行；工艺、数量、单位或损耗可能需要转入规格模板。</span>
+                  <span>旧手工规格 {{ selectedNode.data.config.legacy_spec_configuration?.variants?.length || 0 }} 项、配方 {{ selectedNode.data.config.legacy_spec_configuration?.components?.length || 0 }} 行；工艺、数量、单位或损耗可能需要转入规格与包材模板。</span>
                   <button class="pc-secondary" type="button" @click="acknowledgeLegacyProductBOM">我已核对，移除旧配置</button>
                 </div>
                 <div v-if="specificationTemplateLoadError" class="pc-alert pc-alert-error">{{ specificationTemplateLoadError }}</div>
                 <div v-else-if="selectedSpecificationTemplateDetail" class="pc-spec-template-preview">
                   <header><strong>{{ selectedSpecificationTemplateDetail.name }}</strong><span>已发布 {{ selectedSpecificationTemplateVersion?.version_no }} · {{ selectedSpecificationTemplateDetail.variants?.length || 0 }} 个规格</span></header>
-                  <p class="pc-muted">当前工艺来源：{{ selectedBOMConnectedRoute ? `连线工艺 · ${selectedBOMConnectedRoute.name}` : '规格模板各规格默认工艺' }}。删除工艺连线后会恢复规格模板中的路线。</p>
+                  <p class="pc-muted">当前工艺来源：{{ selectedBOMConnectedRoute ? `连线工艺 · ${selectedBOMConnectedRoute.name}` : '规格与包材模板各规格默认工艺' }}。删除工艺连线后会恢复规格与包材模板中的路线。</p>
                   <article v-for="variant in selectedSpecificationTemplateDetail.variants || []" :key="variant.spec_key">
                     <div class="pc-spec-template-variant-heading"><strong>{{ variant.name }}</strong><span>{{ variant.inventory_unit }}<b v-if="variant.is_default">默认规格</b></span></div>
                     <div class="pc-logistics-weight">物流重量：1 {{ variant.inventory_unit }} = {{ formatWeightG(variant.logistics_weight_g) }}</div>
-                    <div class="pc-spec-template-meta">主体用量 {{ mainInputItem(variant)?.qty_per_unit || 0 }} {{ mainInputItem(variant)?.consume_unit || '' }} · 实际工艺 {{ routeName(selectedBOMConnectedRoute?.id || variant.process_route_id) }} · {{ selectedBOMConnectedRoute ? '来自连线' : '来自规格模板' }} · 损耗 {{ (Number(variant.material_loss_rate || 0) * 100).toFixed(2) }}%</div>
+                    <div class="pc-spec-template-meta">主体用量 {{ mainInputItem(variant)?.qty_per_unit || 0 }} {{ mainInputItem(variant)?.consume_unit || '' }} · 实际工艺 {{ routeName(selectedBOMConnectedRoute?.id || variant.process_route_id) }} · {{ selectedBOMConnectedRoute ? '来自连线' : '来自规格与包材模板' }} · 损耗 {{ (Number(variant.material_loss_rate || 0) * 100).toFixed(2) }}%</div>
                     <div v-for="item in (variant.items || []).filter((row) => !row.is_main_input)" :key="`${variant.spec_key}-${item.sort_order}-${item.component_bom_spec_id || item.material_id}`" class="pc-spec-template-item">
                       <span>{{ item.component_name || item.component_spec_name || '模板包材' }}<small v-if="item.component_spec_name && item.component_name"> · {{ item.component_spec_name }}</small></span>
                       <strong>{{ item.qty_per_unit || item.ratio_pct }} {{ item.consume_unit }}<small v-if="item.component_spec_unit"> / {{ item.component_spec_unit }}</small></strong>
                     </div>
                   </article>
                 </div>
-                <p v-else class="pc-muted">可留空并在建品时选择规格模板，也可以预先固定已发布版本。</p>
-                <p class="pc-muted">商品规格及包装只由此 BOM 引用的规格模板生成；填写时只需从已连接来源中选择一个规格主体。</p>
+                <p v-else-if="!selectedSpecificationTemplateVersion" class="pc-muted">多客户共用的流程建议留空，建品时按商品归属选择已发布的规格与包材模板。</p>
+                <p class="pc-muted">商品规格及包装只由此 BOM 引用的规格与包材模板生成；填写时只需从已连接来源中选择一个规格主体。</p>
               </template>
               <template v-else>
               <div class="pc-inline-controls">
@@ -390,6 +399,7 @@
       :run="run"
       :modules="modules"
       :can-enable-processing="canEnableProcessing"
+      :can-create-spec-template="canCreateSpecTemplate"
       :busy="saving"
       :error="errorMessage"
       @back="leaveRun"
@@ -398,11 +408,13 @@
       @commit="commitRun"
       @open-customer-product="openCustomerProduct"
       @open-customer-classifications="openCustomerClassifications"
+      @create-spec-template="openSpecTemplateCreator"
       @execute="executeRunStep" />
   </section>
 </template>
 
 <script setup>
+import { publishedCreatorTemplateVersions } from '../lib/product-creator-spec-templates.js'
 import { formatWeightG } from '../lib/logistics-weight.js'
 import { computed, markRaw, onMounted, ref, watch, nextTick } from 'vue'
 import { Background } from '@vue-flow/background'
@@ -516,7 +528,9 @@ const selectedNodeId = ref('')
 const selectedEdgeId = ref('')
 const edgeMode = ref('data')
 const processOptions = ref([])
-const specificationTemplates = ref([])
+const specificationTemplateCatalogs = ref({})
+const specificationTemplateOwnerID = ref(0)
+let specificationDetailRevision = 0
 const specificationTemplateDetails = ref({})
 const specificationTemplateLoadError = ref('')
 const unitOptions = ref([])
@@ -533,11 +547,22 @@ let activeConnectionAccepted = false
 const selectedNode = computed(() => nodes.value.find((node) => node.id === selectedNodeId.value) || null)
 const selectedVariants = computed(() => selectedNode.value?.data.config?.variants || [])
 const selectedBOMComponents = computed(() => selectedNode.value?.data.config?.components || [])
-const publishedSpecificationTemplateVersions = computed(() => specificationTemplates.value.flatMap((template) => (template.versions || [])
-  .filter((version) => version.status === 'published')
-  .map((version) => ({ ...version, version_id: version.id, template_id: template.id, template_name: template.name }))))
-const selectedSpecificationTemplateVersion = computed(() => publishedSpecificationTemplateVersions.value.find((version) => Number(version.version_id) === Number(selectedNode.value?.data.config?.spec_template_version_id || 0)) || null)
-const selectedSpecificationTemplateDetail = computed(() => specificationTemplateDetails.value[String(selectedNode.value?.data.config?.spec_template_version_id || '')] || null)
+const publishedSpecificationTemplateVersions = computed(() => {
+  const owner = specificationTemplateOwnerID.value
+  const catalogs = specificationTemplateCatalogs.value
+  return publishedCreatorTemplateVersions(catalogs.all || catalogs[owner], owner)
+})
+const selectedSpecificationTemplateVersion = computed(() => {
+  const versionID = Number(selectedNode.value?.data.config?.spec_template_version_id || 0)
+  if (!versionID) return null
+  const catalogs = specificationTemplateCatalogs.value
+  return publishedCreatorTemplateVersions(catalogs.all || Object.values(catalogs).flat()).find(version => Number(version.id) === versionID)
+})
+const selectedSpecificationTemplateDetail = computed(() => {
+  const version = selectedSpecificationTemplateVersion.value
+  if (!version || (version.owner_customer_id && version.owner_customer_id !== specificationTemplateOwnerID.value)) return null
+  return specificationTemplateDetails.value[version.id] || null
+})
 const selectedNameParts = computed(() => selectedNode.value?.data.config?.name_parts || [])
 const selectedBOMConnectedRoute = computed(() => {
   if (!selectedNode.value || selectedNode.value.data.module.kind !== 'bom') return null
@@ -578,6 +603,7 @@ const formFieldCount = computed(() => nodes.value.reduce((count, node) => count 
 
 const props = defineProps({ viewParams: { type: Object, default: () => ({}) }, actor: Object })
 const typeReturn = computed(() => props.viewParams.return_navigation || null)
+const canCreateSpecTemplate = computed(() => actorHasFullViewAccess(props.actor) || Boolean(props.actor?.permissions?.includes('bom.write')))
 const canEnableProcessing = computed(() => actorHasFullViewAccess(props.actor) || Boolean(props.actor?.permissions?.includes('settings.write')))
 
 function confirmLeaveDesigner() {
@@ -605,16 +631,23 @@ watch([nodes, edges], () => {
   if (screen.value === 'designer') dirty.value = true
 }, { deep: true })
 
-watch(() => [selectedNode.value?.id, selectedNode.value?.data.config?.spec_template_version_id], ([, versionID]) => {
-  if (templateWorkflowVersion.value >= 4 && selectedNode.value?.data.module.kind === 'bom' && selectedNode.value.data.config.output_type === 'product') loadSpecificationTemplateDetail(versionID)
+watch([selectedNodeId, () => selectedNode.value?.data.config?.spec_template_version_id, () => selectedNode.value?.data.config?.output_type], ([id, versionID, outputType], [previousID]) => {
+  if (templateWorkflowVersion.value >= 4 && selectedNode.value?.data.module.kind === 'bom' && outputType === 'product') {
+    if (id !== previousID) {
+      const target = edges.value.find(edge => edge.source === id && edge.sourceHandle === 'assembly' && edge.targetHandle === 'from_bom')?.target
+      const config = nodes.value.find(node => node.id === target)?.data.config
+      specificationTemplateOwnerID.value = config?.owner === 'customer' ? Number(config.customer_id || 0) : 0
+    }
+    void loadSpecificationTemplateDetail(versionID)
+  }
 })
 
 async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [moduleResult, templateResult, recentResult, routeResult, unitResult, customerResult, specTemplateResult] = await Promise.all([
-      getProductCreatorModules(), listProductCreatorTemplates(), listRecentProductCreatorRuns(5), apiGet('/api/process-routes?status=active'), apiGet('/api/product-settings/units'), apiGet('/api/customers?limit=500&active=true'), listProductionBomSpecTemplates(),
+    const [moduleResult, templateResult, recentResult, routeResult, unitResult, customerResult] = await Promise.all([
+      getProductCreatorModules(), listProductCreatorTemplates(), listRecentProductCreatorRuns(5), apiGet('/api/process-routes?status=active'), apiGet('/api/product-settings/units'), apiGet('/api/customers?limit=500&active=true'),
     ])
     modules.value = moduleResult.modules || []
     templates.value = templateResult.rows || []
@@ -622,7 +655,6 @@ async function load() {
     processOptions.value = (routeResult.rows || routeResult.routes || []).filter((route) => route.status === undefined || route.status === 'active')
     unitOptions.value = (Array.isArray(unitResult) ? unitResult : unitResult.rows || unitResult.units || []).filter((unit) => unit.active !== false)
     customerOptions.value = (customerResult.rows || customerResult.items || []).filter((customer) => customer.active !== false && Number(customer.id) > 0)
-    specificationTemplates.value = Array.isArray(specTemplateResult) ? specTemplateResult : specTemplateResult.rows || []
   } catch (error) {
     loadError.value = error.message || '商品创建器加载失败'
   } finally {
@@ -866,6 +898,18 @@ async function commitRun(payload) {
   } finally {
     saving.value = false
   }
+}
+
+async function openSpecTemplateCreator(ownerCustomerId, draft) {
+  if (!canCreateSpecTemplate.value || !run.value?.id || run.value.status !== 'draft' || saving.value) return
+  if (!await saveRunInputs(draft)) return
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
+    detail: {
+      key: 'productSpecTemplates',
+      params: { ownerCustomerId, createSpecTemplate: true },
+      returnNavigation: { key: 'productCreator', params: { run_id: run.value.id }, label: '返回商品创建记录' },
+    },
+  }))
 }
 
 async function openCustomerClassifications(customerID, draft) {
@@ -1133,30 +1177,53 @@ function changeMaterialSupplyMode(nodeID, supplyMode) {
   finishGraphChange()
 }
 
+function rememberTemplateCustomer(customer) {
+  if (!customerOptions.value.some(row => Number(row.id) === Number(customer.id))) customerOptions.value.push(customer)
+}
+
 function specificationTemplateOptionLabel(option) {
-  return `${option.template_name} · ${option.version_no}`
+  const owner = option.owner_customer_id
+  const customer = owner && customerOptions.value.find(row => Number(row.id) === owner)
+  const label = owner ? `${customer?.name || '客户'} #${owner} 专属` : '本公司通用'
+  return `${option.template_name} · ${option.version_no} · ${label}`
 }
 
 function specificationTemplateOptionMeta(option) {
   return `${option.variant_count} 个规格${option.default_variant_name ? ` · 默认 ${option.default_variant_name}` : ''}`
 }
 
-async function loadSpecificationTemplateDetail(versionID) {
+function filterTemplateOwner(customerID) {
+  specificationTemplateOwnerID.value = customerID
+  void loadSpecificationTemplateDetail(selectedNode.value.data.config.spec_template_version_id, false)
+}
+
+async function loadSpecificationTemplateDetail(versionID, followPinnedOwner = true) {
+  const revision = ++specificationDetailRevision
   const id = Number(versionID || 0)
-  if (id <= 0 || specificationTemplateDetails.value[String(id)]) return
-  const option = publishedSpecificationTemplateVersions.value.find((version) => Number(version.version_id) === id)
-  if (!option) return
   specificationTemplateLoadError.value = ''
   try {
-    const detail = await getProductionBomSpecTemplateVersion(option.template_id, id)
-    specificationTemplateDetails.value = { ...specificationTemplateDetails.value, [String(id)]: detail }
+    // Older workflows only store a version ID, so an unknown pinned version needs a one-time catalog lookup.
+    const catalogs = specificationTemplateCatalogs.value
+    const scope = id && !selectedSpecificationTemplateVersion.value ? 'all' : specificationTemplateOwnerID.value
+    if (!catalogs.all && !catalogs[scope]) {
+      const response = await listProductionBomSpecTemplates(scope === 'all' ? undefined : scope)
+      if (revision !== specificationDetailRevision) return
+      catalogs[scope] = Array.isArray(response) ? response : response.rows || []
+    }
+    if (id <= 0) return
+    const option = selectedSpecificationTemplateVersion.value
+    if (!option) throw new Error('固定的规格与包材模板版本已不可用，请更换版本或改为使用时选择。')
+    if (followPinnedOwner && option.owner_customer_id) specificationTemplateOwnerID.value = option.owner_customer_id
+    if (specificationTemplateDetails.value[id]) return
+    const detail = await getProductionBomSpecTemplateVersion(option.template_id, id, option.owner_customer_id)
+    specificationTemplateDetails.value[id] = detail
   } catch (error) {
-    specificationTemplateLoadError.value = error.message || '规格模板详情读取失败'
+    if (revision === specificationDetailRevision) specificationTemplateLoadError.value = error.message || '规格与包材模板详情读取失败'
   }
 }
 
 function selectSpecificationTemplate(option) {
-  updateNodeConfig({ spec_template_version_id: Number(option?.version_id || 0) })
+  updateNodeConfig({ spec_template_version_id: Number(option?.id || 0) })
 }
 
 function mainInputItem(variant) {
@@ -1497,7 +1564,7 @@ function checkGraph() {
   for (const node of nodes.value) {
     if (templateWorkflowVersion.value >= 4 && node.data.module.kind === 'bom' && node.data.config.output_type === 'product') {
       if (node.data.config.legacy_spec_configuration_pending) graphIssues.value.push({ node_id: node.id, field: 'spec_template_version_id', message: '请核对并处理该 BOM 的旧手工规格、配方或工艺配置。' })
-      if (templateWorkflowVersion.value === 4 && edges.value.some((edge) => edge.target === node.id && edge.targetHandle === 'route')) graphIssues.value.push({ node_id: node.id, field: 'route', message: 'V4 商品 BOM 的工艺路线由规格模板提供；升级到 V5 后可连接独立工艺路线。' })
+      if (templateWorkflowVersion.value === 4 && edges.value.some((edge) => edge.target === node.id && edge.targetHandle === 'route')) graphIssues.value.push({ node_id: node.id, field: 'route', message: 'V4 商品 BOM 的工艺路线由规格与包材模板提供；升级到 V5 后可连接独立工艺路线。' })
     }
     for (const port of node.data.module.inputs || []) {
       if (port.required && !edges.value.some((edge) => edge.target === node.id && canonicalInputPortID(edge.targetHandle) === port.id && (edge.data?.kind || 'data') === 'data')) {

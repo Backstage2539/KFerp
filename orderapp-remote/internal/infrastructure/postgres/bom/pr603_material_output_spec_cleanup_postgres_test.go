@@ -88,25 +88,26 @@ func TestProductionBomDraftWorkspaceReplacesMaterialItemsIncludingEmptyListPostg
 	ctx, pool, schema := newPR600BomMaintenanceTestDB(t)
 	var outputMaterialID, firstComponentID, secondComponentID int64
 	for _, row := range []struct {
-		code   string
-		name   string
-		target *int64
+		code     string
+		name     string
+		target   *int64
+		selfMade bool
 	}{
-		{code: "PR604-OUT", name: "PR604 物料产出", target: &outputMaterialID},
+		{code: "PR604-OUT", name: "PR604 物料产出", target: &outputMaterialID, selfMade: true},
 		{code: "PR604-COMP-1", name: "PR604 组件一", target: &firstComponentID},
 		{code: "PR604-COMP-2", name: "PR604 组件二", target: &secondComponentID},
 	} {
 		if err := pool.QueryRow(ctx, fmt.Sprintf(`
-			INSERT INTO %s.materials(code,name,kind,unit,cost_unit,purchase_price)
-			VALUES($1,$2,'bean','kg','kg',10) RETURNING id
-		`, schema), row.code, row.name).Scan(row.target); err != nil {
+			INSERT INTO %s.materials(code,name,kind,unit,cost_unit,purchase_price,is_semi_finished)
+			VALUES($1,$2,'bean','kg','kg',CASE WHEN $3 THEN 0 ELSE 10 END,$3) RETURNING id
+		`, schema), row.code, row.name, row.selfMade).Scan(row.target); err != nil {
 			t.Fatal(err)
 		}
 	}
 	repo := NewRepository(pool, schema)
 	created, err := repo.CreateProductionBom(ctx, bomapp.CreateProductionBomCommand{
 		Name: "PR604 物料产出 BOM", OutputType: "material", OutputID: outputMaterialID, OutputMaterialID: outputMaterialID,
-		OutputQty: 1, OutputUnit: "kg", Actor: "pr604-owner",
+		SpecificationMode: "single", OutputQty: 1, OutputUnit: "kg", Actor: "pr604-owner",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +148,12 @@ func TestProductionBomDraftWorkspaceReplacesMaterialItemsIncludingEmptyListPostg
 
 func TestReplacementDraftKeepsPublishedSourceAndRollsBackAtomicallyPostgres(t *testing.T) {
 	ctx, pool, schema := newPR600BomMaintenanceTestDB(t)
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.products(id,name,active) VALUES(9901,'PR606 源商品',true)`, schema)); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.products(id,name,active) VALUES(9901,'PR606 源商品',true);
+		ALTER TABLE %[1]s.business_groups ADD COLUMN active boolean DEFAULT true;
+		ALTER TABLE %[1]s.business_group_items ADD COLUMN active boolean DEFAULT true;
+		CREATE TABLE %[1]s.business_group_usages(group_id bigint,usage_key text,active boolean);
+	`, schema)); err != nil {
 		t.Fatal(err)
 	}
 	var componentID, outputMaterialID int64
@@ -158,13 +164,16 @@ func TestReplacementDraftKeepsPublishedSourceAndRollsBackAtomicallyPostgres(t *t
 		t.Fatal(err)
 	}
 	repo := NewRepository(pool, schema)
-	source, err := repo.CreateProductionBom(ctx, bomapp.CreateProductionBomCommand{Name: "PR606 源 BOM", OutputType: "product", OutputID: 9901, OutputProductID: 9901, OutputQty: 1, OutputUnit: "kg", Actor: "pr606-test"})
+	source, err := repo.CreateProductionBom(ctx, bomapp.CreateProductionBomCommand{Name: "PR606 源 BOM", OutputType: "product", SpecificationMode: "single", OutputID: 9901, OutputProductID: 9901, OutputQty: 1, OutputUnit: "kg", Actor: "pr606-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s.production_bom_versions SET status='published',published_at=now() WHERE id=$1;
-		INSERT INTO %s.production_bom_version_items(version_id,material_id,component_type,consume_unit,ratio_pct,material_loss_rate) VALUES($1,$2,'material','ratio_pct',100,0.195)
+		WITH published AS (
+			UPDATE %s.production_bom_versions SET status='published',published_at=now() WHERE id=$1 RETURNING id
+		)
+		INSERT INTO %s.production_bom_version_items(version_id,material_id,component_type,consume_unit,ratio_pct,material_loss_rate)
+		SELECT id,$2,'material','ratio_pct',100,0.195 FROM published
 	`, schema, schema), source.LatestVersionID, componentID); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +181,7 @@ func TestReplacementDraftKeepsPublishedSourceAndRollsBackAtomicallyPostgres(t *t
 	command := bomapp.CreateProductionBomReplacementDraftCommand{
 		SourceBomID: source.ID, SourceVersionID: source.LatestVersionID,
 		Workspace: bomapp.ProductionBomDraftWorkspaceCommand{
-			Bom:     bomapp.UpdateProductionBomCommand{Name: "PR606 替代 BOM", OutputType: "material", OutputID: outputMaterialID, OutputMaterialID: outputMaterialID, OutputUnit: "kg", Status: "active", Actor: "pr606-test", UpdateOutputBinding: true},
+			Bom:     bomapp.UpdateProductionBomCommand{Name: "PR606 替代 BOM", OutputType: "material", SpecificationMode: "single", OutputID: outputMaterialID, OutputMaterialID: outputMaterialID, OutputUnit: "kg", Status: "active", Actor: "pr606-test", UpdateOutputBinding: true},
 			Version: bomapp.UpdateProductionBomVersionDraftCommand{OutputQty: 1, OutputUnit: "kg", MaterialLossRate: &loss, Items: []bomapp.ProductionBomDraftItem{{ComponentType: "material", MaterialID: componentID, ConsumeUnit: "ratio_pct", RatioPct: 100, MaterialLossRate: loss}}, Actor: "pr606-test"},
 		},
 	}

@@ -103,7 +103,7 @@ func (p ProcessingWorkOrderType) ValidatePublication() error {
 		}
 	case "drip", "bagged":
 		if p.OutputUnit == "" || p.SpecTemplateVersionID <= 0 || p.SpecTemplateVariantID <= 0 {
-			return fmt.Errorf("请选择产成品的已发布规格模板和规格")
+			return fmt.Errorf("请选择产成品的已发布规格与包材模板和规格")
 		}
 		if p.OutputKind == "bagged" && p.InputKind != "roasted" {
 			return fmt.Errorf("袋装豆须使用熟豆原料")

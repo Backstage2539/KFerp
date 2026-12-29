@@ -32,10 +32,11 @@ type SpecPricingOptionVersion struct {
 	Variants  []SpecPricingOptionVariant `json:"variants"`
 }
 type SpecPricingOptionTemplate struct {
-	OwnerCustomerID int64                      `json:"owner_customer_id"`
-	ID              int64                      `json:"id"`
-	Name            string                     `json:"name"`
-	Versions        []SpecPricingOptionVersion `json:"versions"`
+	OwnerCustomerName string                     `json:"owner_customer_name,omitempty"`
+	OwnerCustomerID   int64                      `json:"owner_customer_id"`
+	ID                int64                      `json:"id"`
+	Name              string                     `json:"name"`
+	Versions          []SpecPricingOptionVersion `json:"versions"`
 }
 type SpecPricingOptionRule struct {
 	ID     int64  `json:"id"`
@@ -54,7 +55,7 @@ type SpecPricingGroupRepository interface {
 
 func validateSpecPricingGroup(g SpecPricingGroup) error {
 	if strings.TrimSpace(g.Name) == "" || g.SpecTemplateID <= 0 || g.SpecTemplateVersionID <= 0 || len(g.Items) == 0 {
-		return ValidationError{Message: "请填写计价组名称、已发布规格模板并选择规格"}
+		return ValidationError{Message: "请填写计价组名称、已发布规格与包材模板并选择规格"}
 	}
 	seen := map[string]bool{}
 	for _, item := range g.Items {

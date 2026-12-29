@@ -80,6 +80,16 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			details[node.ID] = map[string]any{"process_route": map[string]any{"id": selection.ID, "name": name, "source": selection.Source, "process_node_id": selection.ProcessNodeID}}
 		}
 	}
+	// Only resolve the template versions used in this run. Loading every
+	// customer's catalog would also read the history of every unrelated template.
+	var templateVersionIDs []int64
+	for _, node := range run.Workflow.Nodes {
+		if node.Kind == creatorapp.ModuleBOM && stringValue(node.Config["output_type"]) == "product" {
+			if id := creatorapp.ResolveProductBOMSpecTemplateVersion(node, run.Inputs[node.ID]); id > 0 {
+				templateVersionIDs = append(templateVersionIDs, id)
+			}
+		}
+	}
 	var templateCatalog []bomapp.ProductionBomSpecTemplate
 	loaded := false
 	for _, node := range run.Workflow.Nodes {
@@ -92,9 +102,9 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 		}
 		if !loaded {
 			var err error
-			templateCatalog, err = e.bom.ListProductionBomSpecTemplates(ctx)
+			templateCatalog, err = e.bom.ListProductionBomSpecTemplates(ctx, templateVersionIDs...)
 			if err != nil {
-				issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_unavailable", Message: "规格模板暂时无法读取，请稍后重试"})
+				issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_unavailable", Message: "规格与包材模板暂时无法读取，请稍后重试"})
 				return details, issues
 			}
 			loaded = true
@@ -118,7 +128,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			}
 		}
 		if selectedTemplate == nil || selectedVersion == nil {
-			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格模板版本已停用或不再发布，请重新选择"})
+			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格与包材模板版本已停用或不再发布，请重新选择"})
 			continue
 		}
 		// Serialize template deactivation or version changes with the committing run.
@@ -128,23 +138,23 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			var owner int64
 			err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.active, v.status, t.owner_customer_id FROM %s.production_bom_spec_templates t JOIN %s.production_bom_spec_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND v.id=$2 FOR SHARE OF t,v`, e.schema, e.schema), selectedTemplate.ID, versionID).Scan(&active, &status, &owner)
 			if err != nil || !active || status != "published" {
-				issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格模板版本已停用或不再发布，请重新选择"})
+				issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_not_published", Message: "所选规格与包材模板版本已停用或不再发布，请重新选择"})
 				continue
 			}
 			selectedTemplate.OwnerCustomerID = owner
 		}
-		templateDetail, err := e.bom.GetProductionBomSpecTemplate(ctx, selectedTemplate.ID, versionID)
-		if err != nil {
-			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_unavailable", Message: "所选规格模板详情无法读取"})
-			continue
-		}
 		ownerID := creatorBOMOutputOwner(run, node.ID)
 		if selectedTemplate.OwnerCustomerID > 0 && selectedTemplate.OwnerCustomerID != ownerID {
-			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_owner_mismatch", Message: "规格模板属于其他客户，请选择当前客户或本公司的模板"})
+			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_owner_mismatch", Message: "规格与包材模板属于其他客户，请选择当前客户或本公司的模板"})
+			continue
+		}
+		templateDetail, err := e.bom.GetProductionBomSpecTemplate(ctx, selectedTemplate.ID, versionID)
+		if err != nil {
+			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_unavailable", Message: "所选规格与包材模板详情无法读取"})
 			continue
 		}
 		if len(templateDetail.Variants) == 0 {
-			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_empty", Message: "所选规格模板没有规格，请先发布有效版本"})
+			issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_empty", Message: "所选规格与包材模板没有规格，请先发布有效版本"})
 			continue
 		}
 		inputValues := run.Inputs[node.ID]
@@ -156,7 +166,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 		templateDetail.Variants = append([]bomapp.ProductionBomSpecTemplateVariant(nil), selectedVariants...)
 		issues = append(issues, e.inspectSpecTemplateOwners(ctx, node.ID, ownerID, templateDetail.Variants)...)
 		processRoute := creatorapp.BOMProcessRoute{Source: "specification_template"}
-		processRouteName := "规格模板各规格默认工艺"
+		processRouteName := "规格与包材模板各规格默认工艺"
 		if run.Workflow.Version >= 5 {
 			connectedRoutes := map[string]int64{}
 			for _, edge := range run.Workflow.Edges {
@@ -180,7 +190,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 					processRoute.ID = 0
 				}
 			} else if processRoute.Source == "specification_template" {
-				processRouteName = "规格模板各规格默认工艺"
+				processRouteName = "规格与包材模板各规格默认工艺"
 			}
 			if processRoute.ID > 0 {
 				for index := range templateDetail.Variants {
@@ -197,7 +207,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 				var routeErr error
 				variant.ProcessRouteName, status, routeErr = e.readProcessRoute(ctx, variant.ProcessRouteID)
 				if routeErr != nil || status != "active" {
-					issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "process_route_unavailable", Message: fmt.Sprintf("规格 %s 使用的工艺路线已失效，请更新规格模板", variant.Name)})
+					issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "process_route_unavailable", Message: fmt.Sprintf("规格 %s 使用的工艺路线已失效，请更新规格与包材模板", variant.Name)})
 					variant.ProcessRouteName = ""
 				}
 			}
@@ -234,7 +244,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 				if upstreamBOM != nil {
 					upstreamVersionID := creatorapp.ResolveProductBOMSpecTemplateVersion(*upstreamBOM, run.Inputs[upstreamBOM.ID])
 					for _, sourceTemplate := range templateCatalog {
-						if !sourceTemplate.Active {
+						if !sourceTemplate.Active || (sourceTemplate.OwnerCustomerID > 0 && sourceTemplate.OwnerCustomerID != creatorBOMOutputOwner(run, upstreamBOM.ID)) {
 							continue
 						}
 						published := false
@@ -277,7 +287,7 @@ func (e BusinessExecutor) InspectConfigurationPreview(ctx context.Context, run c
 			for _, variant := range templateDetail.Variants {
 				for _, item := range variant.Items {
 					if item.IsMainInput && (strings.EqualFold(strings.TrimSpace(item.ConsumeUnit), "ratio_pct") || item.RatioPct > 0 || variant.MaterialLossRate > 0) {
-						issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "main_input_source_row_id", Code: "product_main_input_requires_fixed_template", Message: "当前规格模板含比例配方或原料损耗，主体来源必须选择物料"})
+						issues = append(issues, creatorapp.ValidationIssue{NodeID: node.ID, Field: "main_input_source_row_id", Code: "product_main_input_requires_fixed_template", Message: "当前规格与包材模板含比例配方或原料损耗，主体来源必须选择物料"})
 						break
 					}
 				}
@@ -337,7 +347,7 @@ func (e BusinessExecutor) inspectSpecTemplateOwners(ctx context.Context, nodeID 
 				err = e.assignmentReader(ctx).QueryRow(ctx, fmt.Sprintf("SELECT COALESCE(owner_customer_id,0) FROM %s.materials WHERE id=$1 AND deprecated_at IS NULL FOR SHARE", e.schema), item.MaterialID).Scan(&owner)
 			}
 			if err != nil || (owner > 0 && owner != outputOwnerID) {
-				issues = append(issues, creatorapp.ValidationIssue{NodeID: nodeID, Field: "spec_template_version_id", Code: "spec_template_component_owner_mismatch", Message: fmt.Sprintf("规格「%s」的包材「%s」不可用或属于其他客户，请更换规格模板", variant.Name, item.ComponentName)})
+				issues = append(issues, creatorapp.ValidationIssue{NodeID: nodeID, Field: "spec_template_version_id", Code: "spec_template_component_owner_mismatch", Message: fmt.Sprintf("规格「%s」的包材「%s」不可用或属于其他客户，请更换规格与包材模板", variant.Name, item.ComponentName)})
 			}
 		}
 	}

@@ -13,19 +13,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (r Repository) ListProductionBomSpecTemplates(ctx context.Context) ([]bomapp.ProductionBomSpecTemplate, error) {
-	return r.ListProductionBomSpecTemplatesForOwners(ctx, nil)
+func (r Repository) ListProductionBomSpecTemplates(ctx context.Context, versionIDs ...int64) ([]bomapp.ProductionBomSpecTemplate, error) {
+	return r.listProductionBomSpecTemplates(ctx, nil, versionIDs)
 }
 
 func (r Repository) ListProductionBomSpecTemplatesForOwners(ctx context.Context, owners []int64) ([]bomapp.ProductionBomSpecTemplate, error) {
+	return r.listProductionBomSpecTemplates(ctx, owners, nil)
+}
+
+func (r Repository) listProductionBomSpecTemplates(ctx context.Context, owners, versionIDs []int64) ([]bomapp.ProductionBomSpecTemplate, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, code, name, active, owner_customer_id,
 		       to_char(created_at,'YYYY-MM-DD HH24:MI'),
 		       to_char(updated_at,'YYYY-MM-DD HH24:MI')
-		FROM %s.production_bom_spec_templates
+		FROM %[1]s.production_bom_spec_templates
 		WHERE active=true AND ($1::bigint[] IS NULL OR owner_customer_id=ANY($1))
+		  AND ($2::bigint[] IS NULL OR id IN (
+		      SELECT template_id FROM %[1]s.production_bom_spec_template_versions WHERE id=ANY($2)
+		  ))
 		ORDER BY name,id
-	`, r.schema), owners)
+	`, r.schema), owners, versionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +123,7 @@ func (r Repository) GetProductionBomSpecTemplate(ctx context.Context, id int64, 
 			}
 		}
 		if !found {
-			return out, fmt.Errorf("规格模板版本不属于当前模板")
+			return out, fmt.Errorf("规格与包材模板版本不属于当前模板")
 		}
 		out.Variants, err = r.listProductionBomSpecTemplateVariants(ctx, selected)
 		if err != nil {
@@ -244,7 +251,7 @@ func (r Repository) CreateProductionBomSpecTemplate(ctx context.Context, cmd bom
 	`, r.schema), templateID, strings.TrimSpace(cmd.Actor)).Scan(&versionID); err != nil {
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
-	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom_spec_template", &templateID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"template_id": templateID, "version_id": versionID, "name": strings.TrimSpace(cmd.Name)}); err != nil {
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "production_bom_spec_template", &templateID, "create", postgresinfra.StrPtr("code"), nil, postgresinfra.StrPtr(code), postgresinfra.AuditMeta{"template_id": templateID, "version_id": versionID, "name": strings.TrimSpace(cmd.Name), "owner_customer_id": cmd.OwnerCustomerID}); err != nil {
 		return bomapp.ProductionBomSpecTemplate{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1063,7 +1070,7 @@ func (r Repository) ReapplyProductionBomSpecTemplateVersion(ctx context.Context,
 		return bomapp.ProductionBomVersion{}, fmt.Errorf("production BOM version not found")
 	}
 	if prelockOutputType != "product" || prelockSpecificationMode != bomapp.ProductionBomSpecificationModeSpecGroup {
-		return bomapp.ProductionBomVersion{}, fmt.Errorf("历史单一产出商品 BOM 不能原位套用规格模板，请创建规格组替代草稿")
+		return bomapp.ProductionBomVersion{}, fmt.Errorf("历史单一产出商品 BOM 不能原位套用规格与包材模板，请创建规格组替代草稿")
 	}
 	var bomID, outputProductID int64
 	var status, outputType, specificationMode string
@@ -1666,7 +1673,7 @@ func productBOMRequiresSpecGroupTx(ctx context.Context, tx pgx.Tx, schema string
 	return true, nil
 }
 
-func validateProductBOMDraftSpecTemplateProvenanceTx(ctx context.Context, tx pgx.Tx, schema string, bomID int64) error {
+func validateProductBOMDraftSpecTemplateProvenanceTx(ctx context.Context, tx pgx.Tx, schema string, bomID, productID int64) error {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id
 		FROM %s.production_bom_versions
@@ -1695,7 +1702,7 @@ func validateProductBOMDraftSpecTemplateProvenanceTx(ctx context.Context, tx pgx
 		return fmt.Errorf("product BOM requires a draft specification group copied from a published specification template with an active main input material")
 	}
 	for _, versionID := range versionIDs {
-		if err := validateGovernedProductBOMVersionSpecGroupTx(ctx, tx, schema, versionID); err != nil {
+		if err := validateProductBOMVersionSpecGroupTx(ctx, tx, schema, productID, versionID); err != nil {
 			return err
 		}
 	}
@@ -1711,12 +1718,15 @@ func validateSpecTemplateProductOwnerTx(ctx context.Context, tx pgx.Tx, schema s
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.owner_customer_id, COALESCE(p.customer_id,0)
  FROM %[1]s.production_bom_spec_template_versions v
  JOIN %[1]s.production_bom_spec_templates t ON t.id=v.template_id
- JOIN %[1]s.products p ON p.id=$2 WHERE v.id=$1`, schema), templateVersionID, productID).Scan(&templateOwner, &productOwner)
+ JOIN %[1]s.products p ON p.id=$2 WHERE v.id=$1 FOR SHARE OF p`, schema), templateVersionID, productID).Scan(&templateOwner, &productOwner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("规格与包材模板或产出商品不存在")
+	}
 	if err != nil {
-		return fmt.Errorf("规格模板或产出商品不存在")
+		return err
 	}
 	if templateOwner != 0 && templateOwner != productOwner {
-		return fmt.Errorf("规格模板不属于该商品的客户")
+		return fmt.Errorf("规格与包材模板不属于该商品的客户")
 	}
 	return nil
 }
@@ -1774,20 +1784,13 @@ func validateProductBOMMainInputComponentTx(ctx context.Context, tx pgx.Tx, sche
 	return nil
 }
 
-func validateProductBOMVersionSpecGroupTx(ctx context.Context, tx pgx.Tx, schema string, productID, versionID int64) error {
-	if productID <= 0 || versionID <= 0 {
-		return nil
-	}
-	return validateGovernedProductBOMVersionSpecGroupTx(ctx, tx, schema, versionID)
-}
-
-// validateGovernedProductBOMVersionSpecGroupTx validates one explicitly
+// validateProductBOMVersionSpecGroupTx validates one explicitly
 // multi-specification version. Specification templates are optional blueprints:
 // a hand-built group has no provenance IDs, while a copied group must retain a
 // complete and valid template/component pair. The caller owns the surrounding
 // product/default graph lock before this function locks the version and its
 // provenance rows.
-func validateGovernedProductBOMVersionSpecGroupTx(ctx context.Context, tx pgx.Tx, schema string, versionID int64) error {
+func validateProductBOMVersionSpecGroupTx(ctx context.Context, tx pgx.Tx, schema string, productID, versionID int64) error {
 	if versionID <= 0 {
 		return nil
 	}
@@ -1839,7 +1842,10 @@ func validateGovernedProductBOMVersionSpecGroupTx(ctx context.Context, tx pgx.Tx
 		WHERE id=$1
 		FOR SHARE
 	`, schema), templateVersionID).Scan(&templateStatus, &templateWasPublished); err != nil || !templateWasPublished || (templateStatus != "published" && templateStatus != "archived") {
-		return fmt.Errorf("规格模板来源必须是已发布或历史已发布版本")
+		return fmt.Errorf("规格与包材模板来源必须是已发布或历史已发布版本")
+	}
+	if err := validateSpecTemplateProductOwnerTx(ctx, tx, schema, templateVersionID, productID); err != nil {
+		return err
 	}
 	if mainInput.ComponentType != "material" {
 		return validateProductBOMMainInputComponentTx(ctx, tx, schema, mainInput)
@@ -1862,7 +1868,7 @@ func productBOMSpecTemplateProvenanceMode(templateVersionID int64, mainInput bom
 		return false, nil
 	}
 	if hasTemplateVersion != hasMainInput {
-		return false, fmt.Errorf("规格模板来源和规格主体物料必须同时配置")
+		return false, fmt.Errorf("规格与包材模板来源和规格主体物料必须同时配置")
 	}
 	return true, nil
 }

@@ -90,7 +90,7 @@ func (r Repository) loadTypeRecipeTx(ctx context.Context, tx pgx.Tx, cmd app.Cre
 			var allowed bool
 			e := row.Scan(&it.MaterialID, &it.ComponentType, &it.ConsumeUnit, &it.QtyPerUnit, &it.RatioPct, &it.MaterialLossRate, &allowed)
 			if e == nil && (!allowed || it.ComponentType != "material") {
-				e = fmt.Errorf("规格模板含非包材或不属于当前客户的用料，请核对代加工配置")
+				e = fmt.Errorf("规格与包材模板含非包材或不属于当前客户的用料，请核对代加工配置")
 			}
 			return it, e
 		})

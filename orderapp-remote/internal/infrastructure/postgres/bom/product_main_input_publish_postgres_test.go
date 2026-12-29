@@ -15,6 +15,8 @@ func TestProductMainInputTemplateBOMPublishPostgres(t *testing.T) {
 		wantError string
 	}{
 		{name: "published template and product specification"},
+		{name: "shared template on customer product", mutation: "UPDATE %[1]s.products SET customer_id=41 WHERE id=2101"},
+		{name: "source template belongs to another customer", mutation: "UPDATE %[1]s.production_bom_spec_templates SET owner_customer_id=41 WHERE id=(SELECT template_id FROM %[1]s.production_bom_spec_template_versions WHERE id=$1)", wantError: "规格与包材模板不属于该商品的客户"},
 		{name: "historically published template", mutation: "UPDATE %[1]s.production_bom_spec_template_versions SET status='archived' WHERE id=$1"},
 		{name: "inactive product", mutation: "UPDATE %[1]s.products SET active=false WHERE id=1101", wantError: "inactive"},
 		{name: "unpublished product specification", mutation: "UPDATE %[1]s.production_bom_versions SET status='archived' WHERE id=1120", wantError: "published"},

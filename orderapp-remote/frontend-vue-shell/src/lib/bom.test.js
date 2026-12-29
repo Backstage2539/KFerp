@@ -363,7 +363,7 @@ test('BOM drawer exposes copied spec groups and uses a responsive aligned header
   const template = source.split('<script setup>')[0] || source
   const form = template.match(/<form class="inline-form bom-record-form"[\s\S]*?<\/form>/)?.[0] || ''
 
-  assert.match(form, /规格模板（可选）/)
+  assert.match(form, /规格与包材模板（可选）/)
   assert.match(form, /规格主体组件/)
   assert.doesNotMatch(form, /主投入物料/)
   assert.match(source, /规格组/)
@@ -438,7 +438,7 @@ test('product BOM creation always uses BOM specification groups', async () => {
   assert.match(form, /value="BOM 规格组" disabled/)
   assert.doesNotMatch(form, /v-model="bomForm\.specification_mode"/)
   assert.doesNotMatch(form, /单一产出|多规格产出/)
-  assert.match(form, /规格模板（可选）[\s\S]*bomForm\.spec_template_version_id/)
+  assert.match(form, /规格与包材模板（可选）[\s\S]*bomForm\.spec_template_version_id/)
   assert.match(form, /Number\(bomForm\.spec_template_version_id \|\| 0\) > 0[\s\S]*bomForm\.main_input_component_type/)
   assert.match(form, /商品 BOM 规格[\s\S]*bomForm\.mode === 'create' && !bomForm\.spec_template_version_id[\s\S]*添加规格/)
   assert.match(form, /v-else-if="bomForm\.mode === 'create'">\s*<div v-for="\(variant, index\) in bomVariants"/)
@@ -661,7 +661,7 @@ test('production BOM list preserves status and name search before inline categor
   assert.match(listFilters, /批量失效/)
   assert.match(bomRecordForm, /产出数量/)
   assert.match(bomRecordForm, /产出单位/)
-  assert.match(bomRecordForm, /规格模板（可选）/)
+  assert.match(bomRecordForm, /规格与包材模板（可选）/)
   assert.match(bomRecordForm, /规格主体组件/)
   assert.match(source, /inventory_unit_explicit/)
   assert.doesNotMatch(source, /请先到销售规格模板设置库存单位/)

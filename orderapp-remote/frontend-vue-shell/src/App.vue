@@ -546,6 +546,12 @@ function readViewParams() {
     const value = params.get(key)
     if (value) out[key] = value
   }
+  if (requestedView === 'productCreator' && params.has('run_id')) out.run_id = params.get('run_id')
+  if (requestedView === 'productSpecTemplates') {
+    for (const key of ['ownerCustomerId', 'owner_customer_id', 'spec_template_id', 'spec_template_version_id']) {
+      if (params.has(key)) out[key] = params.get(key)
+    }
+  }
   if (requestedViewParam === 'wipMaterials') {
     out.tab ||= 'stockEntries'
     out.action ||= 'issue'
