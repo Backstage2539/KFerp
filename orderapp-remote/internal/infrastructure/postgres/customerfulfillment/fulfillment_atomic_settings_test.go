@@ -20,7 +20,7 @@ func TestAtomicFulfillmentSettingsAPIWithoutSaleAndRollback(t *testing.T) {
 	pool, schema := newMiniDirectShipTestDB(t)
 	ctx := context.Background()
 	seedMiniDirectShipStock(t, pool, schema)
-	seedManualFreightWeight(t, pool, schema, 911, 1000)
+	specID, variantID := seedManualFreightWeight(t, pool, schema, 910, 1000)
 	r := NewRepository(pool, schema)
 	tm, err := r.SaveShippingFeeTemplate(ctx, app.SaveShippingFeeTemplateCommand{Actor: "PR710", Template: app.ShippingFeeTemplate{Name: "原子配置测试", Active: true, Rules: []app.ShippingFeeRegionRule{{Province: "*", FirstWeightG: 1000, AdditionalWeightG: 1000, FirstFeeCents: 800}}}})
 	if err != nil {
@@ -52,7 +52,7 @@ func TestAtomicFulfillmentSettingsAPIWithoutSaleAndRollback(t *testing.T) {
 	request := func(revision int64) map[string]any {
 		return map[string]any{"customer_id": 502, "expected_revision": revision, "modes": []map[string]any{
 			{"mode": "stock", "enabled": true, "warehouse_code": "DEV-E2E-A1", "fee_configured": true, "fixed_fee_cents": 300, "shipping_policy": map[string]any{"template_id": tm.ID, "surcharge_cents": 125, "free_shipping": false, "expected_revision": 0}},
-			{"mode": "on_demand", "enabled": true, "fee_configured": true, "fixed_fee_cents": 400, "shipping_policy": map[string]any{"template_id": 0, "surcharge_cents": 0, "free_shipping": true, "expected_revision": 0}},
+			{"mode": "on_demand", "enabled": true, "fee_configured": true, "fixed_fee_cents": 400, "per_package_fee_cents": 75, "inherited_fields": []string{"per_package_fee_cents"}, "shipping_policy": map[string]any{"template_id": 0, "surcharge_cents": 0, "free_shipping": true, "expected_revision": 0}},
 		}}
 	}
 	snapshot := func() string {
@@ -88,9 +88,9 @@ func TestAtomicFulfillmentSettingsAPIWithoutSaleAndRollback(t *testing.T) {
 	assertMiniDirectShipCount(t, pool, schema, "customer_shipping_policies", "customer_id=501 AND scene='sale'", 0)
 	assertMiniDirectShipCount(t, pool, schema, "customer_shipping_policies", "customer_id=502", 0)
 	assertMiniDirectShipCount(t, pool, schema, "audit_logs", "entity_type='shipping_policy'", 2)
-	for _, mode := range []string{"stock", "on_demand"} {
-		quote, err := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: mode, Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: 911, Qty: 1}}})
-		if err != nil || quote.Freight == nil {
+	for mode, fixed := range map[string]int64{"stock": 300, "on_demand": 400} {
+		quote, err := r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: mode, Province: "云南省", Items: []app.FulfillmentFeeItem{{ProductID: 910, BomSpecID: specID, BomVariantID: variantID, Qty: 12}}})
+		if err != nil || quote.Freight == nil || quote.ServiceFeeCents != fixed || quote.PerPackageFeeCents != 0 {
 			t.Fatalf("mode=%s quote=%+v err=%v", mode, quote, err)
 		}
 	}

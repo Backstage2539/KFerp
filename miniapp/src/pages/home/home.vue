@@ -126,7 +126,7 @@ async function loadContext() {
  if(response.account_type!=='employee'&&!response.current_customer_id){uni.reLaunch({url:'/pages/index/index'});return}
     fulfillmentSettings.value = undefined
     if (response.account_type !== 'employee') {
-      fulfillmentSettings.value = {customer_id:response.current_customer_id,revision:0,modes:(response.fulfillment_modes||[]).map(mode=>({mode,enabled:true,warehouse_code:'',fee_configured:false,fixed_fee_cents:0,per_package_fee_cents:0,shipping_template_id:0}))}
+      fulfillmentSettings.value = {customer_id:response.current_customer_id,revision:0,modes:(response.fulfillment_modes||[]).map(mode=>({mode,enabled:true,warehouse_code:'',fee_configured:false,fixed_fee_cents:0,shipping_template_id:0}))}
       orderCounts.value = null
       unpaidBills.value = null
       overviewError.value = false

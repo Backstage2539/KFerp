@@ -1,7 +1,7 @@
 <template>
   <component :is="embedded ? 'section' : 'details'" class="fulfillment-settings" :open="embedded" @toggle="onToggle">
     <summary v-if="!embedded">一件代发履约设置</summary>
-    <p>选择客户需要的服务；大多数客户使用共享默认，特殊约定只修改例外项。一次保存全部履约设置。</p>
+    <p>直接修改客户有特殊约定的项目，其他项目沿用原规则。点击“保存履约设置”一次保存全部场景。</p>
     <div v-if="error" class="error" role="alert">{{ error }}</div>
     <div v-if="message" class="ok" role="status">{{ message }}</div>
     <span v-if="loading">正在加载履约设置…</span>
@@ -21,9 +21,11 @@
       <fieldset v-for="mode in form.modes" :key="mode.mode" :disabled="saving">
         <legend><label class="toggle"><input v-model="mode.enabled" type="checkbox" /> {{ mode.mode === 'stock' ? '库存代发' : '现做现发' }}</label></legend>
         <template v-if="mode.enabled">
-          <div class="configuration-source"><span>{{ (mode.inherited_fields || []).length === 5 ? '使用默认配置' : `自定义 ${5 - (mode.inherited_fields || []).length} 项` }} · 默认 V{{ form.defaults_revision }}</span><button type="button" class="source-link" @click="restoreFulfillmentDefaults(mode, form.defaults)">全部恢复默认</button></div>
-          <p class="effective-summary">服务费 {{ mode.fixed_fee === '' ? '未配置' : `¥${mode.fixed_fee} / 单` }} + {{ mode.per_package_fee === '' ? '未配置' : `¥${mode.per_package_fee} / 包装件` }} · {{ mode.shipping_free ? '客户包邮' : (templates.find(t => Number(t.id) === Number(mode.shipping_template_id))?.name || '继承客户／系统物流规则') }}</p>
-          <p v-if="!form.defaults_revision" class="hint">共享默认尚未设置。请维护默认配置，或在下方自定义明确费用。</p>
+          <div v-if="form.defaults_revision" class="configuration-source">
+            <span>{{ mode.inherited_fields.length === fulfillmentDefaultFields.length ? '跟随共享默认' : `自定义 ${fulfillmentDefaultFields.length - mode.inherited_fields.length} 项` }} · 默认 V{{ form.defaults_revision }}</span>
+            <button type="button" class="source-link" @click="restoreFulfillmentDefaults(mode, form.defaults)">全部恢复默认</button>
+          </div>
+          <p v-else class="hint">尚未设置共享默认，请填写本场景的服务费，免费填 0。</p>
           <div v-if="mode.mode === 'stock'" class="warehouse-picker">
             <label>客户成品仓
               <select v-model="mode.warehouse_code"><option value="">请选择此客户的成品仓</option><option v-if="mode.warehouse_code && !warehouses.some(row => row.code === mode.warehouse_code)" :value="mode.warehouse_code" disabled>原仓库不可用，请重新选择</option><option v-for="warehouse in warehouses" :key="warehouse.code" :value="warehouse.code">{{ warehouse.name || warehouse.code }}</option></select>
@@ -31,18 +33,26 @@
             <button type="button" class="secondary" @click="warehouseDrawerOpen = true">打开仓库</button>
           </div>
           <p v-if="mode.mode === 'stock' && !warehouses.length" class="hint">尚无可用客户成品仓，可点击“打开仓库”新增或绑定虚拟子仓。</p>
-          <details class="exception-fields" :open="(mode.inherited_fields || []).length < 5"><summary>查看规则与自定义例外</summary>
+          <label>默认运费模板
+            <select v-model.number="mode.shipping_template_id" @change="customizeFulfillmentField(mode, 'shipping_template_id')">
+              <option :value="0">继承客户档案／系统默认</option>
+              <option v-if="mode.shipping_template_id && !templates.some(row => Number(row.id) === Number(mode.shipping_template_id))" :value="mode.shipping_template_id" disabled>原模板不可用，请重新选择</option>
+              <option v-for="template in templates" :key="template.id" :value="template.id" :disabled="!template.active">{{ template.name }} · V{{ template.revision }}{{ template.active ? '' : '（停用）' }}</option>
+            </select>
+          </label>
           <div class="fees-grid">
-            <p class="muted">运费优先使用本场景配置，未指定时继承客户档案，再继承系统默认。附加运费及包邮随所选层级生效。</p><div class="rule-field"><label class="source-toggle"><input type="checkbox" :checked="fulfillmentFieldIsDefault(mode, 'shipping_template_id')" @change="setFulfillmentFieldDefault(mode, 'shipping_template_id', $event.target.checked, form.defaults)" />使用默认</label><label>默认运费模板<select v-model.number="mode.shipping_template_id" :disabled="fulfillmentFieldIsDefault(mode, 'shipping_template_id')"><option :value="0">继承客户档案／系统默认</option><option v-if="mode.shipping_template_id && !templates.some(row => Number(row.id) === Number(mode.shipping_template_id))" :value="mode.shipping_template_id" disabled>原模板不可用，请重新选择</option><option v-for="template in templates" :key="template.id" :value="template.id" :disabled="!template.active">{{ template.name }} · V{{ template.revision }}{{ template.active ? '' : '（停用）' }}</option></select></label></div>
-            <div class="rule-field"><label class="source-toggle"><input type="checkbox" :checked="fulfillmentFieldIsDefault(mode, 'shipping_surcharge_cents')" @change="setFulfillmentFieldDefault(mode, 'shipping_surcharge_cents', $event.target.checked, form.defaults)" />使用默认</label><label>每票固定附加运费（元）<input :disabled="fulfillmentFieldIsDefault(mode, 'shipping_surcharge_cents')" v-model="mode.surcharge" type="number" min="0" step="0.01" /></label></div>
+            <label>每票固定附加运费（元）
+              <input v-model="mode.surcharge" type="number" min="0" step="0.01" @input="customizeFulfillmentField(mode, 'shipping_surcharge_cents')" />
+            </label>
+            <label>每单固定服务费（元）
+              <input v-model="mode.fixed_fee" type="number" min="0" step="0.01" placeholder="免费填写 0" @input="customizeFulfillmentField(mode, 'fixed_fee_cents')" />
+            </label>
           </div>
-          <div class="rule-field"><label class="source-toggle"><input type="checkbox" :checked="fulfillmentFieldIsDefault(mode, 'shipping_free')" @change="setFulfillmentFieldDefault(mode, 'shipping_free', $event.target.checked, form.defaults)" />使用默认包邮规则</label><label class="toggle shipping-free"><input v-model="mode.shipping_free" :disabled="fulfillmentFieldIsDefault(mode, 'shipping_free')" type="checkbox" />客户包邮（免基础运费及附加运费）</label></div>
-          <div class="fees-grid">
-            <div class="rule-field"><label class="source-toggle"><input type="checkbox" :checked="fulfillmentFieldIsDefault(mode, 'fixed_fee_cents')" @change="setFulfillmentFieldDefault(mode, 'fixed_fee_cents', $event.target.checked, form.defaults)" />使用默认</label><label>每单固定服务费（元）<input :disabled="fulfillmentFieldIsDefault(mode, 'fixed_fee_cents')" v-model="mode.fixed_fee" type="number" min="0" step="0.01" placeholder="免费填写 0" /></label></div>
-            <div class="rule-field"><label class="source-toggle"><input type="checkbox" :checked="fulfillmentFieldIsDefault(mode, 'per_package_fee_cents')" @change="setFulfillmentFieldDefault(mode, 'per_package_fee_cents', $event.target.checked, form.defaults)" />使用默认</label><label>每包装件服务费（元）<input :disabled="fulfillmentFieldIsDefault(mode, 'per_package_fee_cents')" v-model="mode.per_package_fee" type="number" min="0" step="0.01" placeholder="不用填写 0" /></label></div>
-          </div>
-          </details>
-          <p class="hint">服务费＝每单固定费＋每包装件费×包装件数。预估运费不在下单时收取，实际运费到账单出账；包邮不减免服务费。</p>
+          <label class="toggle shipping-free">
+            <input v-model="mode.shipping_free" type="checkbox" @change="customizeFulfillmentField(mode, 'shipping_free')" />
+            客户包邮（免基础运费及附加运费）
+          </label>
+          <p class="hint">服务费按单收取，包邮不减免服务费。下单时仅预估运费，实际运费另行出账。</p>
           <p v-if="mode.mode === 'on_demand'" class="hint">无库存代发沿用“商品 → 商品价格表”中该类别已指定的一件代发价格表，无需配置仓库。</p>
         </template>
       </fieldset>
@@ -55,7 +65,7 @@
 import { ref, watch, onMounted } from 'vue'
 import VirtualWarehouseDrawer from './VirtualWarehouseDrawer.vue'
 import { apiGet, apiSend } from '../api/client'
-import { fulfillmentSettingsForm, fulfillmentSettingsPayload, customerFinishedWarehouses, fulfillmentFieldIsDefault, setFulfillmentFieldDefault, restoreFulfillmentDefaults } from '../lib/fulfillment-settings'
+import { fulfillmentSettingsForm, fulfillmentSettingsPayload, customerFinishedWarehouses, fulfillmentDefaultFields, customizeFulfillmentField, restoreFulfillmentDefaults } from '../lib/fulfillment-settings'
 const props = defineProps({ customerId: { type: Number, required: true }, embedded: { type: Boolean, default: false } })
 const emit = defineEmits(['warehouses-changed', 'settings-changed'])
 const form = ref(fulfillmentSettingsForm()), warehouses = ref([]), templates = ref([]), error = ref(''), message = ref(''), loading = ref(false), saving = ref(false), loaded = ref(false), warehouseDrawerOpen = ref(false)
@@ -100,6 +110,6 @@ async function save() {
 }
 </script>
 <style scoped>
-.fulfillment-settings{margin-top:16px;padding-top:12px;border-top:1px solid #dce5df;min-width:0}summary{cursor:pointer;font-weight:700;color:#245c41}p{font-size:12px;line-height:1.65;color:#627269}fieldset{margin:12px 0;padding:12px;border:1px solid #dce5df;border-radius:8px;min-width:0}label{display:grid;gap:6px;font-size:12px;color:#42584b;margin-bottom:10px}.toggle{display:flex;align-items:center;gap:8px;margin:0}.toggle input{width:16px;height:16px}.shipping-free{margin-bottom:14px;line-height:1.5}input,select{width:100%;box-sizing:border-box;padding:8px;border:1px solid #cbd8cf;border-radius:6px;min-width:0}.fees-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.warehouse-picker{display:flex;gap:8px;align-items:end;margin-bottom:10px}.warehouse-picker label{flex:1;margin:0}.warehouse-picker button{flex:none}.actions{display:flex;gap:8px;flex-wrap:wrap}button{border:1px solid #28624a;border-radius:6px;padding:8px 12px;background:#28624a;color:white;cursor:pointer}button:disabled{opacity:.5}.secondary{background:white;color:#28624a}.error,.ok{padding:8px;font-size:12px;border-radius:6px;margin:8px 0}.error{background:#fff1ed;color:#ab2b20}.ok{background:#eef8ef;color:#28624a}@media(max-width:600px){.fees-grid{grid-template-columns:1fr}.warehouse-picker{align-items:stretch;flex-direction:column}}
-.effective-summary{font-size:12px;color:#142033;line-height:1.8}.configuration-source{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#e8f6ed;padding:10px 12px;border-radius:7px;margin:6px 0 14px;font-size:12px;color:#278456}.source-link{background:none;border:0;color:#278456;padding:0;font-size:12px}.exception-fields{margin:16px 0}.exception-fields>summary{font-size:13px;padding:8px 0 14px}.rule-field{min-width:0}.source-toggle{display:flex;align-items:center;gap:6px;font-size:11px;color:#718097;margin-bottom:8px}.source-toggle input{width:14px;height:14px;padding:0}.fees-grid>.muted{grid-column:1/-1}.rule-field input:disabled,.rule-field select:disabled{background:#f7f9fb;color:#718097}.fulfillment-settings[open]{margin-top:0}
+.fulfillment-settings{margin-top:16px;padding-top:12px;border-top:1px solid #dce5df;min-width:0}summary{cursor:pointer;font-weight:700;color:#245c41}p{font-size:12px;line-height:1.65;color:#627269}fieldset{margin:12px 0;padding:12px;border:1px solid #dce5df;border-radius:8px;min-width:0}label{display:grid;gap:6px;font-size:12px;color:#42584b;margin-bottom:10px}.toggle{display:flex;align-items:center;gap:8px;margin:0}.toggle input{width:16px;height:16px;flex:none}.shipping-free{margin-bottom:14px;line-height:1.5}input,select{width:100%;box-sizing:border-box;padding:8px;border:1px solid #cbd8cf;border-radius:6px;min-width:0}.fees-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));column-gap:10px}.warehouse-picker{display:flex;gap:8px;align-items:end;margin-bottom:10px}.warehouse-picker label{flex:1;min-width:0;margin:0}.warehouse-picker button{flex:none}.actions{display:flex;gap:8px;flex-wrap:wrap}button{border:1px solid #28624a;border-radius:6px;padding:8px 12px;background:#28624a;color:white;cursor:pointer}button:disabled{opacity:.5}.secondary{background:white;color:#28624a}.error,.ok{padding:8px;font-size:12px;border-radius:6px;margin:8px 0}.error{background:#fff1ed;color:#ab2b20}.ok{background:#eef8ef;color:#28624a}@media(max-width:600px){.fees-grid{grid-template-columns:1fr}.warehouse-picker{align-items:stretch;flex-direction:column}}
+.configuration-source{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;background:#e8f6ed;padding:10px 12px;border-radius:7px;margin:6px 0 14px;font-size:12px;color:#278456}.source-link{background:none;border:0;color:#278456;padding:0;font-size:12px}.fulfillment-settings[open]{margin-top:0}
 </style>

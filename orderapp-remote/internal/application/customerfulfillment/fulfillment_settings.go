@@ -8,6 +8,7 @@ import (
 	"fmt"
 	salesapp "orderapp/internal/application/sales"
 	freight "orderapp/internal/domain/freight"
+	"slices"
 	"strings"
 )
 
@@ -37,10 +38,24 @@ type FulfillmentModeSettings struct {
 	WarehouseCode      string                     `json:"warehouse_code"`
 	FeeConfigured      bool                       `json:"fee_configured"`
 	FixedFeeCents      int64                      `json:"fixed_fee_cents"`
-	PerPackageFeeCents int64                      `json:"per_package_fee_cents"`
 	ShippingFree       bool                       `json:"shipping_free"`
 	ShippingTemplateID int64                      `json:"shipping_template_id"`
 	ShippingPolicy     *FulfillmentShippingPolicy `json:"shipping_policy,omitempty"`
+}
+
+// Older editors and stored settings can still contain the retired package rate.
+// Keep an explicit empty list distinct from an omitted list (preserve old choices).
+func (m *FulfillmentModeSettings) UnmarshalJSON(data []byte) error {
+	type modeJSON FulfillmentModeSettings
+	var v modeJSON
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	const retired = "per_package_fee_cents"
+	v.InheritedFields = slices.DeleteFunc(v.InheritedFields, func(field string) bool { return field == retired })
+	delete(v.FieldSources, retired)
+	*m = FulfillmentModeSettings(v)
+	return nil
 }
 
 // FulfillmentWarehouseDisplay is projected on settings reads, never stored in modes_json.
@@ -111,7 +126,7 @@ type FulfillmentFeeQuote struct {
 	PackagingWeightG           int64                 `json:"packaging_weight_g"`
 	ChargeableWeightG          int64                 `json:"chargeable_weight_g"`
 	FixedFeeCents              int64                 `json:"fixed_fee_cents"`
-	PerPackageFeeCents         int64                 `json:"per_package_fee_cents"`
+	PerPackageFeeCents         int64                 `json:"per_package_fee_cents"` // Frozen quotes and their tokens retain the original rate.
 	CalculatedServiceFeeCents  int64                 `json:"calculated_service_fee_cents"`
 	CalculatedShippingFeeCents int64                 `json:"calculated_shipping_fee_cents"`
 	ServiceFeeCents            int64                 `json:"service_fee_cents"`
@@ -243,7 +258,7 @@ func ValidateFulfillmentSettings(s FulfillmentSettings) error {
 		if !m.Enabled {
 			continue
 		}
-		if m.FixedFeeCents < 0 || m.PerPackageFeeCents < 0 || m.FixedFeeCents > maxFulfillmentFeeCents || m.PerPackageFeeCents > maxFulfillmentFeeCents {
+		if m.FixedFeeCents < 0 || m.FixedFeeCents > maxFulfillmentFeeCents {
 			return fmt.Errorf("代发服务费金额无效")
 		}
 		if m.Enabled {
@@ -336,12 +351,11 @@ func CalculateFulfillmentFees(s FulfillmentSettings, t ShippingFeeTemplate, c Fu
 	if weight > rule.FirstWeightG {
 		steps = (weight-rule.FirstWeightG-1)/rule.AdditionalWeightG + 1
 	}
-	if mode.PerPackageFeeCents > maxFulfillmentFeeCents/qty || steps > 0 && rule.AdditionalFeeCents > maxFulfillmentFeeCents/steps {
+	if steps > 0 && rule.AdditionalFeeCents > maxFulfillmentFeeCents/steps {
 		return q, fmt.Errorf("费用超出可处理范围")
 	}
-	service := mode.FixedFeeCents + mode.PerPackageFeeCents*qty
 	shipping := rule.FirstFeeCents + steps*rule.AdditionalFeeCents
-	q = FulfillmentFeeQuote{CustomerID: s.CustomerID, FulfillmentMode: c.FulfillmentMode, SettingsRevision: s.Revision, ShippingTemplateID: t.ID, ShippingTemplateRevision: t.Revision, Province: c.Province, City: c.City, District: c.District, PackageQty: qty, NetWeightG: netG, PackagingWeightG: t.PackagingWeightG, ChargeableWeightG: weight, FixedFeeCents: mode.FixedFeeCents, PerPackageFeeCents: mode.PerPackageFeeCents, CalculatedServiceFeeCents: service, CalculatedShippingFeeCents: shipping, ServiceFeeCents: service, ShippingFeeCents: shipping, Rule: rule, AdjustmentReason: strings.TrimSpace(c.AdjustmentReason)}
+	q = FulfillmentFeeQuote{CustomerID: s.CustomerID, FulfillmentMode: c.FulfillmentMode, SettingsRevision: s.Revision, ShippingTemplateID: t.ID, ShippingTemplateRevision: t.Revision, Province: c.Province, City: c.City, District: c.District, PackageQty: qty, NetWeightG: netG, PackagingWeightG: t.PackagingWeightG, ChargeableWeightG: weight, FixedFeeCents: mode.FixedFeeCents, CalculatedServiceFeeCents: mode.FixedFeeCents, CalculatedShippingFeeCents: shipping, ServiceFeeCents: mode.FixedFeeCents, ShippingFeeCents: shipping, Rule: rule, AdjustmentReason: strings.TrimSpace(c.AdjustmentReason)}
 	if c.ServiceOverrideCents != nil {
 		q.ServiceFeeCents = *c.ServiceOverrideCents
 	}

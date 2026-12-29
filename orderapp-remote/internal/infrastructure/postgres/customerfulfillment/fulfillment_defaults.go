@@ -31,7 +31,10 @@ func (r *Repository) LoadFulfillmentDefaults(ctx context.Context) (app.Fulfillme
 	if err != nil {
 		return d, err
 	}
-	err = r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.customer_fulfillment_settings s WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(s.modes_json) m WHERE (m->>'enabled')::boolean=true AND jsonb_array_length(COALESCE(NULLIF(m->'inherited_fields','null'::jsonb),'[]'::jsonb))>0)`, r.schema)).Scan(&d.InheritingCustomers)
+	err = r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.customer_fulfillment_settings s WHERE EXISTS(
+		SELECT 1 FROM jsonb_array_elements(s.modes_json) m
+		WHERE (m->>'enabled')::boolean=true AND (m->'inherited_fields') ?| $1::text[]
+	)`, r.schema), app.FulfillmentDefaultFields()).Scan(&d.InheritingCustomers)
 	return d, err
 }
 func (r *Repository) SaveFulfillmentDefaults(ctx context.Context, c app.SaveFulfillmentDefaultsCommand) (app.FulfillmentDefaults, error) {
@@ -48,7 +51,7 @@ func (r *Repository) SaveFulfillmentDefaults(ctx context.Context, c app.SaveFulf
 			return d, fmt.Errorf("履约场景无效或重复")
 		}
 		seen[m.Mode] = true
-		if !m.FeeConfigured || m.FixedFeeCents < 0 || m.PerPackageFeeCents < 0 || m.FixedFeeCents > freight.MaxCents || m.PerPackageFeeCents > freight.MaxCents {
+		if !m.FeeConfigured || m.FixedFeeCents < 0 || m.FixedFeeCents > freight.MaxCents {
 			return d, fmt.Errorf("请明确填写默认服务费，免费请填写 0")
 		}
 		policy := freight.Policy{CustomerID: 1, Scene: m.Mode, TemplateID: m.ShippingTemplateID, FreeShipping: m.ShippingFree}
@@ -58,7 +61,7 @@ func (r *Repository) SaveFulfillmentDefaults(ctx context.Context, c app.SaveFulf
 		if err := freight.ValidatePolicyOverride(policy); err != nil {
 			return d, err
 		}
-		d.Modes[i] = app.FulfillmentModeSettings{Mode: m.Mode, FeeConfigured: true, FixedFeeCents: m.FixedFeeCents, PerPackageFeeCents: m.PerPackageFeeCents, ShippingTemplateID: policy.TemplateID, ShippingFree: policy.FreeShipping, ShippingPolicy: fulfillmentPolicyProjection(policy)}
+		d.Modes[i] = app.FulfillmentModeSettings{Mode: m.Mode, FeeConfigured: true, FixedFeeCents: m.FixedFeeCents, ShippingTemplateID: policy.TemplateID, ShippingFree: policy.FreeShipping, ShippingPolicy: fulfillmentPolicyProjection(policy)}
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
