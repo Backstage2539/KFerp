@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+func TestProjectSemiFinishedBatchesSkipsOnlyConflictingHold(t *testing.T) {
+	sources := []app.ProductionPlanComponentSource{
+		{ID: 10, ComponentType: "material", ComponentID: 5, RequiredG: 1000, ProcessingHoldConflict: true, AdjustmentMessage: "代加工预留冲突"},
+		{ID: 11, ComponentType: "material", ComponentID: 5, RequiredG: 1000},
+	}
+	calculatePickingSources(sources)
+	projectSemiFinishedBatchSources(sources, []semiFinishedBatchPool{{materialID: 5, batchID: 8, warehouse: "wip", selectedG: 1000, availableG: 1000}})
+	if sources[0].WIPCoveredG != 0 || sources[0].ShortageG != 1000 || sources[0].AdjustmentMessage != "代加工预留冲突" || sources[1].WIPCoveredG != 1000 {
+		t.Fatalf("conflicting task took selected stock: WIP=%d/%d", sources[0].WIPCoveredG, sources[1].WIPCoveredG)
+	}
+}
+
 func TestProjectSemiFinishedBatchesUsesOnlySelectedBatchAndSharesIt(t *testing.T) {
 	sources := []app.ProductionPlanComponentSource{
 		{ID: 10, ComponentType: "material", ComponentID: 5, RequiredG: 7000},

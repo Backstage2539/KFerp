@@ -24,7 +24,7 @@ func projectSemiFinishedBatchSources(sources []app.ProductionPlanComponentSource
 	usedG, usedUnits := map[int64]int64{}, map[int64]int64{}
 	for i := range sources {
 		s := &sources[i]
-		if s.ComponentType != "material" || !selected[s.ComponentID] {
+		if s.ProcessingHoldConflict || s.ComponentType != "material" || !selected[s.ComponentID] {
 			continue
 		}
 		s.Allocations = []app.ProductionPlanSourceAllocation{}

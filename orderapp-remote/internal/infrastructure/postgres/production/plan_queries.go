@@ -276,6 +276,16 @@ func (r Repository) splitUnproducedNeedsByProductionPlanQuery(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
+	var processingIDs []int64
+	for _, row := range rows {
+		if row.ProcessingRequestItemID > 0 {
+			processingIDs = append(processingIDs, row.ProcessingRequestItemID)
+		}
+	}
+	processing, err := activeProcessingPlanStates(ctx, queryer, r.schema, processingIDs, 0)
+	if err != nil {
+		return nil, err
+	}
 	parts, err := r.fetchProductionDemandPartsQuery(ctx, queryer, rows)
 	if err != nil {
 		return nil, err
@@ -287,6 +297,21 @@ func (r Repository) splitUnproducedNeedsByProductionPlanQuery(ctx context.Contex
 	}
 	out := make([]UnprodNeedRow, 0, len(rows))
 	for _, row := range rows {
+		if row.ProcessingRequestItemID > 0 {
+			if state, ok := processing[row.ProcessingRequestItemID]; ok {
+				row.DemandStatus = state.Status
+				row.ProductionPlanID, row.ProductionPlanNo = state.ProductionPlanID, state.ProductionPlanNo
+				row.WorkOrderID, row.WorkOrderNo = state.WorkOrderID, state.WorkOrderNo
+				row.GapG, row.GapSalesSpecCount, row.GapInventoryQty = 0, 0, 0
+				row.DemandSelectable = false
+			} else {
+				row.DemandStatus = "unplanned"
+				row.DemandSelectable = productionDemandHasGap(row) && strings.TrimSpace(row.BlockingReason) == ""
+			}
+			row.DemandStatusLabel = productionDemandStatusLabel(row.DemandStatus)
+			out = append(out, row)
+			continue
+		}
 		if len(row.OrderDetails) > 0 {
 			out = append(out, splitStructuredProductionDemandRow(row, states)...)
 			continue
@@ -553,7 +578,7 @@ func productionDemandPartRequestTuples(rows []UnprodNeedRow) ([]int64, []int64, 
 	specGs := make([]int64, 0)
 	orderNos := make([]string, 0)
 	for _, row := range rows {
-		if len(row.OrderDetails) > 0 || row.ProductID <= 0 || row.SpecG <= 0 {
+		if row.ProcessingRequestItemID > 0 || len(row.OrderDetails) > 0 || row.ProductID <= 0 || row.SpecG <= 0 {
 			continue
 		}
 		refs := make([]string, 0)
@@ -807,7 +832,7 @@ func mergeDripPlanRows(rows []productionapp.UnprodNeedRow, dripRows []production
 	seen := map[string]bool{}
 	for _, row := range rows {
 		key := producePlanKey(row.ProductID, row.SpecG)
-		if drip, ok := dripByKey[key]; ok {
+		if drip, ok := dripByKey[key]; ok && row.ProcessingRequestItemID == 0 {
 			out = append(out, drip)
 			seen[key] = true
 			continue

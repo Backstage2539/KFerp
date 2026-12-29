@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/production"
 	postgresinfra "orderapp/internal/infrastructure/postgres"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 	"sort"
 	"strings"
 )
@@ -50,6 +51,10 @@ func calculatePickingSources(sources []app.ProductionPlanComponentSource) {
 		s.Allocations = []app.ProductionPlanSourceAllocation{}
 		s.ShortageG, s.ShortageUnits = s.RequiredG, s.RequiredUnits
 		s.WIPCoveredG, s.WIPCoveredUnits, s.TransferG, s.TransferUnits = 0, 0, 0, 0
+		if s.ProcessingHoldConflict {
+			s.Options = nil
+			continue
+		}
 		legacyKey := fmt.Sprintf("%s:%d:%d:%d", s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentSpecG)
 		if (s.ComponentType == "product" || s.ComponentType == "finished_product") && s.ComponentBOMVariantID == 0 && frozen[legacyKey] && (s.RequiredG > 0 || s.RequiredUnits > 0) {
 			s.Options = nil
@@ -197,7 +202,16 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 			if recursive {
 				s.ProcessingHoldPlanItemID = s.ProductionPlanItemID
 			}
-			if options, booked, err := processingPickedOptionsTx(ctx, tx, schema, *s, request, owner); err != nil {
+			conflict, err := customerstock.ProcessingReservationConflictTx(ctx, tx, schema, planID, request, s.ComponentType, s.ComponentID, s.ComponentBOMSpecID)
+			if err != nil {
+				return err
+			}
+			s.ProcessingHoldConflict = conflict
+			if conflict {
+				// Do not fall back to loose stock or another warehouse on this line.
+				s.Options = nil
+				s.AdjustmentMessage = customerstock.ErrProcessingPlanReservationConflict.Error()
+			} else if options, booked, err := processingPickedOptionsTx(ctx, tx, schema, *s, request, owner); err != nil {
 				return err
 			} else if booked {
 				s.Options = options

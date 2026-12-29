@@ -1,3 +1,9 @@
+### PR-858-PROCESSING-PLAN-GUARD
+
+- 分支 codex/processing-plan-reservation-guard，Van 验收。仅本地修复和隔离验证，生产计划及已确认调拨不变，线上处置另行确认。
+- DEV-PR858-DEMAND 按申请明细识别已排任务，保留同规格其他需求。DEV-PR858-BIND 校验创建、提交、取消与重排的计划、工单和预留归属。DEV-PR858-STOCK 防止冲突任务借用预留或调拨。
+- 隔离数据库和 HTTP 核心回归 10 项、Go 默认 102 个测试包、手册入口 4 项通过。扩大回归 62/63，普通订单并发偶发 409 在基线同样出现。验证记录及其他基线问题见 orderapp-remote/docs/acceptance/2026-12-29-processing-plan-guard.md。
+
 ### PR-857-PROCESSING-SPEC-SEARCH
 
 - 分支 codex/processing-fee-spec-search，仅在隔离工作区修改及验证。Van 验收。线上只读核对规格，不配置价格、不发布模板。

@@ -393,6 +393,9 @@ func (r Repository) productionPlanSelectedNeeds(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return nil, err
 	}
+	if err := validateProcessingDemandSelection(rows, cmd.Selected); err != nil {
+		return nil, err
+	}
 	appRows := unprodRowsToApp(rows)
 	if err := r.attachProductionDemandStatusesQuery(ctx, tx, appRows); err != nil {
 		return nil, err
@@ -825,10 +828,17 @@ func linkProcessingRequestItemToPlanTx(ctx context.Context, tx pgx.Tx, schema st
 	if item.ProcessingRequestItemID <= 0 {
 		return nil
 	}
+	ids, err := checkProcessingPlanOwnershipTx(ctx, tx, schema, item.PlanID, []int64{item.ID}, claimProcessingLine)
+	if err != nil {
+		return err
+	}
+	if len(ids) != 1 || ids[0] != item.ProcessingRequestItemID {
+		return fmt.Errorf("代加工申请与当前计划明细不一致，请刷新后核对")
+	}
 	tag, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.processing_job_request_items item
 		SET production_plan_id=$2,production_plan_item_id=$3,status='planned',updated_at=now()
-		WHERE item.id=$1 AND EXISTS (
+		WHERE item.id=$1 AND item.production_plan_id=0 AND item.production_plan_item_id=0 AND item.linked_work_order_id=0 AND EXISTS (
 			SELECT 1 FROM %s.processing_job_requests request
 			WHERE request.id=item.request_id AND request.customer_id=$4
 		)
@@ -837,19 +847,23 @@ func linkProcessingRequestItemToPlanTx(ctx context.Context, tx pgx.Tx, schema st
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("customer processing request item not found")
+		return fmt.Errorf("代加工申请已排产或不存在，请刷新后核对")
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+	tag, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_production_demands
 		SET production_plan_id=$2,production_plan_item_id=$3,updated_at=now()
-		WHERE request_item_id=$1
-	`, schema), item.ProcessingRequestItemID, item.PlanID, item.ID); err != nil {
+		WHERE request_item_id=$1 AND production_plan_id=0 AND production_plan_item_id=0 AND linked_work_order_id=0
+	`, schema), item.ProcessingRequestItemID, item.PlanID, item.ID)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("代加工需求已排产或不存在，请刷新后核对")
 	}
 	_, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations
 		SET production_plan_id=$2,production_plan_item_id=$3,updated_at=now()
-		WHERE request_item_id=$1 AND status='reserved'
+		WHERE request_item_id=$1 AND status='reserved' AND production_plan_id=0 AND production_plan_item_id=0 AND work_order_id=0
 	`, schema), item.ProcessingRequestItemID, item.PlanID, item.ID)
 	return err
 }
@@ -2471,6 +2485,9 @@ func (r Repository) releaseProductionPlanTx(ctx context.Context, tx pgx.Tx, cmd 
 	if status != "draft" {
 		return productionapp.ProductionPlanSubmitResult{}, fmt.Errorf("production plan must be draft to submit")
 	}
+	if _, err := checkProcessingPlanOwnershipTx(ctx, tx, r.schema, cmd.ID, nil, submitProcessingLines); err != nil {
+		return productionapp.ProductionPlanSubmitResult{}, err
+	}
 	if cmd.DraftToken != "" {
 		current, err := loadProductionPlanDetailTx(ctx, tx, r.schema, cmd.ID)
 		if err != nil {
@@ -2826,41 +2843,27 @@ func cancelSubmittedUnstartedProductionPlanTx(ctx context.Context, tx pgx.Tx, sc
 }
 
 func unlinkProcessingRequestItemsFromCancelledPlanTx(ctx context.Context, tx pgx.Tx, schema string, planID int64) error {
-	hasProcessingRequests, err := schemaColumnExistsTx(ctx, tx, schema, "processing_job_request_items", "id")
-	if err != nil {
-		return err
-	}
-	if !hasProcessingRequests {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s.processing_job_request_items i
-		SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,status='awaiting_schedule',updated_at=now()
-		WHERE i.id IN (
-			SELECT processing_request_item_id FROM %s.production_plan_items
-			WHERE production_plan_id=$1 AND processing_request_item_id>0
-		)
-	`, schema, schema), planID); err != nil {
+	return unlinkProcessingPlanItemsTx(ctx, tx, schema, planID, nil)
+}
+
+func unlinkProcessingPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, planID int64, planItems []int64) error {
+	ids, err := checkProcessingPlanOwnershipTx(ctx, tx, schema, planID, planItems, detachProcessingLines)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s.customer_processing_production_demands d
-		SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,updated_at=now()
-		WHERE d.request_item_id IN (
-			SELECT processing_request_item_id FROM %s.production_plan_items
-			WHERE production_plan_id=$1 AND processing_request_item_id>0
-		)
-	`, schema, schema), planID); err != nil {
+      UPDATE %s.processing_job_request_items SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,status='awaiting_schedule',updated_at=now()
+      WHERE production_plan_id=$1 AND id=ANY($2)`, schema), planID, ids); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+      UPDATE %s.customer_processing_production_demands SET production_plan_id=0,production_plan_item_id=0,linked_work_order_id=0,updated_at=now()
+      WHERE production_plan_id=$1 AND request_item_id=ANY($2)`, schema), planID, ids); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s.customer_processing_material_reservations r
-		SET production_plan_id=0,production_plan_item_id=0,work_order_id=0,updated_at=now()
-		WHERE r.request_item_id IN (
-			SELECT processing_request_item_id FROM %s.production_plan_items
-			WHERE production_plan_id=$1 AND processing_request_item_id>0
-		) AND r.status='reserved'
-	`, schema, schema), planID)
+      UPDATE %s.customer_processing_material_reservations SET production_plan_id=0,production_plan_item_id=0,work_order_id=0,updated_at=now()
+      WHERE production_plan_id=$1 AND request_item_id=ANY($2) AND status='reserved'`, schema), planID, ids)
 	return err
 }
 
@@ -3087,30 +3090,40 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, item productionapp.ProductionPlanItem, workOrderID int64) error {
 	if item.ProcessingRequestItemID <= 0 {
 		if strings.Contains(item.SalesSpecSnapshotJSON, `"roast_request_id"`) || strings.Contains(item.SalesSpecSnapshotJSON, `"processing_recursive_request_id"`) {
-			_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET work_order_id=$2,updated_at=now() WHERE production_plan_item_id=$1 AND status='reserved'`, schema), item.ID, workOrderID)
+			_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations
+				SET work_order_id=$2,updated_at=now()
+				WHERE production_plan_item_id=$1 AND production_plan_id=$3 AND work_order_id=0 AND status='reserved'`, schema), item.ID, workOrderID, item.PlanID)
 			return err
 		}
 		return nil
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.processing_job_request_items
 		SET linked_work_order_id=$2,status='released',updated_at=now()
-		WHERE id=$1 AND production_plan_item_id=$3
-	`, schema), item.ProcessingRequestItemID, workOrderID, item.ID); err != nil {
+		WHERE id=$1 AND production_plan_item_id=$3 AND production_plan_id=$4 AND linked_work_order_id=0
+	`, schema), item.ProcessingRequestItemID, workOrderID, item.ID, item.PlanID)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("代加工申请与当前计划不一致，工单未下达")
+	}
+	tag, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_production_demands
 		SET linked_work_order_id=$2,updated_at=now()
-		WHERE request_item_id=$1
-	`, schema), item.ProcessingRequestItemID, workOrderID); err != nil {
+		WHERE request_item_id=$1 AND production_plan_id=$3 AND production_plan_item_id=$4 AND linked_work_order_id=0
+	`, schema), item.ProcessingRequestItemID, workOrderID, item.PlanID, item.ID)
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf(`
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("代加工需求与当前计划不一致，工单未下达")
+	}
+	_, err = tx.Exec(ctx, fmt.Sprintf(`
 		UPDATE %s.customer_processing_material_reservations
 		SET work_order_id=$2,updated_at=now()
-		WHERE request_item_id=$1 AND status='reserved' AND (production_plan_item_id=0 OR production_plan_item_id=$3)
-	`, schema), item.ProcessingRequestItemID, workOrderID, item.ID)
+		WHERE request_item_id=$1 AND production_plan_id=$4 AND work_order_id=0 AND status='reserved' AND (production_plan_item_id=0 OR production_plan_item_id=$3)
+	`, schema), item.ProcessingRequestItemID, workOrderID, item.ID, item.PlanID)
 	return err
 }
 

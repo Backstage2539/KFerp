@@ -25,7 +25,8 @@ func correctDraftProcessingMaterialHoldsTx(ctx context.Context, tx pgx.Tx, schem
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id,r.request_item_id,r.customer_id,r.material_id,r.reserved_g,r.reserved_units,r.source_warehouse_code
  FROM %[1]s.customer_processing_material_reservations r JOIN %[1]s.production_plan_items p ON p.processing_request_item_id=r.request_item_id AND p.customer_id=r.customer_id
- WHERE p.production_plan_id=$1 AND r.source_customer_id=r.customer_id AND r.customer_id>0 AND r.component_type='material' AND r.status='reserved' AND r.work_order_id=0
+ WHERE p.production_plan_id=$1 AND r.production_plan_id=p.production_plan_id
+ AND r.source_customer_id=r.customer_id AND r.customer_id>0 AND r.component_type='material' AND r.status='reserved' AND r.work_order_id=0
  AND r.material_batch_id=0 AND r.finished_stock_batch_id=0 AND r.consumed_g=0 AND r.consumed_units=0 AND r.returned_g=0 AND r.returned_units=0
  AND NOT EXISTS(SELECT 1 FROM %[1]s.production_plan_material_transfer_links l JOIN %[1]s.stock_entries e ON e.id=l.stock_entry_id
  JOIN %[1]s.stock_entry_items i ON i.id=l.stock_entry_item_id AND i.stock_entry_id=e.id

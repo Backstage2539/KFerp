@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/stock"
+	"orderapp/internal/infrastructure/postgres/customerstock"
 )
 
 // Transfer concessions originate only from an existing, validated plan/document
@@ -21,7 +22,21 @@ func processingPlanTransferItemTx(ctx context.Context, tx pgx.Tx, schema string,
 	if err == pgx.ErrNoRows {
 		return 0, fmt.Errorf("计划调拨的物料、仓库或货主已变化")
 	}
-	return request, err
+	if err != nil {
+		return 0, err
+	}
+	component := i.MaterialID
+	if i.ItemType == "finished_product" {
+		component = i.ProductID
+	}
+	conflict, err := customerstock.ProcessingReservationConflictTx(ctx, tx, schema, d.SourceID, request, i.ItemType, component, i.BomSpecID)
+	if err != nil {
+		return 0, err
+	}
+	if conflict {
+		return 0, customerstock.ErrProcessingPlanReservationConflict
+	}
+	return request, nil
 }
 
 type issuedProcessingSource struct {

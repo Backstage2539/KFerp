@@ -426,6 +426,11 @@ func (r Repository) ReplanProduction(ctx context.Context, cmd productionapp.Prod
 			}
 		}
 	}
+	// Release only the selected request lines after their work orders are cancelled.
+	// The replacement draft claims them in this same transaction.
+	if err := unlinkProcessingPlanItemsTx(ctx, tx, r.schema, cmd.ProductionPlanID, preview.AffectedItemIDs); err != nil {
+		return productionapp.ProductionReplanResult{}, err
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET replan_status='withdrawn',replan_reason='撤回并重新安排' WHERE production_plan_id=$1 AND id=ANY($2::bigint[])`, r.schema), cmd.ProductionPlanID, preview.AffectedItemIDs); err != nil {
 		return productionapp.ProductionReplanResult{}, err
 	}

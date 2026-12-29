@@ -69,7 +69,9 @@ func TestPlanPostedCoffeeIsHeldInWIPBeforeAndAfterWorkBinding(t *testing.T) {
 	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.stock_entries SET status='submitted';
  ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN customer_id bigint DEFAULT 310,ADD COLUMN required_g bigint DEFAULT 1000,ADD COLUMN required_units bigint DEFAULT 0,ADD COLUMN updated_at timestamptz;
  ALTER TABLE %[1]s.production_plan_items ADD COLUMN customer_id bigint DEFAULT 310;
- INSERT INTO %[1]s.production_plan_items VALUES(10,124,22,310);
+ INSERT INTO %[1]s.production_plan_items VALUES(10,124,22,310),(11,125,22,310);
+ ALTER TABLE %[1]s.customer_processing_material_reservations ADD COLUMN production_plan_id bigint DEFAULT 124;
+ UPDATE %[1]s.customer_processing_material_reservations SET production_plan_id=123 WHERE request_item_id=20;
  INSERT INTO %[1]s.customer_processing_material_reservations(id,request_item_id,work_order_id,component_type,material_id,component_bom_spec_id,source_customer_id,source_warehouse_code,material_batch_id,finished_stock_batch_id,reserved_g,consumed_g,returned_g) VALUES(3,22,0,'material',166,0,310,'wip',0,0,1000,0,0),(4,22,0,'material',166,0,310,'wip',0,0,1000,0,0);
  CREATE TABLE %[1]s.materials(id bigint,owner_customer_id bigint);INSERT INTO %[1]s.materials VALUES(166,310);
  CREATE TABLE %[1]s.customers(id bigint,name text); INSERT INTO %[1]s.customers VALUES(310,'测试客户');
@@ -83,7 +85,12 @@ func TestPlanPostedCoffeeIsHeldInWIPBeforeAndAfterWorkBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shifted, err := correctDraftProcessingMaterialHoldsTx(ctx, tx, s, 124, "调度")
+	// The duplicate draft must not relocate the real plan's holds on refresh.
+	shifted, err := correctDraftProcessingMaterialHoldsTx(ctx, tx, s, 125, "调度")
+	if err != nil || shifted {
+		t.Fatalf("foreign draft changed source: changed=%v %v", shifted, err)
+	}
+	shifted, err = correctDraftProcessingMaterialHoldsTx(ctx, tx, s, 124, "调度")
 	if err != nil || !shifted {
 		t.Fatalf("stale WIP source: changed=%v %v", shifted, err)
 	}

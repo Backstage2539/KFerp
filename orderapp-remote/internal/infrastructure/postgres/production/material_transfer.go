@@ -94,6 +94,16 @@ func planTransferOptionMatchesSource(s app.ProductionPlanComponentSource, row st
 	return false
 }
 
+func planTransferUnavailableReason(source app.ProductionPlanComponentSource) string {
+	if source.ProcessingHoldConflict {
+		return source.AdjustmentMessage
+	}
+	if source.UpstreamG > 0 || source.UpstreamUnits > 0 {
+		return "部分物料由前道生产，尚无现货可调拨"
+	}
+	return "暂无足额可调库存，请先补齐供应"
+}
+
 // CreatePlanMaterialTransfers creates all selected drafts in one plan-locked
 // transaction. It never moves or reserves stock.
 func (r Repository) CreatePlanMaterialTransfers(ctx context.Context, cmd app.PlanMaterialTransferCommand) (app.PlanMaterialTransferResult, error) {
@@ -215,10 +225,7 @@ func (r Repository) PreviewPlanMaterialTransfers(ctx context.Context, cmd app.Pl
 					}
 				}
 				if !found {
-					reason := "暂无足额可调库存，请先补齐供应"
-					if source.UpstreamG > 0 || source.UpstreamUnits > 0 {
-						reason = "部分物料由前道生产，尚无现货可调拨"
-					}
+					reason := planTransferUnavailableReason(source)
 					result.Unavailable = append(result.Unavailable, app.PlanMaterialTransferUnavailable{SourceID: source.ID, Reason: reason})
 				}
 			}
@@ -356,10 +363,7 @@ func (r Repository) executePlanMaterialTransfers(ctx context.Context, cmd app.Pl
 				q := offered[source.ID]
 				p := pending[source.ID]
 				if remainingPlanTransferQuantity(source.DemandG, source.WIPCoveredG, p[0]) > q[0] || remainingPlanTransferQuantity(source.DemandUnits, source.WIPCoveredUnits, p[1]) > q[1] {
-					reason := "暂无足额可调库存，请先补齐供应"
-					if source.UpstreamG > 0 || source.UpstreamUnits > 0 {
-						reason = "部分物料由前道生产，尚无现货可调拨"
-					}
+					reason := planTransferUnavailableReason(source)
 					previewResult.Unavailable = append(previewResult.Unavailable, app.PlanMaterialTransferUnavailable{SourceID: source.ID, Reason: reason})
 				}
 			}
@@ -394,6 +398,9 @@ func (r Repository) executePlanMaterialTransfers(ctx context.Context, cmd app.Pl
 		source, ok := sources[choice.SourceID]
 		if !ok {
 			return app.PlanMaterialTransferResult{}, fmt.Errorf("物料来源已变化，请重新核对")
+		}
+		if source.ProcessingHoldConflict {
+			return app.PlanMaterialTransferResult{}, fmt.Errorf("该来源不可调拨，%s", source.AdjustmentMessage)
 		}
 		row := stock.StockDocumentItemRow{ItemType: source.ComponentType, BomSpecID: source.ComponentBOMSpecID, BomVariantID: source.ComponentBOMVariantID, SpecG: source.ComponentSpecG, InventoryUnit: source.Unit, FromWarehouse: choice.Warehouse, ToWarehouse: "wip", OwnerCustomerID: choice.OwnerCustomerID}
 		if row.ItemType == "material" {

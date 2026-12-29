@@ -685,6 +685,7 @@ type ProductionPlanComponentSource struct {
 	ProcessingRequestItemID   int64                            `json:"-"`
 	ProcessingCustomerID      int64                            `json:"-"`
 	ProcessingReservedSources bool                             `json:"-"`
+	ProcessingHoldConflict    bool                             `json:"-"`
 	ProcessingHoldPlanItemID  int64                            `json:"-"`
 	PickingVersion            int                              `json:"picking_version"`
 	AllocationMode            string                           `json:"allocation_mode"`
