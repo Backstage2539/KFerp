@@ -3,15 +3,31 @@ package customerportal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	app "orderapp/internal/application/customerportal"
 	salesapp "orderapp/internal/application/sales"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
 	salesrepo "orderapp/internal/infrastructure/postgres/sales"
 )
+
+// HasBoundPriceTable checks only the customer/usage keys, not the catalog or prices.
+func (r Repository) HasBoundPriceTable(ctx context.Context, customerID int64, usages []string) (bool, error) {
+	var found bool
+	err := r.pool.QueryRow(ctx, fmt.Sprintf(`
+		SELECT EXISTS (SELECT 1 FROM %s.customer_order_price_table_bindings
+			WHERE customer_id=$1 AND usage_code=ANY($2::text[]))`, r.schema), customerID, usages).Scan(&found)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703") {
+		// Older schemas have no customer price table bindings.
+		return false, nil
+	}
+	return found, err
+}
 
 func (r Repository) loadPortalPriceTableCatalog(ctx context.Context, query app.ServicePageQuery, page *app.ServicePage) error {
 	options, err := salesrepo.NewRepository(r.pool, r.schema).OrderPriceTableOptions(ctx)

@@ -1,3 +1,9 @@
+### PR-848-MINI-PROCESSING-NAV
+
+- codex/daya-mini-nav → develop → 开发环境。Van 验收。
+- DEV-PR848-CONTEXT 核对当前代加工客户是否绑定适用的价格表。DEV-PR848-NAV 无表时隐藏底部价格表，核对首页说明、兼营客户与切换客户。
+- 隔离 PostgreSQL 与小程序接口通过。小程序 838 项、类型检查、开发构建，网页 2348 项、构建及 Go 102 个测试包通过。详见 orderapp-remote/docs/acceptance/2026-12-29-mini-processing-nav.md。待合并及开发部署，未发布微信。
+
 ### PR-847-MOBILE-BILL-DETAIL
 
 - codex/bill-mobile-1229 → develop → 开发环境。Van 验收。

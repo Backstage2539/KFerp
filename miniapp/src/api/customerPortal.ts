@@ -41,6 +41,7 @@ export type MeResponse = {
   can_act_for_customer?: boolean
   acting_employee_id?: number
   has_processing_history?: boolean
+  has_bound_price_table?: boolean
  fulfillment_modes?: ('stock'|'on_demand')[]
  registration_complete?: boolean
  registration?: RegistrationProfile

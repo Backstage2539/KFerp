@@ -481,3 +481,28 @@ it('shows customer capabilities, delegation banner and exit without employee con
     expect(view.session.token).toBe('isolated-session')
   } finally { view.app.unmount() }
 })
+
+it('uses the current processing customer’s binding on home and after switching accounts', async () => {
+  const unbound = context({ theme_key: 'premium_partner', fulfillment_modes: ['stock'], has_bound_price_table: false })
+  const view = mount(Home, unbound)
+  try {
+    await view.show()
+    expect(labels(view.root, 'entry')).toEqual(['一件代发', '代加工工单', '工单记录', '我的库存'])
+    expect(labels(view.root, 'tab-label')).toEqual(['首页', '我的订单', '费用', '我的'])
+    expect(text(view.root)).not.toContain('价格表')
+    view.session.applyContext(context({ current_customer_id: 902, has_bound_price_table: true }))
+    await nextTick()
+    expect(labels(view.root, 'tab-label')).toEqual(['首页', '价格表', '我的订单', '费用', '我的'])
+    view.session.applyContext(context({ current_customer_id: 903, capabilities: [{ code: 'processing', enabled: true }] }))
+    await nextTick()
+    expect(labels(view.root, 'tab-label')).toEqual(['首页', '我的订单', '我的'])
+    view.session.applyContext(unbound)
+    await nextTick()
+    for (const node of find(view.root, n => hasClass(n, 'tab-item'))) await node.props.onTap()
+    expect(uni.reLaunch).toHaveBeenCalledTimes(4)
+    expect(vi.mocked(uni.reLaunch).mock.calls.map(([arg]) => arg.url)).toEqual([
+      '/pages/index/index', '/pages/service/service?key=orders&source=official',
+      '/pages/service/service?key=settlement', '/pages/profile/profile',
+    ])
+  } finally { view.app.unmount() }
+})
