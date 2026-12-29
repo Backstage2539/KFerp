@@ -6,18 +6,21 @@ import { componentURL } from './test-component-url.js'
 const dom = new JSDOM('<div id="app"></div>', { url: 'http://localhost/app/' })
 for (const key of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event', 'CustomEvent']) globalThis[key] = dom.window[key]
 const { createApp, nextTick } = await import('vue')
-const BomView = (await import(componentURL('../views/BomView.vue'))).default
+const BomView = (await import(componentURL('../views/BomView.vue', {
+  '../components/BomVariantMoveButtons.vue': componentURL('../components/BomVariantMoveButtons.vue'),
+}))).default
 const flush = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)); await nextTick() }
 const panel = () => document.querySelector('.bom-spec-group-panel')
 const tabs = () => [...panel().querySelectorAll('.bom-variant-tabs .secondary')]
 const removeButtons = () => [...panel().querySelectorAll('.bom-variant-tabs button[aria-label^="删除规格"]')]
+const moves = direction => [...panel().querySelectorAll('button[aria-label^="' + direction + '移规格"]')]
 const nameInput = () => panel().querySelector('.bom-spec-identity-form input:not([disabled])')
 const button = label => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label)
 
 async function mount(t, status = 'draft') {
   const writes = []
   const bom = { id: 11, name: '烘焙豆', output_type: 'product', output_product_id: 7, specification_mode: 'spec_group' }
-  const variants = ['100g', '227g', '500g'].map((name, i) => ({
+  let variants = ['100g', '227g', '500g'].map((name, i) => ({
     name, inventory_unit: '袋', spec_key: 'spec-' + (i + 1), is_default: i === 0,
     bom_variant_id: 10 + i, bom_spec_id: 20 + i, barcode: 'BAR-' + i, sort_order: (i + 1) * 10,
     items: [{ component_type: 'material', material_id: 30 + i, consume_unit: 'kg', qty_per_unit: 1 }],
@@ -29,7 +32,9 @@ async function mount(t, status = 'draft') {
     if (path.endsWith('/production-boms')) data = [bom]
     if (path.endsWith('/production-boms/11')) data = { ...bom, versions: [{ id: 103, status, version_no: 'V001' }], variants: structuredClone(variants) }
     if (init.method && init.method !== 'GET') {
-      writes.push({ method: init.method, path, body: JSON.parse(init.body) })
+      const body = JSON.parse(init.body)
+      writes.push({ method: init.method, path, body })
+      variants = structuredClone(body.variants).sort((a, b) => a.sort_order - b.sort_order)
       data = bom
     }
     return { ok: true, status: 200, json: async () => data }
@@ -96,6 +101,8 @@ test('删除当前规格后选择相邻项，删除临时规格只影响对应�
   assert.equal(tabs().length, 1)
   assert.match(tabs()[0].textContent, /100g.*默认/)
   assert.equal(removeButtons()[0].disabled, true)
+  assert.equal(moves('上')[0].disabled, true)
+  assert.equal(moves('下')[0].disabled, true)
   assert.deepEqual(writes, [])
 })
 
@@ -118,8 +125,42 @@ test('移除末尾规格后再添加，保存时不复用刚移除的规格键�
 test('已发布 BOM 只允许查看和切换规格', async t => {
   await mount(t, 'published')
   assert.equal(removeButtons().length, 0)
+  assert.equal(moves('上').length + moves('下').length, 0)
   assert.doesNotMatch(panel().textContent, /删除该规格|新条码|排序/)
   tabs()[1].click()
   await flush()
   assert.ok(tabs()[1].classList.contains('active'))
+})
+
+test('草稿移动当前项或其他项不切换编辑对象，保存一次按新顺序提交全部规格', async t => {
+  const writes = await mount(t)
+  assert.equal(moves('上').length, 3)
+  assert.equal(moves('下').length, 3)
+  assert.equal(moves('上')[0].disabled, true)
+  assert.equal(moves('下')[2].disabled, true)
+  assert.doesNotMatch(panel().querySelector('.bom-spec-identity-form').textContent, /排序/)
+  tabs()[1].click()
+  await flush()
+  nameInput().value = '中袋'
+  nameInput().dispatchEvent(new Event('input'))
+  await flush()
+  moves('下')[0].click()
+  await flush()
+  assert.equal(nameInput().value, '中袋')
+  assert.ok(tabs()[0].classList.contains('active'))
+  moves('上')[2].click()
+  await flush()
+  assert.match(tabs()[1].textContent, /500g/)
+  assert.equal(moves('下')[2].disabled, true)
+  assert.equal(writes.length, 0)
+  assert.match(panel().textContent, /保存 BOM 草稿/)
+  button('保存 BOM 草稿').click()
+  await flush()
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].method, 'PUT')
+  assert.match(writes[0].path, /\/production-boms\/11\/draft-workspace$/)
+  assert.deepEqual(writes[0].body.variants.map(v => [v.bom_spec_id, v.name, v.is_default, v.barcode, v.sort_order, v.items[0].material_id]), [
+    [21, '中袋', false, 'BAR-1', 10, 31], [22, '500g', false, 'BAR-2', 20, 32], [20, '100g', true, 'BAR-0', 30, 30],
+  ])
+  assert.match(tabs()[2].textContent, /100g.*默认/)
 })

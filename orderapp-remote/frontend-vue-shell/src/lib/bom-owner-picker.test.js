@@ -8,6 +8,7 @@ for (const key of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGE
 const { createApp, nextTick } = await import('vue')
 
 const bom = componentURL('../views/BomView.vue', {
+  '../components/BomVariantMoveButtons.vue': componentURL('../components/BomVariantMoveButtons.vue'),
   '../components/BusinessGroupInlineWorkspace.vue': 'data:text/javascript,export default {inheritAttrs:false,render(){return this.$slots["toolbar-extra"]?.()}}',
   '../components/SearchableSelect.vue': componentURL('../components/SearchableSelect.vue'),
 })
@@ -241,4 +242,29 @@ test('客户视图锁定归属，即使创建器带另一客户参数也只能�
   assert.deepEqual(writes, [{ name: '乙店挂耳', owner_customer_id: 42 }])
   assert.ok(!requests.some(path => path.includes('owner_customer_id=41')))
   assert.doesNotMatch(document.body.textContent, /甲店模板|公共模板/)
+})
+
+test('手动新建 BOM 可逐行移动，输入内容及默认项跟随规格，首尾按钮不可越界', async t => {
+  await mount(t, Settings, { viewParams: { tab: 'bom' } })
+  const button = name => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === name)
+  const rows = () => [...document.querySelectorAll('.bom-create-spec-row')]
+  const up = row => row.querySelector('button[aria-label^="上移规格"]')
+  const down = row => row.querySelector('button[aria-label^="下移规格"]')
+  button('新建生产 BOM').click()
+  await flush()
+  await selectByName('.bom-record-form', '乙店挂耳')
+  assert.equal(up(rows()[0])?.disabled, true)
+  assert.equal(down(rows()[0])?.disabled, true)
+  button('添加规格').click()
+  await flush()
+  const input = rows()[1].querySelector('input')
+  input.value = '双份装'
+  input.dispatchEvent(new Event('input'))
+  await flush()
+  up(rows()[1]).click()
+  await flush()
+  assert.equal(rows()[0].querySelector('input').value, '双份装')
+  assert.equal(rows()[1].querySelector('input[type=radio]').checked, true)
+  assert.equal(up(rows()[0]).disabled, true)
+  assert.equal(down(rows()[1]).disabled, true)
 })
