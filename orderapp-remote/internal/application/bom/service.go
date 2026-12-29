@@ -129,6 +129,23 @@ type Option struct {
 	BomSpecAuthoritative  bool    `json:"bom_spec_authoritative"`
 }
 
+type MaterialWarehouse struct {
+	Code         string                 `json:"code"`
+	Name         string                 `json:"name"`
+	CustomerID   int64                  `json:"customer_id"`
+	IsVirtual    bool                   `json:"is_virtual"`
+	Kind         string                 `json:"kind"`
+	MaterialIDs  []int64                `json:"material_ids"`
+	ProductSpecs []WarehouseProductSpec `json:"product_specs"`
+}
+
+type WarehouseProductSpec struct {
+	ProductID     int64  `json:"product_id"`
+	BomSpecID     int64  `json:"bom_spec_id"`
+	BomSpecName   string `json:"bom_spec_name"`
+	InventoryUnit string `json:"inventory_unit"`
+}
+
 type BagSpecMapping struct {
 	SpecG        int64  `json:"spec_g"`
 	MaterialID   int64  `json:"material_id"`
@@ -1135,6 +1152,19 @@ func (s *Service) Products(ctx context.Context) ([]Option, error) {
 
 func (s *Service) Materials(ctx context.Context) ([]Option, error) {
 	return s.repo.Materials(ctx)
+}
+
+func (s *Service) MaterialWarehouses(ctx context.Context, ownerID int64) ([]MaterialWarehouse, error) {
+	if ownerID < 0 {
+		return nil, fmt.Errorf("模板归属无效")
+	}
+	repo, ok := s.repo.(interface {
+		MaterialWarehouses(context.Context, int64) ([]MaterialWarehouse, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("仓库筛选暂不可用")
+	}
+	return repo.MaterialWarehouses(ctx, ownerID)
 }
 
 func (s *Service) BagSpecMappings(ctx context.Context) ([]BagSpecMapping, error) {
