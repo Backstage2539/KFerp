@@ -64,12 +64,27 @@ function sameFulfillmentLine(row, original) {
     (id(row.bom_variant_id) === 0 || id(row.bom_variant_id) === id(original.bom_variant_id))
 }
 
+export function canEditFulfillmentPrice(row, original, mode) {
+  return mode === 'on_demand' && !!sameFulfillmentLine(row, original) &&
+    id(row.bom_variant_id) === id(original.bom_variant_id) &&
+    !number(original.discount_amount) && !number(original.discount_value)
+}
+
+export function fulfillmentPriceChanged(row, original, mode) {
+  return canEditFulfillmentPrice(row, original, mode) && Number(row.unit_price) !== Number(original.unit_price)
+}
+
+export function validFulfillmentPrice(value) {
+  return Number(value) > 0 && /^\d+(?:\.\d{1,2})?$/.test(String(value))
+}
+
 export function fulfillmentLinePreview(row = {}, original = null, mode = 'on_demand') {
   const same = sameFulfillmentLine(row, original)
   const sameQty = same && number(row.qty) === number(original.qty)
+  const repriced = fulfillmentPriceChanged(row, original, mode)
   const discount = same && (number(original.discount_amount) !== 0 || number(original.discount_value) !== 0)
   return {
-    amount: mode === 'stock' ? 0 : sameQty && original.line_amount != null ? number(original.line_amount) : number(row.unit_price) * number(row.qty),
+    amount: mode === 'stock' ? 0 : sameQty && !repriced && original.line_amount != null ? number(original.line_amount) : number(row.unit_price) * number(row.qty),
     discountAmount: mode === 'stock' || !same ? 0 : number(original.discount_amount),
     requiresDiscountReview: mode !== 'stock' && Boolean(discount && !sameQty),
   }
@@ -98,16 +113,32 @@ export function mergeFulfillmentDetailItems(details = [], canonical = []) {
 }
 
 export function fulfillmentEditCommand(context, form, rows, adjustment = {}) {
-  const items = rows.filter(row => id(row.product_id) > 0).map(row => ({
-    item_id: id(row.item_id), product_id: id(row.product_id), bom_spec_id: id(row.bom_spec_id),
-    bom_variant_id: id(row.bom_variant_id), qty: number(row.qty),
-    spec_g: id(row.bom_spec_id) > 0 ? 0 : number(row.spec_g),
-    ...(row.unit || row.sales_unit ? { sales_unit: String(row.unit || row.sales_unit) } : {}),
-    ...(context.fulfillment_mode === 'on_demand' && (row.purchase_processing || row.processing_cancelled)
-      ? { purchase_processing: row.purchase_processing ? { ...row.purchase_processing } : { cancel: true } } : {}),
-    publication_id: id(row.bean_list_publication_id),
-    price_selection_mode: 'auto', selected_price_row_key: '',
-  }))
+  const items = rows.filter(row => id(row.product_id) > 0).map((row, index) => {
+    const original = context.price_only ? context.items[index] : context.items?.find(item => id(item.item_id) === id(row.item_id))
+    const changePrice = fulfillmentPriceChanged(row, original, context.fulfillment_mode)
+    if (changePrice && !validFulfillmentPrice(row.unit_price)) throw new Error('单价须大于零，最多保留两位小数')
+    if (context.price_only && (!sameFulfillmentLine(row, original) ||
+      id(row.bom_variant_id) !== id(original.bom_variant_id) || number(row.qty) !== number(original.qty))) {
+      throw new Error('订单已进入生产，不能修改商品、规格或数量')
+    }
+    const unit = context.price_only ? original.sales_unit : row.unit || row.sales_unit
+    return {
+      item_id: id(row.item_id), product_id: id(row.product_id), bom_spec_id: id(row.bom_spec_id),
+      bom_variant_id: id(row.bom_variant_id), qty: number(row.qty),
+      spec_g: context.price_only ? number(original.spec_g) : id(row.bom_spec_id) > 0 ? 0 : number(row.spec_g),
+      ...(unit ? { sales_unit: String(unit) } : {}),
+      ...(!context.price_only && context.fulfillment_mode === 'on_demand' && (row.purchase_processing || row.processing_cancelled)
+        ? { purchase_processing: row.purchase_processing ? { ...row.purchase_processing } : { cancel: true } } : {}),
+      publication_id: id(context.price_only ? original.publication_id : row.bean_list_publication_id),
+      ...(changePrice ? { unit_price: Number(row.unit_price) } : {}),
+      price_selection_mode: 'auto', selected_price_row_key: '',
+    }
+  })
+  if (context.price_only) {
+    if (items.length !== context.items.length) throw new Error('订单已进入生产，不能增删商品')
+    const { edit_revision, order_date, receiver_name, receiver_phone, receiver_address, receiver_company, province, city, district, notes } = context
+    return { edit_revision, order_date, receiver_name, receiver_phone, receiver_address, receiver_company, province, city, district, notes, items }
+  }
   if (!items.length || items.some(item => item.bom_spec_id <= 0 || !Number.isInteger(item.qty) || item.qty <= 0)) throw new Error('请完整选择商品规格，数量须为正整数')
   if (!String(form.receiver_name || '').trim() || !String(form.receiver_phone || '').trim() || !String(form.receiver_address || '').trim()) throw new Error('请填写收件人、电话和地址')
   const command = {

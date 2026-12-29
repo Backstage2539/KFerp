@@ -614,7 +614,8 @@ const editorOpen = computed(() => !!activeOrderCopyID() || editingOrder.value)
 const showPaymentFields = computed(() => editorOpen.value && (!activeOrderDetail.value?.fulfillment_mode || !!activeOrderCopyID()))
 const canOpenEditor = computed(() => {
   const row = activeOrderDetail.value
-  return !editorOpen.value && !row?.is_void && row?.can_edit === true && !row.confirmation_required && canWriteInternalOrders.value
+  const priceOnly = row?.fulfillment_mode === 'on_demand' && row.fulfillment_price_only === true
+  return !editorOpen.value && !row?.is_void && (row?.can_edit === true || priceOnly) && !row.confirmation_required && canWriteInternalOrders.value
     && !(row.fulfillment_mode && (isShipped(row) || paymentReview(row).checked))
 })
 const courierOrder = computed(() => !drawerRetained.value && activeOrderDetail.value?.ship_method !== 'self_pickup'
@@ -973,7 +974,15 @@ async function loadOrderDetail(id, editDate = false) {
     if (editData.fulfillment_mode) {
       const context = await apiGet(`/api/orders/${id}/fulfillment`)
       if (!current()) return
-      activeOrderDetail.value = { ...activeOrderDetail.value, freight: context.freight || activeOrderDetail.value.freight, fulfillment_fees: context.fees || {}, fulfillment_goods_total_cents: context.goods_total_cents, items: context.items ? mergeFulfillmentDetailItems(editData.items || [], context.items) : editData.items }
+      activeOrderDetail.value = {
+        ...activeOrderDetail.value,
+        can_edit: context.can_edit !== false && editData.can_edit === true,
+        fulfillment_price_only: context.can_edit === true && context.price_only === true,
+        freight: context.freight || activeOrderDetail.value.freight,
+        fulfillment_fees: context.fees || {},
+        fulfillment_goods_total_cents: context.goods_total_cents,
+        items: context.items ? mergeFulfillmentDetailItems(editData.items || [], context.items) : editData.items,
+      }
     }
   } catch (err) {
     if (current()) shippingError.value = err.message || '加载订单详情失败'

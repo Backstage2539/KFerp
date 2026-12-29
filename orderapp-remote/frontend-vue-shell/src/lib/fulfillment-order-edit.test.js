@@ -133,3 +133,29 @@ test('on-demand edit sends a partial drip allocation and an explicit cancellatio
   assert.deepEqual(item.purchase_processing, selection)
   assert.deepEqual(fulfillmentEditCommand(context, address, [{...line, purchase_processing: undefined, processing_cancelled: true}]).items[0].purchase_processing, { cancel: true })
 })
+
+test('无库存代发更正原价，只发送变价的原商品，保留整单优惠并锁定已生产行', () => {
+  const item = { item_id: 21, product_id: 7, bom_spec_id: 19, bom_variant_id: 30, qty: 2, unit_price: 5, line_amount: 10, publication_id: 8, spec_g: 200, sales_unit: '袋' }
+  const ctx = { fulfillment_mode: 'on_demand', price_only: true, items: [item], goods_total_cents: 900,
+    receiver_name: '原收件人', receiver_phone: '13800000000', receiver_address: '原地址', province: '云南省', notes: '原备注' }
+  const changed = { ...item, unit_price: '38.85', manual_price: true }
+  assert.equal(fulfillmentDraftGoodsCents(ctx, [changed]), 7670)
+  const cmd = fulfillmentEditCommand(ctx, { ...ctx, notes: '不应提交的备注' }, [changed])
+  assert.equal(cmd.notes, ctx.notes)
+  assert.equal(cmd.province, ctx.province)
+  assert.equal(cmd.items[0].unit_price, 38.85)
+  assert.equal(cmd.items[0].publication_id, 8)
+  assert.equal(cmd.items[0].spec_g, 200)
+  for (const price of [0, '', -1, 1.111, NaN]) {
+    assert.throws(() => fulfillmentEditCommand(ctx, ctx, [{ ...changed, unit_price: price }]), /单价/)
+  }
+  assert.throws(() => fulfillmentEditCommand(ctx, ctx, [{ ...changed, qty: 3 }]), /生产/)
+  const open = { ...ctx, price_only: false }
+  assert.equal(fulfillmentEditCommand(open, ctx, [changed]).items[0].unit_price, 38.85)
+  assert.equal(fulfillmentEditCommand(open, ctx, [item]).items[0].unit_price, undefined)
+  for (const patch of [{ item_id: 0 }, { bom_variant_id: 31 }, { bom_spec_id: 22 }, { product_id: 8 }]) {
+    assert.equal(fulfillmentEditCommand(open, ctx, [{ ...changed, ...patch }]).items[0].unit_price, undefined)
+  }
+  assert.equal(fulfillmentEditCommand({ ...open, fulfillment_mode: 'stock' }, ctx, [changed]).items[0].unit_price, undefined)
+  assert.equal(fulfillmentEditCommand({ ...open, items: [{ ...item, discount_amount: 1 }] }, ctx, [changed]).items[0].unit_price, undefined)
+})
