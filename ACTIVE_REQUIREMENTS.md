@@ -1,3 +1,9 @@
+### PR-849-SPEC-PACKAGING-BY-CUSTOMER
+
+- 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
+- DEV-PR849-SCOPE 按归属管理模板及校验。DEV-PR849-CREATOR 创建器按客户选用与新建。DEV-PR849-NAME 统一模板名称和手册，计价选择区分归属。
+- 隔离 PostgreSQL、HTTP、Chrome 模拟建品和模板往返通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2363 项及构建）通过。记录见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-by-customer.md。尚未合并和部署。
+
 ### PR-848-MINI-PROCESSING-NAV
 
 - codex/daya-mini-nav → develop → 开发环境。Van 验收。

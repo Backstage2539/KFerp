@@ -3,8 +3,15 @@ import { apiGet, apiSend } from './client.js'
 const base = '/api/product-creator'
 
 export const getProductCreatorModules = () => apiGet(`${base}/modules`)
-export const listProductionBomSpecTemplates = () => apiGet('/api/production-bom-spec-templates')
-export const getProductionBomSpecTemplateVersion = (templateID, versionID) => apiGet(`/api/production-bom-spec-templates/${templateID}?version_id=${versionID}`)
+export function listProductionBomSpecTemplates(ownerCustomerID) {
+  const path = '/api/production-bom-spec-templates'
+  if (ownerCustomerID === undefined) return apiGet(path)
+  const params = new URLSearchParams({ owner_customer_id: ownerCustomerID })
+  if (ownerCustomerID > 0) params.set('include_factory', 'true')
+  return apiGet(`${path}?${params}`)
+}
+export const getProductionBomSpecTemplateVersion = (templateID, versionID, ownerCustomerID) =>
+  apiGet(`/api/production-bom-spec-templates/${templateID}?version_id=${versionID}&owner_customer_id=${ownerCustomerID}`)
 export const listProductCreatorTemplates = () => apiGet(`${base}/templates`)
 export const saveProductCreatorTemplate = (template) => template.id
   ? apiSend(`${base}/templates/${template.id}`, { method: 'PUT', body: template })

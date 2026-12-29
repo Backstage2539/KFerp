@@ -20,7 +20,7 @@ export function validateSpecPricingGroup(form = {}, templates = [], rules = []) 
   if (!group.name) return '请输入计价组名称'
   const template = templates.find((row) => Number(row.id) === group.spec_template_id)
   const version = template?.versions?.find((row) => Number(row.id) === group.spec_template_version_id)
-  if (!version) return '请选择有效的已发布规格模板版本'
+  if (!version) return '请选择有效的已发布规格与包材模板版本'
   if (!group.items.length) return '请至少选择一个规格'
   const seen = new Set()
   for (const item of group.items) {

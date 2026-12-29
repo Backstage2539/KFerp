@@ -8,7 +8,7 @@ const runForm = readFileSync(new URL('../views/ProductCreatorRunView.vue', impor
 test('V5 designer keeps BOM defaults when a route is connected and previews each product spec route', () => {
   assert.match(designer, /const selectedBOMConnectedRoute = computed\(\(\) =>/)
   assert.match(designer, /实际工艺 \{\{ routeName\(selectedBOMConnectedRoute\?\.id \|\| variant\.process_route_id\) \}\}/)
-  assert.match(designer, /删除工艺连线后会恢复规格模板中的路线/)
+  assert.match(designer, /删除工艺连线后会恢复规格与包材模板中的路线/)
   assert.doesNotMatch(designer, /target\.data\.config\.route_id\s*=\s*0/)
   assert.match(designer, /连线优先；未连接时按需选择/)
 })

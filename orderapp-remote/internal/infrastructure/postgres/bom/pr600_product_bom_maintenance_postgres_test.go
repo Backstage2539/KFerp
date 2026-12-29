@@ -336,7 +336,7 @@ func TestProductBOMOutputRebindingAcceptsManualSpecGroupAndRejectsInvalidTemplat
 		ID: invalidTemplate.ID, Name: "不应改绑", OutputType: "product", OutputID: 903, OutputProductID: 903,
 		SpecificationMode:   bomapp.ProductionBomSpecificationModeSpecGroup,
 		UpdateOutputBinding: true, Status: "active", Actor: "rebind-auditor",
-	}); err == nil || !strings.Contains(err.Error(), "规格模板来源必须是已发布或历史已发布版本") {
+	}); err == nil || !strings.Contains(err.Error(), "规格与包材模板来源必须是已发布或历史已发布版本") {
 		t.Fatalf("invalid template provenance rebound error=%v", err)
 	}
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT output_type FROM %s.production_boms WHERE id=$1`, schema), invalidTemplate.ID).Scan(&storedType); err != nil {
@@ -687,7 +687,7 @@ func TestArchivedPublishedTemplateProvenanceRemainsValidAcrossPublishAndBindings
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_bom_versions SET source_spec_template_version_id=$2 WHERE id=$1`, schema), draftSourceBOM.LatestVersionID, templateV3.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishProductionBOMVersionForMaintenanceTest(ctx, pool, repo, draftSourceBOM.LatestVersionID, "archive-source-auditor"); err == nil || !strings.Contains(err.Error(), "规格模板来源必须是已发布或历史已发布版本") {
+	if err := publishProductionBOMVersionForMaintenanceTest(ctx, pool, repo, draftSourceBOM.LatestVersionID, "archive-source-auditor"); err == nil || !strings.Contains(err.Error(), "规格与包材模板来源必须是已发布或历史已发布版本") {
 		t.Fatalf("draft template provenance publish error=%v", err)
 	}
 }

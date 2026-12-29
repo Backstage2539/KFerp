@@ -19,14 +19,22 @@ import (
 type specTemplatePreviewRepository struct {
 	bomapp.Repository
 	bomapp.ProductionBomSpecRepository
-	templates []bomapp.ProductionBomSpecTemplate
+	templates         []bomapp.ProductionBomSpecTemplate
+	requestedVersions *[]int64
+	detailReads       *[]int64
 }
 
-func (r specTemplatePreviewRepository) ListProductionBomSpecTemplates(context.Context) ([]bomapp.ProductionBomSpecTemplate, error) {
+func (r specTemplatePreviewRepository) ListProductionBomSpecTemplates(_ context.Context, versionIDs ...int64) ([]bomapp.ProductionBomSpecTemplate, error) {
+	if r.requestedVersions != nil {
+		*r.requestedVersions = append(*r.requestedVersions, versionIDs...)
+	}
 	return r.templates, nil
 }
 
 func (r specTemplatePreviewRepository) GetProductionBomSpecTemplate(_ context.Context, templateID, versionID int64) (bomapp.ProductionBomSpecTemplate, error) {
+	if r.detailReads != nil {
+		*r.detailReads = append(*r.detailReads, versionID)
+	}
 	for _, template := range r.templates {
 		if template.ID == templateID {
 			for _, version := range template.Versions {
@@ -255,7 +263,7 @@ func TestV5ProductBOMPreviewPreservesPerVariantTemplateRoutesWithoutOverride(t *
 		t.Fatalf("following specification-template routes should preview cleanly, got %+v", issues)
 	}
 	selection := details["product-bom"]["process_route"].(map[string]any)
-	if selection["source"] != "specification_template" || selection["name"] != "规格模板各规格默认工艺" {
+	if selection["source"] != "specification_template" || selection["name"] != "规格与包材模板各规格默认工艺" {
 		t.Fatalf("route summary=%+v, want per-specification template defaults", selection)
 	}
 	productDetail := details["product-bom"]["specification_template"].(map[string]any)
@@ -290,5 +298,27 @@ func TestCreatorBOMOutputOwnerUsesActualProductOwnership(t *testing.T) {
 	run.Inputs["product"]["owner"] = "customer"
 	if got := creatorBOMOutputOwner(run, "bom"); got != 318 {
 		t.Fatalf("customer product must use its customer, got %d", got)
+	}
+}
+
+func TestCreatorPreviewScopesTemplateVersionsBeforeReadingPackaging(t *testing.T) {
+	customerTemplate := previewSpecTemplate(11, 91, "挂耳包装", "bag")
+	customerTemplate.OwnerCustomerID = 41
+	var requestedVersions, detailReads []int64
+	repo := specTemplatePreviewRepository{
+		templates:         []bomapp.ProductionBomSpecTemplate{customerTemplate, previewSpecTemplate(12, 92, "挂耳包装", "bag")},
+		requestedVersions: &requestedVersions, detailReads: &detailReads,
+	}
+	executor := BusinessExecutor{bom: bomapp.NewService(repo)}
+	run := creatorapp.Run{
+		Workflow: creatorapp.Workflow{Version: 8, Nodes: []creatorapp.Node{
+			{ID: "bom", Kind: creatorapp.ModuleBOM, Config: map[string]any{"output_type": "product"}},
+			{ID: "product", Kind: creatorapp.ModuleProduct, Config: map[string]any{"data_role": "output"}},
+		}, Edges: []creatorapp.Edge{{Source: "bom", SourceHandle: "assembly", Target: "product", TargetHandle: "from_bom", Kind: creatorapp.EdgeData}}},
+		Inputs: map[string]map[string]any{"bom": {"spec_template_version_id": 91}, "product": {"owner": "customer", "customer_id": 42}},
+	}
+	_, issues := executor.InspectConfigurationPreview(context.Background(), run)
+	if !reflect.DeepEqual(requestedVersions, []int64{91}) || len(detailReads) > 0 || !previewHasCode(issues, "spec_template_owner_mismatch") {
+		t.Fatalf("wrong owner must stop at the selected template header: requested=%v details=%v issues=%+v", requestedVersions, detailReads, issues)
 	}
 }

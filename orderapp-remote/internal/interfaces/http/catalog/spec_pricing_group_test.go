@@ -19,7 +19,7 @@ func (*productSettingsRepo) SaveSpecPricingGroup(_ context.Context, g app.SpecPr
 	return g, nil
 }
 func (*productSettingsRepo) SpecPricingGroupOptions(context.Context) (app.SpecPricingOptions, error) {
-	return app.SpecPricingOptions{Templates: []app.SpecPricingOptionTemplate{{ID: 1, Name: "规格模板"}}}, nil
+	return app.SpecPricingOptions{Templates: []app.SpecPricingOptionTemplate{{ID: 1, Name: "挂耳", OwnerCustomerID: 42, OwnerCustomerName: "客户A"}}}, nil
 }
 func TestSpecPricingGroupAPI(t *testing.T) {
 	e := echo.New()
@@ -29,7 +29,7 @@ func TestSpecPricingGroupAPI(t *testing.T) {
 		status                   int
 	}{
 		{"GET", "/api/spec-pricing-groups", "", `"name":"测试"`, 200},
-		{"GET", "/api/spec-pricing-groups/options", "", `"name":"规格模板"`, 200},
+		{"GET", "/api/spec-pricing-groups/options", "", `"owner_customer_name":"客户A"`, 200},
 		{"POST", "/api/spec-pricing-groups", `{"name":"测试","spec_template_id":1,"spec_template_version_id":2,"active":true,"items":[{"spec_key":"227g","inventory_unit":"袋","pricing_rule_id":7}]}`, `"revision":1`, 200},
 		{"POST", "/api/spec-pricing-groups", `{"name":"测试","spec_template_id":1,"spec_template_version_id":2,"items":[]}`, `error`, 400},
 	} {

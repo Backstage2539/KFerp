@@ -2,7 +2,7 @@
   <div class="page">
     <div v-if="bomReturnNavigation" class="bom-return-banner">
       <button class="secondary bom-return-button" type="button" @click="returnToProductConfig">{{ bomReturnLabel }}</button>
-      <span>{{ specTemplatePage ? '完成规格模板维护后可回到来源操作界面。' : '完成 BOM 明细维护后可回到来源操作界面。' }}</span>
+      <span>{{ specTemplatePage ? '完成规格与包材模板维护后可回到来源操作界面。' : '完成 BOM 明细维护后可回到来源操作界面。' }}</span>
     </div>
     <div v-if="specTemplatePage && error" class="error" role="alert">{{ error }}</div>
     <div v-if="specTemplatePage && ok" class="ok" role="status">{{ ok }}</div>
@@ -11,7 +11,7 @@
       <div class="panel-head">
         <h2>生产 BOM（制造主档）</h2>
         <div class="panel-actions">
-          <button class="secondary" type="button" @click="openSpecTemplateDrawer" :disabled="loading">BOM 规格模板</button>
+          <button class="secondary" type="button" @click="openSpecTemplateDrawer" :disabled="loading">规格与包材模板</button>
           <button class="secondary" type="button" @click="loadAll" :disabled="loading || productionBomCategoryMoveActive">刷新</button>
         </div>
       </div>
@@ -85,7 +85,7 @@
                 <small v-else-if="bomForm.mode === 'create'">名称和库存单位必填。物流重量用于运费核算，发布前填好即可。</small>
               </div>
               <label class="bom-spec-template-field">
-                <span>规格模板（可选）</span>
+                <span>规格与包材模板（可选）</span>
                 <select v-model.number="bomForm.spec_template_version_id" @change="syncCreateSpecTemplateSelection">
                   <option :value="0">不使用模板，手工维护规格</option>
                   <option v-for="row in specTemplateVersionOptions" :key="row.version_id" :value="row.version_id">{{ row.label }}</option>
@@ -185,40 +185,54 @@
     </div>
     <SpecTemplateRollout v-if="rolloutVersionID" :key="ownerScope" :owner-customer-id="ownerScope" :version-id="rolloutVersionID" @close="rolloutVersionID = 0" @updated="refreshAfterTemplateRollout" />
     <div v-if="specTemplateDrawerOpen || specTemplatePage" :class="specTemplatePage ? 'spec-template-page-container' : 'drawer-mask'" @click.self="closeSpecTemplateDrawer">
-      <aside :class="['drawer', 'spec-template-drawer', { 'spec-template-page-drawer': specTemplatePage }]" aria-label="BOM 规格模板管理">
+      <aside :class="['drawer', 'spec-template-drawer', { 'spec-template-page-drawer': specTemplatePage }]" aria-label="规格与包材模板管理">
         <div class="drawer-head">
           <div>
-            <h3>BOM 规格模板</h3>
-            <p class="muted left">模板是可复用蓝图；商品 BOM 创建时复制成专属规格组，发布后的 BOM 不随模板变化。</p>
+            <h3>规格与包材模板</h3>
+            <p class="muted left">按归属维护规格、包材和工艺。新建商品 BOM 时复制所选模板，发布模板不会自动更新已有 BOM。</p>
           </div>
           <button v-if="!specTemplatePage" class="secondary compact-action" type="button" @click="closeSpecTemplateDrawer">关闭</button>
         </div>
         <div class="spec-template-workspace">
           <section class="spec-template-list">
             <strong v-if="isWorkspaceCustomerLocked">模板归属 · {{ customerContextLabel || '当前客户' }}</strong>
-            <form class="inline-form" @submit.prevent="createSpecTemplate">
-              <label class="wide-field">
+            <label v-else class="spec-template-owner">
+              <span>模板归属</span>
+              <SearchableSelect
+                :model-value="templateOwnerFilter"
+                :options="templateOwnerOptions"
+                :option-label="ownershipFilterOptionLabel"
+                :disabled="loading"
+                option-value="value" empty-value=""
+                placeholder="选择工厂或搜索客户"
+                empty-text="没有匹配的客户"
+                @update:model-value="changeTemplateOwner" />
+            </label>
+            <form class="inline-form spec-template-create" @submit.prevent="createSpecTemplate">
+              <label>
                 <span>新模板名称</span>
-                <input v-model.trim="specTemplateNewName" placeholder="例如 熟豆袋装规格组" />
+                <input ref="specTemplateNameInput" v-model.trim="specTemplateNewName" :disabled="loading || templateOwnerID === null" placeholder="例如 挂耳单袋" />
               </label>
-              <button class="primary" type="submit" :disabled="loading || !specTemplateNewName">新建模板</button>
+              <button class="primary" type="submit" :disabled="loading || templateOwnerID === null || !specTemplateNewName">新建模板</button>
             </form>
             <button
               v-for="row in productionBomSpecTemplates"
               :key="row.id"
               :class="['spec-template-list-row', { active: Number(selectedSpecTemplateID) === Number(row.id) }]"
               type="button"
+              :disabled="loading"
               @click="selectSpecTemplate(row.id)">
               <strong>{{ row.name }}</strong>
-              <small>{{ Number(row.owner_customer_id || 0) ? `客户 #${row.owner_customer_id}` : '本公司' }} · {{ specTemplateSummary(row) }}</small>
+              <small>{{ templateOwnerLabel(row.owner_customer_id) }} · {{ specTemplateSummary(row) }}</small>
             </button>
-            <p v-if="!productionBomSpecTemplates.length" class="empty">暂无 BOM 规格模板</p>
+            <p v-if="templateOwnerID === null" class="empty">请先选择工厂或客户</p>
+            <p v-else-if="!loading && !productionBomSpecTemplates.length" class="empty">{{ templateOwnerLabel(templateOwnerID) }} 暂无规格与包材模板</p>
           </section>
           <section v-if="selectedSpecTemplateDetail" class="spec-template-detail">
             <div class="section-title-row">
               <div>
                 <h3>{{ selectedSpecTemplateDetail.name }}</h3>
-                <p class="muted left">归属：{{ Number(selectedSpecTemplateDetail.owner_customer_id || 0) ? `客户 #${selectedSpecTemplateDetail.owner_customer_id}` : '本公司' }}。每个版本整组发布；任何一个规格无效都会回滚整组。</p>
+                <p class="muted left">归属：{{ templateOwnerLabel(selectedSpecTemplateDetail.owner_customer_id) }}。每个版本整组发布；任何一个规格无效都会回滚整组。</p>
               </div>
               <button class="secondary" type="button" :disabled="loading" @click="createSpecTemplateDraft">新增草稿版本</button>
             </div>
@@ -228,6 +242,7 @@
                 :key="version.id"
                 :class="['secondary', { active: Number(selectedSpecTemplateVersionID) === Number(version.id) }]"
                 type="button"
+                :disabled="loading"
                 @click="selectSpecTemplateVersion(version.id)">
                 {{ version.version_no || `V${version.id}` }} · {{ productionBomVersionStatusLabel(version.status) }}
               </button>
@@ -272,7 +287,7 @@
                   <p :class="['recipe-mode-hint', { warn: templateVariantRecipeMode(variant) === 'mixed_legacy' }]">
                     本规格配方模式：{{ templateVariantRecipeModeLabel(variant) }}。商品组件只能使用固定用量；物料固定用量必须使用该物料的库存单位。
                   </p>
-                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row">
+                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row" :class="{ 'has-product': item.component_type === 'product' }">
                     <select v-model="item.component_type" :disabled="selectedSpecTemplateVersion.status !== 'draft'" @change="syncTemplateVariantItemComponentType(variantIndex, itemIndex)">
                       <option value="material">物料</option>
                       <option value="product" :disabled="templateVariantProductComponentDisabled(variant, item)">商品组件</option>
@@ -860,7 +875,7 @@
 
 <script setup>
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { restoreTemplateSpecSelection } from '../lib/product-creator-spec-selection.js'
 import { fetchAllCustomerOptions } from '../api/view-context.js'
@@ -922,6 +937,7 @@ const reapplyMainInputProductBomSpecOptions = ref([])
 const rolloutVersionID = ref(0)
 const specTemplateDrawerOpen = ref(false)
 const specTemplateNewName = ref('')
+const specTemplateNameInput = ref(null)
 const templateCopyOpen = ref(false)
 const templateCopyName = ref('')
 const templateCopyOwner = ref('factory')
@@ -989,19 +1005,24 @@ const canSubmitProductBomCreate = computed(() => {
 const selectedSpecTemplateVersion = computed(() => (selectedSpecTemplateDetail.value?.versions || []).find((version) => Number(version.id || 0) === Number(selectedSpecTemplateVersionID.value || 0)) || null)
 const specTemplateVersionOptions = computed(() => {
   const rows = []
-  for (const template of productionBomSpecTemplates.value || []) {
+  const outputOwner = currentOutputOwnerCustomerID.value
+  const available = productionBomSpecTemplates.value
+    .filter(row => row.active !== false && (!Number(row.owner_customer_id) || Number(row.owner_customer_id) === outputOwner))
+    .sort((left, right) => Number(right.owner_customer_id || 0) - Number(left.owner_customer_id || 0))
+  for (const template of available) {
+    const owner = Number(template.owner_customer_id) ? templateOwnerLabel(template.owner_customer_id) : '工厂通用'
     const versions = Array.isArray(template.versions) ? template.versions : []
     for (const version of versions) {
       if (!['published', 'active'].includes(String(version.status || '').toLowerCase())) continue
       rows.push({
         version_id: Number(version.id || version.version_id || 0),
         template_id: Number(template.id || 0),
-        label: `${template.name || '规格模板'} · ${version.version_no || `V${version.id || ''}`}`,
+        label: `${template.name || '规格与包材模板'} · ${version.version_no || `V${version.id || ''}`} · ${owner}`,
       })
     }
     const publishedVersionID = Number(template.published_version_id || template.latest_published_version_id || 0)
     if (publishedVersionID > 0 && !rows.some((row) => row.version_id === publishedVersionID)) {
-      rows.push({ version_id: publishedVersionID, template_id: Number(template.id || 0), label: `${template.name || '规格模板'} · 已发布` })
+      rows.push({ version_id: publishedVersionID, template_id: Number(template.id || 0), label: `${template.name || '规格与包材模板'} · 已发布 · ${owner}` })
     }
   }
   return rows
@@ -1021,11 +1042,21 @@ const ownerFilter = ref(ownershipFilterValue(props.specTemplatePage ? null : pro
 const ownerScope = computed(() => isWorkspaceCustomerLocked.value
   ? Number(props.customerContextId)
   : ownerIDForFilter(ownerFilter.value))
+// 模板列表只管理一个归属。下发范围仍跟随工作区内的 BOM 归属，工厂通用模板可跨客户下发。
+const requestedTemplateOwner = props.viewParams?.ownerCustomerId ?? props.viewParams?.owner_customer_id
+const templateOwnerFilter = ref(ownershipFilterValue(requestedTemplateOwner ?? 0))
+const templateOwnerID = computed(() => isWorkspaceCustomerLocked.value ? ownerScope.value : ownerIDForFilter(templateOwnerFilter.value))
+function templateOwnerLabel(id) {
+  const owner = Number(id || 0)
+  if (!owner) return '工厂'
+  if (isWorkspaceCustomerLocked.value && owner === ownerScope.value) return props.customerContextLabel || '当前客户'
+  return templateOwnerOptions.value.find(row => Number(row.id) === owner)?.label || `客户 #${owner}`
+}
 const productionBomClassificationCustomerID = computed(() => ownerScope.value > 0 ? ownerScope.value : 0)
 let scopeRevision = 0
-function scopedBomURL(url) {
-  if (ownerScope.value === null) return url
-  return url + (url.includes('?') ? '&' : '?') + 'owner_customer_id=' + ownerScope.value
+function scopedBomURL(url, ownerID = ownerScope.value) {
+  if (ownerID === null) return url
+  return url + (url.includes('?') ? '&' : '?') + 'owner_customer_id=' + ownerID
 }
 function ownerMatches(row) {
   return ownerScope.value === null || Number(row.owner_customer_id ?? row.customer_id ?? 0) === ownerScope.value
@@ -1168,6 +1199,32 @@ const currentOutputOwnerCustomerID = computed(() => {
     ? materials.value.find((row) => Number(row.id || 0) === identity.id)
     : products.value.find((row) => Number(row.id || 0) === identity.id)
   return Number(option?.owner_customer_id ?? option?.customer_id ?? ownerScope.value ?? 0)
+})
+watch(currentOutputOwnerCustomerID, async (ownerID, _, onCleanup) => {
+  // 在“全部”视图中切换产出也会改变可用模板和主体组件。
+  if (bomForm.spec_template_version_id && !specTemplateVersionOptions.value.some(row => row.version_id === bomForm.spec_template_version_id)) {
+    bomForm.spec_template_version_id = 0
+    syncCreateSpecTemplateSelection()
+  }
+  bomForm.main_input_material_id = 0
+  bomForm.main_input_product_id = 0
+  bomForm.main_input_bom_spec_id = 0
+  mainInputProductBomSpecOptions.value = []
+  reapplySpecTemplateVersionID.value = 0
+  reapplyMainInputMaterialID.value = 0
+  reapplyMainInputProductID.value = 0
+  reapplyMainInputBomSpecID.value = 0
+  reapplyMainInputProductBomSpecOptions.value = []
+  void loadReapplyTemplateSpecs()
+  if (props.specTemplatePage || ownerScope.value !== null) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const rows = await loadProductionBomSpecTemplates()
+    if (current && ownerID === currentOutputOwnerCustomerID.value) productionBomSpecTemplates.value = rows
+  } catch (err) {
+    if (current) error.value = err.message || '加载规格与包材模板失败'
+  }
 })
 const materialComponentOptions = computed(() => materials.value.filter((material) => {
   if (currentOutputIdentity.value.type === 'material' && Number(material.id || 0) === currentOutputIdentity.value.id) return false
@@ -1999,7 +2056,7 @@ async function loadReapplyTemplateSpecs() {
   const template = productionBomSpecTemplates.value.find(row => (row.versions || []).some(version => Number(version.id) === versionID))
   if (!template) return
   try {
-    const detail = await apiGet(`/api/production-bom-spec-templates/${Number(template.id)}?version_id=${versionID}`)
+    const detail = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${Number(template.id)}?version_id=${versionID}`, Number(template.owner_customer_id || 0)))
     if (versionID !== Number(reapplySpecTemplateVersionID.value)) return
     reapplyTemplateSpecs.value = detail.variants || []
     const sameTemplate = Number(selectedProductionBomVersion.value?.source_spec_template_id || 0) === Number(template.id)
@@ -2008,7 +2065,7 @@ async function loadReapplyTemplateSpecs() {
     if (!reapplySelectedSpecKeys.value.length && reapplyTemplateSpecs.value.length === 1) reapplySelectedSpecKeys.value = [String(reapplyTemplateSpecs.value[0].spec_key)]
     reapplyDefaultSpecKey.value = selection.default_spec_key || reapplySelectedSpecKeys.value[0] || ''
   } catch (err) {
-    error.value = err.message || '读取规格模板失败'
+    error.value = err.message || '读取规格与包材模板失败'
   }
 }
 
@@ -2028,7 +2085,7 @@ async function reapplyProductionBomSpecTemplate() {
     component_bom_spec_id: reapplyMainInputComponentType.value === 'product' ? Number(reapplyMainInputBomSpecID.value || 0) : 0,
   }
   if (!draftVersionID || !specTemplateVersionID || !reapplyMainInputReady.value) {
-    error.value = '请选择已发布规格模板版本和规格主体组件'
+    error.value = '请选择已发布规格与包材模板版本和规格主体组件'
     return
   }
   if (!reapplySelectedSpecKeys.value.length || !reapplySelectedSpecKeys.value.includes(reapplyDefaultSpecKey.value)) {
@@ -2111,10 +2168,10 @@ async function reapplyProductionBomSpecTemplate() {
     reapplyMainInputBomSpecID.value = 0
     selectedBomVariantID.value = 0
     await loadProductionBomDetailForVersion(currentProductionBomID.value, draftVersionID)
-    ok.value = '已重新套用规格模板；同来源且同单位的规格已沿用，其他规格已生成新身份'
+    ok.value = '已重新套用规格与包材模板；同来源且同单位的规格已沿用，其他规格已生成新身份'
   })
   if (!completed && /published specification template version|已发布.*模板/.test(error.value)) {
-    const message = '所选规格模板已归档或不可用，请重新选择已发布版本后再套用'
+    const message = '所选规格与包材模板已归档或不可用，请重新选择已发布版本后再套用'
     reapplySpecTemplateVersionID.value = 0
     try { productionBomSpecTemplates.value = await loadProductionBomSpecTemplates() } catch { /* Preserve the actionable mutation error. */ }
     error.value = message
@@ -2497,14 +2554,14 @@ async function refreshAfterTemplateRollout() {
 }
 
 async function loadProductionBomSpecTemplates() {
-  const ownerID = ownerScope.value
+  const ownerID = props.specTemplatePage ? templateOwnerID.value : currentOutputOwnerCustomerID.value
+  if (ownerID === null) return []
   const includeFactory = !props.specTemplatePage && ownerID > 0
-  const url = scopedBomURL('/api/production-bom-spec-templates') + (includeFactory ? '&include_factory=true' : '')
+  const url = scopedBomURL('/api/production-bom-spec-templates', ownerID) + (includeFactory ? '&include_factory=true' : '')
   const response = await apiGet(url)
   const rows = response?.rows || response || []
   // The list already carries version summaries. Fetch only the selected detail.
-  return (Array.isArray(rows) ? rows : []).filter(row => ownerID === null
-    || Number(row.owner_customer_id) === ownerID
+  return (Array.isArray(rows) ? rows : []).filter(row => Number(row.owner_customer_id) === ownerID
     || (includeFactory && Number(row.owner_customer_id) === 0))
 }
 
@@ -2858,7 +2915,10 @@ function openSpecTemplateDrawer() {
   window.dispatchEvent(new CustomEvent('kferp:navigate-view', {
     detail: {
       key: 'productSpecTemplates',
-      params: { ...(templateID ? { spec_template_id: templateID } : {}), ...(versionID ? { spec_template_version_id: versionID } : {}) },
+      params: {
+        ...(templateID ? { spec_template_id: templateID } : { ownerCustomerId: currentOutputOwnerCustomerID.value }),
+        ...(versionID ? { spec_template_version_id: versionID } : {}),
+      },
       returnNavigation: {
         key: 'productionConfig', targetKey: 'productSpecTemplates', label: '返回生产 BOM',
         params: {
@@ -2875,39 +2935,72 @@ function closeSpecTemplateDrawer() {
   specTemplateDrawerOpen.value = false
 }
 
+function resetTemplateSelection() {
+  selectedSpecTemplateID.value = 0
+  selectedSpecTemplateDetail.value = null
+  selectedSpecTemplateVersionID.value = 0
+  templateDraftVariants.value = []
+  templateCopyOpen.value = false
+}
+
+async function loadTemplateOwner(value, templateID = 0) {
+  if (!isWorkspaceCustomerLocked.value) templateOwnerFilter.value = value
+  resetTemplateSelection()
+  specTemplateNewName.value = ''
+  productionBomSpecTemplates.value = []
+  if (templateOwnerID.value === null) return
+  productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
+  await selectSpecTemplate(templateID || productionBomSpecTemplates.value[0]?.id)
+}
+
+async function changeTemplateOwner(value) {
+  if (value === templateOwnerFilter.value) return
+  ok.value = ''
+  error.value = ''
+  loading.value = Boolean(value)
+  try {
+    await loadTemplateOwner(value)
+  } catch (err) {
+    error.value = err.message || '加载规格与包材模板失败'
+  } finally {
+    loading.value = false
+  }
+}
+
 async function createSpecTemplate() {
   const name = String(specTemplateNewName.value || '').trim()
-  if (!name) return
+  if (!name || templateOwnerID.value === null) return
   await mutate(async () => {
     const created = await apiSend('/api/production-bom-spec-templates', {
-      body: { name, owner_customer_id: isWorkspaceCustomerLocked.value ? ownerScope.value : 0 },
+      body: { name, owner_customer_id: templateOwnerID.value },
     })
-    specTemplateNewName.value = ''
-    productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
-    await selectSpecTemplate(created?.id || created?.template_id)
-    ok.value = '已新建 BOM 规格模板'
+    await loadTemplateOwner(templateOwnerFilter.value, created?.id || created?.template_id)
+    ok.value = '已新建规格与包材模板'
   })
 }
 
-async function selectSpecTemplate(templateID) {
+async function selectSpecTemplate(templateID, versionID = 0, initialDetail = null) {
   const id = Number(templateID || 0)
-  if (!id) return
+  if (!id || templateOwnerID.value === null) return
+  resetTemplateSelection()
   selectedSpecTemplateID.value = id
+  ok.value = ''
   error.value = ''
-  const response = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${id}`))
-  if (id === selectedSpecTemplateID.value) setTemplateDetail(response)
+  const suffix = versionID ? `?version_id=${versionID}` : ''
+  const response = initialDetail || await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${id}${suffix}`, templateOwnerID.value))
+  if (id === selectedSpecTemplateID.value && Number(response.owner_customer_id) === templateOwnerID.value) setTemplateDetail(response, versionID)
 }
 
 async function selectSpecTemplateVersion(versionID) {
   const id = Number(versionID || 0)
   if (!selectedSpecTemplateID.value || !id) return
   const templateID = selectedSpecTemplateID.value
-  const response = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${templateID}?version_id=${id}`))
-  if (templateID === selectedSpecTemplateID.value) setTemplateDetail(response, id)
+  const response = await apiGet(scopedBomURL(`/api/production-bom-spec-templates/${templateID}?version_id=${id}`, templateOwnerID.value))
+  if (templateID === selectedSpecTemplateID.value && Number(response.owner_customer_id) === templateOwnerID.value) setTemplateDetail(response, id)
 }
 
 function openTemplateCopy() {
-  templateCopyName.value = `${selectedSpecTemplateDetail.value?.name || '规格模板'} - 副本`
+  templateCopyName.value = `${selectedSpecTemplateDetail.value?.name || '规格与包材模板'} - 副本`
   templateCopyOwner.value = ownershipFilterValue(selectedSpecTemplateDetail.value?.owner_customer_id ?? 0)
   templateCopyOpen.value = true
 }
@@ -2920,10 +3013,8 @@ async function copySpecTemplate() {
     const created = await apiSend(`/api/production-bom-spec-templates/${selectedSpecTemplateID.value}/copy`, {
       body: { source_version_id: Number(selectedSpecTemplateVersionID.value), name, owner_customer_id: ownerCustomerID },
     })
-    templateCopyOpen.value = false
-    productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
-    await selectSpecTemplate(created?.id || created?.template_id || created?.template?.id)
-    ok.value = '已复制规格模板，请核对包材后发布'
+    await loadTemplateOwner(ownershipFilterValue(ownerCustomerID), created?.id || created?.template_id || created?.template?.id)
+    ok.value = '已复制规格与包材模板，请核对包材后发布'
   })
 }
 
@@ -2934,7 +3025,7 @@ async function createSpecTemplateDraft() {
       body: { source_version_id: Number(selectedSpecTemplateVersionID.value || 0) },
     })
     await selectSpecTemplateVersion(created?.id || created?.version_id)
-    ok.value = '已创建规格模板草稿版本'
+    ok.value = '已创建规格与包材模板草稿版本'
   })
 }
 
@@ -2980,7 +3071,7 @@ function removeTemplateVariantItem(variantIndex, itemIndex) {
 }
 
 function validatedTemplateVariantPayloads(requireLogisticsWeight = false) {
-  if (!templateDraftVariants.value.length) throw new Error('BOM 规格模板至少需要一个规格')
+  if (!templateDraftVariants.value.length) throw new Error('规格与包材模板至少需要一个规格')
   assignVariantSpecKeys(templateDraftVariants.value)
   let defaultCount = 0
   const variants = templateDraftVariants.value.map((variant) => {
@@ -2989,7 +3080,7 @@ function validatedTemplateVariantPayloads(requireLogisticsWeight = false) {
     if (payload.is_default) defaultCount += 1
     return payload
   })
-  if (defaultCount !== 1) throw new Error('BOM 规格模板必须且只能设置一个默认规格')
+  if (defaultCount !== 1) throw new Error('规格与包材模板必须且只能设置一个默认规格')
   if (requireLogisticsWeight) validateLogisticsWeights(variants)
   return variants
 }
@@ -3001,7 +3092,7 @@ async function saveSpecTemplateDraft() {
     await apiSend(`/api/production-bom-spec-template-versions/${versionID}/draft`, { method: 'PUT', body: { variants: validatedTemplateVariantPayloads() } })
     await selectSpecTemplateVersion(versionID)
     productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
-    ok.value = '已保存 BOM 规格模板整组草稿'
+    ok.value = '已保存规格与包材模板整组草稿'
   })
 }
 
@@ -3013,7 +3104,7 @@ async function publishSpecTemplateVersion() {
     await apiSend(`/api/production-bom-spec-template-versions/${versionID}/publish`, { body: {} })
     productionBomSpecTemplates.value = await loadProductionBomSpecTemplates()
     await selectSpecTemplateVersion(versionID)
-    ok.value = '已整组发布 BOM 规格模板'
+    ok.value = '已整组发布规格与包材模板'
   })
 }
 
@@ -3024,6 +3115,15 @@ async function loadSpecTemplatePageData() {
     try { return await promise } catch (err) { if (err.status === 403) return []; throw err }
   }
   try {
+    const requestedID = Number(props.viewParams?.spec_template_id || 0)
+    const versionID = Number(props.viewParams?.spec_template_version_id || 0)
+    // 计价组和已有 BOM 的链接只有模板 ID 和版本。仅在工厂工作区按指定模板确定归属。
+    let initialDetail = null
+    if (requestedID && !isWorkspaceCustomerLocked.value && requestedTemplateOwner == null) {
+      const suffix = versionID ? `?version_id=${versionID}` : ''
+      initialDetail = await apiGet(`/api/production-bom-spec-templates/${requestedID}${suffix}`)
+      templateOwnerFilter.value = ownershipFilterValue(initialDetail.owner_customer_id)
+    }
     const [templateData, productData, materialData, unitData, routeData] = await Promise.all([
       loadProductionBomSpecTemplates(),
       optionalForReadOnly(apiGet('/api/bom/products')),
@@ -3036,20 +3136,20 @@ async function loadSpecTemplatePageData() {
     materials.value = (materialData || []).map(normalizeBomMaterial)
     productUnitDefinitions.value = unitData || []
     processRoutes.value = routeData?.rows || routeData || []
-    const requestedID = Number(props.viewParams?.spec_template_id || 0)
     const requested = productionBomSpecTemplates.value.find(row => Number(row.id) === requestedID)
     if (requestedID && !requested) {
-      error.value = isWorkspaceCustomerLocked.value ? '当前客户下找不到指定的规格模板，请从列表中重新选择。' : '找不到指定的规格模板，请从列表中重新选择。'
+      error.value = isWorkspaceCustomerLocked.value ? '当前客户下找不到指定的规格与包材模板，请从列表中重新选择。' : '找不到指定的规格与包材模板，请从列表中重新选择。'
       return
     }
-    const templateID = Number(requested?.id || productionBomSpecTemplates.value[0]?.id || 0)
-    const versionID = requested ? Number(props.viewParams?.spec_template_version_id || 0) : 0
-    if (templateID) {
-      await selectSpecTemplate(templateID)
-      if (versionID) await selectSpecTemplateVersion(versionID)
+    if (!requestedID && String(props.viewParams?.createSpecTemplate) === 'true') {
+      loading.value = false
+      await nextTick()
+      specTemplateNameInput.value?.focus()
+      return
     }
+    await selectSpecTemplate(requested?.id || productionBomSpecTemplates.value[0]?.id, requested ? versionID : 0, initialDetail)
   } catch (err) {
-    error.value = err.message || '加载规格模板失败'
+    error.value = err.message || '加载规格与包材模板失败'
   } finally {
     loading.value = false
   }
@@ -3808,10 +3908,18 @@ tbody tr.active { background: #f3f7fb; }
 .spec-template-page-drawer { width: 100%; height: auto; padding: 18px; box-shadow: none; border: 1px solid #e6e0d8; border-radius: 8px; overflow: visible; }
 .spec-template-workspace { display: grid; grid-template-columns: minmax(240px, .7fr) minmax(0, 2fr); gap: 16px; align-items: start; }
 .spec-template-list { display: grid; gap: 8px; position: sticky; top: 0; }
+.spec-template-owner { display: grid; min-width: 0; }
+.spec-template-create { margin: 4px 0 10px; }
+.spec-template-create label { flex: 1 1 136px; min-width: 0; }
+.spec-template-create input { min-width: 0; width: 100%; }
 .spec-template-list-row { display: grid; gap: 4px; width: 100%; height: auto; min-height: 54px; padding: 9px 11px; text-align: left; background: #fff; border-color: #d8d0c7; }
 .spec-template-list-row small { color: #666; }
 .spec-template-list-row.active { border-color: #1f4f82; background: #eef6ff; }
-.spec-template-detail { min-width: 0; }
+.spec-template-detail { min-width: 0; container-type: inline-size; }
+.spec-template-detail .section-title-row { flex-wrap: wrap; align-items: center; }
+.spec-template-detail h3, .spec-template-list-row { overflow-wrap: anywhere; }
+.spec-template-version-editor > .section-title-row { margin-top: 12px; }
+.spec-template-list-row { white-space: normal; }
 .version-row-list, .bom-variant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
 .bom-spec-identity-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; margin: 10px 0 14px; padding: 12px; border: 1px solid #e6e0d8; border-radius: 8px; background: #fff; }
 .bom-spec-identity-form label { min-width: 0; }
@@ -3827,13 +3935,29 @@ tbody tr.active { background: #f3f7fb; }
 .bom-spec-template-reapply-form small { display: block; margin-top: 4px; line-height: 1.35; }
 .reapply-action-spacer { display: block; margin-bottom: 5px; color: #666; font-size: 12px; visibility: hidden; }
 .spec-variant-card { border: 1px solid #d8d0c7; border-radius: 8px; background: #fff; padding: 12px; margin: 10px 0; }
-.spec-variant-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.spec-variant-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; }
 .spec-variant-grid label { min-width: 0; }
+.spec-variant-grid :deep(.logistics-weight-editor) { grid-column: span 2; }
+.spec-variant-grid :deep(.logistics-weight-input) { flex-wrap: wrap; }
+.spec-variant-grid :deep(.logistics-weight-input input), .spec-variant-grid :deep(.logistics-weight-input select) {
+  box-sizing: border-box; height: 38px; padding: 6px 8px; border: 1px solid #d8d0c7; border-radius: 6px; font-size: inherit;
+}
 .spec-variant-grid input, .spec-variant-grid select { width: 100%; min-width: 0; }
+.spec-variant-grid .checkbox-row { align-self: center; }
 .spec-variant-grid .checkbox-row input { width: 16px; height: 16px; min-width: 0; padding: 0; flex: 0 0 auto; }
 .spec-variant-grid .checkbox-row span { flex: 1; }
-.spec-variant-components { display: grid; gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #eee8df; }
-.spec-component-row { display: grid; grid-template-columns: minmax(120px, .55fr) minmax(200px, 1.25fr) minmax(160px, 1fr) minmax(130px, .75fr) minmax(110px, .55fr) auto; gap: 8px; align-items: center; }
+.spec-variant-components { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #eee8df; }
+.spec-component-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, .8fr) minmax(0, .8fr) auto; gap: 8px; align-items: center; }
+.spec-component-row.has-product { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 2fr) minmax(0, .8fr) minmax(0, .8fr) auto; }
+.spec-component-row > * { min-width: 0; }
+@container (max-width: 630px) {
+  .spec-variant-grid, .spec-component-row, .spec-component-row.has-product { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-component-row > :nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+}
+@container (max-width: 420px) {
+  .spec-variant-grid, .spec-component-row, .spec-component-row.has-product { grid-template-columns: minmax(0, 1fr); }
+  .spec-variant-grid :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
+}
 .spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
 .spec-component-identity { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .bom-settings-detail-target { min-width: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
@@ -3871,7 +3995,8 @@ tbody tr.active { background: #f3f7fb; }
   .bom-create-spec-actions { padding-top: 0; justify-content: space-between; }
   .bom-record-form-action { flex-wrap: wrap; gap: 8px; }
   .bom-record-form-action > button { flex: 1; }
-  .spec-variant-grid, .spec-component-row, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: 1fr; }
+  .spec-variant-grid, .spec-component-row, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: minmax(0, 1fr); }
+  .spec-variant-grid :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
   .bom-spec-template-reapply-form > button { width: 100%; justify-self: stretch; }
 }
 </style>

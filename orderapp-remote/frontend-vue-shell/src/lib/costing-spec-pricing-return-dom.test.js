@@ -19,7 +19,7 @@ const startWatcher=new Function('watch','props','specPricingGroupManagerOpen',wa
 const response=data=>({ok:true,status:200,json:async()=>data})
 const flush=async()=>{for(let i=0;i<5;i++){await Vue.nextTick();await new Promise(resolve=>setImmediate(resolve))}}
 
-test('从规格模板返回价格表时自动打开管理抽屉并恢复未保存组配置',async()=>{
+test('从规格与包材模板返回价格表时自动打开管理抽屉并恢复未保存组配置',async()=>{
  const oldFetch=globalThis.fetch
  globalThis.fetch=async url=>String(url).includes('/auth/me')?response({permissions:['products.write']}):String(url).includes('/options')?response({templates:[],pricing_rules:[]}):response({groups:[]})
  const key=saveSpecPricingGroupReturnDraft({id:0,name:'待保存的计价组',spec_template_id:3,spec_template_version_id:11,active:true,items:[]})

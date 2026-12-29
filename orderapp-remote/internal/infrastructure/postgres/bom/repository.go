@@ -1969,7 +1969,7 @@ func (r Repository) updateProductionBomTx(ctx context.Context, tx pgx.Tx, cmd bo
 				if err := requireProductBOMSpecTemplateTx(ctx, tx, r.schema, cmd.SpecTemplateVersionID, cmd.MainInputMaterialID); err != nil {
 					return bomapp.ProductionBomSummary{}, err
 				}
-			} else if err := validateProductBOMDraftSpecTemplateProvenanceTx(ctx, tx, r.schema, cmd.ID); err != nil {
+			} else if err := validateProductBOMDraftSpecTemplateProvenanceTx(ctx, tx, r.schema, cmd.ID, cmd.OutputProductID); err != nil {
 				return bomapp.ProductionBomSummary{}, err
 			}
 		}
@@ -2373,7 +2373,7 @@ func (r Repository) UpdateProductionBomVersionDraft(ctx context.Context, cmd bom
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, cmd); err != nil {
+	if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, 0, cmd); err != nil {
 		return bomapp.ProductionBomVersion{}, err
 	}
 	row, err := r.productionBomVersionByIDWith(ctx, tx, cmd.VersionID)
@@ -2389,7 +2389,7 @@ func (r Repository) UpdateProductionBomVersionDraft(ctx context.Context, cmd bom
 	return row, nil
 }
 
-func (r Repository) updateProductionBomVersionDraftTx(ctx context.Context, tx pgx.Tx, cmd bomapp.UpdateProductionBomVersionDraftCommand) (bomapp.ProductionBomVersion, error) {
+func (r Repository) updateProductionBomVersionDraftTx(ctx context.Context, tx pgx.Tx, expectedBomID int64, cmd bomapp.UpdateProductionBomVersionDraftCommand) (bomapp.ProductionBomVersion, error) {
 	var prelockOutputType string
 	var prelockOutputProductID int64
 	var prelockSpecificationMode string
@@ -2420,6 +2420,9 @@ func (r Repository) updateProductionBomVersionDraftTx(ctx context.Context, tx pg
 		FOR UPDATE OF version,bom
 	`, r.schema, r.schema), cmd.VersionID).Scan(&bomID, &status, &outputType, &outputProductID, &specificationMode, &outputQty, &outputUnit, &materialLossRate); err != nil {
 		return bomapp.ProductionBomVersion{}, fmt.Errorf("production BOM version not found")
+	}
+	if expectedBomID > 0 && bomID != expectedBomID {
+		return bomapp.ProductionBomVersion{}, fmt.Errorf("草稿版本不属于当前 BOM")
 	}
 	cmd.Items, cmd.Variants = bomapp.NormalizeProductionBomDraftWorkspaceRecipePayload(outputType, specificationMode, cmd.Items, cmd.Variants)
 	if status != "draft" {
@@ -2541,10 +2544,14 @@ func (r Repository) UpdateProductionBomDraftWorkspace(ctx context.Context, cmd b
 	if err != nil {
 		return bomapp.ProductionBomDetail{}, err
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	cmd.Bom.SpecTemplateVersionID = cmd.SpecTemplateID
 	cmd.Bom.MainInputMaterialID = cmd.MainInputMaterialID
 	cmd.Bom.MainInputComponent = cmd.MainInputComponent
 	if cmd.SpecTemplateID > 0 {
+		if err := validateSpecTemplateProductOwnerTx(ctx, tx, r.schema, cmd.SpecTemplateID, cmd.Bom.OutputProductID); err != nil {
+			return bomapp.ProductionBomDetail{}, err
+		}
 		normalized, normalizeErr := bomapp.NormalizeProductionBomMainInputComponent(cmd.MainInputComponent, cmd.MainInputMaterialID)
 		if normalizeErr != nil {
 			return bomapp.ProductionBomDetail{}, normalizeErr
@@ -2554,7 +2561,6 @@ func (r Repository) UpdateProductionBomDraftWorkspace(ctx context.Context, cmd b
 		cmd.Bom.MainInputComponent = normalized
 		cmd.Bom.MainInputMaterialID = normalized.MaterialID
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := r.updateProductionBomTx(ctx, tx, cmd.Bom); err != nil {
 		return bomapp.ProductionBomDetail{}, err
 	}
@@ -2565,7 +2571,7 @@ func (r Repository) UpdateProductionBomDraftWorkspace(ctx context.Context, cmd b
 		metadataOnly := cmd.Version
 		metadataOnly.Items = nil
 		metadataOnly.Variants = nil
-		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, metadataOnly); err != nil {
+		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, cmd.Bom.ID, metadataOnly); err != nil {
 			return bomapp.ProductionBomDetail{}, err
 		}
 		if err := copySelectedSpecTemplateToProductionBomTx(ctx, tx, r.schema, cmd.Bom.ID, cmd.Version.VersionID, cmd.SpecTemplateID, cmd.MainInputComponent, 0, cmd.Version.Actor, cmd.SelectedSpecKeys, cmd.DefaultSpecKey); err != nil {
@@ -2576,7 +2582,7 @@ func (r Repository) UpdateProductionBomDraftWorkspace(ctx context.Context, cmd b
 				return bomapp.ProductionBomDetail{}, err
 			}
 		}
-	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, cmd.Version); err != nil {
+	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, cmd.Bom.ID, cmd.Version); err != nil {
 		return bomapp.ProductionBomDetail{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -2613,6 +2619,9 @@ func (r Repository) CreateProductionBomReplacementDraft(ctx context.Context, cmd
 	workspace := cmd.Workspace
 	actor := strings.TrimSpace(workspace.Bom.Actor)
 	if workspace.SpecTemplateID > 0 {
+		if err := validateSpecTemplateProductOwnerTx(ctx, tx, r.schema, workspace.SpecTemplateID, workspace.Bom.OutputProductID); err != nil {
+			return bomapp.ProductionBomDetail{}, err
+		}
 		normalized, normalizeErr := bomapp.NormalizeProductionBomMainInputComponent(workspace.MainInputComponent, workspace.MainInputMaterialID)
 		if normalizeErr != nil {
 			return bomapp.ProductionBomDetail{}, normalizeErr
@@ -2674,7 +2683,7 @@ func (r Repository) CreateProductionBomReplacementDraft(ctx context.Context, cmd
 		metadataOnly := workspace.Version
 		metadataOnly.Items = nil
 		metadataOnly.Variants = nil
-		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, metadataOnly); err != nil {
+		if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, newBomID, metadataOnly); err != nil {
 			return bomapp.ProductionBomDetail{}, err
 		}
 		if err := copySelectedSpecTemplateToProductionBomTx(ctx, tx, r.schema, newBomID, newVersionID, workspace.SpecTemplateID, workspace.MainInputComponent, 0, workspace.Version.Actor, workspace.SelectedSpecKeys, workspace.DefaultSpecKey); err != nil {
@@ -2685,7 +2694,7 @@ func (r Repository) CreateProductionBomReplacementDraft(ctx context.Context, cmd
 				return bomapp.ProductionBomDetail{}, err
 			}
 		}
-	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, workspace.Version); err != nil {
+	} else if _, err := r.updateProductionBomVersionDraftTx(ctx, tx, newBomID, workspace.Version); err != nil {
 		return bomapp.ProductionBomDetail{}, err
 	}
 	groupID := workspace.Bom.GroupID
@@ -3719,7 +3728,7 @@ func (r Repository) BindProductProductionBom(ctx context.Context, cmd bomapp.Bin
 		return bomapp.ProductProductionBomBinding{}, fmt.Errorf("default production BOM always uses latest published version")
 	}
 	if specificationMode == bomapp.ProductionBomSpecificationModeSpecGroup {
-		if err := validateGovernedProductBOMVersionSpecGroupTx(ctx, tx, r.schema, latestVersionID); err != nil {
+		if err := validateProductBOMVersionSpecGroupTx(ctx, tx, r.schema, cmd.ProductID, latestVersionID); err != nil {
 			return bomapp.ProductProductionBomBinding{}, err
 		}
 	}
@@ -3875,7 +3884,7 @@ func (r Repository) BindProductionBomOutput(ctx context.Context, cmd bomapp.Bind
 		return bomapp.ProductionBomOutputBinding{}, fmt.Errorf("default production BOM always uses latest published version")
 	}
 	if outputType == "product" && specificationMode == bomapp.ProductionBomSpecificationModeSpecGroup {
-		if err := validateGovernedProductBOMVersionSpecGroupTx(ctx, tx, r.schema, latestVersionID); err != nil {
+		if err := validateProductBOMVersionSpecGroupTx(ctx, tx, r.schema, cmd.OutputID, latestVersionID); err != nil {
 			return bomapp.ProductionBomOutputBinding{}, err
 		}
 	}

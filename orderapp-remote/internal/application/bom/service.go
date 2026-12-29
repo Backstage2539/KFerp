@@ -848,7 +848,7 @@ type ProductionBomReplacementDraftRepository interface {
 // doubles keep supporting material BOMs without implementing specification
 // template behavior.
 type ProductionBomSpecRepository interface {
-	ListProductionBomSpecTemplates(ctx context.Context) ([]ProductionBomSpecTemplate, error)
+	ListProductionBomSpecTemplates(ctx context.Context, versionIDs ...int64) ([]ProductionBomSpecTemplate, error)
 	GetProductionBomSpecTemplate(ctx context.Context, id int64, versionID int64) (ProductionBomSpecTemplate, error)
 	CreateProductionBomSpecTemplate(ctx context.Context, cmd CreateProductionBomSpecTemplateCommand) (ProductionBomSpecTemplate, error)
 	CreateProductionBomSpecTemplateVersion(ctx context.Context, cmd CreateProductionBomSpecTemplateVersionCommand) (ProductionBomSpecTemplateVersion, error)
@@ -901,12 +901,12 @@ func (s *Service) ListProductionBomPublishedSpecs(ctx context.Context, productID
 	return repo.ListProductionBomPublishedSpecs(ctx, productID)
 }
 
-func (s *Service) ListProductionBomSpecTemplates(ctx context.Context) ([]ProductionBomSpecTemplate, error) {
+func (s *Service) ListProductionBomSpecTemplates(ctx context.Context, versionIDs ...int64) ([]ProductionBomSpecTemplate, error) {
 	repo, err := s.productionBomSpecRepo()
 	if err != nil {
 		return nil, err
 	}
-	return repo.ListProductionBomSpecTemplates(ctx)
+	return repo.ListProductionBomSpecTemplates(ctx, versionIDs...)
 }
 
 func (s *Service) ListProductionBomSpecTemplatesForOwners(ctx context.Context, owners []int64) ([]ProductionBomSpecTemplate, error) {
@@ -964,7 +964,7 @@ func (s *Service) CopyProductionBomSpecTemplate(ctx context.Context, cmd CopyPro
 		CopyProductionBomSpecTemplate(context.Context, CopyProductionBomSpecTemplateCommand) (ProductionBomSpecTemplate, error)
 	})
 	if !ok {
-		return ProductionBomSpecTemplate{}, fmt.Errorf("规格模板复制不可用")
+		return ProductionBomSpecTemplate{}, fmt.Errorf("规格与包材模板复制不可用")
 	}
 	return repo.CopyProductionBomSpecTemplate(ctx, cmd)
 }

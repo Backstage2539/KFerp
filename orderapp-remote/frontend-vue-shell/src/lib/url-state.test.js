@@ -31,3 +31,12 @@ test('leaving amendment entry clears its source and amendment identifiers',()=>{
  const next=viewNavigationURL(url,'orders');assert.equal(next.searchParams.has('copy_id'),false);assert.equal(next.searchParams.has('amendment_id'),false)
  const entry=viewNavigationURL(next,'order',{copy_id:7,amendment_id:8});assert.equal(entry.searchParams.get('amendment_id'),'8')
 })
+
+test('商品创建器往返只保留当前页面的客户和记录，刷新不重复发起新建', () => {
+  const from = new URL('http://localhost/app/vue-shell?view=productCreator&run_id=100')
+  const templates = viewNavigationURL(from, 'productSpecTemplates', {ownerCustomerId: 42, createSpecTemplate: true})
+  assert.equal(templates.search, '?view=productSpecTemplates&ownerCustomerId=42')
+  const back = viewNavigationURL(templates, 'productCreator', {run_id: 100})
+  assert.equal(back.search, '?view=productCreator&run_id=100')
+  assert.equal(viewNavigationURL(back, 'orders').search, '?view=orders')
+})

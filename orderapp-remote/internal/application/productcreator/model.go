@@ -940,7 +940,7 @@ func validateBOMRunInputs(workflow Workflow, inputs map[string]map[string]any) [
 			productTemplateBOM := workflowVersion(workflow) >= 4 && stringValue(node.Config["output_type"]) == "product"
 			if productTemplateBOM {
 				if ResolveProductBOMSpecTemplateVersion(node, values) <= 0 {
-					issues = append(issues, ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_required", Message: "请选择规格模板"})
+					issues = append(issues, ValidationIssue{NodeID: node.ID, Field: "spec_template_version_id", Code: "spec_template_required", Message: "请选择规格与包材模板"})
 				}
 				issues = append(issues, validateProductBOMMainInput(node, values, workflow, inputs)...)
 				continue

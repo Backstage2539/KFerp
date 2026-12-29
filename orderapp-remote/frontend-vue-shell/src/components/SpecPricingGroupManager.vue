@@ -1,26 +1,33 @@
 <template>
   <section class="spec-group-manager">
-    <div class="spec-group-heading"><div><strong>规格计价组</strong><p>绑定一份规格模板，为每个规格选择价格计算模板。</p></div><button v-if="canWrite" class="primary" type="button" @click="startCreate">新建计价组</button></div>
+    <div class="spec-group-heading"><div><strong>规格计价组</strong><p>绑定一份规格与包材模板，为每个规格选择价格计算模板。</p></div><button v-if="canWrite" class="primary" type="button" @click="startCreate">新建计价组</button></div>
     <p v-if="error" class="spec-group-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="spec-group-notice" role="status">{{ notice }}</p>
     <div class="spec-group-toolbar"><input v-model.trim="query" type="search" aria-label="搜索计价组" placeholder="搜索计价组" /><button class="secondary" type="button" :disabled="loading" @click="load">刷新</button></div>
-    <div class="spec-group-table-wrap"><table class="spec-group-table"><thead><tr><th>计价组名称</th><th>规格模板</th><th>规格</th><th>状态</th><th>操作</th></tr></thead><tbody>
+    <div class="spec-group-table-wrap"><table class="spec-group-table"><thead><tr><th>计价组名称</th><th>规格与包材模板</th><th>规格</th><th>状态</th><th>操作</th></tr></thead><tbody>
       <tr v-for="group in filteredGroups" :key="group.id"><td><button type="button" class="spec-group-link" @click="startEdit(group)">{{ group.name }}</button></td><td>{{ templateLabel(group.spec_template_id) }}</td><td>{{ groupSpecLabels(group) }}</td><td>{{ group.active ? '启用' : '停用' }}</td><td><button class="secondary" type="button" @click="startEdit(group)">{{ canWrite ? '编辑' : '查看' }}</button></td></tr>
       <tr v-if="!filteredGroups.length"><td colspan="5">{{ loading ? '正在加载…' : '暂无规格计价组' }}</td></tr>
     </tbody></table></div>
     <div v-if="editing" class="spec-group-mask" @click.self="closeEditor" @keydown.esc.stop.prevent="closeEditor"><aside class="spec-group-drawer" role="dialog" aria-modal="true" aria-label="规格计价组编辑">
-      <header><div><h3>{{ form.id ? (canWrite ? '编辑规格计价组' : '查看规格计价组') : '新建规格计价组' }}</h3><p>一个组绑定一个规格模板，每个规格分别选择价格计算模板。</p></div><button class="secondary" type="button" @click="closeEditor">关闭</button></header>
+      <header><div><h3>{{ form.id ? (canWrite ? '编辑规格计价组' : '查看规格计价组') : '新建规格计价组' }}</h3><p>一个组绑定一个规格与包材模板，每个规格分别选择价格计算模板。</p></div><button class="secondary" type="button" @click="closeEditor">关闭</button></header>
       <div class="spec-group-body">
         <p v-if="editorError" class="spec-group-error" role="alert">{{ editorError }}</p>
         <label>计价组名称<input v-model.trim="form.name" :disabled="!canWrite" /></label>
         <label class="spec-group-check"><input v-model="form.active" type="checkbox" :disabled="!canWrite" />启用</label>
-        <label>规格模板<select v-model.number="form.spec_template_id" :disabled="!canWrite" @change="changeTemplate"><option :value="0">请选择规格模板</option><option v-for="template in templates" :key="template.id" :value="Number(template.id)">{{ template.name }}</option></select></label>
-        <p class="spec-group-hint">维护位置：商品 → 规格模板 <button type="button" class="spec-group-link" @click="viewTemplate">查看规格模板</button></p>
+        <label>规格与包材模板
+          <select v-model.number="form.spec_template_id" :disabled="!canWrite" @change="changeTemplate">
+            <option :value="0">请选择规格与包材模板</option>
+            <optgroup v-for="owner in templateOwners" :key="owner.id" :label="owner.label">
+              <option v-for="template in owner.rows" :key="template.id" :value="Number(template.id)">{{ template.name }} · {{ owner.label }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <p class="spec-group-hint">维护位置：商品 → 规格与包材模板 <button type="button" class="spec-group-link" @click="viewTemplate">查看规格与包材模板</button></p>
         <label>已发布版本<select v-model.number="form.spec_template_version_id" :disabled="!canWrite || !selectedTemplate" @change="changeVersion"><option :value="0">请选择版本</option><option v-for="version in selectedTemplate?.versions || []" :key="version.id" :value="Number(version.id)">{{ version.version_no }}</option></select></label>
         <strong>组内规格与价格模板</strong>
         <div class="spec-group-table-wrap"><table class="spec-group-table"><thead><tr><th><input type="checkbox" aria-label="选择全部规格" :checked="allSelected" :indeterminate.prop="someSelected" :disabled="!canWrite || !variants.length" @change="selectAll($event.target.checked)" /></th><th>规格</th><th>价格计算模板</th></tr></thead><tbody>
           <tr v-for="variant in variants" :key="variantKey(variant)"><td><input type="checkbox" :aria-label="`选择${variant.name}`" :checked="!!selectedItem(variant)" :disabled="!canWrite" @change="toggleVariant(variant, $event.target.checked)" /></td><td>{{ variant.name }} <small>{{ variant.inventory_unit }}</small></td><td><select :value="selectedItem(variant)?.pricing_rule_id || 0" :disabled="!canWrite || !selectedItem(variant)" :aria-label="`${variant.name}价格计算模板`" @change="setRule(variant, $event.target.value)"><option :value="0">请选择价格计算模板</option><option v-for="rule in pricingRules" :key="rule.id" :value="Number(rule.id)">{{ rule.name }}</option></select></td></tr>
-          <tr v-if="!variants.length"><td colspan="3">请选择已发布规格模板版本</td></tr>
+          <tr v-if="!variants.length"><td colspan="3">请选择已发布规格与包材模板版本</td></tr>
         </tbody></table></div>
         <p class="spec-group-hint">已选 {{ form.items.length }} 个规格。草稿跟随计价组更新，已发布价格保持不变。</p>
       </div><footer><button class="secondary" type="button" @click="closeEditor">取消</button><button v-if="canWrite" class="primary" type="button" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存计价组' }}</button></footer>
@@ -48,7 +55,22 @@ const variantKey = (row) => `${String(row.spec_key || '').toLowerCase()}\u0000${
 const selectedItem = (variant) => form.value.items.find((item) => variantKey(item) === variantKey(variant))
 const allSelected = computed(() => variants.value.length > 0 && variants.value.every((row) => selectedItem(row)))
 const someSelected = computed(() => !allSelected.value && variants.value.some((row) => selectedItem(row)))
-function templateLabel(id) { return templates.value.find((row) => Number(row.id) === Number(id))?.name || `模板 #${id}` }
+function ownerLabel(row) {
+  return Number(row.owner_customer_id) > 0 ? `${row.owner_customer_name || '客户'} #${row.owner_customer_id}` : '工厂通用'
+}
+const templateOwners = computed(() => {
+  const owners = new Map()
+  for (const row of templates.value) {
+    const id = Number(row.owner_customer_id || 0)
+    if (!owners.has(id)) owners.set(id, { id, label: ownerLabel(row), rows: [] })
+    owners.get(id).rows.push(row)
+  }
+  return [...owners.values()].sort((a, b) => !a.id ? -1 : !b.id ? 1 : a.label.localeCompare(b.label, 'zh-CN', { numeric: true }))
+})
+function templateLabel(id) {
+  const template = templates.value.find((row) => Number(row.id) === Number(id))
+  return template ? `${template.name} · ${ownerLabel(template)}` : `模板 #${id}`
+}
 function groupSpecLabels(group) { const version = templates.value.find((t) => Number(t.id) === Number(group.spec_template_id))?.versions?.find((v) => Number(v.id) === Number(group.spec_template_version_id)); return (group.items || []).map((i) => version?.variants?.find((v) => variantKey(v) === variantKey(i))?.name || i.spec_key).join(' / ') || '—' }
 function startCreate() { form.value = emptyForm(); editorError.value = ''; editing.value = true }
 function startEdit(group) { form.value = { ...emptyForm(), ...group, items: (group.items || []).map((item) => ({ ...item })) }; editorError.value = ''; editing.value = true }

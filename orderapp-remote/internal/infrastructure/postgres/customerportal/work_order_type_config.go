@@ -263,7 +263,7 @@ func (r Repository) validateTypeConfiguration(ctx context.Context, tx pgx.Tx, p 
 			return err
 		}
 		if err = bomapp.ValidateLogisticsWeightG(logistics, true); err != nil {
-			return fmt.Errorf("规格模板：%w", err)
+			return fmt.Errorf("规格与包材模板：%w", err)
 		}
 		if grams <= 0 {
 			return fmt.Errorf("请选择含一条可按克计量的固定主料用量的袋装规格")
@@ -272,7 +272,7 @@ func (r Repository) validateTypeConfiguration(ctx context.Context, tx pgx.Tx, p 
 			return fmt.Errorf("此规格每%s的主原料净重为 %d g，请核对单位净重", unit, grams)
 		}
 		if unit != p.OutputUnit || !isCountProcessingUnit(unit) {
-			return fmt.Errorf("产出须使用与规格模板一致的计数单位")
+			return fmt.Errorf("产出须使用与规格与包材模板一致的计数单位")
 		}
 		var invalid bool
 		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.production_bom_spec_template_variant_items i LEFT JOIN %[1]s.materials m ON m.id=i.material_id WHERE i.variant_id=$1 AND NOT i.is_main_input AND (i.component_type<>'material' OR m.id IS NULL OR m.deprecated_at IS NOT NULL OR lower(trim(m.kind)) NOT IN ('pack','packaging','packaging_material','package','packing','包材','包装材料') OR (m.owner_customer_id>0 AND ($2 OR cardinality($3::bigint[])<>1 OR m.owner_customer_id<>all($3::bigint[])))))`, r.schema), p.SpecTemplateVariantID, p.AllCustomers, p.CustomerIDs).Scan(&invalid)

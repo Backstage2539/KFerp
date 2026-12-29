@@ -20,7 +20,7 @@ type ownerTemplateRepo struct {
 	templates []bomapp.ProductionBomSpecTemplate
 }
 
-func (r *ownerTemplateRepo) ListProductionBomSpecTemplates(context.Context) ([]bomapp.ProductionBomSpecTemplate, error) {
+func (r *ownerTemplateRepo) ListProductionBomSpecTemplates(context.Context, ...int64) ([]bomapp.ProductionBomSpecTemplate, error) {
 	return r.templates, nil
 }
 func (r *ownerTemplateRepo) GetProductionBomSpecTemplate(_ context.Context, id, _ int64) (bomapp.ProductionBomSpecTemplate, error) {
@@ -53,6 +53,9 @@ func TestSpecTemplateOwnerAPI(t *testing.T) {
 			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/production-bom-spec-templates"+tc.query, nil))
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d", rec.Code, tc.status)
+			}
+			if rec.Code == http.StatusNotFound && !strings.Contains(rec.Body.String(), "规格与包材模板") {
+				t.Fatalf("unexpected template name: %s", rec.Body.String())
 			}
 			if tc.ids == nil {
 				return

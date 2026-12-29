@@ -40,6 +40,9 @@ func TestSpecPricingGroupPostgresTransactions(t *testing.T) {
 	if err != nil || len(opts.Templates) != 1 || opts.Templates[0].OwnerCustomerID != 42 || len(opts.Templates[0].Versions) != 1 || len(opts.PricingRules) != 2 {
 		t.Fatalf("options %+v %v", opts, err)
 	}
+	if opts.Templates[0].OwnerCustomerName != "客户A" {
+		t.Fatalf("pricing selection lacks template customer name: %+v", opts.Templates[0])
+	}
 	invalid := saved
 	invalid.Items = []app.SpecPricingGroupItem{{SpecKey: "g227", InventoryUnit: "袋", PricingRuleID: 8}}
 	if _, err = r.SaveSpecPricingGroup(ctx, invalid); err == nil {

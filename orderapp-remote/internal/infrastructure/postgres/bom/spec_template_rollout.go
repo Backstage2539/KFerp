@@ -16,7 +16,7 @@ import (
 func (r Repository) rolloutTemplate(ctx context.Context, tx pgx.Tx, id int64, lock bool) (bomapp.TemplateRolloutPreview, error) {
 	out := bomapp.TemplateRolloutPreview{TemplateVersionID: id, Rows: []bomapp.TemplateRolloutRow{}}
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT template_id,version_no FROM %s.production_bom_spec_template_versions WHERE id=$1`, r.schema), id).Scan(&out.TemplateID, &out.TemplateVersionNo); err != nil {
-		return out, fmt.Errorf("规格模板版本不存在")
+		return out, fmt.Errorf("规格与包材模板版本不存在")
 	}
 	suffix := ""
 	if lock {
@@ -24,7 +24,7 @@ func (r Repository) rolloutTemplate(ctx context.Context, tx pgx.Tx, id int64, lo
 	}
 	var active bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT active FROM %s.production_bom_spec_templates WHERE id=$1`, r.schema)+suffix, out.TemplateID).Scan(&active); err != nil || !active {
-		return out, fmt.Errorf("规格模板已停用或不存在")
+		return out, fmt.Errorf("规格与包材模板已停用或不存在")
 	}
 	var current int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT id FROM %s.production_bom_spec_template_versions WHERE template_id=$1 AND status='published' ORDER BY id DESC LIMIT 1`, r.schema), out.TemplateID).Scan(&current); err != nil || current != id {
@@ -289,7 +289,7 @@ func (r Repository) applyTemplateRolloutItem(ctx context.Context, templateVersio
 		return row, nil
 	}
 	bound := postgresinfra.WithTransaction(ctx, tx)
-	version, err := r.CreateProductionBomVersion(bound, bomapp.CreateProductionBomVersionCommand{BomID: selected.BomID, SourceVersionID: row.CurrentVersionID, Note: "规格模板下发 " + target.TemplateVersionNo, Actor: actor})
+	version, err := r.CreateProductionBomVersion(bound, bomapp.CreateProductionBomVersionCommand{BomID: selected.BomID, SourceVersionID: row.CurrentVersionID, Note: "规格与包材模板下发 " + target.TemplateVersionNo, Actor: actor})
 	if err != nil {
 		return row, err
 	}

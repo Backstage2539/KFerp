@@ -282,7 +282,7 @@ test('product BOM without fixed specification template asks for a selection', as
     run: { id: 100, status: 'draft', workflow, inputs: {} },
     modules: workflow.nodes.map(({ kind }) => ({ kind, name: kind, workflow_version: 8, inputs: [], outputs: [], fields: [] })),
   }) }))
-  assert.match(html, /请选择规格模板/)
+  assert.match(html, /请选择规格与包材模板/)
 })
 
 test('completed run renders its archived specification snapshot', async () => {
@@ -296,5 +296,5 @@ test('completed run renders its archived specification snapshot', async () => {
   assert.match(html,/历史模板/)
   assert.match(html,/V001/)
   assert.match(html,/旧版客户包装袋/)
-  assert.doesNotMatch(html,/引用的规格模板版本不再可用/)
+  assert.doesNotMatch(html,/引用的规格与包材模板版本不再可用/)
 })

@@ -200,7 +200,7 @@ func specificationTemplateModules(version ...int) []Module {
 			}
 			fields = append(fields, field)
 		}
-		module.Fields = append(fields, Field{Key: "spec_template_version_id", Label: "BOM 规格模板", Type: "reference", SourceMode: "template"})
+		module.Fields = append(fields, Field{Key: "spec_template_version_id", Label: "规格与包材模板", Type: "reference", SourceMode: "template"})
 	}
 	return definitions
 }
@@ -617,16 +617,16 @@ func validateBOMWorkflow(workflow Workflow) []ValidationIssue {
 				templateVersionID := positiveNumber(node.Config["spec_template_version_id"])
 				if stringValue(node.Config["output_type"]) == "product" &&
 					(len(rowValues(node.Config["variants"])) > 0 || len(rowValues(node.Config["components"])) > 0 || positiveNumber(node.Config["route_id"]) > 0 || positiveNumber(node.Config["output_qty"]) > 0 || strings.TrimSpace(stringValue(node.Config["output_unit"])) != "" || positiveNumber(node.Config["material_loss_rate"]) > 0) {
-					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "product_bom_manual_override", Message: "商品 BOM 的规格、配方、工艺、产出数量、单位和损耗必须全部来自规格模板"})
+					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "product_bom_manual_override", Message: "商品 BOM 的规格、配方、工艺、产出数量、单位和损耗必须全部来自规格与包材模板"})
 				}
 				if boolValue(node.Config["legacy_spec_configuration_pending"]) {
 					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "legacy_product_bom_conflict", Message: "旧商品 BOM 的手工规格、配方或工艺配置尚未核对，请先处理迁移提示"})
 				}
 				if stringValue(node.Config["output_type"]) != "product" && templateVersionID > 0 {
-					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "spec_template_not_allowed", Message: "只有产出商品的 BOM 可以选择规格模板"})
+					issues = append(issues, ValidationIssue{NodeID: id, Field: "spec_template_version_id", Code: "spec_template_not_allowed", Message: "只有产出商品的 BOM 可以选择规格与包材模板"})
 				}
 				if stringValue(node.Config["output_type"]) == "product" && positiveNumber(node.Config["route_id"]) > 0 {
-					issues = append(issues, ValidationIssue{NodeID: id, Field: "route_id", Code: "template_route_conflict", Message: "商品 BOM 的工艺路线由规格模板提供"})
+					issues = append(issues, ValidationIssue{NodeID: id, Field: "route_id", Code: "template_route_conflict", Message: "商品 BOM 的工艺路线由规格与包材模板提供"})
 				}
 			}
 		}
@@ -665,7 +665,7 @@ func validateBOMWorkflow(workflow Workflow) []ValidationIssue {
 			continue
 		}
 		if version == 4 && target.Kind == ModuleBOM && stringValue(target.Config["output_type"]) == "product" && edge.TargetHandle == "route" {
-			issues = append(issues, ValidationIssue{NodeID: target.ID, EdgeID: edge.ID, Field: "spec_template_version_id", Code: "template_route_conflict", Message: "商品 BOM 的工艺路线由规格模板提供，请移除独立工艺连线"})
+			issues = append(issues, ValidationIssue{NodeID: target.ID, EdgeID: edge.ID, Field: "spec_template_version_id", Code: "template_route_conflict", Message: "商品 BOM 的工艺路线由规格与包材模板提供，请移除独立工艺连线"})
 			continue
 		}
 		if version >= 7 && source.Kind == ModuleBOM && target.Kind == ModuleMaterial && edge.TargetHandle == "from_bom" && MaterialSupplyMode(target) != "manufacture" {

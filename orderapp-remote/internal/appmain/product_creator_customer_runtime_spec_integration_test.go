@@ -103,7 +103,7 @@ func TestProductCreatorRuntimeSpecTwoCustomerPackaging(t *testing.T) {
 				t.Fatal(err)
 			}
 			if run.Preview.Valid {
-				t.Fatal("另一客户的规格模板被接受")
+				t.Fatal("另一客户的规格与包材模板被接受")
 			}
 			inputs["bom"]["spec_template_version_id"] = version
 		}
