@@ -84,6 +84,8 @@ type FulfillmentOrderEditContext struct {
 	RequestID       int64                      `json:"request_id"`
 	FulfillmentMode string                     `json:"fulfillment_mode"`
 	EditRevision    string                     `json:"edit_revision"`
+	GoodsBilled     bool                       `json:"goods_billed,omitempty"`
+	PriceOnly       bool                       `json:"price_only,omitempty"`
 	CanEdit         bool                       `json:"can_edit"`
 	EditBlockReason string                     `json:"edit_block_reason,omitempty"`
 	OrderDate       string                     `json:"order_date"`
@@ -154,7 +156,7 @@ func (s *Service) FulfillmentOrderEdit(ctx context.Context, id int64) (Fulfillme
 	if e != nil {
 		return v, e
 	}
-	if v.FulfillmentMode == "on_demand" {
+	if v.FulfillmentMode == "on_demand" && !v.PriceOnly {
 		v.Catalog, e = s.MiniDirectShipCatalog(ctx, MiniDirectShipCatalogQuery{CustomerID: v.CustomerID, FulfillmentMode: v.FulfillmentMode, UsageCode: "direct_ship", editOnDemand: true})
 		if e != nil {
 			v.Catalog = MiniDirectShipCatalog{CurrentCustomerID: v.CustomerID, FulfillmentMode: v.FulfillmentMode, ProductFamilies: []map[string]any{}, PriceTables: []MiniDirectShipPriceTable{}}

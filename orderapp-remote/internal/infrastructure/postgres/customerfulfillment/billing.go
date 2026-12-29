@@ -186,15 +186,19 @@ func sortBillingCharges(out []app.BillingCharge) {
 	})
 }
 
-func (r *Repository) issuedOrderGoodsSources(ctx context.Context, q billingRows, customerID int64) (map[int64]bool, error) {
-	rows, err := q.Query(ctx, fmt.Sprintf(`
+func (r *Repository) issuedOrderGoodsSQL() string {
+	return fmt.Sprintf(`
 		SELECT DISTINCT l.source_id
 		FROM %s.customer_settlement_lines l
 		JOIN %s.customer_settlement_batches b ON b.id=l.settlement_batch_id AND b.customer_id=l.customer_id
 		WHERE l.customer_id=$1 AND l.charge_type='order_goods' AND l.source_type='order'
 		  AND l.reversed_at IS NULL AND b.status IN('confirmed','paid','settled')
 		  AND COALESCE(b.processing_billing_run_id,0)=0
-	`, r.schema, r.schema), customerID)
+	`, r.schema, r.schema)
+}
+
+func (r *Repository) issuedOrderGoodsSources(ctx context.Context, q billingRows, customerID int64) (map[int64]bool, error) {
+	rows, err := q.Query(ctx, r.issuedOrderGoodsSQL(), customerID)
 	if err != nil {
 		return nil, err
 	}

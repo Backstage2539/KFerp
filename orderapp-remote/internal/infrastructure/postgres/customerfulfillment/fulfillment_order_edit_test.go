@@ -501,9 +501,8 @@ func (fulfillmentEditTestAuthz) ListEmployeeRoles(context.Context) (map[int64][]
 func (fulfillmentEditTestAuthz) AssignEmployeeRoles(context.Context, authzapp.AssignmentCommand) error {
 	return nil
 }
-func TestFulfillmentOrderEditHTTPPersistsOneOrderAndInvalidatesDocuments(t *testing.T) {
-	f := newFulfillmentEditFixture(t)
-	ctx := context.Background()
+func (f fulfillmentEditFixture) editHTTP(t *testing.T) (string, func(string, string, any) *httptest.ResponseRecorder) {
+	t.Helper()
 	e := echo.New()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -523,6 +522,13 @@ func TestFulfillmentOrderEditHTTPPersistsOneOrderAndInvalidatesDocuments(t *test
 		e.ServeHTTP(w, req)
 		return w
 	}
+	return path, send
+}
+
+func TestFulfillmentOrderEditHTTPPersistsOneOrderAndInvalidatesDocuments(t *testing.T) {
+	f := newFulfillmentEditFixture(t)
+	ctx := context.Background()
+	path, send := f.editHTTP(t)
 	w := send("GET", path, nil)
 	if w.Code != 200 {
 		t.Fatalf("GET %d %s", w.Code, w.Body.String())
