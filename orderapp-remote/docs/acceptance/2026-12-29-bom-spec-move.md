@@ -22,3 +22,4 @@
 4. [生产手册的商品 BOM 统一规格组](../OP_MANUAL_PRODUCTION.md#商品-bom-统一规格组pr-622取代-pr-608pr-619-迁移期口径)在 Vue 的 productionManual 入口可查。规格组同时展示移动和保存说明。
 5. 用 Node 20.20.2 执行 `node --test src/lib/bom*.test.js src/lib/operation-manuals.test.js src/lib/product-bom-spec-authority.test.js`。原新建与复制测试的模拟环境缺少当前规格，补齐并增加“再次保存无错误”断言后，92 项通过。Vite 构建及 `scripts/verify_kferp.sh changed` 通过。
 6. Node 20.20.2 运行前端全量测试，2372 项通过，无跳过。并行运行后端测试时两项账单图片生成被终止，单独复跑两项通过，随后以 `GOFLAGS=-p=1 scripts/verify_kferp.sh backend` 串行跑完全量，102 个测试包通过。
+7. 同步 develop 的规格标签删除和规格与包材模板选仓改动（49366c8ab）后，Node 20 的 BOM 和手册定向 103 项、接口 5 项、Go 102 个测试包、Vue 全量 2383 项及 Vite 构建通过。再次在 Chrome 核对新增、移动、删除及保存，规格区各测试宽度均无溢出。
