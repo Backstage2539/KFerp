@@ -2,7 +2,7 @@
 
 - 分支 codex/spec-packaging-warehouse-1229，目标 develop 和开发环境 ERP。Van 业务验收。
 - DEV-PR851-OPTIONS 根据模板归属查可选仓库和仓内物料。DEV-PR851-PICKER 逐行选仓筛物料，保留不按仓查档案的用法。
-- 复现本公司模板无法查客户包材、客户模板缺少仓库选项。验证隔离 PostgreSQL、接口权限、Vue 交互、Chrome 和构建。待完成。
+- 隔离 PostgreSQL、HTTP、权限和本地 Chrome 模拟建品通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2369 项及构建）通过。同步 #410 后在 Node 20.20.2 重跑前端全量和构建通过。详见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-warehouse.md。待合并和开发部署。
 
 ### PR-850-RETAIL-CUSTOMER-DEFAULTS
 
