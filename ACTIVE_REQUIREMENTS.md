@@ -1,3 +1,9 @@
+### PR-859-PIECE-WEIGHT-START
+
+- 分支 codex/packaging-kg-start-balance，Van 验收。首道按件报工的包装任务使用本工位分配的产出数量确认开工，实领原料仍按冻结 BOM 结转。
+- DEV-PR859-QTY 统一包装开工与完成的数量单位。DEV-PR859-LEDGER 验证投入余额、超额拦截与重复报工。
+- 验证方法及交付范围见 orderapp-remote/docs/acceptance/2026-12-30-piece-weight-start.md。
+
 ### PR-858-PROCESSING-PLAN-GUARD
 
 - 分支 codex/processing-plan-reservation-guard，Van 验收。仅本地修复和隔离验证，生产计划及已确认调拨不变，线上处置另行确认。

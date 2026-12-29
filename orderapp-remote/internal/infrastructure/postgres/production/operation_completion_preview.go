@@ -424,11 +424,12 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	}
 	p.PlannedQty = math.Max(0, p.TotalPlannedQty-p.CompletedOutputQty)
 	p.InputQty = input
-	if startPolicy && app.OperationUnitFactor(p.InputUnit) == 0 {
-		p.InputQty = p.TotalPlannedQty
-	}
 	inputUnitFactor := app.OperationUnitFactor(p.InputUnit)
-	if inputUnitFactor > 0 {
+	// Piece reporting consumes one output unit per unit completed. A count
+	// capacity stores scheduling units, not grams, even for a kg product.
+	if startPolicy && (inputUnitFactor == 0 || (seq == first && p.Execution.ReportingType == "piece")) {
+		p.InputQty = p.TotalPlannedQty
+	} else if inputUnitFactor > 0 {
 		p.InputQty = input / inputUnitFactor
 	}
 	inputEvents, err := tx.Query(ctx, fmt.Sprintf(`SELECT input_qty::float8,input_unit FROM %s.production_operation_events WHERE job_card_id=$1 AND kind='complete' AND status='posted'`, r.schema), id)
