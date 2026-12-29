@@ -1,3 +1,9 @@
+### PR-854-MINI-PROCESSING-FIXES
+
+- 分支 codex/daya-mini-fixes，目标 develop 和开发环境。Van 验收。处理代加工小程序检查第 2 至 10 项，保留现有豆袋价格设置。
+- DEV-PR854-SUPPLY 说明半成品的前道加工、实物抵扣和已占用量。DEV-PR854-PROGRESS 区分留厂入库和物流，工单显示仓库、工序和计量单位。DEV-PR854-STOCK 识别包材和代发商品分类，逐规格区分现货和预订。DEV-PR854-DRAFT 隔离新增与编辑地址，继续下单前保护已有草稿。DEV-PR854-REPORT 重置日期并确保报表下载与查询一致。
+- 小程序 879 项、类型检查、36 页微信开发构建、网页 2363 项和构建、Go 102 个测试包通过。隔离 PostgreSQL 及小程序接口通过，见 orderapp-remote/docs/acceptance/2026-12-29-mini-processing-fixes.md。待合并与部署开发环境。
+
 ### PR-850-RETAIL-CUSTOMER-DEFAULTS
 
 - 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。

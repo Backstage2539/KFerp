@@ -280,9 +280,9 @@ describe('real customer navigation interactions', () => {
   it('links only an available deliverable line from a mixed processing request', async () => {
     api.processingDetail.mockResolvedValue({ request: { id: 6, request_no:'PR-6', items: [
       {id:1,product_id:11,bom_spec_id:21,qty:3,product_name:'散装熟豆',inventory_unit:'kg'},
-      {id:2,product_id:12,bom_spec_id:22,qty:6,product_name:'袋装豆',inventory_unit:'袋'},
+      {id:2,product_id:12,bom_spec_id:22,bom_variant_id:32,qty:6,product_name:'袋装豆',inventory_unit:'袋'},
     ] } })
-    api.shipCatalog.mockResolvedValue({ product_families:[{specs:[{product_id:12,bom_spec_id:22,available_qty:5}]}] })
+    api.shipCatalog.mockResolvedValue({ current_customer_id:901,fulfillment_mode:'stock',product_families:[{specs:[{product_id:12,bom_spec_id:22,bom_variant_id:32,available_qty:5}]}] })
     const {app,root,session}=mount(ProcessingDetail,{},['processing','direct_ship'])
     session.fulfillmentModes=['stock']
     try {
@@ -637,4 +637,135 @@ it('does not create a draft from a production deep link in read-only preview', a
     await openPage({ id: '6' })
     expect(text(root)).not.toContain('使用现货或在制产出继续下单')
   } finally { app.unmount() }
+})
+
+describe('processing customer delivery and supply', () => {
+  it.each([
+    ['received', '已入库'], ['partially_received', '部分入库'], ['pending_receipt', '待入库'],
+  ])('keeps retained %s orders separate from shipments, including expanded rows', async (delivery_status, inbound) => {
+    api.services.mockResolvedValue({key:'orders', title:'我的订单', orders:[{
+      id:7, order_kind:'purchase', order_no:'R7', delivery_mode:'customer_stock', delivery_status,
+      receiver_address:'不能展示的旧地址', receiver_name:'旧收件人', process_status:'待生产', ship_status:'未发货',
+      fulfillment_progress:{label:'待生产 · '+inbound, inbound}, pay_status:'未付款',
+    }]})
+    const view=mount(Service)
+    try {
+      await openPage({key:'orders'})
+      expect(text(view.root)).toContain('留厂库存 · '+inbound+' · 未付款')
+      click(find(view.root,n=>n.type==='button' && text(n)==='展开详情')[0])
+      await settle()
+      expect(text(view.root)).not.toMatch(/待生产|未发货|无需发货|收件人|旧地址|物流待更新|运费：/)
+    } finally { view.app.unmount() }
+  })
+
+  it('still shows shipping and tracking once for regular orders', async () => {
+    api.services.mockResolvedValue({key:'orders', title:'我的订单', orders:[{
+      id:8, delivery_mode:'ship', receiver_address:'地址 B', ship_status:'已发货', fulfillment_progress:{label:'已发货'},
+      logistics_event:{status:'in_transit'},pay_status:'已付款',
+    }]})
+    const view=mount(Service)
+    try {
+      await openPage({key:'orders'})
+      expect(text(view.root)).toContain('地址 B')
+      expect(text(view.root)).toContain('已发货 · 运输中 · 已付款')
+      expect(text(view.root).match(/已发货/g)).toHaveLength(1)
+    } finally { view.app.unmount() }
+  })
+
+  it('distinguishes powder to grind, reserved inputs and packaging from true shortages', async () => {
+    api.quote.mockResolvedValue({can_submit:false,items:[{operations:[{operation_name:'磨粉'},{operation_name:'挂耳生产'}]}],materials:[
+      {material_id:8,material_name:'咖啡粉',unit:'kg',owner_type:'customer',is_semi_finished:true,required_g:6450,available_g:3450,virtual_available_g:2000,shortage_g:3000,
+       upstream:{material_id:4,material_name:'熟豆',required_g:5000,available_g:2000,reserved_g:3000,shortage_g:3000,output_g:5000,reserved_by:[{id:201,request_no:'REQ-201'}]}},
+      {material_id:9,material_name:'挂耳包',unit:'pic',owner_type:'customer',required_units:645,reserved_units:645,available_units:0,shortage_units:645,reserved_by:[{id:203,request_no:'REQ-203'}]},
+    ]})
+    const view=mount(CustomerWorkOrderForm,{token:'isolated',product:privateCatalogProduct,showFees:false})
+    try {
+      find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('645')
+      await vi.waitFor(()=>expect(text(view.root)).toContain('挂耳包'))
+      const content=text(view.root)
+      expect(content).toMatch(/咖啡粉.*现有可用 1.45 kg.*需磨粉 5 kg/)
+      expect(content).toMatch(/熟豆.*需 5 kg.*可用 2 kg.*已占用 3 kg.*需补 3 kg/)
+      expect(content).toMatch(/挂耳包.*可用 0 个.*已占用 645 个.*需补 645 个/)
+      expect(content).not.toMatch(/咖啡粉 · 客户提供|pic/)
+      const links=find(view.root,n=>n.type==='button'&&text(n).includes('查看占用工单'))
+      expect(links.map(text)).toEqual(['查看占用工单 REQ-201','查看占用工单 REQ-203'])
+      click(links[1])
+      expect(uni.navigateTo).toHaveBeenCalledWith(expect.objectContaining({url:'/pages/processing-request-detail/processing-request-detail?id=203'}))
+      expect(find(view.root,n=>n.type==='button'&&text(n)==='确认提交')[0].props.disabled).toBeTruthy()
+    } finally { view.app.unmount() }
+  })
+
+  it('shows only the net grinding demand when beans are sufficient and the order can proceed', async () => {
+    api.quote.mockResolvedValue({can_submit:true,items:[{operations:[{operation_name:'磨粉'}]}],materials:[
+      {material_id:8,material_name:'咖啡粉',unit:'kg',owner_type:'customer',required_g:6450,available_g:12000,virtual_available_g:10550,
+       upstream:{material_id:4,material_name:'熟豆',required_g:5000,available_g:10550,shortage_g:0,output_g:5000}},
+    ]})
+    const view=mount(CustomerWorkOrderForm,{token:'isolated',product:privateCatalogProduct,showFees:false})
+    try {
+      find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('645')
+      await vi.waitFor(()=>expect(text(view.root)).toContain('咖啡粉'))
+      expect(text(view.root)).toContain('需磨粉 5 kg')
+      expect(text(view.root)).not.toMatch(/需补|客户提供.*咖啡粉|咖啡粉 · 客户提供/)
+      expect(find(view.root,n=>n.type==='button'&&text(n)==='确认提交')[0].props.disabled).toBeFalsy()
+    } finally { view.app.unmount() }
+  })
+
+  it('gates dispatch on the exact variant and separates pending supply from physical stock', async () => {
+    const second={...privateCatalogProduct,id:43,bom_spec_id:194,bom_variant_id:644,spec_name:'250 g'}
+    api.types.mockResolvedValue({rows:[privateCatalogProduct, second]})
+    api.assets.mockResolvedValue({rows:[
+      {product_id:27,bom_spec_id:193,bom_variant_id:800,stock_actions:['dispatch'],dispatch_available_qty:99},
+      {product_id:27,bom_spec_id:193,stock_actions:['dispatch'],dispatch_available_qty:88},
+      {product_id:27,bom_spec_id:194,bom_variant_id:644,stock_actions:['dispatch'],dispatch_available_qty:3},
+    ]})
+    api.shipCatalog.mockResolvedValue({current_customer_id:901,fulfillment_mode:'stock',product_families:[{specs:[{
+      product_id:27,bom_spec_id:193,bom_variant_id:643,physical_available_qty:0,pending_inbound_qty:12,pending_reserved_qty:2,available_qty:8,
+    }]}]})
+    const view=mount(ProcessingProducts,{},['processing','direct_ship'])
+    view.session.$patch({fulfillmentModes:['stock']})
+    try {
+      await openPage({})
+      expect(text(view.root)).toMatch(/500 g.*可发货 0 件.*可预订 8 件.*250 g.*可发货 3 件/)
+      expect(text(view.root)).not.toContain('99 件')
+      const actions=find(view.root,n=>n.type==='button'&&text(n)==='发货')
+      expect(actions).toHaveLength(1)
+      click(actions[0])
+      expect(useInventoryShipPrefillStore(view.pinia).consume(901)).toMatchObject({bom_spec_id:194,bom_variant_id:644,available_qty:3})
+    } finally {view.app.unmount()}
+  })
+
+  it('keeps physical dispatch usable while the pending list loads and ignores a stale customer response',async()=>{
+    let finish!:(value:unknown)=>void
+    api.shipCatalog.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    api.types.mockResolvedValue({rows:[privateCatalogProduct]})
+    api.assets.mockResolvedValue({rows:[{product_id:27,bom_spec_id:193,bom_variant_id:643,stock_actions:['dispatch'],dispatch_available_qty:2}]})
+    const view=mount(ProcessingProducts,{},['processing','direct_ship'])
+    view.session.$patch({fulfillmentModes:['stock']})
+    try {
+      await openPage({})
+      expect(text(view.root)).toContain('正在核对可预订数量')
+      expect(text(view.root)).toContain('可发货 2 件')
+      const ship=find(view.root,n=>n.type==='button'&&text(n)==='发货')[0]
+      view.session.$patch({currentCustomerID:902})
+      finish({current_customer_id:901,fulfillment_mode:'stock',product_families:[{specs:[{product_id:27,bom_spec_id:193,bom_variant_id:643,pending_inbound_qty:12}]}]})
+      await settle()
+      expect(text(view.root)).not.toMatch(/可发货 2 件|可预订 12 件/)
+      click(ship)
+      expect(uni.navigateTo).not.toHaveBeenCalled()
+    } finally {view.app.unmount()}
+  })
+
+  it.each([false,true])('prevents an empty dispatch and gives a next step when inventory load fails=%s',async(failed)=>{
+    api.types.mockResolvedValue({rows:[privateCatalogProduct]})
+    if(failed)api.assets.mockRejectedValue(new Error('offline'))
+    const view=mount(ProcessingProducts,{},['processing','direct_ship'])
+    view.session.$patch({fulfillmentModes:['stock']})
+    try {
+      await openPage({})
+      expect(find(view.root,n=>n.type==='button'&&text(n)==='发货')).toHaveLength(0)
+      expect(text(view.root)).toContain(failed?'重新加载库存':'工单记录')
+      expect(text(view.root)).toContain('生产')
+      expect(uni.navigateTo).not.toHaveBeenCalled()
+    } finally {view.app.unmount()}
+  })
 })

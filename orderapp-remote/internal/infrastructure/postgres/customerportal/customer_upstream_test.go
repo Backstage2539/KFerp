@@ -30,10 +30,10 @@ func (s upstreamCustomerScope) CustomerPortalOverview(context.Context, int64) (f
 // A customer supplies roasted beans and outer bags. The factory grinds the beans
 // and supplies the filter. This exercises the same shared API as the workbench.
 func TestPrivateProcessingCustomerUpstream(t *testing.T) {
-	t.Run("supplied", func(t *testing.T) { testCustomerUpstream(t, 0) })
-	t.Run("mixed", func(t *testing.T) { testCustomerUpstream(t, 1450) })
+	t.Run("supplied", func(t *testing.T) { testCustomerUpstream(t, 0, false) })
+	t.Run("mixed", func(t *testing.T) { testCustomerUpstream(t, 1450, false) })
 }
-func testCustomerUpstream(t *testing.T, stock int64) {
+func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 	ctx := context.Background()
 	pool, schema := newCustomerPortalTestDB(t)
 	f := seedPortalProcessingBOMSpecFixture(t, ctx, pool, schema)
@@ -116,6 +116,10 @@ func testCustomerUpstream(t *testing.T, stock int64) {
 	}
 	if !marked {
 		t.Fatal("existing catalogue must identify manufactured powder without republishing")
+	}
+	if mini {
+		checkMiniCustomerUpstream(t, ctx, pool, schema, f, p, powder, stock)
+		return
 	}
 	e := echo.New()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {

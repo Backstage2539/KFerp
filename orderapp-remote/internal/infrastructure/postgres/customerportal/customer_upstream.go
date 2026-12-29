@@ -54,10 +54,10 @@ func (r Repository) markPrivateIntermediatesTx(ctx context.Context, tx pgx.Tx, c
 
 // Only physical customer inputs can be converted here. Passing a variant
 // explicitly stops the supply resolver from following forecast chains.
-func (r Repository) processingCustomerInputSourcesTx(ctx context.Context, tx pgx.Tx, customer int64, recipe processingIntermediateRecipe, lock bool) ([]processingAvailabilitySource, error) {
-	sources, _, err := r.processingOwnerScopedSupplyTx(ctx, tx, customer, recipe.material, "material", 0, 0, lock, "customer", 0)
+func (r Repository) processingCustomerInputSourcesTx(ctx context.Context, tx pgx.Tx, customer int64, recipe processingIntermediateRecipe, lock bool, refs *processingReservationRefs) ([]processingAvailabilitySource, int64, error) {
+	sources, raw, err := r.processingOwnerSupplyWithRefsTx(ctx, tx, customer, recipe.material, "material", 0, 0, lock, "customer", refs, 0)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []processingAvailabilitySource
 	for _, s := range sources {
@@ -70,14 +70,14 @@ func (r Repository) processingCustomerInputSourcesTx(ctx context.Context, tx pgx
 		s.AvailableG = int64(math.Floor(float64(s.RawAvailableG)*recipe.factor + 1e-8))
 		out = append(out, s)
 	}
-	return out, nil
+	return out, raw.ReservedG, nil
 }
 
-func processingUpstreamPreview(recipe processingIntermediateRecipe, sources []processingAvailabilitySource, required int64) *app.ProcessingUpstreamPreview {
+func processingUpstreamPreview(recipe processingIntermediateRecipe, sources []processingAvailabilitySource, required, reservedRawG int64) *app.ProcessingUpstreamPreview {
 	if recipe.material <= 0 || recipe.factor <= 0 {
 		return nil
 	}
-	up := app.ProcessingUpstreamPreview{MaterialID: recipe.material, MaterialName: recipe.inputName, OutputG: required}
+	up := app.ProcessingUpstreamPreview{MaterialID: recipe.material, MaterialName: recipe.inputName, OutputG: required, ReservedG: reservedRawG}
 	for _, s := range sources {
 		if s.StockInputType == customerMaterialInput {
 			up.AvailableG += s.RawAvailableG

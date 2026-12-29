@@ -674,7 +674,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
         <picker mode="date" :disabled="readOnly" :value="orderDate" @change="setOrderDate"><view class="selector-field"><text>{{ orderDate }}</text><text class="chevron">›</text></view></picker>
       </view>
       <view v-if="!retainedPurchase" class="field-block">
-        <view class="field-head"><text class="field-label">收件客户</text><text v-if="!readOnly" class="manage-link" @tap="openRecipientEditor(Number(selectedRecipient?.id || 0))">维护发货地址簿</text></view>
+        <view class="field-head"><text class="field-label">收件客户</text><text v-if="!readOnly" class="manage-link" @tap="openRecipientEditor(Number(selectedRecipient?.id || 0))">{{ selectedRecipient?.id ? '编辑收件地址' : '新增收件地址' }}</text></view>
         <view class="selector-field recipient-field" @tap="openRecipientSelector"><text :class="{ muted: !selectedRecipientSummary }">{{ selectedRecipientSummary || '搜索并选择收件客户 *' }}</text><text class="chevron">›</text></view>
       </view>
       <view v-if="!stockScenario || (catalogLoaded && catalog.price_tables?.length)" class="price-table-card">
@@ -772,7 +772,7 @@ onBeforeUnmount(() => { disposed = true; identityRevision++; quoteFlow.dispose()
     </view>
 
     <text v-if="errorMessage" class="error">{{ errorMessage }}</text>
-    <ProductFamilyPickerSheet :visible="productSelectorOpen" :browse-only="!editingLineKey" :families="catalog.product_families" :customer-id="customerId" :loading="loading" customer-facing-names @close="closeProductSelector" @select="chooseProduct" />
+    <ProductFamilyPickerSheet :stock-scenario="stockScenario" :visible="productSelectorOpen" :browse-only="!editingLineKey" :families="catalog.product_families" :customer-id="customerId" :loading="loading" customer-facing-names @close="closeProductSelector" @select="chooseProduct" />
     <view v-if="recipientAccess && recipientSelectorOpen" class="overlay recipient-overlay" @tap.self="closeRecipientSelector">
       <view class="recipient-sheet" @tap.stop>
         <view class="sheet-head"><view><text class="sheet-title">选择收件客户</text><text class="sheet-subtitle">选择后返回录单，已录商品会保留</text></view><text class="sheet-close" @tap="closeRecipientSelector">关闭</text></view>

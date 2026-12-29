@@ -59,6 +59,13 @@ export function stockScenarioMetrics(spec?: Partial<EmployeeOrderProductSpec>, r
   return { physical, pending, reserved, gap: Math.max(0, Number(requested || 0) - physical - Math.max(0, pending - reserved)) }
 }
 
+// A stock catalogue can limit a customer's orderable total below the gross
+// inbound figure. Use the same net entitlement on both product selectors.
+export function stockReservableQuantity(spec?: Partial<EmployeeOrderProductSpec>): number {
+  const { physical, pending, reserved } = stockScenarioMetrics(spec)
+  return Math.max(0, spec?.available_qty == null ? pending - reserved : spec.available_qty - physical)
+}
+
 export function directShipTopupLines(lines: DirectShipDraftLine[], preview: DirectShipPreview): DirectShipDraftLine[] {
   const seen = new Set<string>()
   return lines.flatMap(line => {

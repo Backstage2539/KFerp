@@ -83,7 +83,11 @@ const customerPickerLabels = computed(() => buildCustomerPickerLabels(session.bi
 const customerPickerIndex = computed(() => selectedCustomerPickerIndex(session.bindings, session.currentCustomerID))
 const serviceDescriptions = computed(() => {
   const items: string[] = []
-  if (hasCapability('direct_ship')) items.push('一件代发按 ERP 指定价格表下单，缺货订单自动进入现有生产流程。')
+  if (hasCapability('direct_ship')) {
+    if (session.fulfillmentModes.includes('stock')) items.push('库存代发可直接寄出现货，也可预订待入库商品。代加工商品数量不足时，请先安排生产。')
+    if (session.fulfillmentModes.includes('on_demand')) items.push('无库存代发按指定价格表下单，工厂根据订单安排备货。')
+    if (!session.fulfillmentModes.length) items.push('一件代发可选择商品和收件人，提交前请核对可下单数量。')
+  }
   if (hasCapability('processing')) items.push('生产工单可提交代加工需求并查看排产、完工与入库进度。')
   if (hasCapability('inventory_custody')) items.push('我的库存按客户货权查看成品、生豆、包材和半成品。')
   if (hasCapability('shipping_query')) items.push('发货中心可查看订单包裹、运单号和已获取的物流轨迹。')

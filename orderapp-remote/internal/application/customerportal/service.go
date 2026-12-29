@@ -868,17 +868,18 @@ type ProcessingReplenishmentPlan struct {
 	Status string `json:"status"`
 }
 type ProcessingSupplyLink struct {
-	ReplenishmentPlans []ProcessingReplenishmentPlan `json:"replenishment_plans,omitempty"`
-	ID                 int64                         `json:"id"`
-	SourceRequestNo    string                        `json:"source_request_no"`
-	ConsumerRequestNo  string                        `json:"consumer_request_no"`
-	SourceWarehouse    string                        `json:"source_warehouse"`
-	ComponentName      string                        `json:"component_name"`
-	Unit               string                        `json:"unit"`
-	Required           float64                       `json:"required"`
-	Converted          float64                       `json:"converted"`
-	Shortfall          float64                       `json:"shortfall"`
-	Status             string                        `json:"status"`
+	ReplenishmentPlans  []ProcessingReplenishmentPlan `json:"replenishment_plans,omitempty"`
+	ID                  int64                         `json:"id"`
+	SourceRequestNo     string                        `json:"source_request_no"`
+	ConsumerRequestNo   string                        `json:"consumer_request_no"`
+	SourceWarehouse     string                        `json:"source_warehouse"`
+	SourceWarehouseName string                        `json:"source_warehouse_name,omitempty"`
+	ComponentName       string                        `json:"component_name"`
+	Unit                string                        `json:"unit"`
+	Required            float64                       `json:"required"`
+	Converted           float64                       `json:"converted"`
+	Shortfall           float64                       `json:"shortfall"`
+	Status              string                        `json:"status"`
 }
 type ProcessingExecutionStep struct {
 	WorkOrderID     int64    `json:"work_order_id"`
@@ -893,50 +894,52 @@ type ProcessingExecutionStep struct {
 }
 
 type ProcessingRequestItem struct {
-	ProductionSteps       []ProcessingExecutionStep       `json:"production_steps,omitempty"`
-	SupplyReservedQty     float64                         `json:"supply_reserved_qty,omitempty"`
-	SupplyLinks           []ProcessingSupplyLink          `json:"supply_links,omitempty"`
-	Operations            []salesapp.OrderOperationOption `json:"operations,omitempty"`
-	OperationStepIDs      []int64                         `json:"operation_step_ids,omitempty"`
-	CanIncrease           bool                            `json:"can_increase"`
-	ID                    int64                           `json:"id"`
-	LineNo                int                             `json:"line_no"`
-	ProductID             int64                           `json:"product_id"`
-	ParentProductID       int64                           `json:"parent_product_id"`
-	BomSpecID             int64                           `json:"bom_spec_id,omitempty"`
-	BomVariantID          int64                           `json:"bom_variant_id,omitempty"`
-	ProductName           string                          `json:"product_name"`
-	SpecName              string                          `json:"spec_name,omitempty"`
-	InventoryUnit         string                          `json:"inventory_unit,omitempty"`
-	SpecG                 int64                           `json:"spec_g"`
-	Qty                   float64                         `json:"qty"`
-	NeedG                 int64                           `json:"need_g"`
-	TargetWarehouse       string                          `json:"target_warehouse"`
-	BomVersionID          int64                           `json:"bom_version_id"`
-	BomVersionNo          string                          `json:"bom_version_no"`
-	BomSourceProductID    int64                           `json:"bom_source_product_id"`
-	BomInherited          bool                            `json:"bom_inherited"`
-	MaterialSnapshot      string                          `json:"material_snapshot,omitempty"`
-	ProductionPlanID      int64                           `json:"production_plan_id"`
-	ProductionPlanItemID  int64                           `json:"production_plan_item_id"`
-	LinkedWorkOrderID     int64                           `json:"linked_work_order_id"`
-	WorkOrderID           int64                           `json:"work_order_id,omitempty"`
-	WorkOrderNo           string                          `json:"work_order_no,omitempty"`
-	ActualInboundQty      float64                         `json:"actual_inbound_qty"`
-	AcceptedAt            string                          `json:"accepted_at,omitempty"`
-	StartedAt             string                          `json:"started_at,omitempty"`
-	CompletedAt           string                          `json:"completed_at,omitempty"`
-	CurrentOperation      string                          `json:"current_operation,omitempty"`
-	MaterialReservedG     int64                           `json:"material_reserved_g"`
-	MaterialReservedUnits int64                           `json:"material_reserved_units"`
-	OutputReservedQty     int64                           `json:"output_reserved_qty"`
-	OutputConvertedQty    int64                           `json:"output_converted_qty"`
-	OutputReleasedQty     int64                           `json:"output_released_qty"`
-	OutputShortfallQty    int64                           `json:"output_shortfall_qty"`
-	RelatedOrders         []ProcessingRelatedOrder        `json:"related_orders,omitempty"`
-	Status                string                          `json:"status"`
-	MaxProducibleQty      float64                         `json:"max_producible_qty"`
-	Materials             []ProcessingMaterialPreview     `json:"materials,omitempty"`
+	ProductionSteps        []ProcessingExecutionStep       `json:"production_steps,omitempty"`
+	SupplyReservedQty      float64                         `json:"supply_reserved_qty,omitempty"`
+	SupplyLinks            []ProcessingSupplyLink          `json:"supply_links,omitempty"`
+	Operations             []salesapp.OrderOperationOption `json:"operations,omitempty"`
+	OperationStepIDs       []int64                         `json:"operation_step_ids,omitempty"`
+	CanIncrease            bool                            `json:"can_increase"`
+	ID                     int64                           `json:"id"`
+	LineNo                 int                             `json:"line_no"`
+	ProductID              int64                           `json:"product_id"`
+	ParentProductID        int64                           `json:"parent_product_id"`
+	BomSpecID              int64                           `json:"bom_spec_id,omitempty"`
+	BomVariantID           int64                           `json:"bom_variant_id,omitempty"`
+	ProductName            string                          `json:"product_name"`
+	SpecName               string                          `json:"spec_name,omitempty"`
+	InventoryUnit          string                          `json:"inventory_unit,omitempty"`
+	SpecG                  int64                           `json:"spec_g"`
+	Qty                    float64                         `json:"qty"`
+	NeedG                  int64                           `json:"need_g"`
+	TargetWarehouse        string                          `json:"target_warehouse"`
+	TargetWarehouseName    string                          `json:"target_warehouse_name,omitempty"`
+	BomVersionID           int64                           `json:"bom_version_id"`
+	BomVersionNo           string                          `json:"bom_version_no"`
+	BomSourceProductID     int64                           `json:"bom_source_product_id"`
+	BomInherited           bool                            `json:"bom_inherited"`
+	MaterialSnapshot       string                          `json:"material_snapshot,omitempty"`
+	ProductionPlanID       int64                           `json:"production_plan_id"`
+	ProductionPlanItemID   int64                           `json:"production_plan_item_id"`
+	LinkedWorkOrderID      int64                           `json:"linked_work_order_id"`
+	WorkOrderID            int64                           `json:"work_order_id,omitempty"`
+	WorkOrderNo            string                          `json:"work_order_no,omitempty"`
+	ActualInboundQty       float64                         `json:"actual_inbound_qty"`
+	AcceptedAt             string                          `json:"accepted_at,omitempty"`
+	StartedAt              string                          `json:"started_at,omitempty"`
+	CompletedAt            string                          `json:"completed_at,omitempty"`
+	CurrentOperation       string                          `json:"current_operation,omitempty"`
+	MaterialReservedG      int64                           `json:"material_reserved_g"`
+	MaterialReservedUnits  int64                           `json:"material_reserved_units"`
+	MaterialReservedByUnit map[string]int64                `json:"material_reserved_by_unit,omitempty"`
+	OutputReservedQty      int64                           `json:"output_reserved_qty"`
+	OutputConvertedQty     int64                           `json:"output_converted_qty"`
+	OutputReleasedQty      int64                           `json:"output_released_qty"`
+	OutputShortfallQty     int64                           `json:"output_shortfall_qty"`
+	RelatedOrders          []ProcessingRelatedOrder        `json:"related_orders,omitempty"`
+	Status                 string                          `json:"status"`
+	MaxProducibleQty       float64                         `json:"max_producible_qty"`
+	Materials              []ProcessingMaterialPreview     `json:"materials,omitempty"`
 }
 
 type ProcessingRelatedOrder struct {
@@ -949,18 +952,26 @@ type ProcessingRelatedOrder struct {
 	ShortfallQty int64  `json:"shortfall_qty"`
 }
 
+type ProcessingReservationRef struct {
+	ID        int64  `json:"id"`
+	RequestNo string `json:"request_no"`
+}
+
 // ProcessingUpstreamPreview keeps projected output separate from customer stock.
 // The caller supplies the raw material. OutputG is only the uncovered intermediate.
 type ProcessingUpstreamPreview struct {
-	MaterialID   int64  `json:"material_id"`
-	MaterialName string `json:"material_name"`
-	RequiredG    int64  `json:"required_g"`
-	AvailableG   int64  `json:"available_g"`
-	ShortageG    int64  `json:"shortage_g"`
-	OutputG      int64  `json:"output_g"`
+	ReservedBy   []ProcessingReservationRef `json:"reserved_by,omitempty"`
+	ReservedG    int64                      `json:"reserved_g"`
+	MaterialID   int64                      `json:"material_id"`
+	MaterialName string                     `json:"material_name"`
+	RequiredG    int64                      `json:"required_g"`
+	AvailableG   int64                      `json:"available_g"`
+	ShortageG    int64                      `json:"shortage_g"`
+	OutputG      int64                      `json:"output_g"`
 }
 
 type ProcessingMaterialPreview struct {
+	ReservedBy             []ProcessingReservationRef `json:"reserved_by,omitempty"`
 	IsSemiFinished         bool                       `json:"is_semi_finished,omitempty"`
 	Upstream               *ProcessingUpstreamPreview `json:"upstream,omitempty"`
 	OwnerType              string                     `json:"owner_type,omitempty"`

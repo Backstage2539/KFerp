@@ -139,13 +139,13 @@ async function load() {
 function initializeOrderEditor() {
   if (!isOrderFlow.value || orderEditorInitialized.value) return
   orderEditorInitialized.value = true
+  if (!requestedAddressID.value) {
+    startCreate()
+    return
+  }
   const existing = rows.value.find((row) => row.id === requestedAddressID.value)
   if (existing) fillForm(existing)
-  else {
-    const draft = orderDraft.restoreDraft(Number(session.currentCustomerID), orderMode.value as CustomerOrderMode, fulfillmentMode.value)
-    if (draft?.recipient) fillForm(draft.recipient)
-    else startCreate()
-  }
+  else errorMessage.value = '收件地址不存在，请返回重新选择'
 }
 
 function startCreate() {
@@ -275,7 +275,7 @@ onShareTimeline(defaultMiniappTimelineShare)
     <RecipientConsent v-if="!consentGranted" @accepted="refreshAccess" @declined="declineAccess" />
     <template v-else>
       <view class="header">
-        <text class="title">{{ isOrderFlow ? '维护收件客户' : '收件地址' }}</text>
+        <text class="title">{{ isOrderFlow ? (requestedAddressID ? '编辑收件客户' : '新增收件客户') : '收件地址' }}</text>
         <text class="muted">当前客户的所有账号共用</text>
       </view>
       <button v-if="!isOrderFlow && !editing" class="primary" @tap="startCreate">新增收件地址</button>

@@ -1,4 +1,5 @@
 import type { EmployeeOrderProductFamily } from '../api/customerPortal'
+import { customerUnit } from './customerInventory'
 import type { Capability } from './capabilities'
 import {
   filterEmployeeOrderProductFamilies,
@@ -89,11 +90,11 @@ export function validProcessingQuantity(quantity: number, unit?: string) {
   return steps >= 1 && Number.isSafeInteger(Math.round(steps)) && Math.abs(steps - Math.round(steps)) < 1e-8
 }
 
-export function processingMaterialAmount(item: import('../api/customerPortal').ProcessingMaterialPreview, key: 'required' | 'reserved' | 'shortage' | 'factory_inventory' | 'factory_wip' | 'customer_inventory' | 'customer_wip' | 'virtual_available'): string {
+export function processingMaterialAmount(item: import('../api/customerPortal').ProcessingMaterialPreview, key: 'required' | 'available' | 'reserved' | 'shortage' | 'factory_inventory' | 'factory_wip' | 'customer_inventory' | 'customer_wip' | 'virtual_available'): string {
   const factor=processingWeightFactors[String(item.unit || '').trim().toLowerCase()]
   const grams=item.required_g>0 || (!item.required_units && !!factor)
   const value=grams ? (item[`${key}_g`] || 0)/(factor || 1) : item[`${key}_units`] || 0
-  return Number(value.toFixed(6))+' '+(grams && !factor ? 'g' : item.unit || '件')
+  return Number(value.toFixed(6))+' '+(grams && !factor ? 'g' : customerUnit(item.unit))
 }
 
 export function processingPreviewValidationError(
@@ -131,6 +132,11 @@ export function productionSubmissionBlockReason(preview?: ProductionPreviewLike 
 }
 
 const productionStatusLabels: Record<string, string> = {
+  pending: '待处理',
+  ready: '待开工',
+  stopped: '已终止',
+  submitted: '已提交',
+  in_progress: '生产中',
   awaiting_schedule: '待接单',
   planned: '待接单',
   released: '已接单',
