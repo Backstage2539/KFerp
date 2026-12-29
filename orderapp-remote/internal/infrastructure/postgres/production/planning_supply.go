@@ -843,6 +843,9 @@ func createExpandedProductionItemsReusingTx(ctx context.Context, tx pgx.Tx, sche
 		}
 		item.CustomerID = expansion.Owners[node.Item.Key()]
 		input := replenishmentInputs[node.Item.Key()]
+		if expansion.RoastItems[node.Item.Key()].Recursive {
+			input.SupplierWarehouse = "wip"
+		}
 		if input.SupplierWarehouse != "" {
 			item.TargetWarehouse = input.SupplierWarehouse
 		}

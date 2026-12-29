@@ -27,7 +27,7 @@ func autoPickingWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, id in
 }
 func pickingKey(s app.ProductionPlanComponentSource, warehouse string, owner int64) string {
 	if s.ProcessingReservedSources {
-		return fmt.Sprintf("booking:%d:%s:%d:%d:%d:%d:%s:%d", s.ProcessingRequestItemID, s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentBOMVariantID, s.ComponentSpecG, warehouse, owner)
+		return fmt.Sprintf("booking:%d:%d:%s:%d:%d:%d:%d:%s:%d", s.ProcessingRequestItemID, s.ProcessingHoldPlanItemID, s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentBOMVariantID, s.ComponentSpecG, warehouse, owner)
 	}
 	return fmt.Sprintf("%s:%d:%d:%d:%d:%s:%d", s.ComponentType, s.ComponentID, s.ComponentBOMSpecID, s.ComponentBOMVariantID, s.ComponentSpecG, warehouse, owner)
 }
@@ -176,13 +176,14 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		}
 		if status == "draft" {
 			request, owner := s.ProcessingRequestItemID, s.ProcessingCustomerID
+			var recursive bool
 			if planID > 0 {
 				var grounded bool
-				if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN i.sales_spec_snapshot_json?'roast_request_id'
+				if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT CASE WHEN i.sales_spec_snapshot_json?'roast_request_id' OR i.sales_spec_snapshot_json?'processing_recursive_request_id'
      THEN coalesce(NULLIF(i.processing_request_item_id,0),(i.sales_spec_snapshot_json->>'processing_consumer_request_item_id')::bigint,0)
      ELSE i.processing_request_item_id END,i.customer_id,
-     i.sales_spec_snapshot_json?'processing_upstream_reserved' AND i.output_type='material' AND i.sales_spec_snapshot_json?'processing_consumer_request_item_id'
-     FROM %s.production_plan_items i WHERE i.id=$1`, schema), s.ProductionPlanItemID).Scan(&request, &owner, &grounded); err != nil {
+     i.sales_spec_snapshot_json?'processing_upstream_reserved' AND NOT i.sales_spec_snapshot_json?'processing_recursive_request_id' AND i.output_type='material' AND i.sales_spec_snapshot_json?'processing_consumer_request_item_id',i.sales_spec_snapshot_json?'processing_recursive_request_id'
+     FROM %s.production_plan_items i WHERE i.id=$1`, schema), s.ProductionPlanItemID).Scan(&request, &owner, &grounded, &recursive); err != nil {
 					return err
 				}
 				if grounded && s.ComponentType == "material" {
@@ -190,6 +191,11 @@ func preparePickingSourcesTx(ctx context.Context, tx pgx.Tx, schema string, plan
 						return err
 					}
 				}
+			}
+			// The recursive planner has already split this line's holds by
+			// consuming task. Use the same scope for lookup and budget depletion.
+			if recursive {
+				s.ProcessingHoldPlanItemID = s.ProductionPlanItemID
 			}
 			if options, booked, err := processingPickedOptionsTx(ctx, tx, schema, *s, request, owner); err != nil {
 				return err

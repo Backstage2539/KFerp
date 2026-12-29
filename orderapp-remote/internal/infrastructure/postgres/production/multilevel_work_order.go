@@ -299,14 +299,14 @@ func bindFinishedProductReservationBatchesTx(
 			WHERE rb.stock_batch_id=b.id AND rb.component_type='product' AND rb.status='reserved'
 			  AND rb.reservation_id<>$4
 		) work_reserved ON true
-		WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b.spec_g=$3
+		WHERE b.item_type='finished_product' AND b.item_id=$1 AND b.bom_spec_id=$2 AND b.spec_g=$3 AND ($7::bigint=0 OR b.bom_variant_id=$7)
 		  AND COALESCE(NULLIF(location.warehouse,''),'finished_goods')=$5
 		  AND COALESCE(b.owner_customer_id,0)=$6
 		  AND COALESCE(b.quality_status,'unchecked') NOT IN ('hold','reject')
 		  AND (b.remaining_g>0 OR b.remaining_units>0)
 		ORDER BY b.created_at,b.id
 		FOR UPDATE OF b
-	`, schema, schema, customerJoin, schema, schema), productID, bomSpecID, specG, reservationID, warehouse, ownerCustomerID)
+	`, schema, schema, customerJoin, schema, schema), productID, bomSpecID, specG, reservationID, warehouse, ownerCustomerID, bomVariantID)
 	if err != nil {
 		return err
 	}

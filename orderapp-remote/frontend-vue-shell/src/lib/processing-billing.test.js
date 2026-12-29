@@ -72,3 +72,21 @@ test('outsource settings manages confirmed processing bill payment reversal and 
     assert.match(billing, new RegExp(marker))
   }
 })
+
+test('新模板出账按工单分别对比本批预计和实际金额，历史工单不显示分批信息', async () => {
+  const { processingBatchSummaries } = await import('./processing-batch-summary.js')
+  const rows = processingBatchSummaries({
+    work_orders: [
+      { work_order_id: 5, dynamic_processing: true, estimated_amount: 87.04 },
+      { work_order_id: 6, dynamic_processing: true, estimated_amount: 0.30 },
+      { work_order_id: 7 },
+    ],
+    lines: [{ work_order_id: 5, amount: 70.5 }, { work_order_id: 7, amount: 100 },
+      { work_order_id: 6, amount: 0.1 }, { work_order_id: 6, amount: 0.2 }, { work_order_id: 5, amount: 11.25 }],
+  })
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].actual, 81.75)
+  assert.equal(rows[0].difference, -5.29)
+  assert.equal(rows[1].difference, 0)
+  for (const word of ['原下单', '本批计划', '实际入库', '现货', '新制', '预估', '差额', '锁价']) assert.ok(billing.includes(word), word)
+})

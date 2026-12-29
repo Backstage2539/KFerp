@@ -14,6 +14,10 @@ import (
 // or creator template. Existing explicit route configuration wins. A plain
 // route uses the BOM's output unit throughout and receipts at its last step.
 func freezeBOMStartRoute(raw, unit, warehouse string) (string, error) {
+	return freezeBOMRouteForExecution(raw, unit, warehouse, false)
+}
+
+func freezeBOMRouteForExecution(raw, unit, warehouse string, recursive bool) (string, error) {
 	var route processTemplateSnapshot
 	if err := json.Unmarshal([]byte(raw), &route); err != nil {
 		return "", fmt.Errorf("工艺路线快照无效：%w", err)
@@ -60,6 +64,18 @@ func freezeBOMStartRoute(raw, unit, warehouse string) (string, error) {
 		config.OutputUnit = firstNonEmpty(config.OutputUnit, unit)
 		config.SourceWarehouse = firstNonEmpty(config.SourceWarehouse, "wip")
 		config.ReceiptWarehouse = firstNonEmpty(config.ReceiptWarehouse, warehouse, "wip")
+		// Shared routes may default to the factory finished warehouse. A
+		// customer graph is issued from WIP and its last operation must use
+		// this node's reserved destination, without editing the route itself.
+		if recursive {
+			config.SourceWarehouse = "wip"
+			if op.Seq == last {
+				if warehouse == "" {
+					return "", fmt.Errorf("客户加工单缺少目标仓")
+				}
+				config.ReceiptWarehouse = warehouse
+			}
+		}
 		if op.Seq == last && config.OutputUnit != unit {
 			return "", fmt.Errorf("末道工序产出单位与 BOM 不一致")
 		}

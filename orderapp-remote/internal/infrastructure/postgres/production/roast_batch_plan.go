@@ -12,8 +12,10 @@ import (
 )
 
 // RoastBatchPlan is the frozen production graph approved with one processing request.
-// Product nodes include the entire upstream quantity (e.g. singles before boxing).
+// Traditional roast plans allocate whole outputs. Recursive plans carry only
+// the quantities to manufacture after applying the customer’s physical holds.
 type RoastBatchPlan struct {
+	Recursive        bool             `json:"recursive,omitempty"`
 	RequestID        int64            `json:"request_id"`
 	CustomerID       int64            `json:"customer_id"`
 	InputG           int64            `json:"input_g"`
@@ -38,7 +40,10 @@ type RoastBatchNode struct {
 }
 
 func (p RoastBatchPlan) checkSelection(selected map[int64]bool) error {
-	if p.RequestID <= 0 || p.CustomerID <= 0 || p.InputG <= 0 || p.RoastedG <= 0 || p.RoastMaterialID <= 0 || p.RoastOperationID <= 0 || len(p.Nodes) < 2 {
+	if p.RequestID <= 0 || p.CustomerID <= 0 || len(p.Nodes) == 0 {
+		return errors.New("客户加工单缺少已确认的加工方案")
+	}
+	if !p.Recursive && (p.InputG <= 0 || p.RoastedG <= 0 || p.RoastMaterialID <= 0 || p.RoastOperationID <= 0 || len(p.Nodes) < 2) {
 		return errors.New("客户烘焙工单缺少已确认的加工方案")
 	}
 	for _, n := range p.Nodes {
@@ -56,6 +61,9 @@ func (p RoastBatchPlan) checkSelection(selected map[int64]bool) error {
 // in several requests or already exists as stock in the customer's warehouse.
 type roastPlanItem struct {
 	RoastBatchNode
+	Recursive        bool
+	RootID           int64
+	Physical         []processingPhysicalHold
 	RequestID        int64
 	InputG           int64
 	Custom           bool
@@ -134,6 +142,12 @@ func buildManufacturingExpansionTx(ctx context.Context, tx pgx.Tx, schema string
 	}
 	e.RoastItems = map[string]roastPlanItem{}
 	for _, p := range plans {
+		if p.Recursive {
+			if err = e.addRecursiveProcessingTx(ctx, tx, schema, p, byItem); err != nil {
+				return e, err
+			}
+			continue
+		}
 		if err = e.addRoastBatchTx(ctx, tx, schema, p, byItem); err != nil {
 			return e, err
 		}
@@ -286,10 +300,15 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 			snap = map[string]json.RawMessage{}
 		}
 		set := func(key string, value any) { snap[key], _ = json.Marshal(value) }
-		set("roast_request_id", n.RequestID)
-		set("roast_priority", n.Priority)
-		set("roast_fill", n.Fill)
-		if n.OutputType == "material" {
+		if n.Recursive {
+			set("processing_recursive_request_id", n.RequestID)
+			set("processing_upstream_reserved", true)
+		} else {
+			set("roast_request_id", n.RequestID)
+			set("roast_priority", n.Priority)
+			set("roast_fill", n.Fill)
+		}
+		if n.OutputType == "material" || n.Recursive && it.ProcessingRequestItemID == 0 {
 			set("processing_consumer_request_item_id", n.RequestItemID)
 			set("processing_graph_key", k)
 		}
@@ -319,7 +338,13 @@ func persistRoastPlanItemsTx(ctx context.Context, tx pgx.Tx, schema string, plan
 		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.production_plan_items SET sales_spec_snapshot_json=$2::jsonb,planned_g=$3 WHERE id=$1`, schema), it.ID, raw, it.PlannedG); err != nil {
 			return err
 		}
-		if n.OutputType == "material" {
+		if n.Recursive {
+			if it.ProcessingRequestItemID == 0 {
+				if err = linkRecursiveProcessingHoldsTx(ctx, tx, schema, it, n); err != nil {
+					return err
+				}
+			}
+		} else if n.OutputType == "material" {
 			needs, err := productionPlanItemConsumptionNeeds(it)
 			if err != nil {
 				return err

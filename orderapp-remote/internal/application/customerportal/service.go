@@ -826,6 +826,7 @@ type InventoryItem struct {
 }
 
 type ProcessingRequest struct {
+	ProcessingPlan         *ProcessingPlan           `json:"processing_plan,omitempty"`
 	ReplacesRequestID      int64                     `json:"replaces_request_id,omitempty"`
 	ReplacedByRequestID    int64                     `json:"replaced_by_request_id,omitempty"`
 	CanReplaceRoast        bool                      `json:"can_replace_roast,omitempty"`
@@ -1003,6 +1004,7 @@ type ProcessingMaterialPreview struct {
 }
 
 type ProcessingRequestPreview struct {
+	ProcessingPlan     *ProcessingPlan              `json:"processing_plan,omitempty"`
 	RoastBatch         *RoastPreview                `json:"roast_batch,omitempty"`
 	StockInput         *ProcessingStockInputPreview `json:"stock_input,omitempty"`
 	PricingQuote       *salesapp.ProcessingQuote    `json:"pricing_quote,omitempty"`
@@ -1130,6 +1132,10 @@ type CreateDirectShipBatchCommand struct {
 
 // ProcessingWorkOrderInput identifies one published service offered to the customer.
 type ProcessingWorkOrderInput struct {
+	DynamicProcessing bool                   `json:"dynamic_processing,omitempty"`
+	PlanRevision      string                 `json:"plan_revision,omitempty"`
+	PendingRequestID  int64                  `json:"pending_request_id,omitempty"`
+	ClosePending      bool                   `json:"close_pending,omitempty"`
 	ReplacesRequestID int64                  `json:"replaces_request_id,omitempty"`
 	RoastBatch        *RoastInput            `json:"roast_batch,omitempty"`
 	ProductID         int64                  `json:"product_id,omitempty"`
@@ -1141,6 +1147,7 @@ type ProcessingWorkOrderInput struct {
 }
 
 type CreateProcessingRequestCommand struct {
+	ManageBatches bool `json:"-"`
 	ProcessingWorkOrderInput
 	PricingRequestID    int64 `json:"-"`
 	CustomerID          int64
@@ -3426,6 +3433,16 @@ func (s *Service) ListProcessingCatalogTargetsForCustomer(ctx context.Context, c
 }
 
 func normalizeProcessingTarget(cmd *CreateProcessingRequestCommand) error {
+	if cmd.PendingRequestID != 0 || cmd.ClosePending {
+		if !cmd.ManageBatches || cmd.PendingRequestID <= 0 || cmd.CreatedByMiniUserID != 0 || cmd.WorkOrderTypeID != 0 || cmd.ProductID != 0 || cmd.BomSpecID != 0 || cmd.StockSource != nil || cmd.RoastBatch != nil || len(cmd.Items) > 0 || cmd.ReplacesRequestID != 0 || cmd.Qty < 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) {
+			return ProcessingQuantityError("仅工厂可复核待补料工单")
+		}
+		return nil
+	}
+	if (cmd.DynamicProcessing || cmd.PlanRevision != "") && (!cmd.DynamicProcessing || cmd.ProductID <= 0 || cmd.RoastBatch != nil || cmd.ReplacesRequestID != 0 || len(cmd.PlanRevision) > 128) {
+		return ErrWorkOrderTypeUnavailable
+	}
+
 	if cmd.RoastBatch != nil {
 		if cmd.ProductID <= 0 || cmd.BomSpecID <= 0 || cmd.RoastBatch.InputG < 0 || len(cmd.RoastBatch.Lines) > 100 {
 			return ProcessingQuantityError("请选择有效的烘焙商品、规格和烘焙量")

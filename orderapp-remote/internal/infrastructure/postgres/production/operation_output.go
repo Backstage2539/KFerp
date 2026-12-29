@@ -28,6 +28,14 @@ func operationReceiptOwnerTx(ctx context.Context, tx pgx.Tx, schema string, wo a
 		}
 		return materialOwner, nil
 	}
+	// A recursive product belongs to the requesting customer while it is
+	// staged for its downstream operation in the shared WIP warehouse.
+	if final && wo.ProcessingRequestItemID == 0 && strings.Contains(wo.SalesSpecSnapshotJSON, `"processing_recursive_request_id"`) {
+		if warehouse != stockdomain.WarehouseWIP || wo.CustomerID <= 0 || warehouseOwner != 0 || inputOwner > 0 && inputOwner != wo.CustomerID {
+			return 0, fmt.Errorf("前道商品应交入本客户在制库存")
+		}
+		return wo.CustomerID, nil
+	}
 	if (final || warehouseOwner > 0) && inputOwner > 0 && warehouseOwner != inputOwner {
 		return 0, fmt.Errorf("产出货主与入库仓不匹配")
 	}
@@ -56,7 +64,7 @@ func (r Repository) receiveOperationOutputTx(ctx context.Context, tx pgx.Tx, wo 
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT job_card_id FROM %s.production_operation_events WHERE id=$1`, r.schema), receipt.EventID).Scan(&jobID); err != nil {
 		return 0, err
 	}
-	run.OwnerCustomerID, err = warehouseCustomerID(ctx, tx, r.schema, receipt.Warehouse)
+	run.OwnerCustomerID, err = operationReceiptOwnerTx(ctx, tx, r.schema, wo, true, receipt.Warehouse, 0)
 	if err != nil {
 		return 0, err
 	}

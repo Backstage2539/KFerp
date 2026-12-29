@@ -99,6 +99,15 @@ type ProcessingBillingOptions struct {
 }
 
 type ProcessingBillingMetrics struct {
+	LockedLines               []ProcessingBillingLine              `json:"-"`
+	DynamicProcessing         bool                                 `json:"dynamic_processing,omitempty"`
+	OrderedQty                float64                              `json:"ordered_qty,omitempty"`
+	BatchQty                  float64                              `json:"batch_qty,omitempty"`
+	BatchUnit                 string                               `json:"batch_unit,omitempty"`
+	EstimatedAmount           float64                              `json:"estimated_amount,omitempty"`
+	StockBags                 float64                              `json:"stock_bags,omitempty"`
+	NewBags                   float64                              `json:"new_bags,omitempty"`
+	SourceWorkOrderIDs        []int64                              `json:"source_work_order_ids,omitempty"`
 	Operations                map[int64]ProcessingOperationMeasure `json:"-"`
 	BagsPerBox                float64                              `json:"-"`
 	GramsPerUnit              float64                              `json:"-"`

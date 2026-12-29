@@ -4408,6 +4408,9 @@ func (r Repository) SaveOutsourceTemplate(ctx context.Context, cmd salesapp.Save
 		rules = legacyOutsourceTemplateRules(cmd)
 	}
 	for _, rule := range rules {
+		if err := r.bindDynamicRuleTx(ctx, tx, &rule); err != nil {
+			return err
+		}
 		if rule.Basis == salesapp.BillingBasisFactoryMaterialConsumed {
 			if err := r.bindNegotiatedMaterialRuleTx(ctx, tx, &rule); err != nil {
 				return err

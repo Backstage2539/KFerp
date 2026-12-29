@@ -36,6 +36,7 @@
               <span class="file"><IconFileInvoice :size="20" :stroke="1.6" /></span>
               <button type="button" class="text name" :disabled="loading" @click="openEditor(row)">{{ row.name }}</button>
               <span v-if="row.is_default" class="default">默认</span>
+              <span v-if="row.rules?.some(rule => rule.dynamic_processing)" class="default">分批锁价</span>
             </div>
             <span class="version" :class="{ current: row.current_version_no }">{{ row.current_version_no ? 'V' + row.current_version_no : '历史模板' }}</span>
             <button v-if="row.rules?.length" type="button" class="text preview"
@@ -53,9 +54,9 @@
               <span>费用名称</span><span>计费来源</span><span>适用工序</span><span>单价 / 倍率</span>
             </div>
             <div v-for="rule in row.rules" :key="rule.id" class="details">
-              <strong>{{ rule.name }}</strong>
+              <strong>{{ rule.name }}<small v-if="rule.product_id" class="scope-name">{{ rule.product_name }} · {{ rule.spec_name }}</small></strong>
               <span>{{ basisLabel(rule.basis) }}<template v-if="rule.material_name"> · {{ rule.material_name }}</template></span>
-              <span>{{ rule.operation_name || '整工单通用' }}</span>
+              <span><template v-if="rule.combined_operation_id">{{ rule.combined_operation_name }} ＋ </template>{{ rule.operation_name || '整工单通用' }}</span>
               <div class="prices">
                 <span v-for="tier in priceTiers(rule)" :key="tier.min_quantity">
                   <span v-if="rule.tiers?.length > 1" class="threshold">{{ tier.min_quantity }} {{ ruleUnit(rule) }} 起</span>
@@ -86,6 +87,11 @@
 
           <p v-if="form.is_default && templates.some(row => row.is_default && row.name !== form.name)" class="notice">发布后，此模板将替换当前默认模板。</p>
 
+          <div class="lock-setting">
+            <label class="check"><input v-model="form.dynamic_processing" type="checkbox" />按下单量锁价，分批按实结算</label>
+            <p v-if="form.dynamic_processing">每个商品规格单独定档。普通、手封等同一工序的不同价格请选择对应规格，未指定规格的规则作为通用价。</p>
+            <p v-else>沿用原有计费方式。启用锁价后可按商品规格和制袋装盒组合定价，新版本只用于新订单。</p>
+          </div>
           <div class="rule-head">
             <strong>费用规则</strong>
             <button type="button" @click="addRule"><IconPlus :size="15" />增加规则</button>
@@ -144,6 +150,26 @@
                 <input v-model.number="rule.material_price" placeholder="填写约定单价" type="number" min="0" step="0.0001" />
               </label>
             </div>
+            <div v-if="form.dynamic_processing && !isMaterial(rule)" class="scope-fields">
+              <label>
+                <span>适用商品规格</span>
+                <select v-model="rule.specKey">
+                  <option value="">通用价</option>
+                  <option v-if="rule.specKey && !specs.some(s => specKey(s) === rule.specKey)" :value="rule.specKey" disabled>{{ rule.specLabel }}（请重新选择）</option>
+                  <option v-for="s in specs" :key="specKey(s)" :value="specKey(s)">{{ s.product_name }} · {{ s.spec_name }}（{{ s.inventory_unit }}） #{{ s.product_id }}</option>
+                </select>
+              </label>
+              <label v-if="canCombine(rule)">
+                <span>制袋＋装盒组合价</span>
+                <select v-model.number="rule.combined_operation_id">
+                  <option :value="0">单独装盒</option>
+                  <option v-for="op in operations.filter(o => o.id !== rule.operation_id)" :key="op.id" :value="op.id">含前道 · {{ op.name }}</option>
+                </select>
+              </label>
+              <p v-if="canCombine(rule)" class="combo-help">
+                适用工序选装盒。组合价再选包含的制袋工序，另加一条单独装盒规则。新制袋和现货袋按每盒袋数分摊，已含制袋的部分不再收制袋费。
+              </p>
+            </div>
             <div v-if="!isMaterial(rule)" class="tiers">
               <div v-for="(tier, j) in rule.tiers" :key="j" class="tier">
                 <label><span>起计量（{{ rule.billing_unit }}）</span><input v-model.number="tier.min_quantity" :disabled="j === 0" type="number" min="0" step="any" /></label>
@@ -193,6 +219,7 @@ const saveError = ref('')
 const published = ref('')
 const templates = ref([])
 const operations = ref([])
+const specs = ref([])
 const materials = ref([])
 const templateAccessDenied = ref(false)
 const expandedId = ref(null)
@@ -201,6 +228,8 @@ const editingName = ref('')
 const form = ref(null)
 let nextRuleID = 1
 
+const specKey = r => r.product_id && r.bom_spec_id ? r.product_id + '/' + r.bom_spec_id : ''
+const canCombine = rule => rule.basis === 'actual_units' && rule.billing_unit === '盒' && ['processing', 'packaging'].includes(rule.fee_type)
 function isMaterial(rule) { return rule.basis === 'factory_material_consumed' }
 function priceTiers(rule) {
   return rule.tiers?.length ? rule.tiers : [{ min_quantity: 0, unit_price: rule.unit_price }]
@@ -227,8 +256,10 @@ function changeBasis(rule) {
   if (!units.includes(rule.billing_unit)) rule.billing_unit = units[0] || ''
 }
 
-function draftRule(rule = { name: '', fee_type: 'processing', basis: 'actual_output_kg', unit_price: 0 }) {
+function draftRule(rule = { name: '', fee_type: 'processing', basis: 'actual_output_kg', unit_price: '' }) {
   return {
+    specKey: specKey(rule), specLabel: [rule.product_name, rule.spec_name].filter(Boolean).join(' · '),
+    combined_operation_id: rule.combined_operation_id || 0,
     local_id: nextRuleID++, name: rule.name, fee_type: rule.fee_type, basis: rule.basis,
     operation_id: rule.operation_id || 0, billing_unit: isMaterial(rule) ? '' : ruleUnit(rule),
     tiers: isMaterial(rule) ? [{ min_quantity: 0, unit_price: 0 }] : priceTiers(rule).map(tier => ({ ...tier })),
@@ -242,6 +273,7 @@ async function openEditor(row) {
   saveError.value = ''
   editingName.value = row?.name || ''
   form.value = {
+    dynamic_processing: Boolean(row?.rules?.some(rule => rule.dynamic_processing)),
     name: editingName.value, is_default: !!row?.is_default,
     roast_unit_price: row?.roast_unit_price || 0, bean_pack_unit_price: row?.bean_pack_unit_price || 0,
     drip_pack_unit_price: row?.drip_pack_unit_price || 0, sc_unit_price: row?.sc_unit_price || 0,
@@ -273,6 +305,7 @@ async function loadTemplates() {
     templateAccessDenied.value = false
     templates.value = data.rows || []
     operations.value = data.operations || []
+    specs.value = data.specs || []
     materials.value = data.materials || []
     expandedId.value = null
   } catch (err) {
@@ -297,6 +330,20 @@ function validateDraft(draft) {
       if (rule.material_price === '') return '请填写厂供物料的约定单价。'
       continue
     }
+    if (!draft.dynamic_processing && (rule.specKey || (canCombine(rule) && rule.combined_operation_id))) {
+      return '请重新启用按下单量锁价。若要改用原计费方式，请先清除商品规格和组合工序，再核对各条单价。'
+    }
+    if (draft.dynamic_processing) {
+      if (rule.specKey && !specs.value.some(s => specKey(s) === rule.specKey)) return '商品规格已变更，请重新选择已发布的规格。'
+      if (['actual_units', 'actual_input_kg'].includes(rule.basis) && !rule.operation_id) return '按件或投入重量收费请选择具体的适用工序。'
+      if (canCombine(rule) && rule.combined_operation_id) {
+        if (rule.operation_id === rule.combined_operation_id) return '制袋和装盒须选择不同工序。'
+        if (!draft.rules.some(other => canCombine(other) && other.operation_id === rule.operation_id &&
+          !other.combined_operation_id && (!other.specKey || other.specKey === rule.specKey))) {
+          return '请增加同一装盒工序的单独装盒规则，填写约定单价。'
+        }
+      }
+    }
     if (rule.tiers.some(tier => tier.min_quantity === '' || tier.unit_price === '')) return '请填写完整的起计量和单价或倍率。'
   }
   return ''
@@ -304,6 +351,15 @@ function validateDraft(draft) {
 
 function rulePayload(rule, index) {
   const base = { name: rule.name, basis: rule.basis, sort_order: (index + 1) * 10 }
+  if (form.value.dynamic_processing) {
+    base.dynamic_processing = true
+    if (!isMaterial(rule) && rule.specKey) {
+      const [product, spec] = rule.specKey.split('/').map(Number)
+      base.product_id = product
+      base.bom_spec_id = spec
+    }
+    if (canCombine(rule) && rule.combined_operation_id) base.combined_operation_id = rule.combined_operation_id
+  }
   if (isMaterial(rule)) {
     return {
       ...base, fee_type: 'material', operation_id: 0, material_id: rule.material_id,

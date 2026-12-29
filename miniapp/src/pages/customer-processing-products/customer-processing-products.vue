@@ -101,7 +101,7 @@ function navigate(url: string, clear?: () => void) {
 }
 
 function produce(product: WorkOrderProduct) {
-  if (product.roast_downstream || !readyToOpen(product)) return
+  if ((product.roast_downstream && !product.dynamic_processing) || !readyToOpen(product)) return
   processingStart.stage(session.currentCustomerID, { typeID: product.id, versionID: product.version_id, productID: product.product_id, specID: product.bom_spec_id })
   navigate(workOrderProductPath(product), () => processingStart.clear())
 }
@@ -123,7 +123,7 @@ function supplyFor(product: WorkOrderProduct) {
 
 const productGroups = computed(() => {
   if (loadedCustomerID.value !== session.currentCustomerID) return []
-  const visible = products.value.filter(item => canShip.value || !item.roast_downstream)
+  const visible = products.value.filter(item => canShip.value || item.dynamic_processing || !item.roast_downstream)
   return groupWorkOrderProducts(visible).map(group => {
     const rows = group.map(supplyFor)
     return {
@@ -194,7 +194,7 @@ onBeforeUnmount(() => { loadRevision++ })
             <text v-if="canShip && row.pending > 0" class="hint">可预订 {{ row.pending }} {{ customerUnit(row.product.output_unit) }}</text>
           </view>
           <view class="actions">
-            <button v-if="!row.product.roast_downstream" class="produce" :disabled="navigating" @tap="produce(row.product)">生产</button>
+            <button v-if="row.product.dynamic_processing || !row.product.roast_downstream" class="produce" :disabled="navigating" @tap="produce(row.product)">生产</button>
             <button v-if="canShip && !stockFailed && row.physical > 0" class="ship" :disabled="navigating" @tap="ship(row.product)">发货</button>
           </view>
         </view>

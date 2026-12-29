@@ -69,7 +69,7 @@ func testRoastProductionGraph(t *testing.T, roasted int, fewerSingles, custom bo
 		}
 	}
 	prod := dbprod.NewRepository(pool, schema)
-	c := app.CreateProductionPlanCommand{SourceType: "customer_processing", CustomerID: cmd.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{}, Operator: "测试", RequestID: "plan-roast-batch"}
+	c := app.CreateProductionPlanCommand{SourceType: "erp_order", CustomerID: cmd.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{}, Operator: "测试", RequestID: "plan-roast-batch"}
 	for i, line := range j.Items {
 		key := fmt.Sprintf("product:%d:bom_spec:%d::customer:%d::target:%s", line.ProductID, line.BomSpecID, cmd.CustomerID, line.TargetWarehouse)
 		c.Selected[key] = true

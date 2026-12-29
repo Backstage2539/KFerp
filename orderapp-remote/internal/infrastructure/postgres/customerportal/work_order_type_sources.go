@@ -178,7 +178,12 @@ func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context,
 		if e != nil {
 			return nil, e
 		}
+		dynamic, err := r.dynamicEnabledTx(ctx, tx, customerID)
+		if err != nil {
+			return nil, err
+		}
 		for i, p := range types {
+			types[i].DynamicProcessing = dynamic && p.ProductID > 0
 			if edge, found := edges[p.ID]; found {
 				types[i].RoastRequired = edge.Kind == "bean"
 				types[i].RoastDownstream = !types[i].RoastRequired

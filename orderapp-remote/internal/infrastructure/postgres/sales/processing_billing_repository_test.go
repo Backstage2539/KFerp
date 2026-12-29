@@ -8,16 +8,19 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	salesapp "orderapp/internal/application/sales"
 )
 
-func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
+func processingBillingFixture(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
 	pool, schema := newSalesPostgresTestDB(t)
 	ctx := context.Background()
-	defer func() {
+	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		pool.Close()
-	}()
+	})
 	for _, stmt := range []string{
 		fmt.Sprintf(`CREATE TABLE %s.customers(id BIGINT PRIMARY KEY,name TEXT NOT NULL DEFAULT '')`, schema),
 		fmt.Sprintf(`CREATE TABLE %s.audit_logs(id BIGSERIAL PRIMARY KEY,ts TIMESTAMPTZ DEFAULT now(),actor TEXT,entity_type TEXT,entity_id BIGINT,action TEXT,field TEXT,old_value TEXT,new_value TEXT,meta JSONB)`, schema),
@@ -48,6 +51,12 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 			t.Fatalf("ensureProcessingBillingTables pass %d: %v", pass, err)
 		}
 	}
+	return pool, schema
+}
+
+func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
+	pool, schema := processingBillingFixture(t)
+	ctx := context.Background()
 	for _, stmt := range []string{
 		fmt.Sprintf(`INSERT INTO %s.customers VALUES(19,'9.9 COFFEE LAB'),(20,'其他客户')`, schema),
 		fmt.Sprintf(`INSERT INTO %s.work_orders VALUES(91,'WO-91',501,'客户拼配',400,'completed',71,'2026-08-06 10:00+08')`, schema),

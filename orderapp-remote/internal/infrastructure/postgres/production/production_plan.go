@@ -594,7 +594,9 @@ func loadCustomerProcessingPlanBasisTx(ctx context.Context, tx pgx.Tx, schema st
 		var raw []byte
 		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT node->'material_snapshot' FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests p ON p.id=i.request_id
   CROSS JOIN LATERAL jsonb_array_elements(p.roast_plan->'nodes') node
-  WHERE i.id=$1 AND node->>'output_type'='product' AND (node->>'request_item_id')::bigint=i.id`, schema), requestItemID).Scan(&raw)
+  WHERE i.id=$1 AND node->>'output_type'='product' AND (node->>'request_item_id')::bigint=i.id
+    AND (node->>'output_id')::bigint=i.product_id AND (node->>'bom_spec_id')::bigint=i.bom_spec_id
+    AND node->'material_snapshot' IS NOT NULL`, schema), requestItemID).Scan(&raw)
 		if err != nil && err != pgx.ErrNoRows {
 			return basis, err
 		}
@@ -2981,7 +2983,7 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 	if issues := newWorkOrderBOMIssues(item.BomVersionID, item.MaterialSnapshot); len(issues) > 0 {
 		return productionapp.WorkOrderRow{}, nil, fmt.Errorf("%s", issues[0].Message)
 	}
-	frozenRoute, routeErr := freezeBOMStartRoute(item.ProcessSnapshotJSON, firstNonEmpty(item.OutputUnit, item.InventoryUnit), item.TargetWarehouse)
+	frozenRoute, routeErr := freezeBOMRouteForExecution(item.ProcessSnapshotJSON, firstNonEmpty(item.OutputUnit, item.InventoryUnit), item.TargetWarehouse, strings.Contains(item.SalesSpecSnapshotJSON, `"processing_recursive_request_id"`))
 	if routeErr != nil {
 		return productionapp.WorkOrderRow{}, nil, routeErr
 	}
@@ -3084,7 +3086,7 @@ func createReleasedWorkOrderForPlanItemTx(ctx context.Context, tx pgx.Tx, schema
 
 func linkProcessingRequestItemToWorkOrderTx(ctx context.Context, tx pgx.Tx, schema string, item productionapp.ProductionPlanItem, workOrderID int64) error {
 	if item.ProcessingRequestItemID <= 0 {
-		if strings.Contains(item.SalesSpecSnapshotJSON, `"roast_request_id"`) {
+		if strings.Contains(item.SalesSpecSnapshotJSON, `"roast_request_id"`) || strings.Contains(item.SalesSpecSnapshotJSON, `"processing_recursive_request_id"`) {
 			_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET work_order_id=$2,updated_at=now() WHERE production_plan_item_id=$1 AND status='reserved'`, schema), item.ID, workOrderID)
 			return err
 		}

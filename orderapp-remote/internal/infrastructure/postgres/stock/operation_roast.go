@@ -15,15 +15,16 @@ func RoastBatchLimitsTx(ctx context.Context, tx pgx.Tx, schema string, work int6
 	if work <= 0 || owner <= 0 {
 		return nil, nil
 	}
-	var roast, automatic bool
+	var roast, automatic, recursive bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(bool_or(to_jsonb(w)->'sales_spec_snapshot_json'?'roast_request_id'),false),
-  COALESCE(bool_or(to_jsonb(w)->'sales_spec_snapshot_json'?'processing_upstream_reserved'),false)
-  FROM %s.work_orders w WHERE id=$1`, schema), work).Scan(&roast, &automatic); err != nil {
+  COALESCE(bool_or(to_jsonb(w)->'sales_spec_snapshot_json'?'processing_upstream_reserved'),false),
+  COALESCE(bool_or(to_jsonb(w)->'sales_spec_snapshot_json'?'processing_recursive_request_id'),false)
+  FROM %s.work_orders w WHERE id=$1`, schema), work).Scan(&roast, &automatic, &recursive); err != nil {
 		return nil, err
 	}
 	// Automatically scheduled upstream jobs bind every customer material,
 	// including packaging, before transfer. Older roasts only bind outputs.
-	if !automatic || kind != "material" {
+	if !recursive && (!automatic || kind != "material") {
 		if !roast {
 			return nil, nil
 		}

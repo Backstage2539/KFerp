@@ -1,3 +1,9 @@
+### PR-856-PROCESSING-BATCHES
+
+- 分支 codex/daya-box-price-1229。客户按成品规格提交，按已发布 BOM 逐层抵扣可用库存并安排缺口工序。缺料可分批，组合价按实际新制占比分摊。按商品锁定阶梯单价，按实际产出与耗用结算。履约平台和小程序同步。Van 验收。
+- DEV-PR856-BOM 按真实规格、货主和可用量展开配方并复核报价。DEV-PR856-BATCH 预订可用量、齐料分批与前道生产衔接。DEV-PR856-FEE 工序、组合价、厂供用料与分批锁价结算。DEV-PR856-PORTAL 员工履约台与小程序试算、批次和进度。
+- 交付范围为 develop、main 及生产，达雅 V5 保持不变，正式费率由 Van 另行配置。验收命令和证据见 orderapp-remote/docs/acceptance/2026-12-29-processing-batches.md。Go 102 个测试包、Vue 2401 项和构建、小程序 890 项和类型检查通过，隔离数据库验证生产至出账，Chrome 使用本地模拟数据验收。合并与生产部署以远端提交和发布记录为准，微信发布和业务验收单独确认。
+
 ### PR-854-MINI-PROCESSING-FIXES
 
 - 分支 codex/daya-mini-fixes，目标 develop 和开发环境。Van 验收。处理代加工小程序检查第 2 至 10 项，保留现有豆袋价格设置。

@@ -144,3 +144,12 @@ func TestMiniRoastQuantitySelection(t *testing.T) {
 	}
 	miniRoastRequest(t, fakeService{}, http.MethodPost, "/preview", strings.Replace(body, "3500", "3500.1", 1), true, http.StatusBadRequest)
 }
+
+func TestMiniDynamicProcessingPreservesRevision(t *testing.T) {
+	var cmd app.CreateProcessingRequestCommand
+	miniRoastRequest(t, fakeService{processingCmd: &cmd}, http.MethodPost, "/preview", `{"work_order_type_id":9,"type_version_id":12,"product_id":21,"bom_spec_id":302,"qty":10,"dynamic_processing":true,"plan_revision":"check-35"}`, true, 200)
+	raw, _ := json.Marshal(cmd.ProcessingWorkOrderInput)
+	if !strings.Contains(string(raw), `"dynamic_processing":true`) || !strings.Contains(string(raw), `"plan_revision":"check-35"`) {
+		t.Fatalf("lost dynamic input: %s", raw)
+	}
+}

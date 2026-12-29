@@ -14,6 +14,7 @@ import CustomerProcessingCharges from '../components/CustomerProcessingCharges.v
 import InventoryDetail from '../pages/customer-inventory-detail/customer-inventory-detail.vue'
 import CustomerProcessingPanel from '../components/CustomerProcessingPanel.vue'
 import CustomerRoastOrder from '../components/CustomerRoastOrder.vue'
+import CustomerProcessingPlan from '../components/CustomerProcessingPlan.vue'
 import CustomerWorkOrderForm from '../components/CustomerWorkOrderForm.vue'
 import CustomerWorkOrderReceipt from '../components/CustomerWorkOrderReceipt.vue'
 import CustomerProcessingQuote from '../components/CustomerProcessingQuote.vue'
@@ -78,6 +79,7 @@ clientRender(CustomerProcessingCharges, '../components/CustomerProcessingCharges
 clientRender(InventoryDetail, '../pages/customer-inventory-detail/customer-inventory-detail.vue')
 clientRender(CustomerProcessingPanel, '../components/CustomerProcessingPanel.vue')
 clientRender(CustomerRoastOrder, '../components/CustomerRoastOrder.vue')
+clientRender(CustomerProcessingPlan, '../components/CustomerProcessingPlan.vue')
 clientRender(CustomerWorkOrderForm, '../components/CustomerWorkOrderForm.vue')
 clientRender(CustomerProcessingQuote, '../components/CustomerProcessingQuote.vue')
 clientRender(ProcessingProducts, '../pages/customer-processing-products/customer-processing-products.vue')
@@ -766,6 +768,136 @@ describe('processing customer delivery and supply', () => {
       expect(text(view.root)).toContain(failed?'重新加载库存':'工单记录')
       expect(text(view.root)).toContain('生产')
       expect(uni.navigateTo).not.toHaveBeenCalled()
+    } finally {view.app.unmount()}
+  })
+})
+
+describe('PR856 按规格匹配的生产需求', () => {
+  const product = {...privateCatalogProduct,dynamic_processing:true,roast_downstream:true,output_unit:'盒',spec_name:'10袋装'}
+  const plan = {revision:'snapshot-A',output_operation:'成品装盒',unit:'盒',target_qty:10,ready_qty:6,pending_qty:4,batches:[],nodes:[
+    {name:'挂耳包',depth:0,unit:'袋',required:100,available:20,used:20,produce:80,shortage:0,operation:'制袋',owner_type:'customer'},
+    {name:'外袋',depth:1,unit:'个',required:80,available:40,used:40,produce:0,shortage:40,operation:'',owner_type:'factory'},
+  ]}
+  const quote = {template_name:'隔离计费',version_no:12,total_amount:32,lines:[{fee_name:'制袋＋装盒',base_quantity:8,billing_unit:'盒',unit_price:4,amount:32}]}
+  it('允许动态挂耳从商品页发起，提交完整目标并绑定核料版本，客户库存只读', async () => {
+    api.types.mockResolvedValue({rows:[product]})
+    api.quote.mockResolvedValue({can_submit:true,materials_ready:false,processing_plan:plan,pricing_quote:quote})
+    api.create.mockResolvedValue({id:22,request_no:'PJ-22'})
+    const menu=mount(ProcessingProducts,{},['processing'])
+    try {
+      await openPage({})
+      expect(text(menu.root)).toContain('生产')
+    } finally {menu.app.unmount();hooks.load.length=0;hooks.show.length=0}
+    const view=mount(ProcessingCreate,{},['processing'])
+    useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+    try {
+      await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+      const inputs=find(view.root,n=>n.type==='input')
+      expect(inputs.length).toBe(1)
+      inputs[0].props['onUpdate:modelValue']('10')
+      await vi.waitFor(()=>expect(text(view.root)).toContain('BOM 依赖与库存'))
+      expect(text(view.root)).toMatch(/挂耳包.*20 袋.*80 袋.*外袋.*缺 40 个/s)
+      expect(text(view.root)).toContain('当前可做 6 / 10 盒')
+      expect(text(view.root)).toMatch(/本单工序.*制袋.*成品装盒.*10 盒/s)
+      expect(text(view.root)).not.toMatch(/隔离计费|¥|补足缺料后再提交/)
+      expect(api.quote.mock.calls[0][1]).toMatchObject({dynamic_processing:true,qty:10,bom_spec_id:193})
+      expect(api.quote.mock.calls[0][1]).not.toHaveProperty('plan_revision')
+      const submit=find(view.root,n=>n.type==='button' && text(n)==='确认提交')[0]
+      click(submit);click(submit);await settle()
+      expect(api.create).toHaveBeenCalledTimes(1)
+      expect(api.create.mock.calls[0][1]).toEqual({...api.quote.mock.calls[0][1],plan_revision:'snapshot-A'})
+    } finally {view.app.unmount()}
+  })
+  it('没有核料版本不能提交；费用权限允许按后端数量显示组合分摊', async () => {
+    api.quote.mockResolvedValue({can_submit:true,processing_plan:{...plan,revision:''},pricing_quote:quote})
+    const view=mount(CustomerWorkOrderForm,{token:'isolated',product:{...product,roast_downstream:false},showFees:true})
+    try {
+      find(view.root,n=>n.type==='input')[0].props['onUpdate:modelValue']('10')
+      await vi.waitFor(()=>expect(text(view.root)).toContain('制袋＋装盒'))
+      expect(text(view.root)).toContain('8 盒')
+      expect(text(view.root)).toContain('分摊')
+      const submit=find(view.root,n=>n.type==='button' && text(n)==='确认提交')[0]
+      expect(submit.props.disabled).toBe(true)
+      click(submit);await settle()
+      expect(api.create).not.toHaveBeenCalled()
+    } finally {view.app.unmount()}
+  })
+  it('客户详情只读分批进度，不向无费用权限账号显示已锁报价',async()=>{
+    api.processingDetail.mockResolvedValue({request:{id:22,request_no:'PJ-22',status:'pending',pricing_quote:quote,
+      processing_plan:{...plan,pending_qty:0,closed_qty:4,ready_qty:0,batches:[{id:23,qty:6,status:'completed',request_no:'PJ-23'}]}}})
+    const view=mount(ProcessingDetail,{},['processing'])
+    try {
+      await openPage({id:'22'})
+      expect(text(view.root)).toMatch(/已结束 4 盒.*PJ-23.*6 盒/s)
+      click(find(view.root,n=>n.type==='button' && text(n).includes('PJ-23'))[0])
+      expect(uni.navigateTo).toHaveBeenCalledWith({url:'/pages/processing-request-detail/processing-request-detail?id=23'})
+      expect(text(view.root)).not.toMatch(/核料并安排|结束剩余需求|隔离计费|¥/)
+    } finally {view.app.unmount()}
+  })
+  it('可切换到原烘焙模式，旧目标试算不可串入批次', async()=>{
+    api.types.mockResolvedValue({rows:[{...product,roast_required:true,roast_downstream:false}]})
+    api.quote.mockResolvedValue({can_submit:false,roast_batch:{capacity_g:[4000],options:[]}})
+    const view=mount(ProcessingCreate)
+    useProcessingProductStartStore(view.pinia).stage(901,{typeID:42,versionID:12,productID:27,specID:193})
+    try {
+      await openPage({work_order_type_id:'42',type_version_id:'12',product_id:'27',bom_spec_id:'193'})
+      expect(text(view.root)).toContain('按成品目标')
+      click(find(view.root,n=>n.type==='button' && text(n)==='按烘焙批次')[0])
+      await settle()
+      expect(text(view.root)).toContain('烘焙数量')
+      expect(api.quote.mock.calls.at(-1)?.[1]).not.toHaveProperty('dynamic_processing')
+    } finally {view.app.unmount()}
+  })
+
+  it('母单显示实际累计入库、待补及快照数量，不把各批计划数当入库数', async()=>{
+    const order={id:22,request_no:'PJ-22',status:'awaiting_materials',actual_inbound_qty:3,
+      processing_plan:{...plan,snapshot_qty:4,ready_qty:0,batches:[{id:23,qty:6,status:'planned',request_no:'PJ-23'}]}}
+    api.processing.mockResolvedValue({rows:[order]})
+    const list=mount(CustomerProcessingPanel,{token:'isolated',customerId:901})
+    try {
+      await settle()
+      expect(text(list.root)).toMatch(/待补料.*待安排 4 盒.*累计入库 3 盒/s)
+    } finally { list.app.unmount() }
+    api.processingDetail.mockResolvedValue({request:order})
+    const view=mount(ProcessingDetail,{},['processing'])
+    try {
+      await openPage({id:'22'})
+      expect(text(view.root)).toContain('累计入库 3 盒')
+      expect(text(view.root)).toMatch(/待补料.*待安排 4 盒.*PJ-23.*已排产.*本单工序.*成品装盒.*4 盒/s)
+    } finally {view.app.unmount()}
+  })
+  it('齐料直排不会跳转自己，锁价子批次沿用提交报价',async()=>{
+    api.processingDetail.mockResolvedValue({request:{id:22,request_no:'PJ-22',status:'planned',pricing_quote:quote,
+      processing_plan:{...plan,pending_qty:0,batches:[{id:22,qty:10,status:'planned',request_no:'PJ-22'}]}}})
+    const view=mount(ProcessingDetail)
+    try {
+      await openPage({id:'22'})
+      expect(find(view.root,n=>n.type==='button' && text(n).includes('PJ-22'))).toHaveLength(0)
+      expect(text(view.root)).toContain('已排产')
+      api.processingDetail.mockResolvedValue({request:{id:23,request_no:'PJ-23',status:'planned',pricing_quote:{...quote,dynamic_processing:true}}})
+      await openPage({id:'23'})
+      expect(text(view.root)).toMatch(/已锁价.*制袋＋装盒.*分摊/s)
+    } finally {view.app.unmount()}
+  })
+
+  it.each([
+    {actual:9,pending:1,closed:0,extra:0},
+    {actual:0,pending:10,closed:0,extra:0},
+    {actual:9,pending:0,closed:1,extra:0},
+    {actual:9,pending:0,closed:0,extra:1},
+    {actual:8,pending:1,closed:0,extra:1},
+  ])('已完工批次区分计划和实际入库，按全单余量提示 $actual / $pending / $closed / $extra',({actual,pending,closed,extra})=>{
+    const batches=[{id:22,qty:10,actual_qty:actual,status:'completed',request_no:'PJ-22'}]
+    if(extra)batches.push({id:23,qty:extra,actual_qty:extra,status:'completed',request_no:'PJ-23'})
+    const view=mount(CustomerProcessingPlan,{plan:{...plan,pending_qty:pending,closed_qty:closed,batches},snapshot:true,requestId:22})
+    try {
+      const body=text(view.root)
+      expect(body).toContain('计划 10 盒')
+      expect(body).toContain('实际入库 '+actual+' 盒')
+      if(pending)expect(body).toContain('全单合计待安排 '+pending+' 盒')
+      else expect(body).not.toMatch(/少于计划|合计待安排/)
+      if(closed)expect(body).toContain('已结束 1 盒')
+      if(extra)expect(body).toContain('实际入库 1 盒')
     } finally {view.app.unmount()}
   })
 })

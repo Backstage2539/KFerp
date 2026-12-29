@@ -86,6 +86,17 @@ func (r Repository) addProcessingServiceMetricsTx(ctx context.Context, tx pgx.Tx
 					rows.Close()
 					return fmt.Errorf("合并工单的原始计价单位或工序不同")
 				}
+				if quote.DynamicProcessing {
+					rows.Close()
+					return fmt.Errorf("动态加工申请缺少递归工单关联，请核对加工申请")
+				}
+				if app.DynamicProcessingEnabled(rules) {
+					for _, line := range quote.Lines {
+						if line.LineNo == no {
+							m.LockedLines = append(m.LockedLines, line)
+						}
+					}
+				}
 				priceItem = it
 				haveQuote = true
 			}

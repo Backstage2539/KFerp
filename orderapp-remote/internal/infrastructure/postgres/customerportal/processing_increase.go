@@ -23,7 +23,7 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 	}
 	var isRoast, pairedProduction bool
 	var workID int64
-	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id, r.roast_plan IS NOT NULL,
+	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT i.linked_work_order_id, r.roast_plan IS NOT NULL OR to_jsonb(r)->>'dynamic_plan' IS NOT NULL,
  EXISTS(SELECT 1 FROM %[1]s.production_plans p WHERE p.id=i.production_plan_id AND p.source_type='customer_processing') FROM %[1]s.processing_job_request_items i JOIN %[1]s.processing_job_requests r ON r.id=i.request_id AND r.customer_id=$1 WHERE r.id=$2 AND i.id=$3`, r.schema), cmd.CustomerID, cmd.RequestID, cmd.ItemID).Scan(&workID, &isRoast, &pairedProduction); err != nil {
 		if err == pgx.ErrNoRows {
 			return empty, fmt.Errorf("找不到这张客户工单")

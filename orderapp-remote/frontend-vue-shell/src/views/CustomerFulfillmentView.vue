@@ -471,7 +471,7 @@ const groupedProcessingProducts = computed(() => {
     if (!groups.has(row.product_id)) groups.set(row.product_id, { product_id: row.product_id, product_name: row.product_name, specs: [] })
     const group = groups.get(row.product_id)
     group.specs.push(row)
-    if (!row.roast_downstream) group.canProduce = true
+    if (row.dynamic_processing || !row.roast_downstream) group.canProduce = true
   }
   return [...groups.values()].filter(row => row.canProduce || canDispatchProduct.value)
 })

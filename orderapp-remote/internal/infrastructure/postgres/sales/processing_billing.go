@@ -61,6 +61,8 @@ func (r Repository) ListProcessingBillingCandidates(ctx context.Context, custome
 		LEFT JOIN %s.processing_billing_work_orders bwo ON bwo.work_order_id=wo.id AND bwo.run_kind='standard'
 			%s
 		WHERE d.customer_id=$1 AND wo.status='completed'
+		  AND (to_jsonb(wo)->'sales_spec_snapshot_json'->>'processing_recursive_request_id' IS NULL
+		       OR COALESCE((to_jsonb(wo)->>'processing_request_item_id')::bigint,0)>0)
 		ORDER BY wo.id,d.id
 	`, quoteCols, r.schema, r.schema, r.schema, r.schema, quoteJoin)
 	var hasPurchased bool
@@ -373,6 +375,26 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 			preview.TotalAmount = roundProcessingBillingMoney(preview.TotalAmount + fee)
 			continue
 		}
+		var product, spec int64
+		var recursive bool
+		if salesapp.DynamicProcessingEnabled(rules) {
+			err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(wo.product_id,0),COALESCE((to_jsonb(wo)->>'bom_spec_id')::bigint,0),
+			  to_jsonb(wo)->'sales_spec_snapshot_json'->>'processing_recursive_request_id' IS NOT NULL
+			  FROM %s.work_orders wo WHERE wo.id=$1`, r.schema), workOrderID).Scan(&product, &spec, &recursive)
+			if err != nil {
+				return salesapp.ProcessingBillingPreview{}, err
+			}
+		}
+		if recursive {
+			metrics, lines, subtotal, err := r.dynamicProcessingBillingTx(ctx, tx, customerID, workOrderID, template.CurrentVersionID, rules)
+			if err != nil {
+				return salesapp.ProcessingBillingPreview{}, err
+			}
+			preview.WorkOrders = append(preview.WorkOrders, metrics)
+			preview.Lines = append(preview.Lines, lines...)
+			preview.TotalAmount = roundProcessingBillingMoney(preview.TotalAmount + subtotal)
+			continue
+		}
 		metrics, err := r.processingBillingMetricsTx(ctx, tx, customerID, workOrderID)
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
@@ -387,9 +409,16 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
+		applicable, err = salesapp.SingleProductProcessingRules(product, spec, metrics.Operations, applicable)
+		if err != nil {
+			return salesapp.ProcessingBillingPreview{}, err
+		}
 		lines, subtotal, err := salesapp.CalculateProcessingBillingLines(metrics, applicable)
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
+		}
+		if len(metrics.LockedLines) > 0 {
+			subtotal = salesapp.ApplyProcessingLocks(lines, metrics.LockedLines)
 		}
 		if len(lines) == 0 && !roast {
 			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s 没有匹配的计费工序，请核对价目模板", metrics.WorkOrderNo)

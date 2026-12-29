@@ -94,21 +94,7 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		}
 		quote.TemplateID = id
 	}
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.name,v.id,v.version_no FROM %[1]s.outsource_templates t JOIN %[1]s.outsource_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND (($2::bigint>0 AND v.id=$2) OR ($2=0 AND t.active AND v.status='published')) ORDER BY v.version_no DESC LIMIT 1`, r.schema), quote.TemplateID, quote.TemplateVersionID).Scan(&quote.TemplateName, &quote.TemplateVersionID, &quote.VersionNo); err != nil {
-		if prepared.PrivateProduct && errors.Is(err, pgx.ErrNoRows) {
-			return prepared, app.ProcessingPricingConfigurationError{Reason: "客户代加工费用模板没有可用版本，请联系工厂"}
-		}
-		return prepared, fmt.Errorf("无有效加工价目版本: %w", err)
-	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,fee_type,name,basis,unit_price,pricing_json FROM %s.outsource_template_rules WHERE version_id=$1 ORDER BY sort_order,id`, r.schema), quote.TemplateVersionID)
-	if err != nil {
-		return prepared, err
-	}
-	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sales.OutsourceTemplateRule, error) {
-		var rule sales.OutsourceTemplateRule
-		err := row.Scan(&rule.ID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.ProcessingRulePricing)
-		return rule, err
-	})
+	rules, err := r.loadProcessingRulesTx(ctx, tx, &quote, prepared.PrivateProduct)
 	if err != nil {
 		return prepared, err
 	}
@@ -193,7 +179,11 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		quote.Items = append(quote.Items, frozenItem)
 		applicable := false
 		processingMatched := false
-		for _, rule := range rules {
+		itemRules, err := sales.SingleProductProcessingRules(item.ProductID, item.BomSpecID, m.Operations, rules)
+		if err != nil {
+			return prepared, app.ProcessingPricingConfigurationError{Reason: err.Error()}
+		}
+		for _, rule := range itemRules {
 			if prepared.Roast != nil && rule.OperationID == 0 {
 				if i != 0 && (rule.Basis == sales.BillingBasisFixedPerWorkOrder || rule.Basis == sales.BillingBasisActualInputKG) || m.ActualUnits == 0 && (rule.Basis == sales.BillingBasisActualOutputKG || rule.Basis == sales.BillingBasisActualUnits) {
 					processingMatched = true
@@ -247,4 +237,26 @@ func (r Repository) refreshProcessingRequestQuoteTx(ctx context.Context, tx pgx.
 		return fmt.Errorf("申请价格版本已变化")
 	}
 	return err
+}
+
+func (r Repository) loadProcessingRulesTx(ctx context.Context, tx pgx.Tx, quote *sales.ProcessingQuote, private bool) ([]sales.OutsourceTemplateRule, error) {
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT t.name,v.id,v.version_no FROM %[1]s.outsource_templates t JOIN %[1]s.outsource_template_versions v ON v.template_id=t.id WHERE t.id=$1 AND (($2::bigint>0 AND v.id=$2) OR ($2=0 AND t.active AND v.status='published')) ORDER BY v.version_no DESC LIMIT 1`, r.schema), quote.TemplateID, quote.TemplateVersionID).Scan(&quote.TemplateName, &quote.TemplateVersionID, &quote.VersionNo); err != nil {
+		if private && errors.Is(err, pgx.ErrNoRows) {
+			return nil, app.ProcessingPricingConfigurationError{Reason: "客户代加工费用模板没有可用版本，请联系工厂"}
+		}
+		return nil, fmt.Errorf("无有效加工价目版本: %w", err)
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,fee_type,name,basis,unit_price,pricing_json FROM %s.outsource_template_rules WHERE version_id=$1 ORDER BY sort_order,id`, r.schema), quote.TemplateVersionID)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sales.OutsourceTemplateRule, error) {
+		var rule sales.OutsourceTemplateRule
+		err := row.Scan(&rule.ID, &rule.FeeType, &rule.Name, &rule.Basis, &rule.UnitPrice, &rule.ProcessingRulePricing)
+		return rule, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rules, nil
 }

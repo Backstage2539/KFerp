@@ -23,3 +23,4 @@ button:disabled { cursor: not-allowed; opacity: .55; }.primary { background: #1f
 .empty { color: #777; padding: 12px; border: 1px dashed #d7d0c8; border-radius: 6px; }.muted { color: #666; }.error, .ok { border-radius: 6px; padding: 9px; margin-bottom: 12px; }.error { background: #fff0f0; border: 1px solid #e6b7b7; color: #8a1f1f; }.ok { background: #f0fff0; border: 1px solid #b7d9b7; color: #246024; }
 .permission-note { display: grid; justify-items: start; gap: 8px; }
 @media (max-width: 900px) { .page { padding: 12px; }.form-grid, .rule-row { grid-template-columns: 1fr; }.check { padding-top: 0; }.compact { justify-self: start; }.panel-head { align-items: flex-start; } }
+.batch-summary { margin-bottom: 10px; padding: 10px 12px; background: #faf7f2; border-left: 3px solid #94623f; border-radius: 4px; font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
