@@ -18,9 +18,9 @@
 
 ### PR-861-FULFILLMENT-FIXED-FEE
 
-- 分支 codex/fulfillment-fixed-fee，目标 develop 和开发环境。Van 验收。
+- 分支 codex/fulfillment-fixed-fee，按 Van 追加要求，与最新 develop 合并后同步 main 并发布生产环境，业务验收由 Van 确认。
 - DEV-PR861-FORM 库存代发和现做现发直接改值，保留未改字段继承和全部恢复默认。DEV-PR861-FEE 客户和共享默认移除按包装件服务费，新单只按每单固定费计算，保留历史快照。
-- Go 单元及 HTTP 7 项、隔离数据库 14 项、常规 102 个 Go 测试包，Vue 2,422 项及构建、Chrome 四种宽度、小程序类型检查及 890 项通过。待合并与部署开发环境 ERP。见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-fixed-fee.md。
+- Go 单元及 HTTP 7 项、隔离数据库及相关订单回归 42 项、常规 102 个 Go 测试包，Vue 2,427 项及构建、Chrome 四种宽度、小程序类型检查及 891 项、生产配置 36 页包校验通过。微信不上传或发布。见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-fixed-fee.md。
 
 ### PR-860-PENDING-PROCESSING
 
