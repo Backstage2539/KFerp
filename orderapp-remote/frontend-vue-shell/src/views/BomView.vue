@@ -284,43 +284,48 @@
                 </div>
                 <div class="spec-variant-components">
                   <strong>包材与其他组件</strong>
-                  <p :class="['recipe-mode-hint', { warn: templateVariantRecipeMode(variant) === 'mixed_legacy' }]">
-                    本规格配方模式：{{ templateVariantRecipeModeLabel(variant) }}。商品组件只能使用固定用量；物料固定用量必须使用该物料的库存单位。
+                  <p v-if="selectedSpecTemplateVersion.status === 'draft'" class="spec-warehouse-help">
+                    选仓后直接选择对象。清除仓库筛选可从档案选择，筛选不指定领料仓。
+                    <span v-if="!templateOwnerID">使用客户包材，请先复制或新建模板到对应客户。</span>
                   </p>
-                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row" :class="{ 'has-product': item.component_type === 'product' }">
-                    <select v-model="item.component_type" :disabled="selectedSpecTemplateVersion.status !== 'draft'" @change="syncTemplateVariantItemComponentType(variantIndex, itemIndex)">
-                      <option value="material">物料</option>
-                      <option value="product" :disabled="templateVariantProductComponentDisabled(variant, item)">商品组件</option>
-                    </select>
-                    <SearchableSelect
-                      v-if="item.component_type === 'product'"
-                      v-model="item.component_product_id"
-                      :options="templateProductOptions"
-                      :option-label="optionLabel"
-                      :option-meta="optionMeta"
-                      :option-value="optionNumericValue"
-                      placeholder="选择商品"
-                      empty-text="没有可用商品组件"
-                      :disabled="selectedSpecTemplateVersion.status !== 'draft'"
-                      @update:model-value="loadTemplateComponentProductSpecs(variantIndex, itemIndex, $event)" />
-                    <SearchableSelect
-                      v-else
-                      v-model="item.material_id"
-                      :options="templateMaterialOptions"
-                      :option-label="materialOptionLabel"
-                      :option-value="optionNumericValue"
-                      placeholder="选择物料"
-                      empty-text="没有匹配物料"
-                      :disabled="selectedSpecTemplateVersion.status !== 'draft'"
-                      @update:model-value="syncTemplateVariantItemMaterial(variantIndex, itemIndex)" />
-                    <select
-                      v-if="item.component_type === 'product'"
-                      v-model.number="item.component_bom_spec_id"
-                      :disabled="selectedSpecTemplateVersion.status !== 'draft' || !item.component_product_id || item.component_bom_spec_loading"
-                      @change="syncTemplateVariantItemBomSpec(variantIndex, itemIndex)">
-                      <option :value="0">请选择已发布规格</option>
-                      <option v-for="spec in item.component_bom_spec_options" :key="spec.bom_spec_id" :value="spec.bom_spec_id">{{ componentBomSpecOptionLabel(spec) }}</option>
-                    </select>
+                  <p :class="['recipe-mode-hint', { warn: templateVariantRecipeMode(variant) === 'mixed_legacy' }]">
+                    {{ templateVariantRecipeModeLabel(variant) }}<template v-if="templateVariantProductComponentDisabled(variant)">。比例模式只可选择物料。</template>
+                  </p>
+                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row">
+                    <div v-if="selectedSpecTemplateVersion.status === 'draft'" class="spec-object-fields">
+                      <SearchableSelect
+                        :model-value="item.warehouse_filter"
+                        class="spec-material-warehouse"
+                        :options="warehouses || []"
+                        :option-label="warehouse => warehouse.label"
+                        option-value="code" empty-value=""
+                        preserve-selection-on-search
+                        placeholder="按仓库筛选"
+                        :empty-text="warehouseEmptyText"
+                        @open="loadWarehouses"
+                        @update:model-value="changeTemplateWarehouse(item, $event)" />
+                      <SearchableSelect
+                        :key="item.warehouse_filter"
+                        :model-value="templateObjectKey(item)"
+                        class="spec-object-picker spec-material-picker"
+                        :options="objectChoices(item, templateVariantProductComponentDisabled(variant))"
+                        :option-label="option => option.label"
+                        option-value="value" empty-value=""
+                        preserve-selection-on-search
+                        placeholder="选择对象"
+                        :empty-text="item.warehouse_filter && !objectChoices(item, templateVariantProductComponentDisabled(variant)).length ? '此仓暂无可选对象，清除仓库筛选可按档案选择。' : '没有匹配对象'"
+                        @update:model-value="selectTemplateObject(variant, item, $event)" />
+                      <select
+                        v-if="item.component_type === 'product' && !item.warehouse_filter"
+                        v-model.number="item.component_bom_spec_id"
+                        class="spec-archive-spec" aria-label="选择已发布规格"
+                        :disabled="!item.component_product_id || item.component_bom_spec_loading"
+                        @change="syncTemplateVariantItemBomSpec(variantIndex, itemIndex)">
+                        <option :value="0">{{ item.component_bom_spec_loading ? '加载规格中…' : '请选择已发布规格' }}</option>
+                        <option v-for="spec in item.component_bom_spec_options" :key="spec.bom_spec_id" :value="spec.bom_spec_id">{{ componentBomSpecOptionLabel(spec) }} · #{{ spec.bom_spec_id }}</option>
+                      </select>
+                    </div>
+                    <span v-else>{{ templateObjectSummary(item) }}</span>
                     <select
                       v-model="item.consume_unit"
                       :disabled="selectedSpecTemplateVersion.status !== 'draft' || templateVariantItemConsumeUnitLocked(variant, item)"
@@ -330,8 +335,12 @@
                     <input v-if="item.consume_unit === 'ratio_pct'" v-model.number="item.ratio_pct" type="number" min="0.01" max="100" step="0.01" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <input v-else v-model.number="item.qty_per_unit" type="number" min="0.001" step="0.001" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="text-button danger-text" type="button" @click="removeTemplateVariantItem(variantIndex, itemIndex)">删除</button>
-                    <small v-if="item.requires_replacement || (item.component_type === 'material' && !Number(item.material_id))" class="spec-component-identity">待替换：{{ item.component_name || '包材' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
-                    <small v-else-if="item.component_type === 'material' && Number(item.material_id)" class="spec-component-identity">{{ materialOptionLabel(materialByID(item.material_id) || { id: item.material_id, name: item.component_name, code: item.component_code, owner_customer_id: item.owner_customer_id }) }}</small>
+                    <small v-if="outsideWarehouse(item)" class="warn spec-component-identity" role="status">
+                      此仓未匹配到当前选择，保存仍会使用原对象。
+                      <button type="button" class="text-button" @click="changeTemplateWarehouse(item, '')">清除仓库筛选</button>
+                    </small>
+                    <small v-if="item.requires_replacement" class="spec-component-identity warn">待替换：{{ item.component_name || '组件' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
+                    <small v-else-if="selectedSpecTemplateVersion.status === 'draft' && (item.material_id || item.component_product_id)" class="spec-component-identity">{{ templateObjectSummary(item) }}</small>
                   </div>
                   <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="secondary compact-action" type="button" @click="addTemplateVariantItem(variantIndex)">添加组件</button>
                 </div>
@@ -605,10 +614,7 @@
                 <h3>规格组</h3>
                 <p class="muted left">当前版本包含 {{ bomVariants.length }} 个 BOM 专属规格；规格、路线和配方统一保存，发布仍单独操作。</p>
               </div>
-              <div v-if="canEditCurrentBomItems" class="inline-actions">
-                <button class="secondary compact-action" type="button" :disabled="loading" @click="addProductionBomDraftVariant">添加规格</button>
-                <button class="text-button danger-text" type="button" :disabled="loading || bomVariants.length <= 1 || !selectedBomVariant" @click="removeProductionBomDraftVariant">删除该规格</button>
-              </div>
+              <button v-if="canEditCurrentBomItems" class="secondary compact-action" type="button" :disabled="loading" @click="addProductionBomDraftVariant">添加规格</button>
             </div>
             <p v-if="selectedProductionBomVersion?.source_spec_template_id" class="muted left">
               来源模板 {{ selectedProductionBomVersion.source_spec_template_version_no }}
@@ -667,14 +673,27 @@
               </div>
             </div>
             <div class="bom-variant-tabs">
-              <button
+              <div
                 v-for="variant in bomVariants"
                 :key="variant.local_key || variant.bom_variant_id || variant.id || variant.spec_key"
-                :class="['secondary', { active: Number(selectedBomVariant?.bom_variant_id || selectedBomVariant?.id || 0) === Number(variant.bom_variant_id || variant.id || 0) }]"
-                type="button"
-                @click="selectBomVariant(variant)">
-                {{ variant.name || variant.spec_name || variant.spec_key }} · 1 {{ variant.inventory_unit }}<template v-if="variant.is_default"> · 默认</template>
-              </button>
+                class="bom-variant-tab">
+                <button
+                  type="button"
+                  class="secondary"
+                  :class="{ active: selectedBomVariant === variant }"
+                  :aria-pressed="selectedBomVariant === variant"
+                  @click="selectBomVariant(variant)">
+                  {{ variant.name || variant.spec_name || variant.spec_key }} · 1 {{ variant.inventory_unit }}<template v-if="variant.is_default"> · 默认</template>
+                </button>
+                <button
+                  v-if="canEditCurrentBomItems"
+                  type="button"
+                  class="bom-variant-remove"
+                  :aria-label="`删除规格 ${variant.name || variant.spec_name || variant.spec_key}`"
+                  :title="bomVariants.length <= 1 ? '至少保留一个规格' : '删除规格'"
+                  :disabled="loading || bomVariants.length <= 1"
+                  @click="removeProductionBomDraftVariant(variant)">×</button>
+              </div>
             </div>
             <div v-if="canEditCurrentBomItems" data-bom-template-feedback aria-live="polite">
               <div v-if="error" class="error">{{ error }}</div>
@@ -690,10 +709,6 @@
                 <input v-model.trim="selectedBomVariant.name" :disabled="!canEditCurrentBomItems" @input="markBomWorkspaceDirty" />
               </label>
               <label>
-                <span>新条码（可选）</span>
-                <input v-model.trim="selectedBomVariant.barcode" :disabled="!canEditCurrentBomItems" placeholder="不沿用旧子 SKU 条码" @input="markBomWorkspaceDirty" />
-              </label>
-              <label>
                 <span>库存单位</span>
                 <select v-model="selectedBomVariant.inventory_unit" :disabled="!canEditCurrentBomItems" @change="markBomWorkspaceDirty">
                   <option value="">请选择</option>
@@ -702,10 +717,6 @@
                 <small>规格一经发布，库存单位不可修改；变更单位请新增规格。</small>
               </label>
               <LogisticsWeightEditor :key="selectedBomVariant.bom_variant_id || selectedBomVariant.id || selectedBomVariant.local_key || selectedBomVariant.spec_key" v-model="selectedBomVariant.logistics_weight_g" :inventory-unit="selectedBomVariant.inventory_unit" :disabled="!canEditCurrentBomItems" @update:model-value="markBomWorkspaceDirty" />
-              <label>
-                <span>排序</span>
-                <input v-model.number="selectedBomVariant.sort_order" type="number" min="0" step="1" :disabled="!canEditCurrentBomItems" @input="markBomWorkspaceDirty" />
-              </label>
               <div class="identity-action-cell">
                 <span class="identity-action-spacer" aria-hidden="true">操作</span>
                 <button v-if="!selectedBomVariant.is_default" class="secondary compact-action" type="button" :disabled="!canEditCurrentBomItems" @click="makeSelectedBomVariantDefault">设为默认规格</button>
@@ -877,6 +888,7 @@
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { useTemplateWarehouses, templateObjectKey, templateProductLabel } from '../lib/bom-template-warehouses.js'
 import { restoreTemplateSpecSelection } from '../lib/product-creator-spec-selection.js'
 import { fetchAllCustomerOptions } from '../api/view-context.js'
 import { ownershipFilterOptions, ownershipFilterOptionLabel, ownershipFilterValue, ownerIDForFilter } from '../lib/ownership-filter.js'
@@ -947,6 +959,8 @@ const selectedSpecTemplateDetail = ref(null)
 const selectedSpecTemplateVersionID = ref(0)
 const templateDraftVariants = ref([])
 const selectedBomVariantID = ref(0)
+// 删除后再添加时，不能复用本次载入的规格身份。
+let loadedBomSpecKeys = []
 const reapplySpecTemplateVersionID = ref(0)
 const reapplyTemplateSpecs = ref([])
 const reapplySelectedSpecKeys = ref([])
@@ -1248,6 +1262,8 @@ const templateMaterialOptions = computed(() => {
     return materialOwnerID === 0 || (ownerID > 0 && materialOwnerID === ownerID)
   })
 })
+const { warehouses, loadWarehouses, warehouseEmptyText, objectChoices, outsideWarehouse } =
+  useTemplateWarehouses(templateOwnerID, selectedSpecTemplateVersionID, templateMaterialOptions, templateProductOptions, templateOwnerLabel)
 const reapplyMainInputReady = computed(() => reapplyMainInputComponentType.value === 'product'
   ? Number(reapplyMainInputProductID.value || 0) > 0 && Number(reapplyMainInputBomSpecID.value || 0) > 0
   : Number(reapplyMainInputMaterialID.value || 0) > 0)
@@ -1985,13 +2001,13 @@ function addProductionBomDraftVariant() {
     bom_spec_id: 0,
     local_key: `bom-variant-new-${Date.now()}-${Math.abs(localID)}`,
     code: '',
-    spec_key: nextSpecKey(bomVariants.value.map((variant) => String(variant.spec_key || '').trim()).filter(Boolean)),
+    spec_key: nextSpecKey([...loadedBomSpecKeys, ...bomVariants.value.map(row => row.spec_key)]),
     name: '',
     barcode: '',
     inventory_unit: inventoryUnit,
     logistics_weight_g: null,
     is_default: bomVariants.value.length === 0,
-    sort_order: bomVariants.value.length + 1,
+    sort_order: Math.max(0, ...bomVariants.value.map(row => Number(row.sort_order || 0))) + 1,
     material_loss_rate: 0,
     process_route_id: 0,
     process_route_name: '',
@@ -2029,22 +2045,17 @@ async function saveProductionBomDraftVariantGroup() {
   })
 }
 
-async function removeProductionBomDraftVariant() {
-  if (!canEditCurrentBomItems.value || bomVariants.value.length <= 1 || !selectedBomVariant.value) return
-  const selectedID = Number(selectedBomVariant.value.bom_variant_id || selectedBomVariant.value.id || 0)
-  const selectedSpecID = Number(selectedBomVariant.value.bom_spec_id || 0)
-  const remaining = bomVariants.value
-    .filter((variant) => {
-      const variantID = Number(variant.bom_variant_id || variant.id || 0)
-      if (selectedID !== 0) return variantID !== selectedID
-      return Number(variant.bom_spec_id || 0) !== selectedSpecID
-    })
-    .map((variant) => ({ ...variant, items: (variant.items || []).map((item) => ({ ...item })) }))
-  if (!remaining.some((variant) => variant.is_default === true)) remaining[0].is_default = true
-  productionBomDetail.value.variants = remaining
-  selectedBomVariantID.value = 0
-  bomWorkspaceDirty.value = true
-  ok.value = '已从当前草稿删除规格；点击“保存 BOM 草稿”后生效'
+function removeProductionBomDraftVariant(variant) {
+  const variants = bomVariants.value
+  if (loading.value || !canEditCurrentBomItems.value || variants.length <= 1) return
+  const index = variants.indexOf(variant)
+  if (index < 0) return
+  const wasSelected = selectedBomVariant.value === variant
+  variants.splice(index, 1)
+  if (variant.is_default) variants[0].is_default = true
+  if (wasSelected) selectBomVariant(variants[index] || variants[index - 1])
+  markBomWorkspaceDirty()
+  ok.value = '已从当前草稿删除规格，点击“保存 BOM 草稿”后生效'
 }
 
 async function loadReapplyTemplateSpecs() {
@@ -2345,6 +2356,7 @@ function openNewProductionBomRecord() {
   resetBomForm()
   ok.value = ''
   bomForm.mode = 'create'
+  loadedBomSpecKeys = []
   productionBomDetail.value = { variants: [], items: [] }
   bomDrawerOpen.value = true
   addProductionBomDraftVariant()
@@ -2575,13 +2587,18 @@ function templateVariantDraftItemFromAPI(item = {}, index = 0) {
   const componentType = ['product', 'finished_product'].includes(String(item.component_type || '').trim()) ? 'product' : 'material'
   return {
     ...item,
+    warehouse_filter: '',
     local_key: `template-item-${item.id || index}-${Date.now()}-${index}`,
     component_type: componentType,
     material_id: componentType === 'material' ? Number(item.material_id || 0) : 0,
     component_product_id: componentType === 'product' ? Number(item.component_product_id || 0) : 0,
     component_bom_spec_id: componentType === 'product' ? Number(item.component_bom_spec_id || 0) : 0,
     component_spec_g: 0,
-    component_bom_spec_options: [],
+    component_bom_spec_options: componentType === 'product' && Number(item.component_bom_spec_id) > 0 ? [{
+      bom_spec_id: Number(item.component_bom_spec_id),
+      name: item.component_bom_spec_name || item.component_spec_name || '历史规格',
+      inventory_unit: item.component_spec_unit || item.consume_unit,
+    }] : [],
     component_bom_spec_loading: false,
     consume_unit: String(item.consume_unit || '').trim(),
     qty_per_unit: Number(item.qty_per_unit || 0),
@@ -2645,12 +2662,18 @@ function templateVariantInventoryUnitOption(item = {}) {
   return value ? { value, label: unitLabel(value) } : null
 }
 
+function templateCanChooseRatio(variant, item) {
+  return item.component_type === 'material' && !variant.main_input_consume_unit && !variant.material_loss_rate_pct
+    && variant.items.every(other => other === item || !other.consume_unit)
+}
+
 function templateVariantItemConsumeUnitOptions(variant = {}, item = {}) {
   const mode = templateVariantRecipeMode(variant)
   if (normalizedMaterialLossRateFromPercent(variant.material_loss_rate_pct) > 0 || mode === 'ratio') {
     return item.component_type === 'product' ? [] : [ratioConsumeUnitOption]
   }
   const inventoryOption = templateVariantInventoryUnitOption(item)
+  if (inventoryOption && templateCanChooseRatio(variant, item)) return [inventoryOption, ratioConsumeUnitOption]
   if (item.component_type === 'product' || mode === 'fixed') return inventoryOption ? [inventoryOption] : []
   if (mode === 'mixed_legacy') {
     const current = String(item.consume_unit || '').trim()
@@ -2661,7 +2684,7 @@ function templateVariantItemConsumeUnitOptions(variant = {}, item = {}) {
 }
 
 function templateVariantItemConsumeUnitLocked(variant = {}, item = {}) {
-  return item.component_type === 'product' || templateVariantRecipeMode(variant) !== 'empty'
+  return !templateCanChooseRatio(variant, item) && (item.component_type === 'product' || templateVariantRecipeMode(variant) !== 'empty')
 }
 
 function templateVariantProductComponentDisabled(variant = {}) {
@@ -2710,24 +2733,42 @@ function syncTemplateVariantItemConsumeMode(variantIndex, itemIndex) {
   applyTemplateVariantRecipeMode(variant, chosenMode)
 }
 
-function syncTemplateVariantItemMaterial(variantIndex, itemIndex) {
-  const variant = templateDraftVariants.value[variantIndex]
-  const item = variant?.items?.[itemIndex]
-  if (!variant || !item) return
-  item.requires_replacement = false
-  item.component_type = 'material'
-  item.component_product_id = 0
-  item.component_bom_spec_id = 0
-  item.component_spec_g = 0
-  item.component_bom_spec_options = []
-  const mode = templateVariantRecipeMode(variant)
-  if (mode === 'ratio') {
-    item.consume_unit = 'ratio_pct'
-    item.qty_per_unit = 0
-  } else if (mode === 'fixed') {
-    item.consume_unit = templateVariantItemInventoryUnit(item)
-    item.ratio_pct = 0
+function templateObjectSummary(item) {
+  if (item.component_type === 'product') {
+    const product = productByID(item.component_product_id) || { id: item.component_product_id, name: item.component_name, product_code: item.component_code }
+    const spec = item.component_bom_spec_options.find(row => row.bom_spec_id === item.component_bom_spec_id)
+    return templateProductLabel(product, spec, templateOwnerLabel(product.owner_customer_id ?? product.customer_id ?? item.owner_customer_id))
   }
+  return materialOptionLabel(materialByID(item.material_id) || { id: item.material_id, name: item.component_name, code: item.component_code, owner_customer_id: item.owner_customer_id })
+}
+
+function changeTemplateWarehouse(item, code) {
+  if (item.warehouse_filter === code) return
+  item.warehouse_filter = code
+  if (!code && item.component_type === 'product') void loadTemplateComponentProductSpecs(item)
+}
+
+function selectTemplateObject(variant, item, key) {
+  const option = key && objectChoices(item, templateVariantProductComponentDisabled(variant)).find(row => row.value === key)
+  if (key && !option) return
+  const ratio = templateVariantRecipeMode(variant) === 'ratio'
+  const product = option?.type === 'product'
+  const spec = option?.spec
+  pendingTemplateSpecs.delete(item)
+  Object.assign(item, {
+    requires_replacement: false,
+    component_type: product ? 'product' : 'material',
+    material_id: product ? 0 : Number(option?.id || 0),
+    component_product_id: product ? option.id : 0,
+    component_bom_spec_id: spec?.bom_spec_id || 0,
+    component_bom_spec_options: spec ? [spec] : [],
+    component_bom_spec_loading: false,
+    component_spec_g: 0,
+  })
+  item.consume_unit = ratio ? 'ratio_pct' : templateVariantItemInventoryUnit(item)
+  if (ratio) item.qty_per_unit = 0
+  else item.ratio_pct = 0
+  if (product && !spec) void loadTemplateComponentProductSpecs(item)
 }
 
 function syncTemplateVariantItemBomSpec(variantIndex, itemIndex) {
@@ -2739,85 +2780,32 @@ function syncTemplateVariantItemBomSpec(variantIndex, itemIndex) {
   applyTemplateVariantRecipeMode(variant, 'fixed')
 }
 
-async function loadTemplateComponentProductSpecs(variantIndex, itemIndex, productID, { preserve = false } = {}) {
-  const variant = templateDraftVariants.value[variantIndex]
-  const item = variant?.items?.[itemIndex]
-  if (!variant || !item) return
-  const id = Number(productID || item.component_product_id || 0)
-  if (!preserve) item.requires_replacement = false
-  item.component_product_id = id
-  item.material_id = 0
-  item.component_spec_g = 0
-  if (!id) {
-    item.component_bom_spec_id = 0
-    item.component_bom_spec_options = []
-    item.consume_unit = ''
-    return
-  }
-  const localKey = item.local_key
+// 按仓选择已包含确切规格。档案查询较晚返回时不得覆盖后来选中的仓内对象。
+const pendingTemplateSpecs = new WeakMap()
+async function loadTemplateComponentProductSpecs(item) {
+  const id = Number(item.component_product_id || 0)
+  if (!id) return
+  const request = Symbol()
+  pendingTemplateSpecs.set(item, request)
+  const current = () => pendingTemplateSpecs.get(item) === request && templateDraftVariants.value.some(variant => variant.items.includes(item))
   item.component_bom_spec_loading = true
   try {
     const response = await apiGet(`/api/products/${id}/bom-spec-options`)
+    if (!current()) return
     const rows = Array.isArray(response?.rows) ? response.rows : (Array.isArray(response) ? response : [])
-    const current = templateDraftVariants.value[variantIndex]?.items?.[itemIndex]
-    if (!current || current.local_key !== localKey || Number(current.component_product_id || 0) !== id) return
-    current.component_bom_spec_options = rows
-      .filter((row) => Number(row.bom_spec_id || row.id || 0) > 0)
-      .map((row) => ({ ...row, bom_spec_id: Number(row.bom_spec_id || row.id || 0), bom_variant_id: Number(row.bom_variant_id || 0) }))
-      .sort((left, right) => Number(left.sort_order || 0) - Number(right.sort_order || 0) || componentBomSpecOptionLabel(left).localeCompare(componentBomSpecOptionLabel(right)))
-    const selectedID = Number(current.component_bom_spec_id || 0)
-    if (preserve && selectedID > 0 && !current.component_bom_spec_options.some((row) => Number(row.bom_spec_id || 0) === selectedID)) {
-      current.component_bom_spec_options.push({
-        bom_spec_id: selectedID,
-        name: current.component_bom_spec_name || current.component_spec_name || `历史规格 #${selectedID}`,
-        inventory_unit: String(current.consume_unit || '').trim(),
-      })
-    } else if (!preserve || selectedID <= 0) {
-      current.component_bom_spec_id = Number(current.component_bom_spec_options.find((row) => row.is_default === true)?.bom_spec_id || current.component_bom_spec_options[0]?.bom_spec_id || 0)
-    }
-    if (!preserve || !current.consume_unit) syncTemplateVariantItemBomSpec(variantIndex, itemIndex)
+    const options = rows.filter(row => Number(row.bom_spec_id || row.id) > 0)
+      .map(row => ({ ...row, bom_spec_id: Number(row.bom_spec_id || row.id) }))
+      .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || componentBomSpecOptionLabel(a).localeCompare(componentBomSpecOptionLabel(b)))
+    const prior = item.component_bom_spec_options.find(row => row.bom_spec_id === item.component_bom_spec_id)
+    if (prior && !options.some(row => row.bom_spec_id === prior.bom_spec_id)) options.push(prior)
+    item.component_bom_spec_options = options
+    if (!item.component_bom_spec_id && options.length === 1) item.component_bom_spec_id = options[0].bom_spec_id
+    if (!item.consume_unit) item.consume_unit = templateVariantItemInventoryUnit(item)
   } catch (err) {
-    const current = templateDraftVariants.value[variantIndex]?.items?.[itemIndex]
-    if (current?.local_key === localKey) {
-      current.component_bom_spec_options = []
-      if (!preserve) current.component_bom_spec_id = 0
-    }
-    error.value = err.message || '商品 BOM 规格加载失败'
+    if (current()) error.value = err.message || '商品 BOM 规格加载失败'
   } finally {
-    const current = templateDraftVariants.value[variantIndex]?.items?.[itemIndex]
-    if (current?.local_key === localKey) current.component_bom_spec_loading = false
+    if (current()) item.component_bom_spec_loading = false
   }
-}
-
-function syncTemplateVariantItemComponentType(variantIndex, itemIndex) {
-  const variant = templateDraftVariants.value[variantIndex]
-  const item = variant?.items?.[itemIndex]
-  if (!variant || !item) return
-  if (item.component_type === 'product') {
-    if (templateVariantProductComponentDisabled(variant, item)) {
-      item.component_type = 'material'
-      error.value = '比例模式不允许商品规格组件'
-      return
-    }
-    item.material_id = 0
-    item.component_product_id = 0
-    item.component_bom_spec_id = 0
-    item.component_spec_g = 0
-    item.component_bom_spec_options = []
-    item.consume_unit = ''
-    item.ratio_pct = 0
-    applyTemplateVariantRecipeMode(variant, 'fixed')
-    return
-  }
-  item.component_type = 'material'
-  item.component_product_id = 0
-  item.component_bom_spec_id = 0
-  item.component_spec_g = 0
-  item.component_bom_spec_options = []
-  const mode = templateVariantRecipeMode(variant)
-  if (mode === 'ratio') item.consume_unit = 'ratio_pct'
-  else if (mode === 'fixed') item.consume_unit = templateVariantItemInventoryUnit(item)
-  else item.consume_unit = ''
 }
 
 function templateVariantDraftFromAPI(variant = {}, index = 0) {
@@ -2899,13 +2887,12 @@ function setTemplateDetail(response = {}, versionID = 0) {
   const selected = requested || versions.find((version) => version.status === 'draft') || versions.find((version) => ['published', 'active'].includes(String(version.status || '').toLowerCase())) || versions[0] || null
   selectedSpecTemplateVersionID.value = Number(selected?.id || 0)
   templateDraftVariants.value = (response.variants || selected?.variants || []).map(templateVariantDraftFromAPI)
-  templateDraftVariants.value.forEach((variant, variantIndex) => {
-    variant.items.forEach((item, itemIndex) => {
-      if (item.component_type === 'product' && item.component_product_id > 0) {
-        void loadTemplateComponentProductSpecs(variantIndex, itemIndex, item.component_product_id, { preserve: true })
-      }
-    })
-  })
+  if (selected?.status !== 'draft') return
+  for (const variant of templateDraftVariants.value) {
+    for (const item of variant.items) {
+      if (item.component_type === 'product' && !item.requires_replacement) void loadTemplateComponentProductSpecs(item)
+    }
+  }
 }
 
 function openSpecTemplateDrawer() {
@@ -3048,6 +3035,7 @@ function addTemplateVariantItem(index) {
   if (!variant) return
   const mode = templateVariantRecipeMode(variant)
   variant.items.push({
+    warehouse_filter: '',
     local_key: `template-item-new-${Date.now()}-${variant.items.length}`,
     component_type: 'material',
     material_id: 0,
@@ -3229,6 +3217,7 @@ async function loadProductionBomDetailForVersion(bomID, versionID = 0, fallbackR
   const response = await apiGet(scopedBomURL(`/api/production-boms/${id}${query}`))
   if (revision !== scopeRevision) return
   productionBomDetail.value = response
+  loadedBomSpecKeys = bomVariants.value.map(row => row.spec_key)
   versions.value = productionBomDetail.value?.versions || []
   syncSelectedBomVariant()
   if (Number(versionID || 0) > 0) {
@@ -3921,8 +3910,17 @@ tbody tr.active { background: #f3f7fb; }
 .spec-template-version-editor > .section-title-row { margin-top: 12px; }
 .spec-template-list-row { white-space: normal; }
 .version-row-list, .bom-variant-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
-.bom-spec-identity-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; margin: 10px 0 14px; padding: 12px; border: 1px solid #e6e0d8; border-radius: 8px; background: #fff; }
+.bom-spec-group-panel > .section-title-row > button { flex: none; white-space: nowrap; }
+.bom-variant-tab { position: relative; max-width: 100%; }
+.bom-variant-tab .secondary { max-width: 100%; height: auto; min-height: 38px; padding-block: 7px; white-space: normal; overflow-wrap: anywhere; }
+.bom-variant-tab .secondary:not(:only-child) { padding-right: 29px; }
+.bom-variant-remove { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: #56514d; font-size: 18px; line-height: 1; }
+.bom-variant-tab .active + .bom-variant-remove { color: white; }
+.bom-variant-tab .bom-variant-remove:enabled:is(:hover, :focus-visible) { background: #a42525; color: white; }
+.bom-spec-identity-form { display: grid; grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(0, 1fr)) minmax(230px, 1.2fr) auto; gap: 10px; align-items: start; margin: 10px 0 14px; padding: 12px; border: 1px solid #e6e0d8; border-radius: 8px; background: #fff; }
 .bom-spec-identity-form label { min-width: 0; }
+.bom-spec-identity-form :deep(.logistics-weight-editor > span:first-child) { color: #666; font-size: 12px; }
+.bom-spec-identity-form :deep(.logistics-weight-input :is(input, select)) { height: 38px; border: 1px solid #cfc8bf; border-radius: 6px; padding: 0 6px; background: #fff; font: inherit; }
 .bom-spec-identity-form input, .bom-spec-identity-form select { width: 100%; min-width: 0; }
 .bom-spec-identity-form small { display: block; margin-top: 4px; line-height: 1.35; }
 .identity-action-spacer { display: block; margin-bottom: 5px; color: #666; font-size: 12px; visibility: hidden; }
@@ -3947,23 +3945,33 @@ tbody tr.active { background: #f3f7fb; }
 .spec-variant-grid .checkbox-row input { width: 16px; height: 16px; min-width: 0; padding: 0; flex: 0 0 auto; }
 .spec-variant-grid .checkbox-row span { flex: 1; }
 .spec-variant-components { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #eee8df; }
-.spec-component-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, .8fr) minmax(0, .8fr) auto; gap: 8px; align-items: center; }
-.spec-component-row.has-product { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 2fr) minmax(0, .8fr) minmax(0, .8fr) auto; }
-.spec-component-row > * { min-width: 0; }
-@container (max-width: 630px) {
-  .spec-variant-grid, .spec-component-row, .spec-component-row.has-product { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .spec-component-row > :nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+.spec-component-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 80px auto; gap: 8px; align-items: center; }
+.spec-component-row > * { min-width: 0; overflow-wrap: anywhere; }
+.spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
+.spec-component-identity { grid-column: 1 / -1; }
+.spec-warehouse-help { margin: 0; color: #526273; font-size: 13px; line-height: 1.5; }
+.spec-object-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; }
+.spec-archive-spec { grid-column: 1 / -1; }
+.spec-component-row + .spec-component-row { border-top: 1px solid #eee8df; padding-top: 10px; }
+@container (max-width: 760px) {
+  .spec-component-row { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .spec-component-row > :first-child { grid-column: 1 / -1; }
 }
-@container (max-width: 420px) {
-  .spec-variant-grid, .spec-component-row, .spec-component-row.has-product { grid-template-columns: minmax(0, 1fr); }
+@container (max-width: 630px) {
+  .spec-variant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 460px) {
+  .spec-variant-grid, .spec-object-fields { grid-template-columns: minmax(0, 1fr); }
   .spec-variant-grid :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
 }
-.spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
-.spec-component-identity { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .bom-settings-detail-target { min-width: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
 .bom-settings-detail { min-width: 0; }
 .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-@media (max-width: 1100px) { .grid, .feature-group-selection { grid-template-columns: 1fr; } .feature-group-selection-actions { justify-content: flex-start; } }
+@media (max-width: 1100px) {
+  .grid, .feature-group-selection { grid-template-columns: 1fr; }
+  .feature-group-selection-actions { justify-content: flex-start; }
+  .bom-spec-identity-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 980px) {
   .bom-create-spec-head > div { flex-basis: 100%; }
   .bom-spec-template-field { flex: 1; }
@@ -3982,7 +3990,6 @@ tbody tr.active { background: #f3f7fb; }
   .bom-spec-identity-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bom-spec-template-reapply-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bom-spec-template-reapply-form > button { justify-self: start; }
-  .spec-component-row { grid-template-columns: 1fr 1fr; }
   table { min-width: 620px; }
 }
 @media (max-width: 600px) {
@@ -3995,7 +4002,7 @@ tbody tr.active { background: #f3f7fb; }
   .bom-create-spec-actions { padding-top: 0; justify-content: space-between; }
   .bom-record-form-action { flex-wrap: wrap; gap: 8px; }
   .bom-record-form-action > button { flex: 1; }
-  .spec-variant-grid, .spec-component-row, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: minmax(0, 1fr); }
+  .spec-variant-grid, .bom-spec-identity-form, .bom-spec-template-reapply-form { grid-template-columns: minmax(0, 1fr); }
   .spec-variant-grid :deep(.logistics-weight-editor) { grid-column: 1 / -1; }
   .bom-spec-template-reapply-form > button { width: 100%; justify-self: stretch; }
 }

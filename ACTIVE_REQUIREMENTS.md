@@ -1,3 +1,15 @@
+### PR-855-SPEC-PACKAGING-WAREHOUSE
+
+- 分支 codex/spec-packaging-warehouse-1229，目标 develop 和开发环境 ERP。Van 业务验收。
+- DEV-PR855-OPTIONS 根据模板归属查可选仓库、仓内物料和已发布商品规格。DEV-PR855-PICKER 取消类型下拉，选仓后逐行直选对象，保留不按仓查档案的用法。
+- 隔离 PostgreSQL、实际 HTTP 发布和回读、权限及本地 Chrome 模拟建品通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2374 项及构建）通过。详见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-warehouse.md。待合并和开发部署。
+
+### PR-851-BOM-SPEC-TAB-REMOVE
+
+- 分支 codex/bom-spec-tab-remove，目标 develop 及开发环境 ERP，Van 验收。
+- DEV-PR851-TABS 按标签直接移除对应规格，保留至少一个及唯一默认规格。DEV-PR851-FORM 精简规格组表单，保留已有条码和排序。
+- Vue 2367 项和构建、Node 20.20.2 定向 87 项、Go 默认测试 102 包、草稿保存接口、隔离 PostgreSQL 3 项和 Chrome 五种宽度验证通过。手册及复查命令见 orderapp-remote/docs/acceptance/2026-12-29-bom-spec-tab-remove.md。待合并及开发部署。
+
 ### PR-850-RETAIL-CUSTOMER-DEFAULTS
 
 - 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。
@@ -8,7 +20,7 @@
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
 - DEV-PR849-SCOPE 按归属管理模板及校验。DEV-PR849-CREATOR 创建器按客户选用与新建。DEV-PR849-NAME 统一模板名称和手册，计价选择区分归属。
-- 隔离 PostgreSQL、HTTP、Chrome 模拟建品和模板往返通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2363 项及构建）通过。记录见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-by-customer.md。尚未合并和部署。
+- 隔离 PostgreSQL、HTTP、Chrome 模拟建品和模板往返通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2363 项及构建）通过。记录见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-by-customer.md。已由 #408 合入 develop 的 b80b42591，已随开发版本 732b2044c 发布并通过只读检查。
 
 ### PR-848-MINI-PROCESSING-NAV
 

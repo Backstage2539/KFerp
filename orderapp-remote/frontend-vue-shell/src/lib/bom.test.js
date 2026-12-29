@@ -370,7 +370,7 @@ test('BOM drawer exposes copied spec groups and uses a responsive aligned header
   assert.match(source, /variants/)
   assert.doesNotMatch(source, /稳定规格键/)
   assert.match(source, /规格编码（自动）/)
-  assert.match(source, /新条码（可选）/)
+  assert.doesNotMatch(template, /新条码（可选）/)
   assert.match(source, /规格一经发布，库存单位不可修改/)
   assert.match(source, /barcode:\s*String\(variant\.barcode/)
   assert.match(source, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/)
@@ -413,7 +413,8 @@ test('product BOM draft can add, remove, and reapply a published specification t
   const specGroup = template.match(/<div[^>]*class="bom-spec-group-panel">[\s\S]*?<div class="version-recipe-panel">/)?.[0] || ''
 
   assert.match(specGroup, /添加规格/)
-  assert.match(specGroup, /删除该规格/)
+  assert.doesNotMatch(specGroup, /删除该规格|新条码|排序|selectedBomVariant\.(barcode|sort_order)/)
+  assert.match(specGroup, /bom-variant-tabs[\s\S]*removeProductionBomDraftVariant\(variant\)/)
   assert.match(specGroup, /重新套用已发布模板/)
   assert.doesNotMatch(specGroup, /主投入物料/)
   assert.match(specGroup, /规格主体组件/)
@@ -998,19 +999,19 @@ test('BOM product components always require a published BOM specification', asyn
   assert.match(source, /selectedComponentBomSpec\.value\?\.inventory_unit/)
 })
 
-test('BOM specification template variants edit material and published product-spec components independently', async () => {
+test('BOM templates pick materials and published product specifications through one object field', async () => {
   const fs = await import('node:fs')
   const source = fs.readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
   const template = source.split('<script setup>')[0] || source
   const templateEditor = template.match(/<div v-if="selectedSpecTemplateVersion" class="spec-template-version-editor">[\s\S]*?<p v-if="!templateDraftVariants\.length"/)?.[0] || ''
 
-  assert.match(templateEditor, /v-model="item\.component_type"/)
-  assert.match(templateEditor, /<option value="material">物料<\/option>/)
-  assert.match(templateEditor, /<option value="product"[^>]*>商品组件<\/option>/)
-  assert.match(templateEditor, /v-model="item\.component_product_id"/)
+  assert.doesNotMatch(templateEditor, /v-model="item\.component_type"|<option value="material">物料<\/option>/)
+  assert.match(templateEditor, /spec-object-picker/)
+  assert.match(templateEditor, /选择对象/)
+  assert.match(templateEditor, /!item\.warehouse_filter/)
   assert.match(templateEditor, /v-model\.number="item\.component_bom_spec_id"/)
   assert.match(templateEditor, /item\.component_bom_spec_options/)
-  assert.match(source, /loadTemplateComponentProductSpecs\(variantIndex,\s*itemIndex/)
+  assert.match(source, /loadTemplateComponentProductSpecs\(/)
   assert.match(source, /\/api\/products\/\$\{id\}\/bom-spec-options/)
   assert.match(source, /templateVariantRecipeMode\(variant\)/)
   assert.match(source, /templateVariantItemConsumeUnitOptions\(variant,\s*item\)/)
