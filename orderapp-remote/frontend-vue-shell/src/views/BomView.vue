@@ -284,10 +284,14 @@
                 </div>
                 <div class="spec-variant-components">
                   <strong>包材与其他组件</strong>
+                  <p v-if="selectedSpecTemplateVersion.status === 'draft'" class="spec-warehouse-help">
+                    每行可按仓库筛选有库存的物料。清除筛选可选未入库物料，筛选不指定领料仓。
+                    <span v-if="!templateOwnerID">使用客户包材，请先复制或新建模板到对应客户。</span>
+                  </p>
                   <p :class="['recipe-mode-hint', { warn: templateVariantRecipeMode(variant) === 'mixed_legacy' }]">
                     本规格配方模式：{{ templateVariantRecipeModeLabel(variant) }}。商品组件只能使用固定用量；物料固定用量必须使用该物料的库存单位。
                   </p>
-                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row" :class="{ 'has-product': item.component_type === 'product' }">
+                  <div v-for="(item, itemIndex) in variant.items" :key="item.local_key || itemIndex" class="spec-component-row" :class="{ 'has-product': item.component_type === 'product', 'has-warehouse': item.component_type === 'material' && selectedSpecTemplateVersion.status === 'draft' }">
                     <select v-model="item.component_type" :disabled="selectedSpecTemplateVersion.status !== 'draft'" @change="syncTemplateVariantItemComponentType(variantIndex, itemIndex)">
                       <option value="material">物料</option>
                       <option value="product" :disabled="templateVariantProductComponentDisabled(variant, item)">商品组件</option>
@@ -303,16 +307,31 @@
                       empty-text="没有可用商品组件"
                       :disabled="selectedSpecTemplateVersion.status !== 'draft'"
                       @update:model-value="loadTemplateComponentProductSpecs(variantIndex, itemIndex, $event)" />
-                    <SearchableSelect
-                      v-else
-                      v-model="item.material_id"
-                      :options="templateMaterialOptions"
-                      :option-label="materialOptionLabel"
-                      :option-value="optionNumericValue"
-                      placeholder="选择物料"
-                      empty-text="没有匹配物料"
-                      :disabled="selectedSpecTemplateVersion.status !== 'draft'"
-                      @update:model-value="syncTemplateVariantItemMaterial(variantIndex, itemIndex)" />
+                    <div v-else class="spec-material-fields">
+                      <SearchableSelect
+                        v-if="selectedSpecTemplateVersion.status === 'draft'"
+                        v-model="item.warehouse_filter"
+                        class="spec-material-warehouse"
+                        :options="warehouses || []"
+                        :option-label="warehouse => warehouse.label"
+                        option-value="code" empty-value=""
+                        preserve-selection-on-search
+                        placeholder="按仓库筛选"
+                        :empty-text="warehouseEmptyText"
+                        @open="loadWarehouses" />
+                      <SearchableSelect
+                        :key="item.warehouse_filter"
+                        v-model="item.material_id"
+                        class="spec-material-picker"
+                        :options="materialChoices(item)"
+                        :option-label="materialOptionLabel"
+                        :option-value="optionNumericValue"
+                        preserve-selection-on-search
+                        placeholder="选择物料"
+                        :empty-text="item.warehouse_filter && !materialChoices(item).length ? '此仓暂无可选物料，清除仓库筛选可按档案选择。' : '没有匹配物料'"
+                        :disabled="selectedSpecTemplateVersion.status !== 'draft'"
+                        @update:model-value="syncTemplateVariantItemMaterial(variantIndex, itemIndex)" />
+                    </div>
                     <select
                       v-if="item.component_type === 'product'"
                       v-model.number="item.component_bom_spec_id"
@@ -330,6 +349,10 @@
                     <input v-if="item.consume_unit === 'ratio_pct'" v-model.number="item.ratio_pct" type="number" min="0.01" max="100" step="0.01" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <input v-else v-model.number="item.qty_per_unit" type="number" min="0.001" step="0.001" :disabled="selectedSpecTemplateVersion.status !== 'draft'" />
                     <button v-if="selectedSpecTemplateVersion.status === 'draft'" class="text-button danger-text" type="button" @click="removeTemplateVariantItem(variantIndex, itemIndex)">删除</button>
+                    <small v-if="outsideWarehouse(item)" class="warn spec-component-identity" role="status">
+                      此仓没有已选物料的库存，保存仍会使用原物料。
+                      <button type="button" class="text-button" @click="item.warehouse_filter = ''">清除仓库筛选</button>
+                    </small>
                     <small v-if="item.requires_replacement || (item.component_type === 'material' && !Number(item.material_id))" class="spec-component-identity">待替换：{{ item.component_name || '包材' }} {{ item.component_code || '' }}<template v-if="item.owner_customer_id"> · 客户 #{{ item.owner_customer_id }}</template></small>
                     <small v-else-if="item.component_type === 'material' && Number(item.material_id)" class="spec-component-identity">{{ materialOptionLabel(materialByID(item.material_id) || { id: item.material_id, name: item.component_name, code: item.component_code, owner_customer_id: item.owner_customer_id }) }}</small>
                   </div>
@@ -877,6 +900,7 @@
 import OperationMaterialConfig from '../components/OperationMaterialConfig.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { useTemplateMaterialWarehouses } from '../lib/bom-template-warehouses.js'
 import { restoreTemplateSpecSelection } from '../lib/product-creator-spec-selection.js'
 import { fetchAllCustomerOptions } from '../api/view-context.js'
 import { ownershipFilterOptions, ownershipFilterOptionLabel, ownershipFilterValue, ownerIDForFilter } from '../lib/ownership-filter.js'
@@ -1248,6 +1272,8 @@ const templateMaterialOptions = computed(() => {
     return materialOwnerID === 0 || (ownerID > 0 && materialOwnerID === ownerID)
   })
 })
+const { warehouses, loadWarehouses, warehouseEmptyText, materialChoices, outsideWarehouse } =
+  useTemplateMaterialWarehouses(templateOwnerID, selectedSpecTemplateVersionID, templateMaterialOptions, templateOwnerLabel)
 const reapplyMainInputReady = computed(() => reapplyMainInputComponentType.value === 'product'
   ? Number(reapplyMainInputProductID.value || 0) > 0 && Number(reapplyMainInputBomSpecID.value || 0) > 0
   : Number(reapplyMainInputMaterialID.value || 0) > 0)
@@ -2575,6 +2601,7 @@ function templateVariantDraftItemFromAPI(item = {}, index = 0) {
   const componentType = ['product', 'finished_product'].includes(String(item.component_type || '').trim()) ? 'product' : 'material'
   return {
     ...item,
+    warehouse_filter: '',
     local_key: `template-item-${item.id || index}-${Date.now()}-${index}`,
     component_type: componentType,
     material_id: componentType === 'material' ? Number(item.material_id || 0) : 0,
@@ -2794,6 +2821,7 @@ function syncTemplateVariantItemComponentType(variantIndex, itemIndex) {
   const item = variant?.items?.[itemIndex]
   if (!variant || !item) return
   if (item.component_type === 'product') {
+    item.warehouse_filter = ''
     if (templateVariantProductComponentDisabled(variant, item)) {
       item.component_type = 'material'
       error.value = '比例模式不允许商品规格组件'
@@ -3048,6 +3076,7 @@ function addTemplateVariantItem(index) {
   if (!variant) return
   const mode = templateVariantRecipeMode(variant)
   variant.items.push({
+    warehouse_filter: '',
     local_key: `template-item-new-${Date.now()}-${variant.items.length}`,
     component_type: 'material',
     material_id: 0,
@@ -3960,6 +3989,19 @@ tbody tr.active { background: #f3f7fb; }
 }
 .spec-component-row select, .spec-component-row input { width: 100%; min-width: 0; }
 .spec-component-identity { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.spec-warehouse-help { margin: 0; color: #526273; font-size: 13px; line-height: 1.5; }
+.spec-material-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.spec-component-row.has-warehouse { grid-template-columns: minmax(85px, 1fr) minmax(0, 4fr) minmax(80px, .8fr) minmax(76px, .8fr) auto; }
+.has-warehouse .spec-material-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }
+.spec-component-row + .spec-component-row { border-top: 1px solid #eee8df; padding-top: 10px; }
+@container (max-width: 820px) {
+  .spec-component-row.has-warehouse { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .has-warehouse .spec-material-fields { grid-column: 1 / -1; grid-row: 1; }
+}
+@container (max-width: 460px) {
+  .spec-component-row.has-warehouse { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .has-warehouse .spec-material-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .bom-settings-detail-target { min-width: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid #e6e0d8; }
 .bom-settings-detail { min-width: 0; }
 .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }

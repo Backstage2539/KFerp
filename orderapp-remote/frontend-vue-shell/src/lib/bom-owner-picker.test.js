@@ -154,7 +154,7 @@ test('规格与包材模板默认仅工厂，指定客户后只列本客户模�
   assert.ok(requests.some(path => path.endsWith('/production-bom-spec-templates?owner_customer_id=42')))
   assert.match(document.querySelector('.spec-template-detail').textContent, /乙店模板/)
   assert.doesNotMatch(document.body.textContent, /甲店模板|公共模板/)
-  document.querySelector('.spec-component-row input[role=combobox]').focus()
+  document.querySelector('.spec-component-row .spec-material-picker input[role=combobox]').focus()
   await flush()
   const options = document.querySelector('.spec-component-row [role=listbox]').textContent
   assert.match(options, /工厂滤袋/)
