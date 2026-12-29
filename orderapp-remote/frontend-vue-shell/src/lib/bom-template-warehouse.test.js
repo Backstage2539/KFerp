@@ -14,13 +14,25 @@ const warehouses = [
   { code: 'A-02', name: '挂耳仓', customer_id: 42, is_virtual: true, material_ids: [1, 3, 4] },
   { code: 'A-01', name: '挂耳仓', customer_id: 0, material_ids: [1, 2, 4] },
   { code: 'B', name: '空仓', customer_id: 0, material_ids: [] },
+  { code: 'STORE', name: '甲店成品仓', customer_id: 42, material_ids: [3], product_specs: [
+    { product_id: 3, bom_spec_id: 701, bom_spec_name: '挂耳单袋', inventory_unit: '袋' },
+    { product_id: 3, bom_spec_id: 703, bom_spec_name: '挂耳单袋', inventory_unit: '盒' },
+    { product_id: 3, bom_spec_id: 703, bom_spec_name: '挂耳单袋', inventory_unit: '盒' },
+    { product_id: 3, bom_spec_id: 0, bom_spec_name: '无有效规格', inventory_unit: '盒' },
+    { product_id: 4, bom_spec_id: 703, bom_spec_name: '挂耳单袋', inventory_unit: '袋' },
+    { product_id: 5, bom_spec_id: 705, bom_spec_name: '他人规格', inventory_unit: '袋' },
+  ] },
   { code: 'OTHER', name: '他人仓', customer_id: 43, material_ids: [4] },
 ]
 const materials = ['通用滤袋', '通用外袋', '甲店挂耳袋', '他人物料', '未入库纸盒'].map((name, i) => ({
   id: i + 1, name, unit: '个', code: 'WL-' + (i + 1), customer_id: [0, 0, 42, 43, 0][i],
 }))
 
-async function mount(t, { owner = 42, respond = () => Response.json(warehouses), published = false } = {}) {
+const products = [42, 0, 43].map((customer_id, i) => ({
+  id: i + 3, customer_id, name: '山茶', product_code: 'SKU-' + (i + 3), bom_spec_authoritative: true,
+}))
+const specs = [{ bom_spec_id: 701, name: '单袋', inventory_unit: '袋' }, { bom_spec_id: 703, name: '单盒', inventory_unit: '盒' }]
+async function mount(t, { owner = 42, respond = () => Response.json(warehouses), published = false, ratio = false, existing = false, getSpecs = () => Response.json(specs) } = {}) {
   const reads = [], writes = []
   const templates = [0, 42].map((customer, index) => ({
     id: index + 1, name: '模板 ' + index, owner_customer_id: customer,
@@ -30,6 +42,9 @@ async function mount(t, { owner = 42, respond = () => Response.json(warehouses),
       ...[1, 2].map(material_id => ({ component_type: 'material', material_id, qty_per_unit: 1, consume_unit: '个' })),
     ] }],
   }))
+  const items = templates[1].variants[0].items
+  if (ratio) items.forEach(item => Object.assign(item, { consume_unit: 'ratio_pct', ratio_pct: 100 / 3, qty_per_unit: 0 }))
+  if (existing) items[1] = { component_type: 'product', component_product_id: 3, component_bom_spec_id: 706, component_spec_name: '旧规格', consume_unit: '袋', qty_per_unit: 1 }
   const previous = globalThis.fetch
   globalThis.fetch = async (raw, options) => {
     const { pathname, searchParams } = new URL(raw)
@@ -39,6 +54,8 @@ async function mount(t, { owner = 42, respond = () => Response.json(warehouses),
       return respond(reads.length)
     }
     if (pathname.endsWith('/customers')) return Response.json({ rows: [{ id: 42, name: '甲店' }] })
+    if (pathname.endsWith('/bom/products')) return Response.json(products)
+    if (pathname.endsWith('/bom-spec-options')) return getSpecs()
     if (pathname.endsWith('/bom/materials')) return Response.json(materials)
     if (pathname.endsWith('/production-bom-spec-templates')) return Response.json(templates)
     if (pathname.includes('/production-bom-spec-templates/')) return Response.json(templates[Number(pathname.split('/').pop()) - 1])
@@ -106,9 +123,9 @@ test('空仓、搜索未命中都保留原物料，提示保存结果，清除�
   const { writes } = await mount(t)
   await choose(warehouse(0), '空仓')
   assert.equal(await open(material(0)), '')
-  assert.match(row(0).textContent, /暂无.*物料/)
+  assert.match(row(0).textContent, /暂无.*对象/)
   assert.match(row(0).textContent, /通用滤袋/)
-  assert.match(row(0).textContent, /保存仍会使用原物料/)
+  assert.match(row(0).textContent, /保存仍会使用原对象/)
   warehouse(0).querySelector('.select-clear').click()
   await flush()
   assert.match(input(material(0)).value, /通用滤袋/)
@@ -156,14 +173,88 @@ test('已发布版本只展示绑定物料，不加载仓库筛选', async t => 
 })
 
 
-test('没有可见仓库时提示按档案选材，切至商品组件不沿用仓库筛选', async t => {
+test('没有可见仓库时仍可从同一输入框选物料或商品档案', async t => {
   await mount(t, { respond: () => Response.json([]) })
   await open(warehouse(0))
   assert.match(warehouse(0).textContent, /暂无可用仓库/)
   assert.match(await open(material(0)), /未入库纸盒/)
-  const type = row(0).querySelector('select')
-  type.value = 'product'
-  type.dispatchEvent(new Event('change'))
+  assert.match(await open(material(0)), /SKU-3/)
+  assert.doesNotMatch(await open(material(0)), /SKU-5/)
+})
+
+test('去掉对象类型，同一行可按仓直接选商品确切规格，区分同编号物料、同名商品和同名规格', async t => {
+  let count = 0
+  const { writes } = await mount(t, { getSpecs: () => { count++; return Response.json(specs) } })
+  assert.equal(row(0).querySelector('option[value=product]'), null)
+  assert.equal(input(material(0)).placeholder, '选择对象')
+  await choose(warehouse(0), 'STORE')
+  const labels = await open(material(0))
+  assert.match(labels, /甲店挂耳袋/)
+  assert.match(labels, /SKU-3.*挂耳单袋/)
+  assert.match(labels, /SKU-4.*工厂/)
+  assert.doesNotMatch(labels, /无有效规格|SKU-5|他人规格/)
+  await choose(material(0), 'SKU-3 703')
+  assert.match(input(material(0)).value, /挂耳单袋.*703/)
+  assert.equal(row(0).querySelectorAll('select').length, 1)
+  assert.equal(row(0).querySelector('select').value, '盒')
+  assert.equal(count, 0)
+  await choose(warehouse(1), 'STORE')
+  await choose(material(1), 'SKU-4 703')
+  await choose(material(1), 'WL-3')
+  assert.equal(row(1).querySelector('select').value, '个')
+  await save()
+  const [, product, materialItem] = writes[0].variants[0].items
+  assert.deepEqual([product.component_type, product.material_id, product.component_product_id, product.component_bom_spec_id, product.consume_unit], ['product', 0, 3, 703, '盒'])
+  assert.deepEqual([materialItem.component_type, materialItem.material_id, materialItem.component_product_id, materialItem.component_bom_spec_id], ['material', 3, 0, 0])
+  assert.doesNotMatch(JSON.stringify(writes), /warehouse|STORE/i)
+})
+
+test('无仓库筛选时选商品后必须指定确切规格，不能用第一条替代；换仓筛选不换绑定', async t => {
+  const { writes } = await mount(t)
+  await choose(material(0), 'SKU-3')
+  const spec = row(0).querySelector('.spec-archive-spec')
+  assert.equal(spec.value, '0')
+  await save()
+  assert.equal(writes.length, 0)
+  spec.value = '703'
+  spec.dispatchEvent(new Event('change'))
   await flush()
+  await choose(warehouse(0), '空仓')
+  assert.match(row(0).textContent, /单盒/)
+  assert.match(row(0).textContent, /保存仍会使用原对象/)
+  await save()
+  assert.equal(writes[0].variants[0].items[1].component_bom_spec_id, 703)
+})
+
+test('比例模式只选物料，不允许从仓库或档案选择商品', async t => {
+  const { writes } = await mount(t, { ratio: true })
+  assert.doesNotMatch(await open(material(0)), /SKU-/)
+  await choose(warehouse(0), 'STORE')
+  assert.doesNotMatch(await open(material(0)), /SKU-/)
+  await choose(material(0), 'WL-3')
+  await save()
+  assert.equal(writes[0].variants[0].items[1].consume_unit, 'ratio_pct')
+})
+
+test('已发布商品保留历史规格和编号，不提供仓库选择', async t => {
+  await mount(t, { existing: true, published: true })
   assert.equal(warehouse(0), null)
+  assert.match(row(0).textContent, /山茶.*旧规格.*706/)
+})
+
+test('档案请求迟到不能覆盖同商品已从仓库选择的规格，清除筛选后仍保留确切规格', async t => {
+  let finish
+  let calls = 0
+  const { writes } = await mount(t, { getSpecs: () => ++calls === 1 ? new Promise(resolve => { finish = resolve }) : Response.json(specs) })
+  await choose(material(0), 'SKU-3')
+  await choose(warehouse(0), 'STORE')
+  await choose(material(0), 'SKU-3 703')
+  finish(Response.json([specs[0]]))
+  await flush()
+  assert.match(input(material(0)).value, /703/)
+  warehouse(0).querySelector('.select-clear').click()
+  await flush()
+  assert.equal(row(0).querySelector('.spec-archive-spec').value, '703')
+  await save()
+  assert.equal(writes[0].variants[0].items[1].component_bom_spec_id, 703)
 })

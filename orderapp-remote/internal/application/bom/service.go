@@ -130,12 +130,20 @@ type Option struct {
 }
 
 type MaterialWarehouse struct {
-	Code        string  `json:"code"`
-	Name        string  `json:"name"`
-	CustomerID  int64   `json:"customer_id"`
-	IsVirtual   bool    `json:"is_virtual"`
-	Kind        string  `json:"kind"`
-	MaterialIDs []int64 `json:"material_ids"`
+	Code         string                 `json:"code"`
+	Name         string                 `json:"name"`
+	CustomerID   int64                  `json:"customer_id"`
+	IsVirtual    bool                   `json:"is_virtual"`
+	Kind         string                 `json:"kind"`
+	MaterialIDs  []int64                `json:"material_ids"`
+	ProductSpecs []WarehouseProductSpec `json:"product_specs"`
+}
+
+type WarehouseProductSpec struct {
+	ProductID     int64  `json:"product_id"`
+	BomSpecID     int64  `json:"bom_spec_id"`
+	BomSpecName   string `json:"bom_spec_name"`
+	InventoryUnit string `json:"inventory_unit"`
 }
 
 type BagSpecMapping struct {
