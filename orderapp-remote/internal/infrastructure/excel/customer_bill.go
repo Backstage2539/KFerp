@@ -50,15 +50,18 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		}
 	}
 	headerRow := 6 + len(chargeTypes)
-	if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", headerRow), &[]any{"费用类型", "订单日期", "单号", "费用名称", "应收", "出账金额", "出账前已收", "当前已收", "当前未收", "订单及发货明细"}); err != nil {
+	if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", headerRow), &[]any{"费用类型", "订单日期", "单号", "费用名称", "应收", "出账金额", "出账前已收", "当前已收", "当前未收", "订单及发货明细", "订单", "收货地址", "发货时间"}); err != nil {
 		return nil, err
 	}
 	for i, line := range bill.Lines {
-		detail := ""
-		if line.Detail != nil {
-			detail = strings.Join(app.BillingDetailText(*line.Detail), "\n")
+		var detail, order, address, shipped string
+		if d := line.Detail; d != nil {
+			detail = strings.Join(app.BillingDetailText(*d), "\n")
+			order = d.OrderNo
+			address, _ = billOrderAddress(d)
+			shipped = billShippingTimes(d)
 		}
-		row := []any{app.AccountFeeLabel(line.ChargeType), line.OccurredAt, line.SourceNo, line.Description, money(line.ReceivableCents), money(line.AmountCents), money(line.IssuedReceivedCents), money(line.ReceivedCents), money(line.DueCents), detail}
+		row := []any{app.AccountFeeLabel(line.ChargeType), line.OccurredAt, line.SourceNo, line.Description, money(line.ReceivableCents), money(line.AmountCents), money(line.IssuedReceivedCents), money(line.ReceivedCents), money(line.DueCents), detail, order, address, shipped}
 		if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", i+headerRow+1), &row); err != nil {
 			return nil, err
 		}
@@ -66,17 +69,28 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 	if err := f.SetColWidth("费用明细", "J", "J", 70); err != nil {
 		return nil, err
 	}
+	if err := f.SetColWidth("费用明细", "K", "M", 24); err != nil {
+		return nil, err
+	}
+	if err := f.SetColWidth("费用明细", "L", "L", 55); err != nil {
+		return nil, err
+	}
 	style, err := f.NewStyle(&excelize.Style{Alignment: &excelize.Alignment{WrapText: true, Vertical: "top"}})
 	if err != nil {
 		return nil, err
 	}
-	if err := f.SetCellStyle("费用明细", fmt.Sprintf("J%d", headerRow+1), fmt.Sprintf("J%d", headerRow+len(bill.Lines)+1), style); err != nil {
-		return nil, err
+	if last := headerRow + len(bill.Lines); last > headerRow {
+		if err := f.SetCellStyle("费用明细", fmt.Sprintf("J%d", headerRow+1), fmt.Sprintf("M%d", last), style); err != nil {
+			return nil, err
+		}
+		if err := f.AutoFilter("费用明细", fmt.Sprintf("A%d:M%d", headerRow, last), nil); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := f.NewSheet("订单明细"); err != nil {
 		return nil, err
 	}
-	if err := f.SetSheetRow("订单明细", "A1", &[]any{"订单号", "费用类型", "本次出账金额", "信息来源", "商品", "规格", "数量", "单位", "单价", "商品金额", "订单优惠", "发货时间", "运单号", "寄件重量（kg）", "订单收货地址", "地址来源", "其他费用", "费用说明"}); err != nil {
+	if err := f.SetSheetRow("订单明细", "A1", &[]any{"订单号", "费用类型", "本次出账金额", "信息来源", "商品", "规格", "数量", "单位", "单价", "商品金额", "订单优惠", "发货时间", "运单号", "寄件重量（kg）", "收货地址", "地址来源", "其他费用", "费用说明"}); err != nil {
 		return nil, err
 	}
 	rowNum := 2
@@ -105,17 +119,13 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		if len(rows[0]) > 10 && (line.ChargeType == "order_goods" || line.ChargeType == "product") {
 			rows[0][10] = money(d.DiscountCents)
 		}
+		address, addressSource := billOrderAddress(d)
 		for i, row := range rows {
 			for len(row) < 14 {
 				row = append(row, "")
 			}
-			address, addressSource := "", ""
-			if d.OrderID > 0 || d.OrderNo != "" {
-				address = strings.TrimSpace(d.ReceiverAddress)
-				if address == "" {
-					address = "未记录"
-				}
-				addressSource = strings.TrimSpace(d.ReceiverAddressSource)
+			if i == 0 && len(d.Shipments) == 0 {
+				row[11] = billShippingTimes(d)
 			}
 			row = append(row, address, addressSource)
 			if i == 0 && d.OtherFeeCents > 0 {
@@ -125,6 +135,14 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 				return nil, err
 			}
 			rowNum++
+		}
+	}
+	if rowNum > 2 {
+		if err := f.SetCellStyle("订单明细", "O2", fmt.Sprintf("O%d", rowNum-1), style); err != nil {
+			return nil, err
+		}
+		if err := f.AutoFilter("订单明细", fmt.Sprintf("A1:R%d", rowNum-1), nil); err != nil {
+			return nil, err
 		}
 	}
 	if err := f.SetColWidth("订单明细", "A", "N", 20); err != nil {
@@ -144,4 +162,44 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// Keep the provenance separate from the customer-facing address label.
+func billOrderAddress(d *app.BillingLineDetail) (address, source string) {
+	if d.OrderID == 0 && d.OrderNo == "" {
+		return "", ""
+	}
+	address = strings.TrimSpace(d.ReceiverAddress)
+	if address == "" {
+		address = "未记录"
+	}
+	source = strings.TrimSpace(d.ReceiverAddressSource)
+	switch source {
+	case "出账时订单收货地址":
+		source = "出账快照"
+	case "订单当前收货地址":
+		source = "当前订单"
+	}
+	return address, source
+}
+
+// All times stay in shipment order on one fee row, without repeating amounts.
+func billShippingTimes(d *app.BillingLineDetail) string {
+	if len(d.Shipments) == 0 {
+		if d.DeliveryMode == "customer_stock" {
+			return "—"
+		}
+		if d.OrderID == 0 && d.OrderNo == "" {
+			return ""
+		}
+		return "未记录"
+	}
+	times := make([]string, len(d.Shipments))
+	for i, shipment := range d.Shipments {
+		times[i] = strings.TrimSpace(shipment.ShippedAt)
+		if times[i] == "" {
+			times[i] = "未记录"
+		}
+	}
+	return strings.Join(times, "\n")
 }

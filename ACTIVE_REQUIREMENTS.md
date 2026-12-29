@@ -1,3 +1,9 @@
+### PR-847-MOBILE-BILL-DETAIL
+
+- codex/bill-mobile-1229 → develop → 开发环境。Van 验收。
+- DEV-PR847-ADDRESS 核对留厂库存、普通寄送及历史快照。DEV-PR847-TABLE 将网页和小程序每笔费用分两行。DEV-PR847-EXPORT 放大账单和分享图文字，在表内核对订单、收货地址和物流。
+- 已验证隔离数据库、接口、手机宽度、文档分页和公章。Go 102 包、网页 2348 项、小程序 835 项和开发构建通过。待合并及开发环境部署。命令与证据见 orderapp-remote/docs/acceptance/2026-12-29-mobile-bill-detail.md。
+
 ### PR-846-CUSTOMER-UPSTREAM
 
 - codex/customer-upstream → develop → 开发环境 ERP。Van 验收。

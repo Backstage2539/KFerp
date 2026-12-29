@@ -38,6 +38,38 @@ it('defaults to all issued bills, filters unpaid and exports a selected bill', a
 })
 
 
+it('keeps each charge in two readable rows with order, address and paired delivery details', async () => {
+  api.fetch.mockResolvedValue({ rows: [{ batch_id: 11, settlement_no: 'CB-11' }], total: 1, limit: 20, summary: {} })
+  api.detail.mockResolvedValue({ batch_id: 11, lines: [
+    { id: 1, description: '运费', amount_cents: 800, occurred_at: '2026-12-08', detail: {
+      order_no: 'SO-012', receiver_address: '云南省昆明市咖啡路 8 号', receiver_address_source: '出账时订单收货地址',
+      shipments: [
+        { tracking_no: 'SF001', shipped_at: '2026-12-09 10:00', settlement_weight_kg: '1.2' },
+        { tracking_no: 'SF002', shipped_at: '2026-12-10 12:00', settlement_weight_kg: '2.3' },
+      ],
+    } },
+    { id: 2, description: '商品货款', amount_cents: 5000, detail: { order_no: 'SO-013', delivery_mode: 'customer_stock', receiver_address: '留厂库存', other_fee_cents: 200, other_fee_note: '包装' } },
+    { id: 3, description: '商品货款', amount_cents: 1000, detail: { order_no: 'SO-014' } },
+  ] })
+  const root: Node = { type: 'root', children: [], props: {} }, app = renderer.createApp({ render: () => h(Bills, { token: 'test' }) })
+  app.provide(ssrContextKey, { modules: new Set() }); app.mount(root)
+  const lines = (node: Node): Node[] => node.props.class === 'line' ? [node] : node.children.flatMap(lines)
+  try {
+    await settle()
+    findTapped(root, 'CB-11')!.props.onTap(); await settle()
+    const charges = lines(root)
+    expect(charges).toHaveLength(3)
+    for (const charge of charges) expect(charge.children.filter(child => child.type === 'view')).toHaveLength(2)
+    const [heading, details] = charges[0].children.filter(child => child.type === 'view')
+    for (const value of ['运费', '2026-12-08', '¥8.00']) expect(textOf(heading)).toContain(value)
+    expect(textOf(details)).toMatch(/订单\s*SO-012.*收货地址\s*云南省昆明市咖啡路 8 号/)
+    expect(textOf(details)).toMatch(/发货时间\s*2026-12-09 10:00.*SF001.*1.2 kg.*发货时间\s*2026-12-10 12:00.*SF002.*2.3 kg/)
+    expect(textOf(details)).not.toContain('出账时订单收货地址')
+    expect(textOf(charges[1])).toMatch(/收货地址\s*留厂库存.*发货时间\s*—.*其他费用.*¥2.00.*包装/)
+    expect(textOf(charges[2])).toMatch(/收货地址\s*未记录.*发货时间\s*未记录/)
+  } finally { app.unmount() }
+})
+
 it('keeps valid date ranges while switching all, month, week and custom', async () => {
   vi.useFakeTimers(); vi.setSystemTime(new Date(2026,10,9,12))
   api.fetch.mockResolvedValue({rows:[],total:0,page:1,limit:20,summary:{count:0,unpaid_count:0,total_amount_cents:0,received_cents:0,due_amount_cents:0,adjustment_cents:0}})

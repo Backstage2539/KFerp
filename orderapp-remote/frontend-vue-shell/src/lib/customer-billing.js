@@ -1,3 +1,7 @@
+export function moneyFromCents(value) {
+  return (Number(value || 0) / 100).toFixed(2)
+}
+
 export function customerBillingTotals({ unbilled = [], bills = [] } = {}) {
   const unbilledCents = unbilled.reduce((sum, row) => sum + Math.max(0, Number(row.due_cents || row.due_amount_cents || 0)), 0)
   const issuedCents = bills.reduce((sum, row) => sum + Math.max(0, Number(row.due_amount_cents || 0)), 0)

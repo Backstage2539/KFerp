@@ -49,6 +49,7 @@ type AccountOrder struct {
 	ReceiverName              string                   `json:"receiver_name"`
 	ReceiverPhone             string                   `json:"receiver_phone"`
 	ReceiverAddress           string                   `json:"receiver_address"`
+	DeliveryMode              string                   `json:"delivery_mode,omitempty"`
 	ShipStatus                string                   `json:"ship_status"`
 	TrackingNo                string                   `json:"ship_tracking_no"`
 	PayStatus                 string                   `json:"pay_status"`

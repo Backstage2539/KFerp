@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -77,22 +77,72 @@ test('库存代发显示客户绑定仓名称和类型，缺名时保留可辨�
 })
 test('运费清单和历史账单显示运单号而非内部来源编号', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue');const original=globalThis.fetch
- const freight={id:15,charge_type:'shipping',source_type:'customer_fee_item',source_id:17,source_no:'SF1224903286779',description:'运费',occurred_at:'2026-10-10',receivable_cents:1810,amount_cents:1810,due_cents:1810,confirmation_status:'confirmed',detail:{order_id:190,order_no:'SO-20260922-000190',receiver_address:'云南省昆明市测试路1号',receiver_address_source:'出账时订单收货地址',shipments:[{tracking_no:'SF1224903286779',settlement_weight_kg:'1.25'}]}}
- const missing={...freight,id:16,source_id:18,source_no:'SF-NO-WEIGHT',detail:{order_id:191,order_no:'SO-191',information_source:'出账快照',shipments:[{tracking_no:'SF-NO-WEIGHT'}]}}
+ const freight={id:15,charge_type:'shipping',source_type:'customer_fee_item',source_id:17,source_no:'SF1224903286779',description:'运费',occurred_at:'2026-10-10',receivable_cents:1810,amount_cents:1810,due_cents:1810,confirmation_status:'confirmed',detail:{order_id:190,order_no:'SO-20260922-000190',receiver_address:'云南省昆明市测试路1号',receiver_address_source:'出账时订单收货地址',shipments:[{tracking_no:'SF1224903286779',shipped_at:'2026-10-22 18:42',settlement_weight_kg:'1.25'}]}}
+ const missing={...freight,id:16,source_id:18,source_no:'SF-NO-WEIGHT',detail:{order_id:191,order_no:'SO-191',information_source:'原单当前信息',shipments:[{tracking_no:'SF-NO-WEIGHT'}]}}
  const bill={batch_id:9,customer_id:8,settlement_no:'CB-9',customer_name:'测试客户',period_from:'2026-10-01',period_to:'2026-10-31',issued_at:'2026-11-01',status:'confirmed',total_amount_cents:1810,current_due_amount_cents:1810,lines:[{...freight,occurred_at:'2026-10-21'},missing]}
  globalThis.fetch=async url=>{const path=String(url);if(path.includes('/overview'))return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement'],operations:{},assets:[]});if(path.includes('/customers'))return response({customers:[{id:8,name:'测试客户'}]});if(path.endsWith('/billing/bills/9'))return response(bill);if(path.includes('/billing/bills'))return response({rows:[bill],total:1});if(path.includes('/billing/unbilled'))return response({rows:[freight],total:1});return response({rows:[],summary:{orders:0},modes:[]})}
  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}});app.config.warnHandler=()=>{}
  try{app.mount(document.querySelector('#app'));await flush();button('费用').click();await flush()
   const table=document.querySelector('.billing-workspace .billing-table');assert.match(table.textContent,/单号/);assert.doesNotMatch(table.textContent,/来源单号/);assert.match(table.textContent,/SF1224903286779/);assert.match(table.textContent,/云南省昆明市测试路1号/);assert.match(table.textContent,/寄件重量：1\.25 kg/)
   button('已出账').click();await flush();button('费用明细').click();await flush()
-  const drawer=document.querySelector('.billing-bill-drawer');const first=drawer.querySelector('tbody tr');assert.match(drawer.textContent,/单号/);assert.match(first.textContent,/SF1224903286779/);assert.doesNotMatch(first.textContent,/SO-20260922-000190/);assert.match(drawer.textContent,/云南省昆明市测试路1号/);assert.match(drawer.textContent,/出账时订单收货地址/);assert.match(drawer.textContent,/寄件重量：1\.25 kg/)
-  assert.match(drawer.textContent,/订单收货地址：未记录/);assert.match(drawer.textContent,/寄件重量：未记录/)
+  const drawer=document.querySelector('.billing-bill-drawer');const first=drawer.querySelector('tbody tr');assert.match(drawer.textContent,/单号/);assert.match(first.textContent,/SF1224903286779/);assert.doesNotMatch(first.textContent,/SO-20260922-000190/);assert.match(drawer.textContent,/云南省昆明市测试路1号/);assert.doesNotMatch(drawer.textContent,/订单收货地址/);assert.match(drawer.textContent,/寄件重量：1\.25 kg/)
+  assert.doesNotMatch(table.textContent,/订单收货地址/)
+  const rows = drawer.querySelectorAll('tbody tr')
+  assert.equal(rows.length, 4)
+  assert.match(rows[1].textContent, /订单：SO-20260922-000190/)
+  assert.match(rows[1].textContent, /收货地址：云南省昆明市测试路1号/)
+  assert.match(rows[1].textContent, /发货时间：2026-10-22 18:42/)
+  assert.match(rows[3].textContent, /发货时间：未记录/)
+  assert.match(rows[3].textContent, /原单当前信息/)
+  assert.doesNotMatch(rows[1].textContent, /原单当前信息/)
+  assert.match(rows[3].textContent,/收货地址：未记录/);assert.match(drawer.textContent,/寄件重量：未记录/)
   assert.equal(drawer.querySelector('th').textContent, '订单日期')
   assert.equal(first.querySelector('td').textContent, '2026-10-21')
   assert.match(drawer.textContent, /历史账单.*出账时记录的日期/)
   assert.match(drawer.textContent, /费用发生日/)
  }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
 })
+test('费用明细每笔两行，保留多票对应、留厂地址、商品金额、冲减与独立费用', async () => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const lines = [
+    {
+      id: 1, charge_type: 'direct_ship_service', source_type: 'customer_fee_item', source_no: 'SO-1',
+      receivable_cents: 12000, amount_cents: 10000, issued_received_cents: 2000, received_cents: 3000, due_cents: 5000,
+      adjustment_cents: 2000, cash_received_cents: 4000, settled_out_cents: 1000,
+      detail: { order_no: 'SO-1', order_id: 1, receiver_address: '收件地址', shipments: [
+        { shipped_at: '2026-12-09 13:22', tracking_no: 'SF101', settlement_weight_kg: '1.25' },
+        { shipped_at: '2026-12-11 18:10', tracking_no: 'SF202', settlement_weight_kg: '2.55' },
+      ] },
+    },
+    {
+      id: 2, charge_type: 'order_goods', source_type: 'order', source_no: 'SO-2',
+      detail: { order_no: 'SO-2', order_id: 2, delivery_mode: 'customer_stock', receiver_address: '留厂库存',
+        receiver_address_source: '出账时订单收货地址', discount_cents: 1200, other_fee_cents: 700, other_fee_note: '礼盒',
+        items: [{ item_name: '山茶', spec: '227g', qty: '3', unit: '袋', unit_price: '50.00', line_total: '150.00' }] },
+    },
+    { id: 3, charge_type: 'other', source_type: 'customer_fee_item', source_no: 'OTHER-3' },
+  ]
+  const app = createApp(component, { lines, mode: 'issued', chargeTypeLabel: type => type })
+  try {
+    app.mount(document.querySelector('#app'))
+    const rows = [...document.querySelectorAll('tbody tr')]
+    assert.equal(rows.length, 6)
+    assert.match(rows[0].textContent, /120.00.*100.00.*20.00.*30.00.*50.00/)
+    assert.match(rows[1].textContent, /费用冲减 ¥20.00.*原收款 ¥40.00.*资金已处置 ¥10.00/)
+    assert.match(rows[1].textContent, /发货时间：2026-12-09 13:22.*SF101.*1.25 kg.*发货时间：2026-12-11 18:10.*SF202.*2.55 kg/)
+    assert.match(rows[3].textContent, /收货地址：留厂库存/)
+    assert.doesNotMatch(rows[3].textContent, /订单收货地址|收件地址|SF101/)
+    assert.match(rows[3].textContent, /山茶.*227g.*3袋.*50.00.*150.00/)
+    assert.match(rows[3].textContent, /订单优惠：¥12.00/)
+    assert.match(rows[3].textContent, /其他费用.*¥7.00.*礼盒/)
+    assert.match(rows[4].textContent, /OTHER-3/)
+    assert.doesNotMatch(rows[5].textContent, /留厂库存|SO-2|SF101/)
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
 test('留厂订单主状态为生产进度，详情无收件与发货区域，库存代发仍可见', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
  const original=globalThis.fetch
@@ -180,13 +230,16 @@ for (const customerAccountActor of [false, true]) test(`${customerAccountActor ?
     const query = requests.findLast(url => url.pathname === root + '/unbilled').searchParams
     assert.equal(query.get('date_from'), '2026-11-01')
     assert.equal(query.get('date_to'), '2026-11-30')
-    assert.deepEqual([...workspace.querySelectorAll('tbody tr')].map(row => row.querySelector('td:not(:has(input))').textContent), ['2026-11-04', '2026-11-15'])
+    assert.deepEqual([...workspace.querySelectorAll('tbody .line-summary')].map(row => row.querySelector('td:not(:has(input))').textContent), ['2026-11-04', '2026-11-15'])
     button('已出账').click()
     await flush()
     const issued = requests.findLast(url => url.pathname === root + '/bills').searchParams
     assert.ok(!issued.has('date_from') && !issued.has('date_to'))
     assert.equal(workspace.querySelector('th:nth-child(2)').textContent, '出账日期')
     assert.equal(workspace.querySelector('td:nth-child(2)').textContent, '2026-12-19')
+    const billCells = [...workspace.querySelectorAll('.issued-list tbody tr:first-child td')]
+    assert.deepEqual(billCells.map(cell => cell.dataset.label), ['账单号', '出账日期', '费用期间', '出账金额', '已收', '未收', '状态', '操作'])
+    assert.equal(billCells.at(-1).querySelector('button').textContent, '费用明细')
   } finally {
     app.unmount()
     document.body.innerHTML = '<div id="app"></div>'
@@ -208,7 +261,11 @@ test('费用页按选择来源预览出账并生成已出账账单', async () =>
   assert.equal(document.querySelector('.billing-preview tbody td').textContent, today)
   assert.match(document.querySelector('.billing-preview').textContent,/SO-FEE-61/)
   assert.match(document.querySelector('.billing-preview').textContent,/订单当前地址/)
-  assert.match(document.querySelector('.billing-preview').textContent,/订单当前收货地址/)
+  const previewRows = document.querySelectorAll('.billing-preview tbody tr')
+  assert.equal(previewRows.length, 2)
+  assert.match(previewRows[1].textContent, /订单：SO-FEE-61/)
+  assert.match(previewRows[1].textContent, /收货地址：订单当前地址/)
+  assert.doesNotMatch(document.querySelector('.billing-preview').textContent, /订单当前收货地址/)
   assert.match(document.querySelector('.billing-preview').textContent,/100\.00/)
   assert.match(document.querySelector('.billing-preview').textContent,/75\.00/)
   assert.match(document.querySelector('.billing-preview').textContent,/25\.00/)

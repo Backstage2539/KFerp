@@ -71,3 +71,27 @@ func TestBillingGroupShowsOnlySelectedPackages(t *testing.T) {
 		t.Fatalf("group packages %+v", detail.Shipments)
 	}
 }
+
+func TestBillingDetailTextUsesShortAddressLabelWithoutLosingProvenance(t *testing.T) {
+	for _, source := range []string{"出账时订单收货地址", "订单当前收货地址", ""} {
+		d := BillingLineDetail{OrderID: 12, ReceiverAddress: "留厂库存", ReceiverAddressSource: source}
+		got := BillingDetailText(d)
+		if len(got) != 2 || got[1] != "收货地址：留厂库存" || d.ReceiverAddressSource != source {
+			t.Fatalf("address label: %+v", got)
+		}
+	}
+}
+
+func TestBillingGoodsDetailShowsOnlyOwnActualShipments(t *testing.T) {
+	shipments := []AccountShipment{
+		{OrderID: 12, TrackingNo: "A", ShippedAt: "2026-12-03 12:30", ShippingCents: 1500},
+		{OrderID: 13, TrackingNo: "B", ShippedAt: "2026-12-04 12:30"},
+		{OrderID: 12, TrackingNo: "PENDING"},
+	}
+	for _, kind := range []string{"order_goods", "product"} {
+		got := BuildBillingLineDetail(SettlementLineSummary{ChargeType: kind, AmountCents: 4500}, AccountOrder{ID: 12}, AccountFee{}, shipments, "出账快照")
+		if len(got.Shipments) != 1 || got.Shipments[0].TrackingNo != "A" || got.Shipments[0].ShippingCents != 0 || got.AmountCents != 4500 {
+			t.Fatalf("%s: %+v", kind, got)
+		}
+	}
+}

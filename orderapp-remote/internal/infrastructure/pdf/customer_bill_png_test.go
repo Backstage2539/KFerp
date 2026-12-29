@@ -76,3 +76,23 @@ func TestRenderCustomerBillPNGShowsInheritedDefaultSeal(t *testing.T) {
 		t.Fatalf("default seal missing at preview position: %d,%d,%d", r, g, b)
 	}
 }
+
+func TestCustomerBillPNGKeepsLongMobileBillsWithinImageLimits(t *testing.T) {
+	if _, err := exec.LookPath("pdftoppm"); err != nil {
+		t.Skip("pdftoppm unavailable")
+	}
+	// 76 entries need more than the former 24 landscape pages. Retain a
+	// complete image with enough horizontal resolution to read on a phone.
+	lines := make([]app.SettlementLineSummary, 76)
+	for i := range lines {
+		lines[i] = app.SettlementLineSummary{ChargeType: "shipping", SourceNo: "SF123", Detail: &app.BillingLineDetail{OrderID: 1, OrderNo: "SO-1", ReceiverAddress: "示例路", Shipments: []app.AccountShipment{{TrackingNo: "SF123", ShippedAt: "2026-12-15"}}}}
+	}
+	data, err := RenderCustomerBillPNG(context.Background(), app.BillingBill{SettlementResult: app.SettlementResult{Lines: lines}}, app.BillingPDFSettings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width < 780 || config.Height > 32767 || config.Height < 26*config.Width*70/100 {
+		t.Fatalf("incomplete or oversized image %dx%d: %v", config.Width, config.Height, err)
+	}
+}

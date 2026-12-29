@@ -680,14 +680,15 @@ func billingPreviewDetailVersion(detail *app.BillingLineDetail) string {
 	if detail == nil || detail.OrderID <= 0 {
 		return ""
 	}
-	type shipmentVersion struct{ TrackingNo, Weight string }
+	type shipmentVersion struct{ TrackingNo, Weight, ShippedAt string }
 	v := struct {
-		OrderID   int64
-		Address   string
-		Shipments []shipmentVersion
-	}{OrderID: detail.OrderID, Address: detail.ReceiverAddress}
+		OrderID      int64
+		DeliveryMode string
+		Address      string
+		Shipments    []shipmentVersion
+	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress}
 	for _, s := range detail.Shipments {
-		v.Shipments = append(v.Shipments, shipmentVersion{TrackingNo: s.TrackingNo, Weight: s.SettlementWeightKG})
+		v.Shipments = append(v.Shipments, shipmentVersion{TrackingNo: s.TrackingNo, Weight: s.SettlementWeightKG, ShippedAt: s.ShippedAt})
 	}
 	raw, _ := json.Marshal(v)
 	return string(raw)
