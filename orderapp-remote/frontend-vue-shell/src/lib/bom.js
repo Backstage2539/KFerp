@@ -44,6 +44,20 @@ export function materialOptionLabel(row = {}) {
   return `${base} · 归属：${owner}`
 }
 
+export function moveBomDraftVariant(variants, index, step) {
+  const target = index + step
+  if (Math.abs(step) !== 1 || !variants[index] || !variants[target]) return false
+
+  // Keep the existing position numbers. Older drafts may have ties, including all zeros.
+  const orders = variants.map(variant => Number(variant.sort_order || 0))
+  const [moved] = variants.splice(index, 1)
+  variants.splice(target, 0, moved)
+  variants.forEach((variant, i) => {
+    variant.sort_order = i ? Math.max(orders[i], variants[i - 1].sort_order + 1) : orders[i]
+  })
+  return true
+}
+
 export function nextSpecKey(existingKeys = []) {
   let max = 0
   for (const raw of existingKeys) {

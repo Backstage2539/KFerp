@@ -21,7 +21,7 @@ function saveSetup(mode = 'create') {
     loading: ref(false), ok: ref(''), error: ref(''), scopeRevision: 0, ownerScope: ref(0),
     pendingProductionBomID: ref(0), currentProductionBomID: ref(0), mainInputProductBomSpecOptions: ref([]),
     selectedProductionBomDraftVersion: ref({ id: 11 }), selectedProductionBomVersion: ref({ output_unit: '袋' }),
-    currentRecipeTarget: ref(null), selectedVersionMaterialLossRate: ref(0), outputUnitCode: ref('袋'),
+    selectedBomVariant: ref(null), currentRecipeTarget: ref(null), selectedVersionMaterialLossRate: ref(0), outputUnitCode: ref('袋'),
     productionBomOutputPayload, validatedProductionBomDraftVariantPayloads: () => [{ name: '227g', inventory_unit: '袋', is_default: true }],
     clearSelectedProductionBom() {}, bomRecordFromRow: item => item, selectUnboundProductionBom: async item => { state.currentProductionBomID.value = item.id },
     products: ref([]), materials: ref([]), productUnitDefinitions: ref([]), processRoutes: ref([]), productionBomBusinessGroups: ref([]),
@@ -59,6 +59,7 @@ for (const mode of ['create', 'copy']) {
     assert.match(state.ok.value, mode === 'copy' ? /已复制/ : /已新建/)
     state.bomWorkspaceDirty.value = true
     await save()
+    assert.equal(state.error.value, '')
     assert.deepEqual(calls, [
       ['POST', mode === 'copy' ? '/api/production-boms/7/copy' : '/api/production-boms'],
       ['PUT', '/api/production-boms/88/draft-workspace'],

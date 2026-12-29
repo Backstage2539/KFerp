@@ -1163,3 +1163,26 @@ test('switching BOM output to material clears the spec group and saves a flat re
   const hint = source.match(/改为物料产出[\s\S]{0,60}/)?.[0] || ''
   assert.match(hint, /规格组|规格模板/)
 })
+
+test('移动 BOM 规格只交换相邻位置，保留原序号间隔、默认值与配方对象', () => {
+  const rows = [10, 25, 90].map((sort_order, index) => ({ sort_order, is_default: index === 0, items: [{ material_id: index }] }))
+  const [a, b, c] = rows
+  assert.equal(bomLib.moveBomDraftVariant(rows, 0, -1), false)
+  assert.equal(bomLib.moveBomDraftVariant(rows, 2, 1), false)
+  assert.equal(bomLib.moveBomDraftVariant(rows, 0, 1), true)
+  assert.equal(rows[0], b)
+  assert.equal(rows[1], a)
+  assert.equal(rows[2], c)
+  assert.deepEqual(rows.map(v => [v.sort_order, v.is_default, v.items[0].material_id]), [[10, false, 1], [25, true, 0], [90, false, 2]])
+  assert.equal(bomLib.moveBomDraftVariant(rows, 1, -1), true)
+  assert.deepEqual(rows.map(v => v.sort_order), [10, 25, 90])
+  assert.equal(rows[0], a)
+})
+
+test('旧规格有重复排序时，按移动后的显示次序保存并可稳定回读', () => {
+  const rows = [0, 0, 0, 20].map((sort_order, index) => ({ sort_order, name: String(index) }))
+  assert.equal(bomLib.moveBomDraftVariant(rows, 2, -1), true)
+  assert.deepEqual(rows.map(v => v.name), ['0', '2', '1', '3'])
+  for (let i = 1; i < rows.length; i++) assert.ok(rows[i - 1].sort_order < rows[i].sort_order)
+  assert.equal(rows[3].sort_order, 20)
+})
