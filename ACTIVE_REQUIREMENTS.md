@@ -4,6 +4,12 @@
 - DEV-PR854-SUPPLY 说明半成品的前道加工、实物抵扣和已占用量。DEV-PR854-PROGRESS 区分留厂入库和物流，工单显示仓库、工序和计量单位。DEV-PR854-STOCK 识别包材和代发商品分类，逐规格区分现货和预订。DEV-PR854-DRAFT 隔离新增与编辑地址，继续下单前保护已有草稿。DEV-PR854-REPORT 重置日期并确保报表下载与查询一致。
 - 小程序 879 项、类型检查、36 页微信开发构建、网页 2363 项和构建、Go 102 个测试包通过。隔离 PostgreSQL 及小程序接口通过，见 orderapp-remote/docs/acceptance/2026-12-29-mini-processing-fixes.md。待合并与部署开发环境。
 
+### PR-851-BOM-SPEC-TAB-REMOVE
+
+- 分支 codex/bom-spec-tab-remove，目标 develop 及开发环境 ERP，Van 验收。
+- DEV-PR851-TABS 按标签直接移除对应规格，保留至少一个及唯一默认规格。DEV-PR851-FORM 精简规格组表单，保留已有条码和排序。
+- Vue 2367 项和构建、Node 20.20.2 定向 87 项、Go 默认测试 102 包、草稿保存接口、隔离 PostgreSQL 3 项和 Chrome 五种宽度验证通过。手册及复查命令见 orderapp-remote/docs/acceptance/2026-12-29-bom-spec-tab-remove.md。待合并及开发部署。
+
 ### PR-850-RETAIL-CUSTOMER-DEFAULTS
 
 - 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。

@@ -370,7 +370,7 @@ test('BOM drawer exposes copied spec groups and uses a responsive aligned header
   assert.match(source, /variants/)
   assert.doesNotMatch(source, /稳定规格键/)
   assert.match(source, /规格编码（自动）/)
-  assert.match(source, /新条码（可选）/)
+  assert.doesNotMatch(template, /新条码（可选）/)
   assert.match(source, /规格一经发布，库存单位不可修改/)
   assert.match(source, /barcode:\s*String\(variant\.barcode/)
   assert.match(source, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/)
@@ -413,7 +413,8 @@ test('product BOM draft can add, remove, and reapply a published specification t
   const specGroup = template.match(/<div[^>]*class="bom-spec-group-panel">[\s\S]*?<div class="version-recipe-panel">/)?.[0] || ''
 
   assert.match(specGroup, /添加规格/)
-  assert.match(specGroup, /删除该规格/)
+  assert.doesNotMatch(specGroup, /删除该规格|新条码|排序|selectedBomVariant\.(barcode|sort_order)/)
+  assert.match(specGroup, /bom-variant-tabs[\s\S]*removeProductionBomDraftVariant\(variant\)/)
   assert.match(specGroup, /重新套用已发布模板/)
   assert.doesNotMatch(specGroup, /主投入物料/)
   assert.match(specGroup, /规格主体组件/)
