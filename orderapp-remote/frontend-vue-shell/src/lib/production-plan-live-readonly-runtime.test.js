@@ -13,12 +13,12 @@ const original = {
   readiness: { can_submit: false, blocking_count: 0, issues: [] },
 }
 
-async function setup(fresh) {
+async function setup(fresh, { demandData, actor, embedded = true, customerContextId = 0 } = {}) {
   const previousWindow = globalThis.window, previousDocument = globalThis.document
   globalThis.window = { location: { href: 'https://example.test/app/vue-shell?view=productionFlow', origin: 'https://example.test' }, confirm: () => true, alert() {}, dispatchEvent() {}, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, addEventListener() {}, removeEventListener() {}, history: { state: {}, replaceState() {}, pushState() {} } }
   globalThis.document = { visibilityState: 'hidden', addEventListener() {}, removeEventListener() {}, querySelector: () => null, getElementById: () => null }
   const calls = []
-  const api = { apiGet: async () => structuredClone(original), apiSend: async (url, options) => { calls.push([url, options]); return { plan: structuredClone(fresh), changed: false } } }
+  const api = { apiGet: async () => structuredClone(demandData || original), apiSend: async (url, options) => { calls.push([url, options]); return { plan: structuredClone(fresh), changed: false } } }
   const { descriptor } = parse(fs.readFileSync(file, 'utf8'))
   const compiled = compileScript(descriptor, { id: 'plan-live-readonly' })
   const bindings = {}, modules = new Map()
@@ -29,8 +29,9 @@ async function setup(fresh) {
   const code = compiled.content.replace(/^import\s+[\s\S]*?\s+from\s+(['"])[^'"]+\1;?\n/gm, '').replace('export default', 'return')
   const component = new Function(...Object.keys(bindings), code)(...Object.values(bindings))
   const scope = Vue.effectScope()
-  const state = scope.run(() => component.setup({ embedded: true, viewParams: {}, customerContextId: 0 }, { expose() {} }))
-  await state.openProductionPlanDetail(original)
+  const state = scope.run(() => component.setup({ embedded, viewParams: {}, customerContextId, actor }, { expose() {} }))
+  if (demandData) await state.restorePlanningLocation()
+  else await state.openProductionPlanDetail(original)
   return { state, calls, close() { scope.stop(); globalThis.window = previousWindow; globalThis.document = previousDocument } }
 }
 
@@ -84,5 +85,80 @@ test('mismatched material identity is not replaced during editing', async () => 
     await app.state.syncProductionPlanSupply()
     assert.equal(app.state.productionPlanDetail.value.component_sources[0].component_id, 8)
     assert.equal(app.state.productionPlanDetail.value.component_sources[0].wip_covered_g, 0)
+  } finally { app.close() }
+})
+
+const pendingRequest = {
+  request_id: 3, request_no: 'PJ-0000000003', customer_id: 251, customer_name: '达雅咖啡',
+  product_name: '盒装挂耳', pending_qty: 200, unit: '盒', created_at: '2026-12-29 17:23',
+  shortages: [{ name: '挂耳盒', shortage: 200, unit: '盒' }],
+}
+
+test('pending processing requests are searchable without selectable production demand', async () => {
+  const demandData = { rows: [], pending_processing_requests: [pendingRequest, { ...pendingRequest, request_id: 4, pending_qty: 0 }] }
+  const app = await setup(null, { demandData })
+  try {
+    const s = app.state
+    for (const keyword of ['', 'pj-0000000003', '达雅', '盒装挂耳']) {
+      s.demandKeyword.value = keyword
+      assert.deepEqual(s.visiblePendingRequests.value, [pendingRequest])
+    }
+    s.demandKeyword.value = '无关商品'
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    s.demandKeyword.value = ''
+    s.demandSourceFilter.value = 'sales_order'
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    s.demandSourceFilter.value = 'customer_processing'
+    s.filters.demand_status = 'in_production'
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    s.filters.demand_status = 'completed'
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    s.filters.demand_status = ''
+    assert.deepEqual(s.visiblePendingRequests.value, [pendingRequest])
+    s.toggleAllInsufficient(true)
+    assert.equal(s.insufficientSelection.value.total, 0)
+    assert.deepEqual(s.selectedKeys(), [])
+    assert.equal(s.demandGroups.value.length, 0)
+    assert.equal(s.canOpenPendingRequest.value, false)
+    s.applyUnproducedData({ rows: [] }, false)
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    assert.deepEqual(app.calls, [])
+  } finally { app.close() }
+})
+
+for (const embedded of [true, false]) test('pending request opens its original customer order with a return to ' + (embedded ? 'production flow' : 'the plan'), async () => {
+  const demandData = { rows: [], pending_processing_requests: [pendingRequest, { ...pendingRequest, request_id: 4, customer_id: 250 }] }
+  const app = await setup(null, { demandData, actor: { allowed_views: ['customerFulfillment'] }, embedded, customerContextId: 251 })
+  try {
+    const s = app.state
+    assert.deepEqual(s.visiblePendingRequests.value, [pendingRequest])
+    let event
+    window.dispatchEvent = e => { event = e }
+    s.openPendingRequest(pendingRequest)
+    assert.equal(event.type, 'kferp:navigate-view')
+    assert.equal(event.detail.key, 'customerFulfillment')
+    assert.deepEqual(event.detail.params, { customer_id: 251, tab: 'workOrders', processing_request_id: 3 })
+    assert.equal(event.detail.returnNavigation.key, embedded ? 'productionFlow' : 'producePlan')
+    if (embedded) assert.equal(event.detail.returnNavigation.params.tab, 'plan')
+    assert.deepEqual(app.calls, [])
+  } finally { app.close() }
+})
+
+test('explicit all-demand links and draft cancellation keep pending customer orders visible', async () => {
+  const demandData = { rows: [], pending_processing_requests: [pendingRequest] }
+  const app = await setup(null, { demandData, actor: { allowed_views: ['productionFlow'] } })
+  try {
+    const s = app.state
+    for (const status of ['all', '']) {
+      window.location.href = 'https://example.test/app/vue-shell?view=productionFlow&demand_status=' + status
+      await s.restorePlanningLocation()
+      assert.equal(s.demandStatusFilter.value, '')
+      assert.deepEqual(s.visiblePendingRequests.value, [pendingRequest])
+    }
+    s.applyUnproducedData({ rows: [] }, false)
+    await s.refreshProductionDemandAfterDraftCancel(true)
+    assert.deepEqual(s.visiblePendingRequests.value, [pendingRequest])
+    assert.equal(s.canOpenPendingRequest.value, false)
+    assert.deepEqual(app.calls, [])
   } finally { app.close() }
 })

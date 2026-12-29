@@ -389,7 +389,29 @@ type RoastSplitRow struct {
 	YieldPctStr string `json:"yield_pct_str"`
 }
 
+// PendingProcessingRequest is informational only. A production demand is
+// created separately when a customer processing batch is released.
+type PendingProcessingRequest struct {
+	RequestID    int64                       `json:"request_id"`
+	RequestNo    string                      `json:"request_no"`
+	CustomerID   int64                       `json:"customer_id"`
+	CustomerName string                      `json:"customer_name"`
+	ProductName  string                      `json:"product_name"`
+	PendingQty   float64                     `json:"pending_qty"`
+	Unit         string                      `json:"unit"`
+	CreatedAt    string                      `json:"created_at"`
+	Shortages    []PendingProcessingShortage `json:"shortages"`
+}
+
+type PendingProcessingShortage struct {
+	Name     string  `json:"name"`
+	Shortage float64 `json:"shortage"`
+	Unit     string  `json:"unit"`
+}
+
 type PlanSummaryData struct {
+	PendingProcessingRequests []PendingProcessingRequest `json:"pending_processing_requests"`
+
 	ProductGroups  []ProductionDemandProductGroup `json:"product_groups"`
 	Preview        *ProductionPlanPreview         `json:"preview,omitempty"`
 	From           string                         `json:"from"`

@@ -77,6 +77,10 @@ func (r Repository) PlanSummary(ctx context.Context, query productionapp.PlanSum
 	appRows = filterProductionDemandRows(appRows, query.DemandStatus)
 	data.Rows = appRows
 	data.ProductGroups = groupProductionDemandProducts(appRows)
+	data.PendingProcessingRequests, err = r.pendingProcessingRequests(ctx, query)
+	if err != nil {
+		return data, err
+	}
 	if !data.PlanReady {
 		return data, nil
 	}

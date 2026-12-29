@@ -22,7 +22,7 @@
 
     <section class="tab-panel" role="tabpanel">
       <KeepAlive>
-        <component :is="activeComponent" embedded :view-params="props.viewParams" :customer-context-id="props.customerContextId" />
+        <component :is="activeComponent" embedded :view-params="props.viewParams" :customer-context-id="props.customerContextId" :actor="props.actor" />
       </KeepAlive>
     </section>
   </div>
@@ -36,6 +36,7 @@ import QualityInspectionsView from './QualityInspectionsView.vue'
 import WorkOrdersView from './WorkOrdersView.vue'
 
 const props = defineProps({
+  actor: { type: Object, default: null },
   customerContextId: { type: [Number, String], default: 0 },
   viewParams: { type: Object, default: () => ({}) },
 })

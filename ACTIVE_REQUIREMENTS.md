@@ -1,3 +1,9 @@
+### PR-860-PENDING-PROCESSING
+
+- 分支 codex/pending-processing-discovery，Van 验收。在生产计划与生产流程的选需求页查询已提交但缺料未安排的客户加工母单，单独列出未安排数量及上次核料缺口，防止误排。
+- DEV-PR860-QUERY 按权限、客户与日期查询待补料母单，不生成排产需求。DEV-PR860-VIEW 支持 PJ 编号搜索、原单核料入口和返回生产计划。
+- 验证方法及交付范围见 orderapp-remote/docs/acceptance/2026-12-30-pending-processing.md。
+
 ### PR-859-PIECE-WEIGHT-START
 
 - 分支 codex/packaging-kg-start-balance，Van 验收。首道按件报工的包装任务使用本工位分配的产出数量确认开工，实领原料仍按冻结 BOM 结转。

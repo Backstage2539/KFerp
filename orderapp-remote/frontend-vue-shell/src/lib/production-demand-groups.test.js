@@ -248,3 +248,26 @@ test('historical plans stay with their frozen variant and appear once per group'
   assert.deepEqual(group.specs[0].plans.map(row => row.production_plan_no), ['PP-42'])
   assert.deepEqual(group.specs[1].plans, [])
 })
+
+test('pending customer order panel presents snapshot shortages separately from checkboxes', async () => {
+  const source = fs.readFileSync(new URL('../views/ProducePlanView.vue', import.meta.url), 'utf8')
+  const start = source.indexOf('<section v-if="visiblePendingRequests.length"')
+  const end = source.indexOf('</section>', start) + '</section>'.length
+  assert.ok(start > 0 && end > start)
+  const { code, errors } = compileTemplate({ source: source.slice(start, end), filename: 'ProducePlanView.vue', id: 'pending-requests' })
+  assert.deepEqual(errors, [])
+  const js = code.replace(/import \{([^}]+)\} from "vue"/g, (_, names) => `const {${names.replace(/ as /g, ':')}} = Vue`).replace('export function render', 'function render')
+  const render = new Function('Vue', js + '\nreturn render')(Vue)
+  const request = {
+    request_id: 3, request_no: 'PJ-3', customer_name: '验收客户', product_name: '盒装挂耳',
+    pending_qty: 200, unit: '盒', shortages: [{ name: '挂耳盒', shortage: 200, unit: '盒' }],
+  }
+  for (const canOpenPendingRequest of [true, false]) {
+    const html = await renderToString(Vue.createSSRApp({ render, setup: () => ({
+      visiblePendingRequests: [request], canOpenPendingRequest, openPendingRequest() {},
+    }) }))
+    assert.match(html, /待补料客户工单.*PJ-3.*验收客户.*盒装挂耳.*待安排 200 盒.*上次核料快照.*挂耳盒 缺 200 盒/s)
+    assert.doesNotMatch(html, /checkbox/)
+    assert.equal(html.includes('<button'), canOpenPendingRequest)
+  }
+})

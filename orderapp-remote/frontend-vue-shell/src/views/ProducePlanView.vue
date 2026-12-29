@@ -206,10 +206,29 @@
           </div>
           <div class="panel-head-actions">
             <span class="muted">已选 {{ insufficientSelection.selectedCount }} / {{ insufficientSelection.total }}</span>
-            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号" aria-label="搜索当前状态下的生产需求" />
+            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号（含 PJ）" aria-label="搜索当前状态下的生产需求，支持客户工单号" />
           </div>
         </div>
         <p class="muted demand-lookup-note">查历史订单时，需求状态选“全部”后搜索订单号。计划完工后，请在订单履约进度中核对整单发货条件。</p>
+        <section v-if="visiblePendingRequests.length" class="pending-processing" aria-label="待补料客户工单">
+          <h3>待补料客户工单 · {{ visiblePendingRequests.length }} 单</h3>
+          <p>补料后，请在客户履约运营台的「工单」中打开原单，重新核料并安排。这里仅供查看。</p>
+          <ul>
+            <li v-for="request in visiblePendingRequests" :key="request.request_id">
+              <div>
+                <button v-if="canOpenPendingRequest" class="link-button" type="button" @click="openPendingRequest(request)">{{ request.request_no }}</button>
+                <strong v-else>{{ request.request_no }}</strong>
+                <small>{{ request.customer_name }} · {{ request.created_at }}</small>
+              </div>
+              <div>{{ request.product_name }}<strong>待安排 {{ request.pending_qty }} {{ request.unit }}</strong></div>
+              <div>
+                <small>上次核料快照</small>
+                <span v-for="(item, index) in request.shortages" :key="index">{{ item.name }} 缺 {{ item.shortage }} {{ item.unit }}</span>
+                <span v-if="!request.shortages?.length">请在原工单重新核料</span>
+              </div>
+            </li>
+          </ul>
+        </section>
         <div class="table-wrap drag-scroll-wrap" aria-label="待生产需求横向滚动表格">
           <table class="demand-table" data-auto-pagination="off">
             <thead>
@@ -256,7 +275,7 @@
                 </template>
               </template>
               <tr v-if="!filteredStockInsufficientRows.length">
-                <td colspan="9" class="muted">{{ demandPanelEmptyText }}</td>
+                <td colspan="9" class="muted">{{ visiblePendingRequests.length ? '暂无可直接勾选的需求' : demandPanelEmptyText }}</td>
               </tr>
             </tbody>
           </table>
@@ -712,6 +731,9 @@
 
 <script setup>
 import { productionCustomerPath } from '../lib/production-customer.js'
+import { processingRequestDestination } from '../lib/customer-processing-workflow.js'
+import { actorHasFullViewAccess, isViewAllowed } from '../lib/menu-permissions.js'
+import { isCustomerAccountActor } from '../lib/workspace-mode.js'
 import { IconClipboardList, IconChevronRight, IconAlertCircle, IconCheck } from '@tabler/icons-vue'
 import ProductionSupplyAllocations from '../components/ProductionSupplyAllocations.vue'
 import ProductionPlanDetailWorkspace from '../components/ProductionPlanDetailWorkspace.vue'
@@ -799,6 +821,7 @@ import {
 } from '../lib/workstation-capacity-costing'
 
 const props = defineProps({
+  actor: { type: Object, default: null },
   embedded: { type: Boolean, default: false },
   viewParams: { type: Object, default: () => ({}) },
   workspaceMode: { type: String, default: '' },
@@ -817,6 +840,7 @@ const notice = ref('')
 const previewError = ref('')
 const stockTip = ref('')
 const rows = ref([])
+const pendingProcessingRequests = ref([])
 const planRows = ref([])
 const initialMaterials = ref([])
 const previewSupplyAllocations = ref([])
@@ -954,6 +978,27 @@ const filteredStockInsufficientRows = computed(() => {
     ...(row.order_details || []).flatMap((detail) => [detail.order_no, detail.customer_name]),
   ].some((value) => String(value || '').toLocaleLowerCase('zh-CN').includes(keyword)))
 })
+// A pending parent has no selectable demand until a batch has been arranged.
+const visiblePendingRequests = computed(() => {
+  if (!['', 'all', 'unplanned'].includes(filters.demand_status)) return []
+  if (demandSourceFilter.value === 'sales_order') return []
+  const customerID = Number(props.customerContextId || filters.customer_id)
+  const keyword = demandKeyword.value.trim().toLocaleLowerCase('zh-CN')
+  return pendingProcessingRequests.value.filter(request => {
+    if (!(request.pending_qty > 0) || (customerID && Number(request.customer_id) !== customerID)) return false
+    return !keyword || [request.request_no, request.customer_name, request.product_name]
+      .some(value => String(value || '').toLocaleLowerCase('zh-CN').includes(keyword))
+  })
+})
+const canOpenPendingRequest = computed(() => !isCustomerAccountActor(props.actor)
+  && (actorHasFullViewAccess(props.actor) || isViewAllowed('customerFulfillment', props.actor?.allowed_views || [])))
+
+function openPendingRequest(request) {
+  if (!canOpenPendingRequest.value || !request.customer_id || !request.request_id) return
+  const { key, params } = processingRequestDestination(request.customer_id, request.request_id)
+  navigateProductionView(key, params)
+}
+
 const demandGroups = computed(() => groupProductionDemands(filteredStockInsufficientRows.value))
 const selectedDemandGroups = computed(() => groupProductionDemands(rows.value.filter(isProductionDemandSelected)))
 const selectedSpecCount = computed(() => selectedDemandGroups.value.reduce((count, group) => count + group.specs.length, 0))
@@ -1044,6 +1089,7 @@ function writePlanningLocation({ plan = productionPlanDetail.value, history = 'r
   if (!props.embedded) url.searchParams.set('view', 'producePlan')
   for (const key of ['from', 'to', 'customer_id', 'demand_status']) {
     if (filters[key]) url.searchParams.set(key, filters[key])
+    else if (key === 'demand_status') url.searchParams.set(key, 'all')
     else url.searchParams.delete(key)
   }
   for (const key of ['plan', 'selected', 'planning_step']) url.searchParams.delete(key)
@@ -1122,7 +1168,10 @@ async function restorePlanningLocation() {
   filters.from = url.searchParams.get('from') || ''
   filters.to = url.searchParams.get('to') || ''
   filters.customer_id = String(props.customerContextId || props.viewParams?.customer_id || url.searchParams.get('customer_id') || '')
-  filters.demand_status = productionDemandStatusFilterValue(url.searchParams.get('demand_status'), defaultProductionDemandStatusFilter())
+  const requestedStatus = url.searchParams.get('demand_status')
+  filters.demand_status = requestedStatus === 'all' || requestedStatus === ''
+    ? ''
+    : productionDemandStatusFilterValue(requestedStatus, defaultProductionDemandStatusFilter())
   try {
     if (planID) {
       if (!/^[1-9]\d*$/.test(planID)) {
@@ -1246,6 +1295,7 @@ async function commitProductionReplan() {
 
 function applyUnproducedData(data, plan) {
   rows.value = visibleRowsForProductSpecMigration(data.rows || [])
+  pendingProcessingRequests.value = data.pending_processing_requests || []
   stockTip.value = data.stock_tip || ''
   planRows.value = plan && data.error ? [] : (data.plan_rows || [])
   initialMaterials.value = data.materials || []
@@ -1485,6 +1535,7 @@ async function refreshProductionDemandAfterDraftCancel(preserveCurrentPlan = fal
     if (requestID !== demandRequestSeq) return
     if (preserveCurrentPlan) {
       rows.value = visibleRowsForProductSpecMigration(data.rows || [])
+      pendingProcessingRequests.value = data.pending_processing_requests || []
       stockTip.value = data.stock_tip || ''
       updateUrl(true)
     } else {
@@ -2931,6 +2982,15 @@ td small { display: block; color: #666; line-height: 1.6; }
 .advanced-filters summary { color:#2563a5; font-size:13px; }
 .advanced-filters .filters { margin-top:12px; }
 .demand-panel .demand-search { width:220px; padding:7px 10px; font-size:13px; border-color:var(--plan-border); }
+.pending-processing { margin:0 14px 14px; padding:12px 14px; border:1px solid #f1d9aa; border-radius:8px; background:#fffbf2; font-size:13px; line-height:1.5; }
+.pending-processing h3 { margin:0; color:#85450d; font-size:14px; }
+.pending-processing p { margin:4px 0 8px; color:#635847; }
+.pending-processing ul { margin:0; padding:0; max-height:280px; overflow:auto; list-style:none; }
+.pending-processing li { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:9px 0; border-top:1px solid #f1e6d1; overflow-wrap:anywhere; }
+.pending-processing li>div { display:grid; justify-items:start; align-content:start; gap:2px; }
+.pending-processing small { color:#675e50; font-size:12px; }
+.pending-processing span { color:#9a3e09; }
+@media(max-width:680px) { .pending-processing li { grid-template-columns:1fr; gap:6px; } }
 .demand-table { min-width:1100px; width:100%; table-layout:fixed; font-size:13px; }
 .demand-table th:nth-child(1) { width:44px; }
 .demand-table th:nth-child(2) { width:135px; }
