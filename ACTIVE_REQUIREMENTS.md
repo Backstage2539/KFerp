@@ -1,3 +1,9 @@
+### PR-851-BOM-SPEC-TAB-REMOVE
+
+- 分支 codex/bom-spec-tab-remove，目标 develop 及开发环境 ERP，Van 验收。
+- DEV-PR851-TABS 按标签直接移除对应规格，保留至少一个及唯一默认规格。DEV-PR851-FORM 精简规格组表单，保留已有条码和排序。
+- 验证计划包括 Vue 交互和请求、草稿保存接口、前端构建、生产手册和开发环境部署。开发中。
+
 ### PR-849-SPEC-PACKAGING-BY-CUSTOMER
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
