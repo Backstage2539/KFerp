@@ -25,7 +25,7 @@ func TestDev338CustomerSelectorClearDropdownSpacingWiring(t *testing.T) {
 	searchableSelect := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "components", "SearchableSelect.vue")))
 	for _, want := range []string{
 		"class=\"select-clear\"",
-		"aria-label=\"清除选择\"",
+		`:aria-label="requireExplicitSelection ? '清空搜索' : '清除选择'"`,
 		"type=\"text\"",
 		"right: 36px",
 		"padding: 7px 70px 7px 9px",

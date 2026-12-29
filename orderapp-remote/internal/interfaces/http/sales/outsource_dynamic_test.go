@@ -36,18 +36,31 @@ func TestDynamicProcessingTemplateAPI(t *testing.T) {
 	submit(combo+","+pure+","+pure, 400)
 	submit(combo, 400)
 }
+
 func (*templateEditorRepo) ListProcessingSpecOptions(context.Context) ([]app.ProcessingSpecOption, error) {
-	return []app.ProcessingSpecOption{{ProductID: 10, BomSpecID: 11, ProductName: "定制", SpecName: "十袋装", InventoryUnit: "盒"}}, nil
+	return []app.ProcessingSpecOption{{
+		ProductID: 10, BomSpecID: 11, ProductName: "定制", SpecName: "十袋装", InventoryUnit: "盒", SpecCode: "BOM-SPEC-000011",
+		OwnerCustomerID: 19, OwnerCustomerName: "测试客户", ProcessingPriceTemplateID: 42,
+	}}, nil
 }
+
 func TestDynamicProcessingTemplateOptions(t *testing.T) {
 	e := echo.New()
 	registerOutsourceSettingsRoutes(e, app.NewService(&templateEditorRepo{}))
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest("GET", "/api/outsource/templates", nil))
 	var got struct {
-		Specs []app.ProcessingSpecOption `json:"specs"`
+		Specs []struct {
+			BomSpecID         int64  `json:"bom_spec_id"`
+			SpecCode          string `json:"spec_code"`
+			OwnerCustomerID   int64  `json:"owner_customer_id"`
+			OwnerCustomerName string `json:"owner_customer_name"`
+			TemplateID        int64  `json:"processing_price_template_id"`
+		} `json:"specs"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Specs) != 1 || got.Specs[0].BomSpecID != 11 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Specs) != 1 || got.Specs[0].BomSpecID != 11 ||
+		got.Specs[0].SpecCode != "BOM-SPEC-000011" || got.Specs[0].OwnerCustomerID != 19 ||
+		got.Specs[0].OwnerCustomerName != "测试客户" || got.Specs[0].TemplateID != 42 {
 		t.Fatal(rec.Body.String(), err)
 	}
 }

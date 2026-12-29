@@ -63,7 +63,7 @@ test('workspace customer selector keeps clear and dropdown controls in separate 
   const app = readFileSync(resolve(here, '../App.vue'), 'utf8')
 
   assert.match(searchableSelect, /class="select-clear"/)
-  assert.match(searchableSelect, /aria-label="清除选择"/)
+  assert.match(searchableSelect, /:aria-label="requireExplicitSelection \? '清空搜索' : '清除选择'"/)
   assert.match(searchableSelect, /type="text"/)
   assert.match(searchableSelect, /\.select-clear[\s\S]*right:\s*36px/)
   assert.match(searchableSelect, /padding:\s*7px\s+70px\s+7px\s+9px/)

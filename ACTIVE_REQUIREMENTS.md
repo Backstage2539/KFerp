@@ -1,3 +1,9 @@
+### PR-857-PROCESSING-SPEC-SEARCH
+
+- 分支 codex/processing-fee-spec-search，仅在隔离工作区修改及验证。Van 验收。线上只读核对规格，不配置价格、不发布模板。
+- DEV-PR857-OPTIONS 补充商品归属和费用模板关联信息，保留全部有效规格。DEV-PR857-SEARCH 支持逐规则搜索，关联客户优先，保留通用价、历史选择与发布校验。
+- 定向 Go 17 项含隔离 PostgreSQL 和 HTTP、Vue 定向 54 项、Go 默认 102 个测试包、Vue 全量 2406 项、Vite 构建和本地 Chrome 四种宽度通过。未合并、未部署。命令和证据见 orderapp-remote/docs/acceptance/2026-12-29-processing-spec-search.md。
+
 ### PR-856-PROCESSING-BATCHES
 
 - 分支 codex/daya-box-price-1229。客户按成品规格提交，按已发布 BOM 逐层抵扣可用库存并安排缺口工序。缺料可分批，组合价按实际新制占比分摊。按商品锁定阶梯单价，按实际产出与耗用结算。履约平台和小程序同步。Van 验收。

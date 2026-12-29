@@ -121,7 +121,19 @@ input:disabled, select:disabled { color: var(--muted); background: #edf0f2; }
 .scope-name { display: block; margin-top: 4px; font-weight: 400; color: var(--muted); }
 .lock-setting { margin-top: 14px; padding: 8px 14px 12px; border-radius: 8px; background: var(--tint); }
 .lock-setting p, .combo-help { margin: 0; color: var(--muted); line-height: 1.6; font-size: 12px; }
-.scope-fields { display: grid; gap: 8px 12px; margin-top: 12px; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }
+.scope-fields { display: grid; gap: 8px 12px; margin-top: 12px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 700px) {
+  .scope-fields:has(.combo-help) { grid-template-columns: minmax(0, 1fr) 220px; }
+}
+.spec-picker { min-width: 0; }
+.spec-picker label { display: inline-block; color: #4c5864; font-size: 13px; margin: 0 8px 5px 0; }
+.spec-picker small { color: var(--muted); font-size: 12px; }
+.spec-picker .related { color: var(--accent); font-weight: 600; }
+.spec-picker .spec-summary { display: block; color: var(--accent); margin-top: 4px; }
+.spec-picker .error { margin-top: 5px; }
+.spec-picker :deep(input) { text-overflow: ellipsis; }
+.spec-picker :deep(.select-menu) { position: static; margin-top: 4px; max-height: min(344px, 36dvh); overscroll-behavior: contain; }
+.spec-picker :deep(.select-option) { white-space: normal; overflow-wrap: anywhere; }
 .combo-help { grid-column: 1 / -1; }
 .check { min-height: 37px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }

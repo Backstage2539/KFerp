@@ -151,14 +151,30 @@
               </label>
             </div>
             <div v-if="form.dynamic_processing && !isMaterial(rule)" class="scope-fields">
-              <label>
-                <span>适用商品规格</span>
-                <select v-model="rule.specKey">
-                  <option value="">通用价</option>
-                  <option v-if="rule.specKey && !specs.some(s => specKey(s) === rule.specKey)" :value="rule.specKey" disabled>{{ rule.specLabel }}（请重新选择）</option>
-                  <option v-for="s in specs" :key="specKey(s)" :value="specKey(s)">{{ s.product_name }} · {{ s.spec_name }}（{{ s.inventory_unit }}） #{{ s.product_id }}</option>
-                </select>
-              </label>
+              <div class="spec-picker">
+                <label :for="'fee-spec-' + rule.local_id">适用商品规格</label>
+                <small>可搜客户、商品、规格或编号</small>
+                <SearchableSelect
+                  :input-id="'fee-spec-' + rule.local_id"
+                  :model-value="rule.specKey || 'general'"
+                  :options="specOptions"
+                  :max-options="specOptions.length"
+                  :disabled="saving"
+                  require-explicit-selection
+                  placeholder="输入关键词，空格分隔"
+                  empty-text="没有匹配的规格，试试其他关键词"
+                  @select="rule.specKey = $event.key"
+                >
+                  <template #option="{ option }">
+                    <strong>{{ option.title }}</strong>
+                    <small v-if="option.meta" :class="{ related: option.related }">{{ option.meta }}</small>
+                  </template>
+                </SearchableSelect>
+                <small v-if="specSummaries.has(rule.specKey)" class="spec-summary">已选 · {{ specSummaries.get(rule.specKey) }}</small>
+                <p v-else-if="rule.specKey" class="error">
+                  {{ rule.specLabel }} #{{ rule.specKey }}（已失效，请重新选择）
+                </p>
+              </div>
               <label v-if="canCombine(rule)">
                 <span>制袋＋装盒组合价</span>
                 <select v-model.number="rule.combined_operation_id">
@@ -207,9 +223,10 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { IconChevronDown, IconFileInvoice, IconPencil, IconPlus, IconRefresh, IconTrash, IconX } from '@tabler/icons-vue'
 import { apiGet, apiSend } from '../api/client'
+import SearchableSelect from '../components/SearchableSelect.vue'
 import { basisLabel, basisOptions } from '../lib/processing-fee-basis'
 
 const loading = ref(false)
@@ -229,6 +246,26 @@ const form = ref(null)
 let nextRuleID = 1
 
 const specKey = r => r.product_id && r.bom_spec_id ? r.product_id + '/' + r.bom_spec_id : ''
+const specSummaries = computed(() => new Map(specs.value.map(spec => [
+  specKey(spec), spec.spec_name + '（' + spec.inventory_unit + '） · #' + specKey(spec),
+])))
+const specOptions = computed(() => {
+  // Renaming publishes a different template. Never infer bindings from a name.
+  const templateID = form.value?.name === editingName.value ? form.value?.id : 0
+  const related = []
+  const others = []
+  for (const spec of specs.value) {
+    const key = specKey(spec)
+    const matches = templateID > 0 && spec.owner_customer_id > 0 && spec.processing_price_template_id === templateID
+    const owner = spec.owner_customer_name || (spec.owner_customer_id > 0 ? '客户 #' + spec.owner_customer_id : '未指定客户')
+    const title = spec.product_name + ' · ' + spec.spec_name + '（' + spec.inventory_unit + '）'
+    const meta = [matches ? '关联客户 · ' + owner : owner, '#' + key, spec.spec_code].filter(Boolean).join(' · ')
+    const option = { id: key, key, title, meta, related: matches, label: title + ' · ' + owner + ' · #' + key, code: spec.spec_code }
+    if (matches) related.push(option)
+    else others.push(option)
+  }
+  return [{ id: 'general', key: '', title: '通用价', label: '通用价' }, ...related, ...others]
+})
 const canCombine = rule => rule.basis === 'actual_units' && rule.billing_unit === '盒' && ['processing', 'packaging'].includes(rule.fee_type)
 function isMaterial(rule) { return rule.basis === 'factory_material_consumed' }
 function priceTiers(rule) {
@@ -273,6 +310,7 @@ async function openEditor(row) {
   saveError.value = ''
   editingName.value = row?.name || ''
   form.value = {
+    id: row?.id || 0,
     dynamic_processing: Boolean(row?.rules?.some(rule => rule.dynamic_processing)),
     name: editingName.value, is_default: !!row?.is_default,
     roast_unit_price: row?.roast_unit_price || 0, bean_pack_unit_price: row?.bean_pack_unit_price || 0,
@@ -331,10 +369,10 @@ function validateDraft(draft) {
       continue
     }
     if (!draft.dynamic_processing && (rule.specKey || (canCombine(rule) && rule.combined_operation_id))) {
-      return '请重新启用按下单量锁价。若要改用原计费方式，请先清除商品规格和组合工序，再核对各条单价。'
+      return '请重新启用按下单量锁价。若要改用原计费方式，请先选择「通用价」清除商品规格，取消组合工序，再核对各条单价。'
     }
     if (draft.dynamic_processing) {
-      if (rule.specKey && !specs.value.some(s => specKey(s) === rule.specKey)) return '商品规格已变更，请重新选择已发布的规格。'
+      if (rule.specKey && !specSummaries.value.has(rule.specKey)) return '商品规格已变更，请重新选择已发布的规格。'
       if (['actual_units', 'actual_input_kg'].includes(rule.basis) && !rule.operation_id) return '按件或投入重量收费请选择具体的适用工序。'
       if (canCombine(rule) && rule.combined_operation_id) {
         if (rule.operation_id === rule.combined_operation_id) return '制袋和装盒须选择不同工序。'

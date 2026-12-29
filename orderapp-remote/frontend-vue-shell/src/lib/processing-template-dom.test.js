@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { compileScript, parse } from '@vue/compiler-sfc'
+import { componentURL } from './test-component-url.js'
 import { JSDOM } from 'jsdom'
 
 const dom = new JSDOM('<div id="app"></div>', { url: 'http://localhost/app/vue-shell/' })
@@ -9,12 +8,9 @@ for (const key of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGE
 dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
 dom.window.HTMLDialogElement.prototype.close = function () { this.open = false }
 const { createApp, nextTick } = await import('vue')
-const file = new URL('../views/OutsourceSettingsView.vue', import.meta.url)
-const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
-const code = compileScript(descriptor, { id: 'template-list', inlineTemplate: true }).content
-  .replace(/from (['"])([^'"]+)\1/g, (_, quote, path) => 'from ' + JSON.stringify(
-    path.startsWith('.') ? new URL(path.endsWith('.js') ? path : path + '.js', file).href : import.meta.resolve(path)))
-const { default: View } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+const { default: View } = await import(componentURL('../views/OutsourceSettingsView.vue', {
+  '../components/SearchableSelect.vue': componentURL('../components/SearchableSelect.vue'),
+}))
 
 const rule = {
   id: 33, name: '烘焙费', fee_type: 'roasting', basis: 'actual_input_kg', operation_id: 8,
@@ -39,7 +35,24 @@ async function fill(label, value) {
   field.dispatchEvent(new window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   await nextTick()
 }
-async function mount(t, initial = rows, status = 200) {
+const spec = { product_id: 51, bom_spec_id: 61, product_name: '拼配', spec_name: '十袋装', inventory_unit: '盒' }
+const specInputs = () => [...document.querySelectorAll('.scope-fields [role=combobox]')]
+async function searchSpecs(query, index = 0) {
+  const input = specInputs()[index]
+  assert.ok(input, '适用商品规格应支持输入搜索')
+  input.focus()
+  input.value = query
+  input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await nextTick()
+  return [...input.closest('.scope-fields').querySelectorAll('[role=option]')]
+}
+async function chooseSpec(query, index = 0) {
+  const matches = await searchSpecs(query, index)
+  assert.equal(matches.length, 1, '预期精确匹配 ' + query)
+  matches[0].dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  await settle()
+}
+async function mount(t, initial = rows, status = 200, specs = [spec]) {
   const state = { rows: initial, status, requests: [], posts: [] }
   globalThis.fetch = async (url, options) => {
     state.requests.push(new URL(url).pathname)
@@ -52,7 +65,7 @@ async function mount(t, initial = rows, status = 200) {
     }
     return Response.json({
       rows: state.rows, operations: [{ id: 8, name: '烘焙' }, { id: 11, name: '装盒' }, { id: 12, name: '制袋' }],
-      specs: [{ product_id: 51, bom_spec_id: 61, product_name: '拼配', spec_name: '十袋装', inventory_unit: '盒' }], materials: [{ id: 24, name: '包装袋', unit: '个' }, { id: 25, name: '生豆', unit: 'kg' }],
+      specs, materials: [{ id: 24, name: '包装袋', unit: '个' }, { id: 25, name: '生豆', unit: 'kg' }],
     }, { status: state.status })
   }
   const app = createApp(View)
@@ -183,7 +196,7 @@ test('组合价和单独装盒绑定具体工序及已发布规格，编辑后�
   const state = await mount(t, [{ ...rows[0],rules:[combo,pure] }])
   await click('编辑')
   assert.match(find('dialog[open]').textContent, /按下单量锁价/)
-  assert.match(find('dialog[open]').textContent, /十袋装/)
+  assert.match(specInputs()[0].value, /十袋装/)
   await click('保存并发布新版本')
   assert.equal(state.posts[0].rules[0].combined_operation_id, 12)
   assert.equal(state.posts[0].rules[0].product_id, 51)
@@ -194,13 +207,14 @@ test('组合价和单独装盒绑定具体工序及已发布规格，编辑后�
 
 test('已下架规格和未配置单独装盒的组合价均不能发布', async t => {
   const base = { id: 50, name: '制袋装盒', fee_type: 'processing', basis: 'actual_units', operation_id: 11,
-    combined_operation_id: 12, dynamic_processing: true, billing_unit: '盒', product_id: 51, bom_spec_id: 73, unit_price: 12 }
+    combined_operation_id: 12, dynamic_processing: true, billing_unit: '盒', product_id: 51, bom_spec_id: 73, product_name: '旧拼配', spec_name: '旧盒装', unit_price: 12 }
   const state = await mount(t, [{ ...rows[0], rules: [base] }])
   await click('编辑')
   await click('保存并发布新版本')
   assert.equal(state.posts.length, 0)
   assert.match(find('dialog[open]').textContent, /商品规格已变更/)
-  await fill('适用商品规格', '51/61')
+  assert.match(find('.scope-fields').textContent, /旧拼配.*旧盒装.*请重新选择/)
+  await chooseSpec('拼配 十袋装')
   await click('保存并发布新版本')
   assert.equal(state.posts.length, 0)
   assert.match(find('dialog[open]').textContent, /请增加同一装盒工序/)
@@ -216,7 +230,7 @@ test('新增单独装盒需主动填写单价，关闭锁价不能悄悄丢掉�
   await fill('计费来源', 'actual_units')
   await fill('适用工序', '11')
   await fill('计价单位', '盒')
-  await fill('适用商品规格', '51/61')
+  await chooseSpec('拼配 十袋装')
   await click('保存并发布新版本')
   assert.equal(state.posts.length, 0)
   assert.match(find('dialog[open]').textContent, /请填写完整的起计量和单价/)
@@ -230,4 +244,111 @@ test('新增单独装盒需主动填写单价，关闭锁价不能悄悄丢掉�
   await settle()
   await click('保存并发布新版本')
   assert.equal(state.posts[0].rules[0].unit_price, 2)
+})
+
+const scopedSpecs = [
+  { ...spec, owner_customer_id: 3, owner_customer_name: '其他客户', processing_price_template_id: 90 },
+  { ...spec, product_id: 52, bom_spec_id: 62, product_name: '共享拼配', owner_customer_id: 0 },
+  { ...spec, product_id: 53, bom_spec_id: 63, owner_customer_id: 4, owner_customer_name: '达雅咖啡', processing_price_template_id: 21, spec_code: 'BOM-SPEC-000063' },
+  { ...spec, product_id: 54, bom_spec_id: 64, product_name: '手封挂耳', owner_customer_id: 5, owner_customer_name: '同模板客户', processing_price_template_id: 21 },
+  { ...spec, product_id: 53, bom_spec_id: 65, spec_name: '227G袋装', inventory_unit: '袋', owner_customer_id: 4, owner_customer_name: '达雅咖啡', processing_price_template_id: 21 },
+]
+const locked = { ...rule, dynamic_processing: true }
+test('按模板 ID 优先列出所有关联客户，商品、客户、规格和编号可组合搜索，改名另存不沿用关联', async t => {
+  const state = await mount(t, [{ ...rows[0], rules: [locked] }], 200, scopedSpecs)
+  await click('编辑')
+  const options = await searchSpecs('')
+  assert.equal(options.length, 6)
+  assert.match(options[0].textContent, /通用价/)
+  for (const option of options.slice(1, 4)) assert.match(option.textContent, /关联客户/)
+  assert.match(options[1].textContent, /达雅咖啡/)
+  assert.match(options[2].textContent, /同模板客户/)
+  assert.equal((await searchSpecs('达雅咖啡')).length, 2)
+  assert.equal((await searchSpecs('拼配  十袋装')).length, 3)
+  assert.equal((await searchSpecs('227g')).length, 1)
+  assert.equal((await searchSpecs('bom-spec-000063')).length, 1)
+  assert.equal((await searchSpecs('53/63')).length, 1)
+  await fill('模板名称', '另存为新模板')
+  for (const option of await searchSpecs('')) assert.doesNotMatch(option.textContent, /关联客户/)
+  await chooseSpec('达雅 拼配 十袋装')
+  assert.match(find('.scope-fields').textContent, /已选.*十袋装（盒）.*53\/63/)
+  await click('保存并发布新版本')
+  const saved = state.posts[0].rules[0]
+  assert.equal(saved.product_id, 53)
+  assert.equal(saved.bom_spec_id, 63)
+  assert.equal(saved.owner_customer_id, undefined)
+  assert.equal(saved.processing_price_template_id, undefined)
+  assert.deepEqual(saved.tiers, rule.tiers)
+})
+
+test('多条规则的搜索互不影响，无匹配、清空关键词或取消搜索保留原有其他客户规格', async t => {
+  const existing = { ...locked, ...spec }
+  const state = await mount(t, [{ ...rows[0], rules: [existing, { ...locked, id: 44 }] }], 200, scopedSpecs)
+  await click('编辑')
+  assert.match(specInputs()[0].value, /拼配/)
+  assert.match(specInputs()[1].value, /通用价/)
+  assert.equal((await searchSpecs('绝对没有')).length, 0)
+  assert.match(find('.scope-fields').textContent, /没有匹配/)
+  find('.scope-fields .select-clear').click()
+  await settle()
+  specInputs()[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await nextTick()
+  assert.match(specInputs()[0].value, /拼配/)
+  await chooseSpec('共享', 1)
+  await searchSpecs('达雅')
+  await click('保存并发布新版本')
+  assert.deepEqual(state.posts[0].rules.map(r => [r.product_id, r.bom_spec_id]), [[51, 61], [52, 62]])
+})
+
+test('所有规格都能找到，明确选通用价后才清除规格，兼容未带归属的旧接口', async t => {
+  const many = Array.from({ length: 105 }, (_, n) => ({ ...spec, product_id: n + 100, product_name: '商品' + n }))
+  const state = await mount(t, [{ ...rows[0], rules: [{ ...locked, ...spec }] }], 200, [spec, ...many])
+  await click('编辑')
+  assert.equal((await searchSpecs('')).length, 107)
+  await chooseSpec('商品104')
+  assert.match(specInputs()[0].value, /商品104/)
+  await chooseSpec('通用价')
+  await click('保存并发布新版本')
+  const saved = state.posts[0].rules[0]
+  assert.equal(saved.product_id, undefined)
+  assert.equal(saved.bom_spec_id, undefined)
+  assert.equal(saved.dynamic_processing, true)
+})
+
+test('中文输入法确认不选中候选，Esc 只收起列表，Tab 离开恢复原选择', async t => {
+  await mount(t, [{ ...rows[0], rules: [locked] }], 200, scopedSpecs)
+  await click('编辑')
+  await searchSpecs('达雅')
+  const input = specInputs()[0]
+  const key = (key, isComposing = false) => input.dispatchEvent(new window.KeyboardEvent('keydown', { key, isComposing, bubbles: true, cancelable: true }))
+  assert.equal(find('.scope-fields .select-clear').getAttribute('aria-label'), '清空搜索')
+  key('Enter', true)
+  await nextTick()
+  assert.equal(input.getAttribute('aria-expanded'), 'true')
+  assert.equal(key('Escape'), false)
+  await nextTick()
+  assert.equal(input.value, '通用价')
+  assert.equal(input.getAttribute('aria-expanded'), 'false')
+  await searchSpecs('挂耳')
+  key('Tab')
+  await nextTick()
+  assert.equal(input.value, '通用价')
+  assert.equal(input.getAttribute('aria-expanded'), 'false')
+})
+
+test('点展开箭头把焦点从单价转到搜索框，方向键使高亮规格保持可见', async t => {
+  await mount(t, [{ ...rows[0], rules: [locked] }], 200, scopedSpecs)
+  await click('编辑')
+  find('dialog input[type=number]:not(:disabled)').focus()
+  find('.scope-fields .select-toggle').click()
+  await nextTick()
+  const input = specInputs()[0]
+  assert.equal(document.activeElement, input, '点箭头后直接输入应进入搜索框')
+  const target = find('.scope-fields [role=option]:nth-child(2)')
+  let scrolled = false
+  target.scrollIntoView = () => { scrolled = true }
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  await settle()
+  assert.equal(target.classList.contains('active'), true)
+  assert.equal(scrolled, true)
 })

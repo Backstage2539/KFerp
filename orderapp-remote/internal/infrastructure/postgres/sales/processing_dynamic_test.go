@@ -109,17 +109,25 @@ func TestDynamicProcessingPublishedSpecsAndSingleProduct(t *testing.T) {
 	}
 	exec(`CREATE TABLE %[1]s.manufacturing_operations(id bigint PRIMARY KEY,name text,status text);
  INSERT INTO %[1]s.manufacturing_operations VALUES(10,'制袋','active'),(20,'装盒','active');
- CREATE TABLE %[1]s.products(id bigint PRIMARY KEY,name text,active bool);
+ CREATE TABLE %[1]s.products(id bigint PRIMARY KEY,name text,active bool,customer_id bigint);
+ CREATE TABLE %[1]s.customer_portal_profiles(customer_id bigint PRIMARY KEY,processing_price_template_id bigint);
+ INSERT INTO %[1]s.customer_portal_profiles VALUES(19,42),(20,42),(21,43);
+ INSERT INTO %[1]s.customers VALUES(20,'同模板客户'),(21,'另一模板客户'),(22,'未配置门户');
  CREATE TABLE %[1]s.production_bom_output_bindings(output_type text,output_id bigint,bom_id bigint,bom_version_id bigint,is_default bool);
  CREATE TABLE %[1]s.production_boms(id bigint PRIMARY KEY,output_type text,output_product_id bigint,status text);
  CREATE TABLE %[1]s.production_bom_versions(id bigint PRIMARY KEY,bom_id bigint,status text);
  CREATE TABLE %[1]s.production_bom_version_variants(version_id bigint,bom_spec_id bigint,spec_name_snapshot text,inventory_unit text,sort_order int);
- CREATE TABLE %[1]s.production_bom_specs(id bigint PRIMARY KEY,bom_id bigint,name text,inventory_unit text);
- INSERT INTO %[1]s.products VALUES(80,'手封',true),(81,'停用',false);
+ CREATE TABLE %[1]s.production_bom_specs(id bigint PRIMARY KEY,bom_id bigint,name text,inventory_unit text,code text);
+ INSERT INTO %[1]s.products VALUES(80,'手封',true,19),(81,'停用',false,19),(82,'同款',true,20),(83,'同款',true,21),(84,'共享',true,0),(85,'无门户',true,22);
  INSERT INTO %[1]s.production_bom_output_bindings VALUES('product',80,5,6,true),('product',81,8,9,true);
  INSERT INTO %[1]s.production_boms VALUES(5,'product',80,'active'),(8,'product',81,'active');
  INSERT INTO %[1]s.production_bom_versions VALUES(6,5,'published'),(7,5,'draft'),(9,8,'published');
- INSERT INTO %[1]s.production_bom_specs VALUES(91,5,'规格','袋'),(92,8,'规格','袋');
+ INSERT INTO %[1]s.production_bom_specs VALUES(91,5,'规格','袋','BOM-SPEC-000091'),(92,8,'规格','袋','旧');
+ INSERT INTO %[1]s.production_bom_output_bindings SELECT 'product',id,id,id,true FROM %[1]s.products WHERE id>=82;
+ INSERT INTO %[1]s.production_boms SELECT id,'product',id,'active' FROM %[1]s.products WHERE id>=82;
+ INSERT INTO %[1]s.production_bom_versions SELECT id,id,'published' FROM %[1]s.products WHERE id>=82;
+ INSERT INTO %[1]s.production_bom_specs SELECT id,id,'相同规格','袋','S-'||id FROM %[1]s.products WHERE id>=82;
+ INSERT INTO %[1]s.production_bom_version_variants SELECT id,id,'','袋',1 FROM %[1]s.products WHERE id>=82;
  INSERT INTO %[1]s.production_bom_version_variants VALUES(6,91,'十克','袋',1),(7,91,'旧规格','袋',2),(9,92,'已停用','袋',3);
  ALTER TABLE %[1]s.work_orders ADD COLUMN bom_spec_id bigint;
  ALTER TABLE %[1]s.job_cards ADD COLUMN operation_id bigint,ADD COLUMN actual_output_qty numeric,ADD COLUMN sequence_no int,ADD COLUMN status text,ADD COLUMN metrics_json jsonb;
@@ -130,8 +138,27 @@ func TestDynamicProcessingPublishedSpecsAndSingleProduct(t *testing.T) {
  VALUES(100,10,1,100,10,1,'completed','{"input_unit":"kg","inventory_unit":"袋"}');`)
 	repo := NewRepository(pool, s)
 	specs, err := repo.ListProcessingSpecOptions(ctx)
-	if err != nil || len(specs) != 1 || specs[0].ProductID != 80 || specs[0].BomSpecID != 91 || specs[0].SpecName != "十克" {
+	if err != nil || len(specs) != 5 {
 		t.Fatal(specs, err)
+	}
+	byProduct := map[int64]app.ProcessingSpecOption{}
+	for _, spec := range specs {
+		byProduct[spec.ProductID] = spec
+	}
+	if byProduct[80].BomSpecID != 91 || byProduct[80].SpecName != "十克" || byProduct[80].SpecCode != "BOM-SPEC-000091" {
+		t.Fatal(byProduct)
+	}
+	for _, want := range []struct {
+		product, owner, template int64
+		name                     string
+	}{
+		{80, 19, 42, "加工客户"}, {82, 20, 42, "同模板客户"}, {83, 21, 43, "另一模板客户"},
+		{84, 0, 0, ""}, {85, 22, 0, "未配置门户"},
+	} {
+		got := byProduct[want.product]
+		if got.ProductID != want.product || got.OwnerCustomerID != want.owner || got.OwnerCustomerName != want.name || got.ProcessingPriceTemplateID != want.template {
+			t.Fatalf("want %+v, got %+v", want, got)
+		}
 	}
 	base := app.OutsourceTemplateRuleInput{Name: "普通", FeeType: "processing", Basis: "actual_units", UnitPrice: 1.2, ProcessingRulePricing: app.ProcessingRulePricing{OperationID: 10, DynamicProcessing: true, BillingUnit: "袋"}}
 	hand := base

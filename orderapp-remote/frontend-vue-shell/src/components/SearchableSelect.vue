@@ -3,6 +3,7 @@
     <div class="select-control">
       <input
         ref="inputEl"
+        :id="inputId"
         :value="query"
         :placeholder="placeholder"
         :disabled="disabled"
@@ -21,7 +22,7 @@
         class="select-clear"
         type="button"
         :disabled="disabled"
-        aria-label="清除选择"
+        :aria-label="requireExplicitSelection ? '清空搜索' : '清除选择'"
         @mousedown.prevent
         @click="clearSelection"
       >×</button>
@@ -62,6 +63,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { defaultOptionLabel, filterSearchableOptions } from '../lib/searchable-select'
 
 const props = defineProps({
+  inputId: String,
   modelValue: { type: [Number, String], default: 0 },
   options: { type: Array, default: () => [] },
   optionLabel: { type: Function, default: defaultOptionLabel },
@@ -73,6 +75,8 @@ const props = defineProps({
   maxOptions: { type: Number, default: 80 },
   remote: { type: Boolean, default: false },
   preserveSelectionOnSearch: { type: Boolean, default: false },
+  // When a blank value would change business scope, only choosing an option may change it.
+  requireExplicitSelection: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
 })
 
@@ -144,6 +148,10 @@ function toggleMenu() {
     return
   }
   if (selectedOption.value && query.value === labelOf(selectedOption.value)) query.value = ''
+  if (props.requireExplicitSelection && document.activeElement !== inputEl.value) {
+    inputEl.value?.focus()
+    return
+  }
   open.value = true
   emit('open')
 }
@@ -153,7 +161,7 @@ function handleInput(event) {
   open.value = true
   emit('input', query.value)
   const selectedLabel = selectedOption.value ? labelOf(selectedOption.value) : ''
-  if (!props.preserveSelectionOnSearch && selectedOption.value && query.value !== selectedLabel) {
+  if (!props.requireExplicitSelection && !props.preserveSelectionOnSearch && selectedOption.value && query.value !== selectedLabel) {
     emit('update:modelValue', props.emptyValue)
   }
 }
@@ -170,14 +178,20 @@ function clearSelection() {
   query.value = ''
   activeIndex.value = filteredOptions.value.length ? 0 : -1
   open.value = true
-  if (String(props.modelValue ?? '') !== String(props.emptyValue)) {
+  if (!props.requireExplicitSelection && String(props.modelValue ?? '') !== String(props.emptyValue)) {
     emit('update:modelValue', props.emptyValue)
   }
   inputEl.value?.focus?.()
 }
 
 function handleKeydown(event) {
+  if (props.requireExplicitSelection && (event.isComposing || event.keyCode === 229)) return
+  if (props.requireExplicitSelection && event.key === 'Tab') {
+    closeMenu()
+    return
+  }
   if (event.key === 'Escape') {
+    if (props.requireExplicitSelection && open.value) event.preventDefault()
     closeMenu()
     return
   }
@@ -211,6 +225,12 @@ watch(selectedOption, () => {
 watch(filteredOptions, () => {
   activeIndex.value = filteredOptions.value.length ? 0 : -1
 })
+
+watch([open, activeIndex], ([visible], [wasVisible]) => {
+  if (!props.requireExplicitSelection || !visible) return
+  if (!wasVisible) root.value?.scrollIntoView?.({ block: 'nearest' })
+  root.value?.querySelector('.select-option.active')?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
 
 onMounted(() => {
   document.addEventListener('pointerdown', handleOutsidePointer)
