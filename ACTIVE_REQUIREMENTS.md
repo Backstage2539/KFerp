@@ -4,6 +4,12 @@
 - DEV-PR851-TABS 按标签直接移除对应规格，保留至少一个及唯一默认规格。DEV-PR851-FORM 精简规格组表单，保留已有条码和排序。
 - 验证计划包括 Vue 交互和请求、草稿保存接口、前端构建、生产手册和开发环境部署。开发中。
 
+### PR-850-RETAIL-CUSTOMER-DEFAULTS
+
+- 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。
+- DEV-PR850-NAME 新建零售客户时按收件人填写可编辑的客户名称。DEV-PR850-DEFAULTS 来源优先微信，负责人默认当前员工。
+- 小程序 844 项、类型检查、36 页构建，网页 2363 项与构建，Go 102 个测试包和单独 16 项接口、权限、操作日志等验证通过。验收记录见 orderapp-remote/docs/acceptance/2026-12-29-retail-customer-defaults.md。待合并和开发部署。
+
 ### PR-849-SPEC-PACKAGING-BY-CUSTOMER
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
