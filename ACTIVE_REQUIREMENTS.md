@@ -1,8 +1,14 @@
+### PR-851-SPEC-PACKAGING-WAREHOUSE
+
+- 分支 codex/spec-packaging-warehouse-1229，目标 develop 和开发环境 ERP。Van 业务验收。
+- DEV-PR851-OPTIONS 根据模板归属查可选仓库和仓内物料。DEV-PR851-PICKER 逐行选仓筛物料，保留不按仓查档案的用法。
+- 复现本公司模板无法查客户包材、客户模板缺少仓库选项。验证隔离 PostgreSQL、接口权限、Vue 交互、Chrome 和构建。待完成。
+
 ### PR-849-SPEC-PACKAGING-BY-CUSTOMER
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。
 - DEV-PR849-SCOPE 按归属管理模板及校验。DEV-PR849-CREATOR 创建器按客户选用与新建。DEV-PR849-NAME 统一模板名称和手册，计价选择区分归属。
-- 隔离 PostgreSQL、HTTP、Chrome 模拟建品和模板往返通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2363 项及构建）通过。记录见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-by-customer.md。尚未合并和部署。
+- 隔离 PostgreSQL、HTTP、Chrome 模拟建品和模板往返通过。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend（2363 项及构建）通过。记录见 orderapp-remote/docs/acceptance/2026-12-29-spec-packaging-by-customer.md。已由 #408 合入 develop 的 b80b42591，随下一次开发环境更新上线。
 
 ### PR-848-MINI-PROCESSING-NAV
 

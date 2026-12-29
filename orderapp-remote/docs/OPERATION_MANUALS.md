@@ -12,7 +12,7 @@
 
 员工小程序鲜果加工建批、扫码查架、首页快捷筛选和列表字段见[生豆管理手册](OP_MANUAL_GREEN_BATCHES.md)。
 
-[按客户维护规格与包材模板](OP_MANUAL_BOM_ORDER_PRICING.md#按客户维护规格与包材模板)介绍归属、新建、复制与发布。建品时缺少专用包装，可从[商品创建器](OP_MANUAL_PRODUCT_CREATOR.md#为客户选择挂耳包装)带客户新建并返回草稿。
+[按客户维护规格与包材模板](OP_MANUAL_BOM_ORDER_PRICING.md#按客户维护规格与包材模板)介绍归属、新建、复制与发布。[按仓库选包材](OP_MANUAL_BOM_ORDER_PRICING.md#按仓库选包材)说明怎样搭配客户外袋和工厂滤袋。建品时缺少专用包装，可从[商品创建器](OP_MANUAL_PRODUCT_CREATOR.md#为客户选择挂耳包装)带客户新建并返回草稿。
 
 规格与包材模板入口、规格计价组和从公共价格表生成客户多规格报价参见[成本核价手册](OP_MANUAL_COSTING.md#规格计价组和客户多规格价格表)；规格与包材模板发布和下发仍遵循生产 BOM 的既有规则。
 
