@@ -90,7 +90,7 @@
                   <col class="stock-col" />
                   <col class="industry-col" />
                   <col class="manufacture-col" />
-                  <col class="industry-col" />
+                  <col class="owner-col" />
                   <col class="status-col" />
                 </colgroup>
                 <thead>
@@ -120,8 +120,7 @@
                     :key="row.id"
                     data-business-group-item-row
                     tabindex="-1"
-                    :class="{ active: selected?.id === row.id }"
-                    :style="businessGroupItemIndentStyle(group)">
+                    :class="{ active: selected?.id === row.id }">
                     <td>
                       <input
                         class="material-row-checkbox"
@@ -131,19 +130,25 @@
                         @change="toggleMaterialSelection(row.id)" />
                     </td>
                     <td class="material-name-cell">
-                      <button class="material-name-button" type="button" :disabled="loading || materialCategoryMoveActive" @click.stop="selectMaterial(row)">{{ row.name }}</button>
-                      <small>{{ row.code || '-' }}</small>
+                      <div class="material-cell-line">
+                        <button class="material-name-button" type="button" :title="row.name" :disabled="loading || materialCategoryMoveActive" @click.stop="selectMaterial(row)">{{ row.name }}</button>
+                        <small :title="row.code">{{ row.code || '-' }}</small>
+                      </div>
                     </td>
-                    <td>{{ unitDisplay(row.unit) }}</td>
-                    <td>{{ stockQty(row) }} {{ unitDisplay(row.unit) }}</td>
+                    <td :title="unitDisplay(row.unit)">{{ unitDisplay(row.unit) }}</td>
+                    <td :title="`${stockQty(row)} ${unitDisplay(row.unit)}`">{{ stockQty(row) }} {{ unitDisplay(row.unit) }}</td>
                     <td class="industry-fields-cell" :title="industryFieldSummary(row)">{{ industryFieldSummary(row) }}</td>
                     <td>
-                      <span class="pill">{{ supplyModeLabel(row.supply_mode) }}</span>
-                      <small>{{ row.supply_mode === 'manufacture' ? (row.can_manufacture ? '可制造' : '无默认发布 BOM') : (row.supply_mode === 'customer_supplied' ? '客户来料入库' : '采购入库取得成本') }}</small>
+                      <div class="material-cell-line">
+                        <span class="pill">{{ supplyModeLabel(row.supply_mode) }}</span>
+                        <small>{{ row.supply_mode === 'manufacture' ? (row.can_manufacture ? '可制造' : '无默认发布 BOM') : (row.supply_mode === 'customer_supplied' ? '客户来料入库' : '采购入库取得成本') }}</small>
+                      </div>
                     </td>
                     <td>
-                      <strong>{{ materialOwnerLabel(row, companyName) }}</strong>
-                      <button class="text-button" type="button" :disabled="loading || materialCategoryMoveActive" @click.stop="copyMaterial(row)">复制</button>
+                      <div class="material-cell-line">
+                        <span class="owner-label" :title="materialOwnerLabel(row, companyName)">{{ materialOwnerLabel(row, companyName) }}</span>
+                        <button class="material-copy-link" type="button" :disabled="loading || materialCategoryMoveActive" @click.stop="copyMaterial(row)">复制</button>
+                      </div>
                     </td>
                     <td><span :class="row.deprecated_at ? 'pill muted-pill' : 'pill ok-pill'">{{ row.deprecated_at ? '失效' : '启用' }}</span></td>
                   </tr>
@@ -153,6 +158,7 @@
             </div>
             <PaginationControls
               v-if="group.needsPagination"
+              class="material-pagination"
               :key="`${group.key}-pagination-${group.pageSize}-${group.total}`"
               :page="group.page"
               :page-size="group.pageSize"
@@ -430,7 +436,6 @@ import {
   businessGroupFeatureSelectionIDs,
   businessGroupFeatureSelectionPayload,
   businessGroupInlineListState,
-  businessGroupItemIndentStyle,
   businessGroupMoveAssignmentPayload,
   businessGroupRowsForFeatureSelection,
   groupRowsByBusinessGroupTemplates,
@@ -1463,26 +1468,29 @@ onMounted(async () => {
 .feature-group-empty { margin-bottom: 12px; padding: 10px; border: 1px dashed #d6d3d1; border-radius: 8px; color: #666; }
 .left { text-align: left; }
 .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: visible; }
-.table-wrap :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 660px; }
-.table-wrap :deep(col.select-col) { width: 48px; }
-.table-wrap :deep(col.name-col) { width: 130px; }
-.table-wrap :deep(col.unit-col) { width: 100px; }
-.table-wrap :deep(col.stock-col) { width: 170px; }
-.table-wrap :deep(col.status-col) { width: 110px; }
-.table-wrap :deep(th), .table-wrap :deep(td) { border-bottom: 1px solid #eee8df; padding: 10px 8px; text-align: left; font-size: 14px; vertical-align: top; }
-.table-wrap :deep(th) { background: #fbfaf8; position: sticky; top: 0; }
-.table-wrap :deep(.materials-table th), .table-wrap :deep(.materials-table td) { white-space: nowrap; }
-.material-row-checkbox { width: 18px; height: 18px; min-height: 18px; padding: 0; }
-.industry-fields-cell { white-space: normal !important; overflow-wrap: anywhere; line-height: 1.45; }
+.materials-table { width: 100%; min-width: 1080px; border-collapse: collapse; table-layout: fixed; }
+.select-col { width: 40px; }
+.name-col { width: 27%; }
+.unit-col { width: 46px; }
+.stock-col { width: 96px; }
+.industry-col { width: auto; }
+.manufacture-col { width: 154px; }
+.owner-col { width: 204px; }
+.status-col { width: 56px; }
+.materials-table th, .materials-table td { border-bottom: 1px solid #eee8df; padding: 8px 6px; text-align: left; font-size: 13px; vertical-align: middle; white-space: nowrap; }
+.materials-table th { background: #fbfaf8; position: sticky; top: 0; }
+.materials-table th:first-child, .materials-table td:first-child { text-align: center; }
+.materials-table tbody tr.active { background: #f3f7fb; }
+.material-row-checkbox { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; vertical-align: middle; }
+.material-cell-line { display: flex; align-items: center; gap: 6px; }
+.material-cell-line small { color: #666; font-size: 12px; }
+.materials-table td, .material-name-button, .material-name-cell small, .owner-label { overflow: hidden; text-overflow: ellipsis; }
+.materials-table .pill { display: inline-flex; min-height: 24px; align-items: center; border: 1px solid #d8d0c7; border-radius: 999px; padding: 2px 6px; background: #fbfaf8; font-size: 12px; }
+.materials-table .ok-pill { border-color: #cce7d2; background: #effaf2; color: #1f6a3f; }
+.materials-table .muted-pill { color: #777; }
+.material-pagination { font-size: 13px; }
+.material-pagination :deep(:is(button, input, select)) { box-sizing: border-box; height: 34px; padding-block: 0; font: inherit; border-color: #cfc8bf; }
 .readonly-cost-value { display:flex; align-items:center; width:100%; min-height:38px; border:1px solid #d1d5db; border-radius:6px; background:#f9fafb; padding:7px 9px; color:#374151; }
-.table-wrap :deep(.materials-table th:nth-child(2)), .table-wrap :deep(.materials-table td:nth-child(2)) { width: 130px; max-width: 130px; }
-.table-wrap :deep(.materials-table td:nth-child(2)) { padding-left: var(--classification-item-indent, 8px); }
-.table-wrap :deep(tbody tr.active) { background: #f3f7fb; }
-.table-wrap :deep(td strong), .table-wrap :deep(td small) { display: block; }
-.table-wrap :deep(td small) { color: #666; margin-top: 4px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.table-wrap :deep(.pill) { display: inline-flex; min-height: 24px; align-items: center; border: 1px solid #d8d0c7; border-radius: 999px; padding: 2px 8px; background: #fbfaf8; font-size: 12px; }
-.table-wrap :deep(.ok-pill) { border-color: #cce7d2; background: #effaf2; color: #1f6a3f; }
-.table-wrap :deep(.muted-pill) { color: #777; }
 .detail-form { display: grid; gap: 12px; }
 .form-section { border: 1px solid #eee8df; border-radius: 8px; padding: 12px; }
 .section-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; }
@@ -1494,7 +1502,11 @@ textarea { resize: vertical; line-height: 1.45; }
 .wide { grid-column: 1 / -1; }
 button { min-height: 38px; border-radius: 6px; border: 1px solid #1f1f1f; padding: 0 12px; font: inherit; cursor: pointer; background: #fff; }
 button:disabled { cursor: not-allowed; opacity: .55; }
-.material-name-button { width: 100%; min-height: 0; display: block; border: 0; padding: 0; background: transparent; color: #1f1f1f; font-weight: 700; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.material-name-button, .material-copy-link { min-height: 24px; border: 0; padding: 0; background: transparent; white-space: nowrap; }
+/* Keep room for a standard material code and let longer codes use any space left by the name. */
+.material-name-button { flex: none; max-width: calc(100% - 80px); color: #1f1f1f; font-size: 14px; font-weight: 600; text-align: left; }
+.material-copy-link { flex: none; margin-left: auto; color: #1d5e9b; }
+.material-copy-link:hover:not(:disabled), .material-copy-link:focus-visible { text-decoration: underline; }
 .primary { background: #1f1f1f; color: #fff; }
 .secondary { background: #fff; color: #1f1f1f; }
 .danger { border-color: #b23b3b; background: #fff; color: #9b2020; }
