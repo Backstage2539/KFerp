@@ -2,7 +2,7 @@
 
 - 分支 codex/bom-spec-move，目标 develop 和开发环境 ERP。Codex 开发，Van 验收。
 - DEV-PR853-MOVE 在新建和编辑商品 BOM 草稿时，每个规格可上移或下移一位，首尾和只读状态受保护。DEV-PR853-ORDER 保存后按新顺序展示，保留默认规格、条码和对应配方。
-- 隔离 PostgreSQL 回读、5 项接口、66 项 Vue 定向测试和 Vite 构建通过。Chrome 已检查新建、编辑、保存及 320 到 1440 像素宽度。待整合并部署开发环境。详见 orderapp-remote/docs/acceptance/2026-12-29-bom-spec-move.md。
+- 隔离 PostgreSQL 回读、5 项接口、92 项 BOM 与手册、Vue 全量 2372 项及 Vite 构建通过。Chrome 已检查新建、编辑、保存及 320 到 1440 像素宽度。scripts/verify_kferp.sh changed、backend（102 个测试包）、frontend-build 均通过。待合并并部署开发环境 ERP。详见 orderapp-remote/docs/acceptance/2026-12-29-bom-spec-move.md。
 
 ### PR-851-BOM-SPEC-TAB-REMOVE
 
