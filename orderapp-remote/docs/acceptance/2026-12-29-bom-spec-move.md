@@ -20,3 +20,4 @@
 2. 在 orderapp-remote 下运行 `go test -count=1 ./internal/interfaces/http/bom -run 'TestProductionBomDraftWorkspace|TestCreateProductionBomAPIRejectsSingleProductAndForwardsManualSpecificationDraft|TestProductionBomReplacementDraftAPI'`，5 项通过。
 3. 将 ORDERAPP_TEST_DATABASE_URL 指向独立临时 PostgreSQL，运行 `go test -count=1 ./internal/infrastructure/postgres/bom -run '^TestProductBOMDraftReordersSpecificationsPostgres$'`，通过。
 4. [生产手册的商品 BOM 统一规格组](../OP_MANUAL_PRODUCTION.md#商品-bom-统一规格组pr-622取代-pr-608pr-619-迁移期口径)在 Vue 的 productionManual 入口可查。规格组同时展示移动和保存说明。
+5. 用 Node 20.20.2 执行 `node --test src/lib/bom*.test.js src/lib/operation-manuals.test.js src/lib/product-bom-spec-authority.test.js`。原新建与复制测试的模拟环境缺少当前规格，补齐并增加“再次保存无错误”断言后，92 项通过。Vite 构建及 `scripts/verify_kferp.sh changed` 通过。
