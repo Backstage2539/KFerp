@@ -21,3 +21,7 @@ func InvalidateConfirmedOrderDocumentsTx(ctx context.Context, tx pgx.Tx, schema 
 func ProtectOrderReceiptsTx(ctx context.Context, tx pgx.Tx, schema string, id int64, c *salesapp.SaveOrderCommand, shipping, total float64) error {
 	return protectFreightReceiptsTx(ctx, tx, schema, id, c, shipping, total)
 }
+
+func ManualPriceSnapshotJSON(raw, priceUnit string, price float64) string {
+	return withOrderManualPriceSnapshotJSON(raw, priceUnit, price)
+}

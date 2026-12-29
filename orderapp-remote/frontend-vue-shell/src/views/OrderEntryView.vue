@@ -37,7 +37,7 @@
       <span v-else-if="reviewState.pendingCorrection">更正申请 #{{ financeReview.correction_id }} 已提交，财务处理前保留原订单。</span>
       <span v-else-if="requiresCorrection">{{ reviewState.closed ? '已月结，后续调整保留原结账快照。' : '提交修改后由财务复核，原订单在复核前保持不变。' }}</span>
       <span v-else>直接保存修改，付款登记与凭证供财务核对。</span>
-      <span v-if="!editBlockReason && financeReview.fulfillment_started">已发生的生产、库存和交付记录会保留。修改商品、客户或数量后，请核对关联业务待办。</span>
+      <span v-if="!editBlockReason && !fulfillmentPriceOnly && financeReview.fulfillment_started">已发生的生产、库存和交付记录会保留。修改商品、客户或数量后，请核对关联业务待办。</span>
     </div>
     <div v-if="pendingOrderCreate && customerContextId && Number(pendingOrderCreate.payload.customer_id) !== Number(customerContextId)" class="notice error" role="alert">本账号还有其他客户的待确认订单，请回工厂总览核对后再录单。</div>
     <div v-else-if="pendingOrderCreate" class="notice error" role="alert">上次新订单结果尚未确认，请告知管理员请求号：{{ pendingOrderCreate.payload.request_id }}。<button type="button" class="secondary" :disabled="saving" @click="retryPendingOrderCreate">重试原次订单</button><button type="button" class="secondary" :disabled="saving" @click="checkPendingOrderCancelled">核查管理员解除结果</button><button v-if="pendingOrderCanResolve" type="button" class="secondary" :disabled="saving" @click="resolvePendingOrderCreate">管理员核对解除</button></div>
@@ -46,7 +46,7 @@
     <div v-if="sampleOrderEditing" class="notice">正在编辑样品销售订单：已确认的零元手动价和样品规格会保留。已执行的生产和交付记录保留。</div>
     <div v-if="stockBatchNotice" class="notice warn">{{ stockBatchNotice }}</div>
 
-    <section class="panel order-fields">
+    <section class="panel order-fields" v-if="!fulfillmentPriceOnly">
       <div class="section-title">订单信息</div>
       <div class="form-grid">
         <div class="backfill-hint" :class="{ active: backfillMode && canUseBackfillMode }">
@@ -322,8 +322,9 @@
       <p v-else-if="quoteSourceSummary.length" class="quote-source-summary">报价来源：
         <span v-for="source in quoteSourceSummary" :key="source.key">{{ source.label }}</span>
       </p>
+      <p v-if="fulfillmentPriceOnly" class="notice warn" role="status">订单已进入生产，仅可修改单价。商品、规格、数量和加工安排已锁定。</p>
       <div class="line-list">
-        <article v-for="(row, idx) in rows" :key="row.key" class="line-item">
+        <article v-for="(row, idx) in rows" :key="row.key" class="line-item" :class="{ 'price-only': fulfillmentPriceOnly }">
           <label
             class="product-combobox combobox product-cell"
             :class="{ open: row.product_open }"
@@ -332,6 +333,7 @@
             <span>商品</span>
             <input
               v-model.trim="row.product_query"
+              :disabled="fulfillmentPriceOnly"
               type="search"
               placeholder="选择商品"
               autocomplete="off"
@@ -377,7 +379,10 @@
           <label>
             <span>{{ !isConcretePriceListRow(row) && isDripRow(row) ? '单位' : '规格' }}</span>
             <div class="spec-control">
-              <select v-if="isConcretePriceListRow(row)" v-model="row.spec_mode" @change="onSpecChange(row)">
+              <select v-if="fulfillmentPriceOnly" disabled>
+                <option>{{ row.spec_label }}</option>
+              </select>
+              <select v-else-if="isConcretePriceListRow(row)" v-model="row.spec_mode" @change="onSpecChange(row)">
                 <option value="">选择规格</option>
                 <option
                   v-if="row.historical_spec_readonly && !specOptions(row).some((option) => option.value === row.spec_mode)"
@@ -413,10 +418,10 @@
             </div>
           </label>
 
-          <OrderPurchaseProcessing v-if="!customerPortal && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" :goods="rowTotal(row)" @quote="row.processing_preview = $event" />
+          <OrderPurchaseProcessing v-if="!fulfillmentPriceOnly && !customerPortal && form.delivery_mode !== 'customer_stock' && processingOptions(row)" :row="row" :customer-id="Number(form.customer_id)" :options="processingOptions(row)" :goods="rowTotal(row)" @quote="row.processing_preview = $event" />
           <label>
             <span>{{ quantityLabel(row) }}</span>
-            <input v-model.number="row.qty" type="number" min="1" step="1" @input="syncPrice(row)" />
+            <input v-model.number="row.qty" type="number" min="1" step="1" :disabled="fulfillmentPriceOnly" @input="syncPrice(row)" />
           </label>
 
           <label>
@@ -424,7 +429,7 @@
             <div class="price-control">
               <input
                 v-model.trim="row.unit_price"
-                :readonly="fulfillmentOrderEditing || props.customerPortal || isFrozenConversion(row)"
+                :readonly="props.customerPortal || isFrozenConversion(row) || (fulfillmentOrderEditing && !canChangeLinePrice(row))"
                 type="number"
                 min="0"
                 step="0.01"
@@ -480,7 +485,7 @@
             </small>
           </div>
 
-          <button class="secondary danger" type="button" @click="removeRow(idx)" :disabled="rows.length === 1">删除</button>
+          <button v-if="!fulfillmentPriceOnly" class="secondary danger" type="button" @click="removeRow(idx)" :disabled="rows.length === 1">删除</button>
 
           <p v-if="fulfillmentOrderEditing && fulfillmentEditContext?.fulfillment_mode === 'stock'" class="line-note fulfillment-supply">{{ fulfillmentSupplyLabel(row) }}</p>
           <label v-if="!fulfillmentOrderEditing" class="line-note">
@@ -506,23 +511,23 @@
         </article>
       </div>
       <PurchaseProcessingTotals v-if="!feesInSummary || !fulfillmentOrderEditing" :totals="draftProcessingTotals" />
-      <div class="line-actions">
+      <div v-if="!fulfillmentPriceOnly" class="line-actions">
         <button class="secondary" type="button" @click="addRow">新增明细</button>
       </div>
     </section>
 
     <section class="panel footer-panel">
       <template v-if="fulfillmentOrderEditing">
-        <div class="section-title">代发费用</div>
+        <div v-if="!fulfillmentPriceOnly || !props.feesInSummary" class="section-title">代发费用</div>
         <template v-if="!props.feesInSummary">
           <FulfillmentOrderFees :fees="fulfillmentCurrentFees" :freight-view="orderFreight || {}" :goods-cents="fulfillmentGoodsCents" :mode="fulfillmentEditContext?.fulfillment_mode" />
           <OrderPaymentSummary :order="fulfillmentEditData || {}" />
         </template>
-        <p v-else class="muted">费用明细统一显示在上方“订单状态与费用明细”；重新核算后同步更新。</p>
-        <div class="form-grid compact fulfillment-regions">
+        <p v-else-if="!fulfillmentPriceOnly" class="muted">费用明细统一显示在上方“订单状态与费用明细”；重新核算后同步更新。</p>
+        <div v-if="!fulfillmentPriceOnly" class="form-grid compact fulfillment-regions">
           <label><span>收件省份</span><input v-model.trim="form.shipping_province" @input="fulfillmentManualDestination = true" /></label><label><span>收件城市</span><input v-model.trim="form.shipping_city" @input="fulfillmentManualDestination = true" /></label><label><span>收件区县</span><input v-model.trim="form.shipping_district" @input="fulfillmentManualDestination = true" /></label>
         </div>
-        <details class="fulfillment-adjustment"><summary>本单服务费调整</summary><label class="checkline"><input v-model="fulfillmentServiceAdjustment.enabled" type="checkbox" />人工调整本单服务费</label><template v-if="fulfillmentServiceAdjustment.enabled"><label><span>服务费（元）</span><input v-model="fulfillmentServiceAdjustment.amount" type="number" min="0" step="0.01" /></label><label><span>费用调整原因</span><textarea v-model.trim="fulfillmentServiceAdjustment.reason" rows="2" /></label></template></details>
+        <details v-if="!fulfillmentPriceOnly" class="fulfillment-adjustment"><summary>本单服务费调整</summary><label class="checkline"><input v-model="fulfillmentServiceAdjustment.enabled" type="checkbox" />人工调整本单服务费</label><template v-if="fulfillmentServiceAdjustment.enabled"><label><span>服务费（元）</span><input v-model="fulfillmentServiceAdjustment.amount" type="number" min="0" step="0.01" /></label><label><span>费用调整原因</span><textarea v-model.trim="fulfillmentServiceAdjustment.reason" rows="2" /></label></template></details>
         <template v-if="fulfillmentEditContext?.fulfillment_mode === 'stock'">
           <label class="checkline"><input v-model="fulfillmentReplacePending" type="checkbox" :disabled="saving || !!editBlockReason" />使用客户现货补足待入库预订</label>
           <p v-if="fulfillmentReplacePending" class="muted">保留本单已有实物批次，以本客户同仓同规格的可用现货补足；释放相应待入库预订，不改原购货和入库记录。请先核算并核对以下批次，再保存。</p>
@@ -530,8 +535,8 @@
             <li v-for="source in fulfillmentPreview.stock_sources" :key="`${source.warehouse}:${source.batch_code}:${source.bom_spec_id}`">{{ fulfillmentPreview.items.find(i => i.product_id === source.product_id && i.bom_spec_id === source.bom_spec_id)?.product_name }} · 本客户货权 · 仓库 {{ source.warehouse }} · 批次 {{ source.batch_code }} · {{ source.qty }} {{ fulfillmentPreview.items.find(i => i.product_id === source.product_id && i.bom_spec_id === source.bom_spec_id)?.inventory_unit }}</li>
           </ul>
         </template>
-        <button class="secondary" type="button" :disabled="saving || fulfillmentPreviewLoading || !!editBlockReason" @click="previewFulfillmentEdit">{{ fulfillmentPreviewLoading ? '核算中…' : '重新核算代发费用' }}</button>
-        <p v-if="fulfillmentPreview" class="muted">已按本次商品和收件地区核算；保存时会再次核对。</p>
+        <button v-if="!fulfillmentPriceOnly" class="secondary" type="button" :disabled="saving || fulfillmentPreviewLoading || !!editBlockReason" @click="previewFulfillmentEdit">{{ fulfillmentPreviewLoading ? '核算中…' : '重新核算代发费用' }}</button>
+        <p v-if="fulfillmentPreview && !fulfillmentPriceOnly" class="muted">已按本次商品和收件地区核算；保存时会再次核对。</p>
       </template>
       <OrderFreightEstimate v-model="form.freight_state" :order-id="Number(form.edit_id||0)" :expected-token="orderFreight?.edit_token??orderFreight?.token??''" :locked="legacyFreightLock" :stored-quote="orderFreight" @amount-change="form.shipping_amount=String($event)" v-if="!fulfillmentOrderEditing && form.delivery_mode!=='customer_stock' && (!form.edit_id || !props.customerPortal)" ref="freightEstimator" :customer-id="form.customer_id" :items="freightItems" :saved-destination="{province:form.shipping_province,city:form.shipping_city,district:form.shipping_district}" @destination-change="Object.assign(form,$event)" :address="form.receiver_address || selectedCustomer?.address || selectedCustomer?.company_address || ''" :customer-portal="props.customerPortal" />
       <div v-if="!fulfillmentOrderEditing && !props.customerPortal" class="section-title">费用</div>
@@ -587,7 +592,7 @@
             class="primary"
             type="button"
             @click="save({ continueBackfill: false })"
-            :disabled="saving || loading || uploadingVoucher || !!editBlockReason || reviewState.pendingCorrection || hasUnpricedPublishedRow"
+            :disabled="saving || loading || uploadingVoucher || !!editBlockReason || reviewState.pendingCorrection || hasUnpricedPublishedRow || unchangedProductionPrice"
           >
             {{ editBlockReason && requiresCorrection ? '请联系财务处理' : reviewState.pendingCorrection ? '已提交财务更正' : requiresCorrection ? '提交财务更正' : '保存订单' }}
           </button>
@@ -598,6 +603,7 @@
         <summary>录单手册</summary>
         <p>售价和数量档位沿用所选已发布价格表；生产配置、物流重量使用当前 BOM。更新配方、成本或重量不需要重新发布价格表。新增规格或改变库存单位需单独发布报价，删除规格不可新下单。若保存时配置已更新，系统刷新规格及运费，请核对后再次保存。</p>
         <ul>
+          <li>无库存代发单可更正原商品单价，进入生产后仅可改价。核对小计和货款后点击“保存订单”。原行有优惠、货款已出账或已对账时请联系财务。</li>
           <li>财务对账前可直接更改客户、商品、费用或付款登记。已对账时点击“提交财务更正”，由财务人员在财务首页的订单对账中处理。仅上传凭证不会确认实收。</li>
           <li>已有订单在详情顶部核对收件信息及付款与交付，在最底部点击“保存订单”保存全部修改。代发费用统一在上方“订单状态与费用明细”查看，重新核算后同步更新。订单地址是本单快照，修改客户档案不会覆盖。</li>
           <li>整单免费样品自动显示“无需收款”，不用填写收款方式或凭证。仅收运费时货款填 0，按实际运费登记并上传凭证；免费改收费先保存费用，再登记实际收款。</li>
@@ -754,7 +760,7 @@ import { apiFetch, apiGet, apiSend } from '../api/client'
 import FulfillmentOrderFees from '../components/FulfillmentOrderFees.vue'
 import { paymentReview, yuan } from '../lib/order-finance-review.js'
 import OrderPaymentSummary from '../components/OrderPaymentSummary.vue'
-import { fulfillmentEditFamilies, fulfillmentSpecForRow, fulfillmentSpecRowPatch, fulfillmentEditCommand, fulfillmentFeeSummary, fulfillmentLinePreview, fulfillmentDraftGoodsCents } from '../lib/fulfillment-order-edit'
+import { canEditFulfillmentPrice, fulfillmentPriceChanged, validFulfillmentPrice, fulfillmentItemProductName, fulfillmentEditFamilies, fulfillmentSpecForRow, fulfillmentSpecRowPatch, fulfillmentEditCommand, fulfillmentFeeSummary, fulfillmentLinePreview, fulfillmentDraftGoodsCents } from '../lib/fulfillment-order-edit'
 import { stockSupplySummary } from '../lib/customer-stock-entry'
 import { isSampleOrderEdit, validManualOrderPrice, storedSampleSpecKey, preservesSampleSpec, sampleStoredItemIdentity, orderEditRecipientFields, isFreeSamplePreview, validSampleReceiptGoods } from '../lib/sample-order-edit.js'
 import { resetCustomerContinuation } from '../lib/customer-workspace'
@@ -988,6 +994,9 @@ const fulfillmentOrderEditing = computed(() => !props.customerPortal && !copyMod
   && Number(form.edit_id) > 0 && fulfillmentEditData.value?.portal_service_code === 'direct_ship'
   && ['stock', 'on_demand'].includes(fulfillmentEditData.value?.fulfillment_mode))
 const fulfillmentEditContext = ref(null)
+const fulfillmentPriceOnly = computed(() => fulfillmentOrderEditing.value && fulfillmentEditContext.value?.price_only === true)
+const unchangedProductionPrice = computed(() => fulfillmentPriceOnly.value &&
+  !rows.value.some(row => fulfillmentPriceChanged(row, fulfillmentOriginalItem(row), fulfillmentEditContext.value.fulfillment_mode)))
 const fulfillmentPreview = ref(null)
 const fulfillmentReplacePending = ref(false)
 const fulfillmentPreviewCommand = ref(null)
@@ -1315,7 +1324,7 @@ const retailOrder = computed(() => {
 const itemsTotal = computed(() => rows.value.reduce((sum, row) => sum + rowTotal(row), 0))
 const draftProcessingTotals = computed(() => orderProcessingTotals(
   fulfillmentOrderEditing.value ? fulfillmentGoodsCents.value / 100 : Math.max(0, itemsTotal.value - Number(form.discount_amount || 0)),
-  rows.value.filter(row => row.purchase_processing).map(row => draftProcessingLine(row, rowTotal(row), row.processing_preview))
+  rows.value.filter(row => row.purchase_processing).map(row => draftProcessingLine(row, rowTotal(row), fulfillmentPriceOnly.value ? row.processing_quote : row.processing_preview))
 ))
 const orderTotalPreviewValue = computed(() => orderTotalPreview({
   itemsTotal: fulfillmentOrderEditing.value ? fulfillmentGoodsCents.value / 100 : itemsTotal.value,
@@ -2255,6 +2264,10 @@ function invalidatePriceListSpecRow(row, message = '所选价格表不包含该�
   row.price_missing = true
 }
 
+function canChangeLinePrice(row) {
+  return !editBlockReason.value && !fulfillmentEditContext.value?.goods_billed && !reviewState.value.pendingCorrection && canEditFulfillmentPrice(row, fulfillmentOriginalItem(row), fulfillmentEditContext.value?.fulfillment_mode)
+}
+
 function fulfillmentOriginalItem(row) {
   return fulfillmentEditContext.value?.items?.find(item => Number(item.item_id) > 0 && Number(item.item_id) === Number(row.item_id)) || null
 }
@@ -2490,6 +2503,7 @@ function syncRowsForType(options = {}) {
 function syncPrice(row, options = {}) {
   row.preserve_retained_initial_snapshot = false
   if (fulfillmentOrderEditing.value) {
+    if (row.manual_price && canChangeLinePrice(row)) return
     const { family, spec } = fulfillmentSpecForRow(fulfillmentFamilies.value, row)
     if (spec) {
       const price = fulfillmentSpecRowPatch(family, spec, fulfillmentEditContext.value.fulfillment_mode, fulfillmentOriginalItem(row), row.qty)
@@ -2657,6 +2671,7 @@ function markManualPrice(row) {
 }
 
 function hasValidManualPrice(row) {
+  if (fulfillmentOrderEditing.value) return validFulfillmentPrice(row.unit_price)
   return validManualOrderPrice(row, preservesSampleSpec(row, sampleOrderEditing.value) && row.sample_stored_manual === true)
 }
 
@@ -2671,6 +2686,7 @@ function rowHasBlockingPrice(row) {
 function rowPriceBlockingMessage(row) {
   if (row?.spec_invalid_message) return row.spec_invalid_message
   if (row?.manual_price && !hasValidManualPrice(row)) {
+    if (fulfillmentOrderEditing.value) return '单价须大于零，最多保留两位小数'
     if (preservesSampleSpec(row, sampleOrderEditing.value) && row.sample_stored_manual === true) return '样品手动价必须为有效非负金额，不能留空。'
     return '手动价必须大于0，不能保存；请输入有效手动价或恢复自动价。'
   }
@@ -2708,7 +2724,13 @@ function isTierActive(row, tier) {
 }
 
 function autoPriceLabel(row) {
-  if (fulfillmentOrderEditing.value) return fulfillmentEditContext.value?.fulfillment_mode === 'stock' ? '已购库存，货款不重复收取' : '授权代发价格表按数量核价'
+  if (fulfillmentOrderEditing.value) {
+    if (fulfillmentEditContext.value?.fulfillment_mode === 'stock') return '已购库存，货款不重复收取'
+    if (fulfillmentEditContext.value?.goods_billed) return '货款已出账，改价请联系财务'
+    if (canChangeLinePrice(row)) return '原单价，可修改'
+    if (row.discount_amount || row.discount_value) return '原行有优惠，改价请联系财务'
+    return '授权代发价格表按数量核价'
+  }
   if (isFrozenConversion(row)) return "历史订单冻结价格"
   if (row?.price_selection_mode === 'tier') return `手动选档 ${row.tier_price_label || ''}`.trim()
   if (row?.price_selection_mode === 'manual' || row?.manual_price) return '手动输入单价'
@@ -2881,8 +2903,9 @@ function applyEditData(data) {
     rows.value = editItems.map(item => {
       const { family } = fulfillmentSpecForRow(fulfillmentFamilies.value, item)
       const quote = item.processing_quote
+      const name = data.price_only ? fulfillmentItemProductName(item) : family?.name || item.product_name || ''
       return { ...newRow(), ...item, purchase_processing: quote ? { processed_units: item.qty - quote.whole_units, target_variant_id: quote.route.bom_variant_id, quote_token: quote.token } : undefined, parent_product_id: Number(item.parent_product_id || item.product_id),
-        product_query: family?.name || item.product_name || '', product_name: family?.name || item.product_name || '',
+        product_query: name, product_name: name,
         spec_source: 'price_list_sku', spec_mode: String(item.bom_spec_id || item.product_id || ''),
         spec_label: item.spec_name || item.spec_label || item.bom_spec_name || item.spec || '',
         unit: item.inventory_unit || item.unit || item.sales_unit || '件',
@@ -3279,7 +3302,7 @@ async function previewFulfillmentEdit() {
   fulfillmentPreviewLoading.value = true
   error.value = ''
   try {
-    if (form.receiver_address !== fulfillmentEditContext.value.receiver_address && !fulfillmentManualDestination.value) {
+    if (!fulfillmentPriceOnly.value && form.receiver_address !== fulfillmentEditContext.value.receiver_address && !fulfillmentManualDestination.value) {
       const address = form.receiver_address
       const resolved = await apiSend('/api/order/shipping-destination/resolve', { body: { address } })
       if (address !== form.receiver_address) return null
@@ -3716,7 +3739,7 @@ watch(() => form.receiver_address, address => {
   form.shipping_district = original.district || destination.district || ''
 })
 watch(() => [form.receiver_name, form.receiver_phone, form.receiver_company, form.receiver_address, form.shipping_province, form.shipping_city, form.shipping_district, form.notes, form.order_date, fulfillmentReplacePending.value,
-  rows.value.map(row => [row.product_id, row.bom_spec_id, row.bom_variant_id, row.qty, row.purchase_processing, row.processing_cancelled]), { ...fulfillmentServiceAdjustment }], () => {
+  rows.value.map(row => [row.product_id, row.bom_spec_id, row.bom_variant_id, row.qty, row.unit_price, row.purchase_processing, row.processing_cancelled]), { ...fulfillmentServiceAdjustment }], () => {
   if (!fulfillmentOrderEditing.value) return
   fulfillmentPreviewVersion++
   fulfillmentPreview.value = null
@@ -3904,6 +3927,9 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .bean-list-picker-list { display: grid; gap: 14px; }
 .bean-list-picker-list small { color: #667085; font-size: 12px; }
 
+@media (min-width: 1101px) {
+  .line-item.price-only { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) minmax(90px, .65fr) minmax(135px, 1fr) minmax(115px, 1fr); }
+}
 @media (max-width: 1100px) {
   .line-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
