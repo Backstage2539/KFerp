@@ -132,6 +132,7 @@ export function productionSubmissionBlockReason(preview?: ProductionPreviewLike 
 }
 
 const productionStatusLabels: Record<string, string> = {
+  awaiting_materials: '待补料',
   pending: '待处理',
   ready: '待开工',
   stopped: '已终止',

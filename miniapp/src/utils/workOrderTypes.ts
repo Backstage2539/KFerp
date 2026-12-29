@@ -14,10 +14,11 @@ export type WorkOrderType = {
   id: number
   version_id: number
   name: string
+  dynamic_processing?: boolean
   roast_required?: boolean
   roast_downstream?: boolean
   input_kind: string
-  output_kind: 'bulk_roasted' | 'drip' | 'bagged'
+  output_kind: 'private_product' | 'bulk_roasted' | 'drip' | 'bagged'
   output_unit: string
   output_grams: number
   yield_rate: number
@@ -64,9 +65,11 @@ export function workOrderProductPath(product: WorkOrderProduct): string {
     '&type_version_id=' + product.version_id + '&product_id=' + product.product_id + '&bom_spec_id=' + product.bom_spec_id
 }
 
-export function makeCatalogWorkOrderPayload(product: WorkOrderProduct, qty: number, key: string) {
+export function makeCatalogWorkOrderPayload(product: WorkOrderProduct, qty: number, key: string, revision?: string) {
   return { work_order_type_id: product.id, type_version_id: product.version_id, product_id: product.product_id,
-    bom_spec_id: product.bom_spec_id, qty, idempotency_key: key }
+    bom_spec_id: product.bom_spec_id, qty, idempotency_key: key,
+    ...(product.dynamic_processing ? {dynamic_processing:true, ...(revision ? {plan_revision:revision} : {})} : {}),
+  }
 }
 
 export function sameWorkOrderProduct(product: WorkOrderProduct, prefill: WorkOrderProductPrefill): boolean {
@@ -80,5 +83,5 @@ export function supplyOwnerLabel(owner?: string): string {
 }
 
 export function canBuildWorkOrder(product: WorkOrderProduct, qty: number): boolean {
-  return isWorkOrderProduct(product) && !product.roast_required && !product.roast_downstream && validProcessingQuantity(qty, product.output_unit)
+  return isWorkOrderProduct(product) && (product.dynamic_processing || (!product.roast_required && !product.roast_downstream)) && validProcessingQuantity(qty, product.output_unit)
 }

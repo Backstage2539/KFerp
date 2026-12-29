@@ -102,12 +102,19 @@ func (r PurchaseProcessingRoute) ProcessingCharges(qualified int64, rules []Outs
 		return nil, 0, fmt.Errorf("请核对挂耳工序及合格袋数")
 	}
 	metrics := ProcessingBillingMetrics{InventoryUnit: "袋", ActualUnits: float64(qualified), Operations: map[int64]ProcessingOperationMeasure{r.DripOperationID: {OutputQty: float64(qualified), OutputUnit: "袋"}}, FactoryMaterialNet: materials}
+	dynamic := DynamicProcessingEnabled(rules)
+	rules, err := SingleProductProcessingRules(r.ProductID, r.SpecID, metrics.Operations, rules)
+	if err != nil {
+		return nil, 0, err
+	}
 	var selected []OutsourceTemplateRule
 	bagRules := 0
 	for _, rule := range rules {
 		switch {
 		case rule.OperationID == r.DripOperationID && rule.Basis == BillingBasisActualUnits && (rule.EffectiveUnit() == "袋" || rule.EffectiveUnit() == "件"):
-			bagRules++
+			if !dynamic || dynamicCore(rule.FeeType) {
+				bagRules++
+			}
 			selected = append(selected, rule)
 		case rule.Basis == BillingBasisFactoryMaterialConsumed && rule.MaterialID > 0 && rule.MaterialID != r.BeanMaterialID && rule.MaterialID != r.PowderMaterialID:
 			selected = append(selected, rule)

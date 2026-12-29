@@ -258,12 +258,16 @@
                 <div v-for="(line,index) in roastResults(row.roast_batch)" :key="index">{{ line.title }} × {{ line.amount }}</div>
               </td>
               <td v-else>{{ (row.items || []).map((item) => `${item.product_name} ${item.spec_name || ''}`).join('、') }}</td>
-              <td>{{ processingStatusLabel(row.status, row.work_order_type_name) }}</td>
-              <td v-if="row.roast_batch">
+              <td>{{ processingStatusLabel(row.status, row.processing_plan ? '生产需求' : row.work_order_type_name) }}</td>
+              <td v-if="row.processing_plan">目标 {{ executionQuantity(row.processing_plan.target_qty,row.processing_plan.unit) }}
+                <small v-if="row.actual_inbound_qty != null">已入库 {{ executionQuantity(row.actual_inbound_qty,row.processing_plan.unit) }}</small>
+              </td>
+              <td v-else-if="row.roast_batch">
                 <div v-for="item in row.items" :key="item.id">{{ item.spec_name || item.product_name }} · {{ item.qty }} / {{ item.actual_inbound_qty || 0 }} / {{ customerProcessingProgress(item).remainingReservableQty }} {{ item.inventory_unit }}</div>
               </td>
               <td v-else>{{ row.requested_qty || 0 }} / {{ row.actual_inbound_qty || 0 }} / {{ row.remaining_reservable_qty || 0 }}</td>
-              <td v-if="row.roast_batch">{{ roastPlanSummary(row.items) }}</td>
+              <td v-if="row.processing_plan">已安排 {{ row.processing_plan.batches?.length || 0 }} 批<small>待安排 {{ executionQuantity(row.processing_plan.pending_qty,row.processing_plan.unit) }}</small><small v-if="row.processing_plan.closed_qty">已结束 {{ executionQuantity(row.processing_plan.closed_qty,row.processing_plan.unit) }}</small></td>
+              <td v-else-if="row.roast_batch">{{ roastPlanSummary(row.items) }}</td>
               <td v-else>{{ (row.items || []).map((item) => item.work_order_no || (item.production_plan_id ? `计划 #${item.production_plan_id}` : '待计划')).join('、') }}</td>
             </tr>
             <tr v-if="!processingRequests.length"><td colspan="6">暂无工单</td></tr>
@@ -304,10 +308,18 @@
     </template>
     <div v-if="selectedProcessingRequest" class="drawer-mask" @click.self="!saving && (selectedProcessingRequest = null)">
       <aside class="drawer processing-detail-drawer">
-        <div class="portal-head"><div><small>{{ roastBatch ? '咖啡烘焙' : selectedProcessingRequest.work_order_type_name || '历史代加工' }} · 客户工单详情</small><h3>{{ selectedProcessingRequest.request_no }}</h3><p>{{ selectedProcessingRequest.customer_name || data.customer_name }} · {{ processingStatusLabel(selectedProcessingRequest.status, selectedProcessingRequest.work_order_type_name) }}</p></div><button :disabled="saving" @click="selectedProcessingRequest = null">关闭</button></div>
+        <div class="portal-head"><div><small>{{ roastBatch ? '咖啡烘焙' : selectedProcessingRequest.work_order_type_name || '历史代加工' }} · 客户工单详情</small><h3>{{ selectedProcessingRequest.request_no }}</h3><p>{{ selectedProcessingRequest.customer_name || data.customer_name }} · {{ processingStatusLabel(selectedProcessingRequest.status, selectedProcessingRequest.processing_plan ? '生产需求' : selectedProcessingRequest.work_order_type_name) }}</p></div><button :disabled="saving" @click="selectedProcessingRequest = null">关闭</button></div>
+        <button v-if="parentRequestID" type="button" :disabled="saving" @click="selectProcessingRequest(parentRequestID)">返回生产需求</button>
+        <ProcessingPlanSummary v-if="selectedProcessingRequest.processing_plan" :plan="selectedProcessingRequest.processing_plan" snapshot
+          :request-id="selectedProcessingRequest.id" :inbound="selectedProcessingRequest.actual_inbound_qty"
+          :busy="saving" @batch="selectProcessingRequest($event, selectedProcessingRequest.id)" />
+        <ProcessingPendingActions v-if="!customerAccountActor && canManageRequests && selectedProcessingRequest.processing_plan?.pending_qty > 0"
+          :key="selectedProcessingRequest.id" :base="processingEndpointBase()" :request="selectedProcessingRequest"
+          @busy="saving=$event" @updated="updateBatches" />
         <ProcessingCharges v-if="canReadBills || (customerAccountActor && capabilityCodes(data.capabilities).includes('settlement'))" :customer-id="Number(data.customer_id)" :customer-portal="customerAccountActor" :request-no="selectedProcessingRequest.request_no" :estimate="selectedProcessingRequest.pricing_quote?.total_amount" />
-        <ProcessingQuote v-if="canReadCharges" :quote="selectedProcessingRequest.pricing_quote" />
-        <section class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
+        <ProcessingQuote v-if="canReadCharges" :quote="selectedProcessingRequest.pricing_quote" :dynamic="!!selectedProcessingRequest.processing_plan || !!selectedProcessingRequest.pricing_quote?.dynamic_processing"
+          :locked="!!selectedProcessingRequest.pricing_quote && (!!selectedProcessingRequest.processing_plan || !!selectedProcessingRequest.pricing_quote.dynamic_processing)" />
+        <section v-if="!selectedProcessingRequest.processing_plan" class="processing-timeline"><article v-for="step in customerProcessingTimeline(selectedProcessingRequest)" :key="step.key" :class="step.state"><span></span><strong>{{ step.label }}</strong><small>{{ step.time }}</small></article></section>
         <section v-if="roastBatch" class="processing-detail-item roast-result">
           <strong>{{ roastBatch.custom ? '自定义烘焙' : '烘焙' }} {{ roastWeight(roastBatch.input_g) }}</strong>
           <div>预计熟豆 {{ roastBatch.output_g }} g · 预计余料 {{ roastBatch.remaining_g }} g</div>
@@ -329,14 +341,14 @@
           <RoastOrderForm v-if="correction" :can-configure-workstations="canConfigureWorkstations && !customerAccountActor" :base="processingEndpointBase()" :products="correction" :previous="selectedProcessingRequest"
             :show-fees="canReadCharges" @busy="saving=$event" @created="openCorrectedRequest" />
         </section>
-        <section v-else class="metrics processing-detail-metrics"><article><span>申请数量</span><strong>{{ customerProcessingRequestProgress.requestedQty }}</strong></article><article><span>累计入库</span><strong>{{ customerProcessingRequestProgress.inboundQty }}</strong></article><article><span>订单占用</span><strong>{{ customerProcessingRequestProgress.orderOccupiedQty }}</strong></article><article><span>剩余可预订</span><strong>{{ customerProcessingRequestProgress.remainingReservableQty }}</strong></article></section>
+        <section v-else-if="!selectedProcessingRequest.processing_plan" class="metrics processing-detail-metrics"><article><span>申请数量</span><strong>{{ customerProcessingRequestProgress.requestedQty }}</strong></article><article><span>累计入库</span><strong>{{ customerProcessingRequestProgress.inboundQty }}</strong></article><article><span>订单占用</span><strong>{{ customerProcessingRequestProgress.orderOccupiedQty }}</strong></article><article><span>剩余可预订</span><strong>{{ customerProcessingRequestProgress.remainingReservableQty }}</strong></article></section>
         <article v-for="item in selectedProcessingRequest.items || []" :key="item.id" class="processing-detail-item">
           <p v-if="item.operations?.length">{{ item.operations.map(op => op.operation_name).join(' → ') }}</p>
           <div v-if="roastBatch">
             申请 {{ item.qty }} {{ item.inventory_unit }} · 已入库 {{ item.actual_inbound_qty || 0 }} {{ item.inventory_unit }} · 可预订 {{ customerProcessingProgress(item).remainingReservableQty }} {{ item.inventory_unit }}
             <strong v-if="item.output_shortfall_qty > 0" class="error">产出缺口 {{ item.output_shortfall_qty }} {{ item.inventory_unit }}</strong>
           </div>
-          <form v-if="!roastBatch && item.can_increase && canManageRequests" class="links" @submit.prevent="increaseProcessing(item)">
+          <form v-if="!roastBatch && !selectedProcessingRequest.processing_plan && item.can_increase && canManageRequests" class="links" @submit.prevent="increaseProcessing(item)">
             <label>加单后的总量（{{ item.inventory_unit || '件' }}）<input v-model.number="increaseTotals[item.id]" type="number" :min="Number((Number(item.qty)+processingQuantityStep(item.inventory_unit)).toFixed(3))" :step="processingQuantityStep(item.inventory_unit)" required /></label>
             <button :disabled="saving">保存加量</button>
           </form>
@@ -435,6 +447,8 @@ import { fetchCustomerFulfillmentOrders, fetchCustomerFulfillmentOrderDetail } f
 import CustomerMallView from './CustomerMallView.vue'
 import { capabilityCodes, customerWorkspaceMenu, customerWorkspaceCapability, customerWorkspacePages } from '../lib/customer-workspace'
 import ProcessingCharges from '../components/ProcessingCharges.vue'
+import ProcessingPlanSummary from '../components/ProcessingPlanSummary.vue'
+import ProcessingPendingActions from '../components/ProcessingPendingActions.vue'
 import ProcessingQuote from '../components/ProcessingQuote.vue'
 import RoastOrderForm from '../components/RoastOrderForm.vue'
 import { replacementProducts, roastResults, roastWeight } from '../lib/roast-order'
@@ -558,7 +572,9 @@ function roastPlanSummary(items) {
 }
 
 function processingStatusLabel(status, typeName) {
-  if (typeName && ['submitted', 'awaiting_schedule', 'planned'].includes(status)) return '待排产'
+  if (status === 'awaiting_materials') return '待补料'
+  if (status === 'planned' && typeName) return '已排产'
+  if (typeName && ['submitted', 'awaiting_schedule'].includes(status)) return '待排产'
   return (
     {
       pending:'待排产',ready:'待开工',in_progress:'生产中',
@@ -732,6 +748,13 @@ async function openCorrectedRequest(result) {
   try { await Promise.all([loadProcessingWorkspace(false),selectProcessingRequest(result.id)]) }
   catch(e) { error.value=e.message }
 }
+function updateBatches(updated) {
+  if (props.customerAccountActor || !props.canManageRequests || selectedProcessingRequest.value?.id !== updated.id) return
+  requestedDetailVersion++
+  selectedProcessingRequest.value=updated
+  processingRequests.value=processingRequests.value.map(row=>row.id===updated.id ? updated : row)
+  message.value='生产需求已更新'
+}
 const increaseTotals=reactive({})
 async function increaseProcessing(item) {
   if(saving.value) return
@@ -759,15 +782,19 @@ async function loadProcessingWorkspace(openRequested = true, nextPage = 1) {
   processingRequests.value = requests.rows || []
   if (openRequested) await openRequestedProcessingRequest()
 }
+const parentRequestID=ref(0)
 let requestedDetailVersion=0
-async function selectProcessingRequest(id) {
+async function selectProcessingRequest(id, parentID=0) {
   const version=++requestedDetailVersion
   const base=processingEndpointBase()
   const customerID=data.value.customer_id
   expandedWorkOrder.value=0
   try {
     const result=await apiGet(`${base}/processing-requests/${Number(id)}`)
-    if(version===requestedDetailVersion && customerID===data.value.customer_id) selectedProcessingRequest.value=result.request
+    if(version===requestedDetailVersion && customerID===data.value.customer_id && base===processingEndpointBase()) {
+      selectedProcessingRequest.value=result.request
+      parentRequestID.value=parentID
+    }
   } catch(e) { if(version===requestedDetailVersion && customerID===data.value.customer_id) error.value=e.message }
 }
 async function openRequestedProcessingRequest() {

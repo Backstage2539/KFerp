@@ -1713,6 +1713,9 @@ func (s *Service) SaveOutsourceTemplate(ctx context.Context, cmd SaveOutsourceTe
 	if len(materialRules) > 0 && actualFactoryCost {
 		return fmt.Errorf("按厂供物料净用量收费与按全部厂供物料实际成本收费会重复")
 	}
+	if err := validateDynamicTemplate(cmd.Rules); err != nil {
+		return err
+	}
 	return s.repo.SaveOutsourceTemplate(ctx, cmd)
 }
 

@@ -65,6 +65,12 @@ func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pg
 	if err := r.ensureProcessingTargetProductTx(ctx, tx, customerID, item.ProductID); err != nil {
 		return portalProcessingOutputIdentity{}, err
 	}
+	return r.processingComponentIdentityTx(ctx, tx, customerID, item)
+}
+
+// A customer-owned component can be produced within the finished item's BOM
+// even when it is not enabled as a standalone catalogue entry.
+func (r Repository) processingComponentIdentityTx(ctx context.Context, tx pgx.Tx, customerID int64, item customerportalapp.ProcessingRequestItemCommand) (portalProcessingOutputIdentity, error) {
 	if item.BomSpecID <= 0 {
 		return portalProcessingOutputIdentity{}, fmt.Errorf("product_bom_spec_not_configured")
 	}
@@ -83,11 +89,11 @@ func (r Repository) resolveProcessingOutputIdentityTx(ctx context.Context, tx pg
 		JOIN %[1]s.production_bom_version_variants variant
 		  ON variant.version_id=version.id AND variant.bom_spec_id=spec.id
 		JOIN %[1]s.products p ON p.id=binding.output_id AND p.active=true
-		WHERE binding.output_type='product' AND binding.output_id=$1 AND binding.is_default=true
+		WHERE binding.output_type='product' AND binding.output_id=$1 AND binding.is_default=true AND p.customer_id=$4
 		  AND ($3::bigint=0 OR variant.id=$3)
 		ORDER BY variant.id
 		LIMIT 1
-	`, r.schema), item.ProductID, item.BomSpecID, item.BomVariantID).Scan(
+	`, r.schema), item.ProductID, item.BomSpecID, item.BomVariantID, customerID).Scan(
 		&identity.ProductID, &identity.BomID, &identity.BomVersionID, &identity.BomVersionNo,
 		&identity.BomSpecID, &identity.BomVariantID, &identity.ProductName,
 		&identity.SpecName, &identity.InventoryUnit, &identity.IsDefault, &identity.SortOrder, &identity.BOMLoss,
@@ -130,7 +136,7 @@ func (r Repository) resolveProcessingBOMSpecTargetTx(ctx context.Context, tx pgx
 		LEFT JOIN %s.production_bom_output_bindings binding ON binding.output_type='product' AND binding.output_id=item.component_product_id AND binding.bom_id=spec.bom_id AND binding.is_default
 		LEFT JOIN %s.production_bom_versions version ON version.id=binding.bom_version_id AND version.status='published'
 		LEFT JOIN %s.production_bom_version_variants component_variant ON component_variant.version_id=version.id AND component_variant.bom_spec_id=spec.id
-		WHERE item.version_id=$1 AND item.variant_id=$2
+		WHERE item.version_id=$1 AND COALESCE(item.variant_id,0)=$2
 		ORDER BY item.id
 	`, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema, r.schema), identity.BomVersionID, identity.BomVariantID)
 	if err != nil {

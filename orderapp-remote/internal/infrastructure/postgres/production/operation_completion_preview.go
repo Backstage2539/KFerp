@@ -762,6 +762,7 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 				return p, wo, err
 			}
 			if strings.Contains(wo.SalesSpecSnapshotJSON, `"roast_request_id"`) ||
+				(p.Materials[i].OwnerCustomerID > 0 && strings.Contains(wo.SalesSpecSnapshotJSON, `"processing_recursive_request_id"`)) ||
 				(p.Materials[i].MaterialID > 0 && p.Materials[i].OwnerCustomerID > 0 && strings.Contains(wo.SalesSpecSnapshotJSON, `"processing_upstream_reserved"`)) {
 				p.Materials[i].AvailableQty = 0
 				for _, b := range p.Materials[i].EligibleBatches {
@@ -1019,7 +1020,7 @@ func (r Repository) operationCompletionContextTx(ctx context.Context, tx pgx.Tx,
 	// A carton consumes finished singles by count. The operation name may
 	// contain "挂耳", which normally identifies a weight-based filling task.
 	boxed := false
-	if strings.Contains(salesSpec, `"roast_request_id"`) {
+	if strings.Contains(salesSpec, `"roast_request_id"`) || strings.Contains(salesSpec, `"processing_recursive_request_id"`) {
 		for _, m := range p.Materials {
 			if m.ProductID > 0 {
 				boxed = true

@@ -53,6 +53,9 @@ func (r Repository) purchaseProcessingBillingTx(ctx context.Context, tx pgx.Tx, 
 		return m, nil, 0, true, err
 	}
 	lines, total, err := q.Route.ProcessingCharges(qualified, rules, m.FactoryMaterialNet)
+	if app.DynamicProcessingEnabled(rules) {
+		total = app.ApplyProcessingLocks(lines, q.FeeLines)
+	}
 	for i := range lines {
 		lines[i].WorkOrderID = work
 		lines[i].WorkOrderNo = m.WorkOrderNo

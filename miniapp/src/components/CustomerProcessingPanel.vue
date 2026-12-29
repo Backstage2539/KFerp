@@ -61,10 +61,15 @@ onBeforeUnmount(() => { loadVersion++ })
     <view class="panel requests-panel">
       <text class="title">工单记录</text>
       <view v-for="item in requests" :key="item.id" class="request" @tap="openDetail(item.id)">
-        <view class="request-head"><text class="line-name">{{ item.work_order_type_name || item.request_no }}</text><text class="status">{{ productionStatusLabel(item.status,item.work_order_type_name) }}</text></view>
+        <view class="request-head"><text class="line-name">{{ item.work_order_type_name || item.request_no }}</text><text class="status">{{ productionStatusLabel(item.status,item.processing_plan ? '生产需求' : item.work_order_type_name) }}</text></view>
         <text v-if="item.work_order_type_name" class="hint">{{ item.request_no }}</text>
         <text class="hint">申请 {{ item.created_at }}{{ item.expected_completion_date ? ` · 期望 ${item.expected_completion_date}` : '' }}</text>
-        <view v-if="item.roast_batch" class="preview-row">
+        <view v-if="item.processing_plan" class="preview-row">
+          <text>目标 {{ item.processing_plan.target_qty }} {{ customerUnit(item.processing_plan.unit) }} · 待安排 {{ item.processing_plan.pending_qty }} {{ customerUnit(item.processing_plan.unit) }}</text>
+          <text v-if="item.actual_inbound_qty != null" class="hint">累计入库 {{ item.actual_inbound_qty }} {{ customerUnit(item.processing_plan.unit) }}</text>
+          <text class="hint">已安排 {{ item.processing_plan.batches?.length || 0 }} 批<template v-if="item.processing_plan.closed_qty"> · 已结束 {{ item.processing_plan.closed_qty }} {{ customerUnit(item.processing_plan.unit) }}</template></text>
+        </view>
+        <view v-else-if="item.roast_batch" class="preview-row">
           <text>烘焙 {{ roastWeight(item.roast_batch.input_g) }} · {{ roastSummary(item.roast_batch) }}</text>
           <text class="hint">预计熟豆 {{ item.roast_batch.output_g }} g · 余料 {{ item.roast_batch.remaining_g }} g</text>
           <text v-if="item.roast_batch.actual_output_g != null" class="hint">实际熟豆 {{ item.roast_batch.actual_output_g }} g</text>
@@ -72,7 +77,7 @@ onBeforeUnmount(() => { loadVersion++ })
         <view v-for="target in item.items || []" :key="target.id || target.line_no" class="preview-row">
           <text>{{ target.product_name }} · {{ targetSpecLabel(target) }} · {{ targetQtyLabel(target) }}</text>
           <text class="hint">{{ productionStatusLabel(target.status,item.work_order_type_name) }}{{ target.work_order_no ? ` · ${target.work_order_no}` : '' }}</text>
-          <text class="hint">申请 {{ target.qty }} {{ customerUnit(target.inventory_unit) }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ customerUnit(target.inventory_unit) }}<template v-if="target.status === 'completed' && Number(target.actual_inbound_qty || 0) < target.qty">（已完工，少产 {{ Number((target.qty - Number(target.actual_inbound_qty || 0)).toFixed(3)) }} {{ customerUnit(target.inventory_unit) }}）</template><template v-else-if="Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty) < target.qty">（部分完成）</template></text>
+          <text v-if="!item.processing_plan" class="hint">申请 {{ target.qty }} {{ customerUnit(target.inventory_unit) }} · 实际入库 {{ target.actual_inbound_qty || 0 }} {{ customerUnit(target.inventory_unit) }}<template v-if="target.status === 'completed' && Number(target.actual_inbound_qty || 0) < target.qty">（已完工，少产 {{ Number((target.qty - Number(target.actual_inbound_qty || 0)).toFixed(3)) }} {{ customerUnit(target.inventory_unit) }}）</template><template v-else-if="Number(target.actual_inbound_qty || 0) > 0 && Number(target.actual_inbound_qty) < target.qty">（部分完成）</template></text>
         </view>
       </view>
       <view v-if="currentPage>1 || hasNext" class="request-head"><button class="secondary compact" :disabled="loading || currentPage===1" @tap="load(currentPage-1)">上一页</button><text>第 {{currentPage}} 页</text><button class="secondary compact" :disabled="loading || !hasNext" @tap="load(currentPage+1)">下一页</button></view>

@@ -356,7 +356,7 @@ func (a api) previewSharedProcessingRequest(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
-	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, CustomerID: customerID, Items: req.Items})
+	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, ManageBatches: strings.TrimSpace(c.Param("customer_id")) != "", CustomerID: customerID, Items: req.Items})
 	if err != nil {
 		return customerPortalError(c, err)
 	}
@@ -377,7 +377,7 @@ func (a api) submitSharedProcessingRequest(c echo.Context) error {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
 	row, err := a.sharedProcessing.CreateProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{
-		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
+		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, ManageBatches: strings.TrimSpace(c.Param("customer_id")) != "", CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
 		Items: req.Items, Note: req.Note, ExpectedCompletionDate: req.ExpectedCompletionDate,
 	})
 	if err != nil {

@@ -51,7 +51,8 @@ async function mount(t, initial = rows, status = 200) {
       return Response.json({ ok: true })
     }
     return Response.json({
-      rows: state.rows, operations: [{ id: 8, name: '烘焙' }], materials: [{ id: 24, name: '包装袋', unit: '个' }, { id: 25, name: '生豆', unit: 'kg' }],
+      rows: state.rows, operations: [{ id: 8, name: '烘焙' }, { id: 11, name: '装盒' }, { id: 12, name: '制袋' }],
+      specs: [{ product_id: 51, bom_spec_id: 61, product_name: '拼配', spec_name: '十袋装', inventory_unit: '盒' }], materials: [{ id: 24, name: '包装袋', unit: '个' }, { id: 25, name: '生豆', unit: 'kg' }],
     }, { status: state.status })
   }
   const app = createApp(View)
@@ -172,4 +173,61 @@ test('历史厂供物料保留按克计价，换料必须重新确认单价', as
   await click('保存并发布新版本')
   assert.equal(state.posts[0].rules[0].billing_unit, '克')
   assert.equal(state.posts[0].rules[0].unit_price, 0.03)
+})
+
+test('组合价和单独装盒绑定具体工序及已发布规格，编辑后保留上游工序和规格身份', async t => {
+  const combo = { id: 35, name: '制袋装盒', fee_type: 'processing', basis: 'actual_units', operation_id: 11,
+    operation_name: '装盒', combined_operation_id: 12, combined_operation_name: '制袋', dynamic_processing: true,
+    billing_unit: '盒', product_id: 51, bom_spec_id: 61, product_name: '拼配', spec_name: '十袋装', unit_price: 12 }
+  const pure = { ...combo, id: 36, combined_operation_id: 0, name: '仅装盒', unit_price: 2 }
+  const state = await mount(t, [{ ...rows[0],rules:[combo,pure] }])
+  await click('编辑')
+  assert.match(find('dialog[open]').textContent, /按下单量锁价/)
+  assert.match(find('dialog[open]').textContent, /十袋装/)
+  await click('保存并发布新版本')
+  assert.equal(state.posts[0].rules[0].combined_operation_id, 12)
+  assert.equal(state.posts[0].rules[0].product_id, 51)
+  assert.equal(state.posts[0].rules[0].bom_spec_id, 61)
+  assert.equal(state.posts[0].rules[0].dynamic_processing, true)
+  assert.equal(state.posts[0].rules[1].combined_operation_id || 0, 0)
+})
+
+test('已下架规格和未配置单独装盒的组合价均不能发布', async t => {
+  const base = { id: 50, name: '制袋装盒', fee_type: 'processing', basis: 'actual_units', operation_id: 11,
+    combined_operation_id: 12, dynamic_processing: true, billing_unit: '盒', product_id: 51, bom_spec_id: 73, unit_price: 12 }
+  const state = await mount(t, [{ ...rows[0], rules: [base] }])
+  await click('编辑')
+  await click('保存并发布新版本')
+  assert.equal(state.posts.length, 0)
+  assert.match(find('dialog[open]').textContent, /商品规格已变更/)
+  await fill('适用商品规格', '51/61')
+  await click('保存并发布新版本')
+  assert.equal(state.posts.length, 0)
+  assert.match(find('dialog[open]').textContent, /请增加同一装盒工序/)
+})
+
+test('新增单独装盒需主动填写单价，关闭锁价不能悄悄丢掉已指定的规格', async t => {
+  const state = await mount(t)
+  await click('新增模板')
+  await fill('模板名称', '新盒装')
+  find('dialog[open] .lock-setting input').click()
+  await settle()
+  await fill('费用名称', '单独装盒')
+  await fill('计费来源', 'actual_units')
+  await fill('适用工序', '11')
+  await fill('计价单位', '盒')
+  await fill('适用商品规格', '51/61')
+  await click('保存并发布新版本')
+  assert.equal(state.posts.length, 0)
+  assert.match(find('dialog[open]').textContent, /请填写完整的起计量和单价/)
+  await fill('单价', '2')
+  find('dialog[open] .lock-setting input').click()
+  await settle()
+  await click('保存并发布新版本')
+  assert.equal(state.posts.length, 0)
+  assert.match(find('dialog[open]').textContent, /清除商品规格/)
+  find('dialog[open] .lock-setting input').click()
+  await settle()
+  await click('保存并发布新版本')
+  assert.equal(state.posts[0].rules[0].unit_price, 2)
 })

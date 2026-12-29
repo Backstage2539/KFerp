@@ -15,7 +15,7 @@ type processingPhysicalHold struct {
 	warehouse                    string
 }
 
-func processingPhysicalHoldsTx(ctx context.Context, tx pgx.Tx, schema string, request, customer int64) ([]processingPhysicalHold, error) {
+func processingPhysicalHoldsTx(ctx context.Context, tx pgx.Tx, schema string, request, customer, planItemID int64) ([]processingPhysicalHold, error) {
 	if request <= 0 || customer <= 0 {
 		return nil, nil
 	}
@@ -25,7 +25,7 @@ func processingPhysicalHoldsTx(ctx context.Context, tx pgx.Tx, schema string, re
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT CASE WHEN component_type='finished_product' THEN 'product' ELSE 'material' END,material_id,COALESCE((to_jsonb(r)->>'component_bom_spec_id')::bigint,0),source_customer_id,CASE WHEN material_batch_id>0 OR finished_stock_batch_id>0 THEN 'wip' ELSE source_warehouse_code END,
  SUM(greatest(0,reserved_g-consumed_g-returned_g))::bigint,SUM(greatest(0,reserved_units-consumed_units-returned_units))::bigint
- FROM %s.customer_processing_material_reservations r WHERE request_item_id=$1 AND customer_id=$2 AND source_customer_id IN(0,$2) AND status='reserved' GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5`, schema), request, customer)
+ FROM %s.customer_processing_material_reservations r WHERE request_item_id=$1 AND customer_id=$2 AND source_customer_id IN(0,$2) AND status='reserved' AND ($3::bigint=0 OR (to_jsonb(r)->>'production_plan_item_id')::bigint=$3) GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5`, schema), request, customer, planItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func assignProcessingPhysicalCoverage(ctx context.Context, tx pgx.Tx, schema str
 		if !ok || root.ProcessingRequestItemID <= 0 {
 			continue
 		}
-		holds, err := processingPhysicalHoldsTx(ctx, tx, schema, root.ProcessingRequestItemID, root.CustomerID)
+		holds, err := processingPhysicalHoldsTx(ctx, tx, schema, root.ProcessingRequestItemID, root.CustomerID, 0)
 		if err != nil {
 			return err
 		}
@@ -78,7 +78,7 @@ func assignProcessingPhysicalCoverage(ctx context.Context, tx pgx.Tx, schema str
 // customer lots. The request's reservations determine which physical supplies
 // are eligible, including inventory already transferred to that owner's WIP.
 func processingPickedOptionsTx(ctx context.Context, tx pgx.Tx, schema string, s app.ProductionPlanComponentSource, request, customer int64) ([]app.ProductionPlanComponentSourceOption, bool, error) {
-	holds, err := processingPhysicalHoldsTx(ctx, tx, schema, request, customer)
+	holds, err := processingPhysicalHoldsTx(ctx, tx, schema, request, customer, s.ProcessingHoldPlanItemID)
 	if err != nil {
 		return nil, false, err
 	}

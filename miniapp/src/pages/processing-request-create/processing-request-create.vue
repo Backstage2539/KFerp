@@ -18,7 +18,10 @@ const session = useSessionStore()
 const start = useProcessingProductStartStore()
 const product = ref<WorkOrderProduct | null>(null)
 const specifications = ref<WorkOrderProduct[]>([])
-const roastOnly = computed(() => specifications.value.every(row => row.roast_required))
+const byRoast = ref(false)
+const roastOnly = computed(() => specifications.value.every(row => row.roast_required && !row.dynamic_processing))
+const roastProducts = computed(() => specifications.value.filter(row => row.roast_required))
+const useRoast = computed(() => roastOnly.value || (!!product.value?.roast_required && (!product.value.dynamic_processing || byRoast.value)))
 const formBusy = ref(false)
 const submitted = ref(false)
 const loading = ref(true)
@@ -61,7 +64,7 @@ async function load() {
       openProductList()
       return
     }
-    const available = (rows || []).filter(isWorkOrderProduct).filter(row => !row.roast_downstream)
+    const available = (rows || []).filter(isWorkOrderProduct).filter(row => row.dynamic_processing || !row.roast_downstream)
     const requestedProduct = available.find(item => sameWorkOrderProduct(item, prefill))
     specifications.value = available.filter(item => item.product_id === prefill.productID)
     if (!requestedProduct) openProductList()
@@ -74,7 +77,7 @@ async function load() {
 function selectSpecification(event: { detail: { value: string | number } }) {
   if (formBusy.value || submitted.value) return
   const selected = specifications.value[Number(event.detail.value)]
-  if (selected) product.value = selected
+  if (selected) { byRoast.value = false; product.value = selected }
 }
 
 onLoad(query => {
@@ -105,8 +108,12 @@ onBeforeUnmount(() => { active = false })
           <view class="spec-picker">{{ product ? (product.spec_name || product.output_unit) : '请选择规格' }} ▾</view>
         </picker>
       </view>
-      <CustomerRoastOrder v-if="roastOnly || product?.roast_required" :key="roastOnly ? 0 : product?.id" :token="session.token"
-        :products="roastOnly || !product ? specifications : [product]" :show-fees="showFees"
+      <view v-if="product?.dynamic_processing && product.roast_required && !submitted" class="method">
+        <button :class="{ chosen: !byRoast }" :disabled="formBusy" @tap="byRoast=false">按成品目标</button>
+        <button :class="{ chosen: byRoast }" :disabled="formBusy" @tap="byRoast=true">按烘焙批次</button>
+      </view>
+      <CustomerRoastOrder v-if="useRoast" :key="roastOnly ? 0 : product?.id" :token="session.token"
+        :products="roastOnly || !product || byRoast ? roastProducts : [product]" :show-fees="showFees"
         @busy="formBusy = $event" @submitted="submitted = true" />
       <CustomerWorkOrderForm v-else-if="product" :token="session.token" :product="product" :show-fees="showFees" @busy="formBusy = $event" @submitted="submitted = true" />
     </template>
@@ -119,6 +126,10 @@ onBeforeUnmount(() => { active = false })
 </template>
 
 <style scoped>
+.method{display:flex;padding:8rpx;gap:8rpx;background:#e9efeb;border-radius:18rpx}
+.method button{flex:1;color:#43554e;font-size:26rpx;background:transparent}
+.method button::after{border:none}
+.method .chosen{color:white;background:#205844}
 .page { min-height: 100vh; padding: 26rpx; box-sizing: border-box; background: #f7f9fb; color: #142033; }
 .state { display: flex; flex-direction: column; gap: 16rpx; padding: 24rpx; }
 .specification { display:flex; flex-direction:column; gap:14rpx; background:white; padding:24rpx; margin-bottom:16rpx; border-radius:18rpx; }

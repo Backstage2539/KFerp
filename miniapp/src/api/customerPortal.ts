@@ -425,10 +425,28 @@ export type InventoryItem = {
 }
 
 export type ProcessingQuote = {
+ dynamic_processing?:boolean
  template_name:string; version_no:number; total_amount:number; pending?:string[];
  lines:Array<{fee_type?:string; fee_name:string; base_quantity:number; billing_unit:string; unit_price:number; tier_min_quantity?:number; amount:number}>
 }
+export type ProcessingPlan = {
+  output_operation?: string
+  snapshot_qty?: number
+  revision: string
+  unit: string
+  target_qty: number
+  ready_qty: number
+  pending_qty: number
+  closed_qty?: number
+  batches?: Array<{ id?: number; qty: number; actual_qty?: number; request_no: string; status: string }>
+  nodes?: Array<{
+    depth: number; name: string; unit: string; required: number; available: number
+    used: number; produce: number; shortage: number; operation: string
+    owner_type?: 'customer' | 'factory'
+  }>
+}
 export type ProcessingRequest = {
+  processing_plan?: ProcessingPlan
   can_replace_roast?: boolean
   replaces_request_id?: number
   replaced_by_request_id?: number
@@ -669,6 +687,7 @@ export type ProcessingTargetPreview = ProcessingTargetItem & {
 }
 
 export type ProcessingRequestPreview = {
+  processing_plan?: ProcessingPlan
   roast_batch?: import('../utils/roastOrder').RoastBatch
   stock_input?: {required_g: number; available_g: number}
   pricing_quote?:ProcessingQuote

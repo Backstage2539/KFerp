@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -1453,4 +1453,237 @@ test('工厂库存单据调整托管账，隔离客户和类型，检查开通�
     assert.match(drawer().textContent, /已调整.*原料乙/)
     assert.equal(button('保存调整').disabled, true)
   } finally { app.unmount() }
+})
+
+const dynamicPlan = {revision:'r-plan',output_operation:'成品装盒',unit:'盒',target_qty:10,ready_qty:6,pending_qty:4,batches:[],nodes:[
+  {name:'挂耳包',depth:0,unit:'袋',required:100,available:20,used:20,produce:80,shortage:0,operation:'制袋',owner_type:'customer'},
+  {name:'外袋',depth:1,unit:'个',required:80,available:40,used:40,produce:0,shortage:40,operation:'',owner_type:'factory'},
+]}
+const dynamicQuote = {template_name:'测试协议',version_no:3,total_amount:32,lines:[{fee_name:'制袋＋装盒',unit_price:4,base_quantity:8,billing_unit:'盒',amount:32}]}
+function enterQuantity(el,n) { el.value=String(n);el.dispatchEvent(new Event('input',{bubbles:true})) }
+test('PR856 目标工单逐层展示库存与缺口，缺料仍提交完整数量和本次试算版本',async t=>{
+  const {component}=await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const product={id:25,version_id:42,product_id:210,bom_spec_id:32,bom_variant_id:43,product_name:'组合挂耳',output_unit:'盒',spec_name:'10袋装',dynamic_processing:true,roast_downstream:true}
+  const sent=[]
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if(String(url).endsWith('work-order-types'))return response({rows:[product]})
+    sent.push(JSON.parse(init.body))
+    return String(url).endsWith('/preview') ? response({processing_plan:dynamicPlan,can_submit:true,materials_ready:false,pricing_quote:dynamicQuote}) : response({request:{id:31}})
+  })
+  const app=createApp(component,{base:'/api/customer-processing/internal/41',prefill:{product},canReadCharges:true})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    assert.ok(document.querySelector('input[type=number]'))
+    enterQuantity(document.querySelector('input[type=number]'),10);await flush()
+    button('用料试算').click();await flush()
+    assert.match(document.body.textContent,/BOM 依赖与库存.*挂耳包.*20 袋.*80 袋.*外袋.*缺 40 个/s)
+    assert.match(document.body.textContent,/当前可做 6 \/ 10 盒/)
+    assert.match(document.body.textContent,/本单工序.*制袋.*成品装盒.*10 盒/s)
+    assert.match(document.body.textContent,/制袋＋装盒.*8 盒.*分摊/s)
+    assert.equal(sent[0].dynamic_processing,true)
+    assert.equal(sent[0].plan_revision,undefined)
+    button('确认提交').click();await flush()
+    assert.deepEqual(sent[1],{...sent[0],plan_revision:'r-plan',idempotency_key:sent[1].idempotency_key})
+    assert.ok(sent[1].idempotency_key)
+  } finally { app.unmount();document.body.innerHTML='<div id="app"></div>' }
+})
+
+for (const scope of ['customer','readOnly','employee','close']) test('PR856 工单剩余需求操作与锁价权限 '+scope, async t=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const plan={...dynamicPlan,snapshot_qty:4,ready_qty:0,batches:[{qty:6,request_no:'PJ-B1',status:'planned'}]}
+  const order={id:31,request_no:'PJ-PARENT',status:'awaiting_materials',actual_inbound_qty:3,pricing_quote:dynamicQuote,processing_plan:plan}
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const path=String(url)
+    if(path.endsWith('/processing-requests/31'))return response({request:order})
+    if(init.method!=='POST')return response({rows:[order]})
+    const body=JSON.parse(init.body);calls.push({path,body})
+    if(path.endsWith('/preview'))return response({can_submit:true,processing_plan:{...dynamicPlan,revision:'next',target_qty:4,ready_qty:3}})
+    if(calls.length===2 && scope==='employee')throw Error('测试网络中断')
+    return response({request:{...order,processing_plan:{...plan,pending_qty:0}}})
+  })
+  const app=createApp(component,{customerContextId:41,portalPage:'customerProcessing',embedded:true,
+    customerAccountActor:scope==='customer',canManageRequests:scope!=='readOnly',canReadCharges:scope==='employee',viewParams:{processing_request_id:31}})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const drawer=document.querySelector('.processing-detail-drawer')
+    assert.match(document.querySelector('tr.clickable-row').textContent,/目标 10 盒/)
+    assert.match(drawer.textContent,/待补料.*待安排 4 盒.*PJ-B1.*6 盒.*已排产.*本单工序.*成品装盒.*4 盒/s)
+    assert.match(drawer.textContent,/累计入库 3 盒/)
+    if (scope==='employee') assert.match(drawer.textContent,/已锁价.*制袋＋装盒/s)
+    else assert.doesNotMatch(drawer.textContent,/测试协议|¥/)
+    if(scope==='customer'||scope==='readOnly') {
+      assert.equal(button('重新核料并安排'),undefined)
+      assert.equal(button('结束剩余需求'),undefined)
+      return
+    }
+    if(scope==='close'){
+      button('结束剩余需求').click();await flush()
+      assert.equal(calls.length,0)
+      assert.match(drawer.textContent,/释放/)
+      button('确认结束').click();await flush()
+      assert.ok(calls[0].path.endsWith('/internal/41/processing-requests'))
+      assert.deepEqual(calls[0].body,{pending_request_id:31,plan_revision:'r-plan',close_pending:true,idempotency_key:calls[0].body.idempotency_key})
+      assert.ok(calls[0].body.idempotency_key)
+      return
+    }
+    button('重新核料并安排').click();await flush()
+    assert.ok(calls[0].path.endsWith('/internal/41/processing-requests/preview'))
+    assert.deepEqual(calls[0].body,{pending_request_id:31})
+    const qty=drawer.querySelector('input[aria-label="本批数量"]')
+    assert.equal(qty.value,'3')
+    enterQuantity(qty,4);await flush()
+    assert.equal(button('确认安排').disabled,true)
+    enterQuantity(qty,2);await flush()
+    button('确认安排').click();await flush()
+    button('确认安排').click();await flush()
+    assert.ok(calls[1].path.endsWith('/internal/41/processing-requests'))
+    assert.deepEqual(calls[1].body,{pending_request_id:31,plan_revision:'next',qty:2,idempotency_key:calls[1].body.idempotency_key})
+    assert.ok(calls[1].body.idempotency_key)
+    assert.deepEqual(calls[2],calls[1])
+    assert.equal(button('重新核料并安排'),undefined)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('PR856 已结束余量且可在客户权限内按批次核对工单并返回原需求', async t=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const plan={...dynamicPlan,ready_qty:0,pending_qty:0,closed_qty:4,batches:[{id:32,qty:6,request_no:'PJ-B1',status:'completed'}]}
+  const order={id:31,request_no:'PJ-PARENT',processing_plan:plan}
+  t.mock.method(globalThis,'fetch',async url=>{
+    const path=String(url)
+    if(path.endsWith('/portal/processing-requests/31'))return response({request:order})
+    if(path.endsWith('/portal/processing-requests/32'))return response({request:{id:32,request_no:'PJ-B1',work_order_type_name:'本批装盒'}})
+    return response({rows:[order]})
+  })
+  const app=createApp(component,{customerContextId:41,portalPage:'customerProcessing',embedded:true,
+    customerAccountActor:true,canManageRequests:true,viewParams:{processing_request_id:31}})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const drawer=document.querySelector('.processing-detail-drawer')
+    assert.match(drawer.textContent,/已结束 4 盒/)
+    button('PJ-B1').click();await flush()
+    assert.match(drawer.textContent,/本批装盒/)
+    button('返回生产需求').click();await flush()
+    assert.match(drawer.textContent,/已结束 4 盒/)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('PR856 两份客户手册覆盖按规格试算、库存抵扣与分批查单，工厂侧明确关闭权限',()=>{
+  for (const page of ['CUSTOMER_PORTAL','CUSTOMER_FULFILLMENT']) {
+    const source=fs.readFileSync(new URL('../../../docs/OP_MANUAL_'+page+'.md',import.meta.url),'utf8')
+    for (const label of ['按成品目标','按烘焙批次','BOM 依赖与库存','库存抵扣','待安排','已锁价','分摊']) {
+      assert.ok(source.includes(label),page+' 缺少 '+label)
+    }
+    if(page==='CUSTOMER_FULFILLMENT') {
+      for(const label of ['重新核料并安排','本批数量','确认安排','结束剩余需求','确认结束'])assert.ok(source.includes(label))
+    }
+  }
+})
+
+
+test('PR856 目标试算缺版本禁用提交，切换烘焙后旧响应不能覆盖新模式', async t => {
+  const {component}=await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const product={id:25,version_id:42,product_id:210,bom_spec_id:32,product_name:'组合挂耳',output_unit:'盒',spec_name:'10袋装',dynamic_processing:true,roast_required:true}
+  let stale,first=true
+  const requests=[]
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if(String(url).endsWith('work-order-types'))return response({rows:[product]})
+    const body=JSON.parse(init.body)
+    requests.push(body)
+    if(!body.dynamic_processing)return response({can_submit:false,roast_batch:{capacity_g:[4000],options:[]}})
+    if(first){
+      first=false
+      return response({can_submit:true,processing_plan:{...dynamicPlan,revision:''}})
+    }
+    return new Promise(resolve=>{stale=()=>resolve(response({can_submit:true,processing_plan:dynamicPlan}))})
+  })
+  const app=createApp(component,{base:'/api/customer-processing/internal/41',prefill:{product}})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    enterQuantity(document.querySelector('input[type=number]'),10);await flush()
+    button('用料试算').click();await flush()
+    assert.equal(button('确认提交').disabled,true)
+    button('用料试算').click();await flush()
+    button('按烘焙批次').click();await flush()
+    assert.match(document.body.textContent,/烘焙数量/)
+    assert.equal(requests.at(-1).dynamic_processing,undefined)
+    stale();await flush()
+    button('按成品目标').click();await flush()
+    assert.doesNotMatch(document.body.textContent,/BOM 依赖与库存/)
+    assert.equal(button('确认提交').disabled,true)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+
+test('PR856 齐料直接安排显示已排产且不能跳转自身，独立子批次也可核对锁价',async t=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const plan={...dynamicPlan,pending_qty:0,batches:[{id:31,qty:10,request_no:'PJ-31',status:'planned'}]}
+  const order={id:31,request_no:'PJ-31',status:'planned',work_order_type_name:'成品装盒',processing_plan:plan}
+  const child={id:32,request_no:'PJ-32',status:'planned',work_order_type_name:'成品装盒',pricing_quote:{...dynamicQuote,dynamic_processing:true}}
+  t.mock.method(globalThis,'fetch',async url=>{
+    const path=String(url)
+    if(path.endsWith('/processing-requests/31'))return response({request:order})
+    if(path.endsWith('/processing-requests/32'))return response({request:child})
+    return response({rows:[order,child]})
+  })
+  const app=createApp(component,{customerContextId:41,portalPage:'customerProcessing',embedded:true,
+    customerAccountActor:true,canReadCharges:true,viewParams:{processing_request_id:31}})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const drawer=document.querySelector('.processing-detail-drawer')
+    assert.match(drawer.querySelector('.portal-head').textContent,/已排产/)
+    assert.equal(drawer.querySelector('.batch button'),null)
+    button('关闭').click();await flush()
+    button('PJ-32').click();await flush()
+    assert.match(document.querySelector('.processing-detail-drawer').textContent,/已锁价.*制袋＋装盒.*分摊/s)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('PR856 齐料首批完工少入库后按全单余量继续安排或关闭待补',async t=>{
+  const {component}=await loadComponent('../views/CustomerProcessingPortalView.vue')
+  const plan={...dynamicPlan,pending_qty:1,batches:[{id:31,qty:10,actual_qty:9,request_no:'PJ-31',status:'completed'}]}
+  const order={id:31,request_no:'PJ-31',status:'awaiting_materials',actual_inbound_qty:9,processing_plan:plan}
+  const writes=[]
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    const path=String(url)
+    if(path.endsWith('/processing-requests/31'))return response({request:order})
+    if(init.method!=='POST')return response({rows:[order]})
+    assert.ok(path.endsWith('/internal/41/processing-requests'))
+    writes.push(JSON.parse(init.body))
+    return response({...order,status:'completed',processing_plan:{...plan,pending_qty:0,closed_qty:1}})
+  })
+  const app=createApp(component,{customerContextId:41,portalPage:'customerProcessing',embedded:true,
+    canManageRequests:true,viewParams:{processing_request_id:31}})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const drawer=document.querySelector('.processing-detail-drawer')
+    assert.match(drawer.querySelector('.batch').textContent,/计划 10 盒.*实际入库 9 盒.*已完工/s)
+    assert.match(drawer.textContent,/全单合计待安排 1 盒/)
+    assert.equal(button('重新核料并安排').disabled,false)
+    button('结束剩余需求').click();await flush()
+    assert.equal(writes.length,0)
+    button('确认结束').click();await flush()
+    assert.deepEqual(writes[0],{pending_request_id:31,plan_revision:'r-plan',close_pending:true,idempotency_key:writes[0].idempotency_key})
+    assert.ok(writes[0].idempotency_key)
+    assert.match(drawer.textContent,/已结束 1 盒.*实际入库 9 盒/s)
+    assert.doesNotMatch(drawer.textContent,/少于计划|合计待安排|结束剩余需求/)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('PR856 补做完成后不再提示缺口，零入库与未提供实际量区分',async()=>{
+  const {component}=await loadComponent('../components/ProcessingPlanSummary.vue')
+  const plan={...dynamicPlan,pending_qty:0,batches:[
+    {qty:1,actual_qty:0,request_no:'PJ-31',status:'completed'},
+    {qty:10,actual_qty:10,request_no:'PJ-32',status:'completed'},
+    {qty:1,request_no:'PJ-33',status:'completed'},
+  ]}
+  const app=createApp(component,{snapshot:true,plan})
+  try {
+    app.mount(document.querySelector('#app'));await flush()
+    const rows=document.querySelectorAll('.batch')
+    assert.match(rows[0].textContent,/计划 1 盒.*实际入库 0 盒/s)
+    assert.match(rows[1].textContent,/计划 10 盒.*实际入库 10 盒/s)
+    assert.doesNotMatch(rows[2].textContent,/实际入库 0 盒/)
+    assert.doesNotMatch(document.body.textContent,/少于计划|合计待安排/)
+  } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
 })

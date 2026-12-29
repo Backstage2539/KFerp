@@ -15,12 +15,19 @@ type ProcessingTier struct {
 
 // Tiers are inclusive lower bounds. The final tier has no upper bound.
 type ProcessingRulePricing struct {
-	OperationID   int64            `json:"operation_id,omitempty"`
-	OperationName string           `json:"operation_name,omitempty"`
-	BillingUnit   string           `json:"billing_unit,omitempty"`
-	Tiers         []ProcessingTier `json:"tiers,omitempty"`
-	MaterialID    int64            `json:"material_id,omitempty"`
-	MaterialName  string           `json:"material_name,omitempty"`
+	DynamicProcessing     bool             `json:"dynamic_processing,omitempty"`
+	ProductID             int64            `json:"product_id,omitempty"`
+	BomSpecID             int64            `json:"bom_spec_id,omitempty"`
+	ProductName           string           `json:"product_name,omitempty"`
+	SpecName              string           `json:"spec_name,omitempty"`
+	CombinedOperationID   int64            `json:"combined_operation_id,omitempty"`
+	CombinedOperationName string           `json:"combined_operation_name,omitempty"`
+	OperationID           int64            `json:"operation_id,omitempty"`
+	OperationName         string           `json:"operation_name,omitempty"`
+	BillingUnit           string           `json:"billing_unit,omitempty"`
+	Tiers                 []ProcessingTier `json:"tiers,omitempty"`
+	MaterialID            int64            `json:"material_id,omitempty"`
+	MaterialName          string           `json:"material_name,omitempty"`
 }
 
 type ProcessingMaterialMeasure struct {
@@ -45,6 +52,8 @@ func (m ProcessingMaterialMeasure) Quantity(unit string) (float64, error) {
 }
 
 type ProcessingOperationMeasure struct {
+	ProductID  int64 `json:"product_id,omitempty"`
+	BomSpecID  int64 `json:"bom_spec_id,omitempty"`
 	InputKG    float64
 	OutputKG   float64
 	OutputQty  float64
@@ -53,13 +62,15 @@ type ProcessingOperationMeasure struct {
 }
 
 type ProcessingQuoteItem struct {
-	OperationIDs  []int64 `json:"operation_ids,omitempty"`
-	GramsPerUnit  float64 `json:"grams_per_unit,omitempty"`
-	LineNo        int     `json:"line_no"`
-	BagsPerBox    float64 `json:"bags_per_box,omitempty"`
-	InventoryUnit string  `json:"inventory_unit"`
+	Dynamic       *DynamicProcessingItem `json:"dynamic,omitempty"`
+	OperationIDs  []int64                `json:"operation_ids,omitempty"`
+	GramsPerUnit  float64                `json:"grams_per_unit,omitempty"`
+	LineNo        int                    `json:"line_no"`
+	BagsPerBox    float64                `json:"bags_per_box,omitempty"`
+	InventoryUnit string                 `json:"inventory_unit"`
 }
 type ProcessingQuote struct {
+	DynamicProcessing bool                    `json:"dynamic_processing,omitempty"`
 	TemplateID        int64                   `json:"template_id"`
 	TemplateName      string                  `json:"template_name"`
 	TemplateVersionID int64                   `json:"template_version_id"`
@@ -183,6 +194,9 @@ func (r OutsourceTemplateRule) billingQuantity(m ProcessingBillingMetrics, op Pr
 		if source == "袋" && target == "盒" {
 			return base / m.BagsPerBox, nil
 		}
+	}
+	if source == "盒" && target == "袋" {
+		return 0, fmt.Errorf("%s缺少从盒到袋的规格换算，请在代加工费用模板中设置制袋装盒组合价和仅装盒单价，再为客户绑定已发布版本", r.Name)
 	}
 	return 0, fmt.Errorf("%s缺少从%s到%s的规格换算", r.Name, source, target)
 }

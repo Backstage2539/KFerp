@@ -50,6 +50,13 @@
           <strong>{{ preview.customer_name }} · {{ preview.template_name }} V{{ preview.template_version_no }}</strong>
           <strong>合计 ¥{{ money(preview.total_amount) }}</strong>
         </div>
+        <div v-for="batch in batchSummaries" :key="batch.work_order_id" class="batch-summary">
+          <strong>{{ batch.work_order_no }} · {{ batch.product_name }}</strong>
+          <p>原下单 {{ quantity(batch.ordered_qty) }} {{ batch.batch_unit }} · 本批计划 {{ quantity(batch.batch_qty) }} {{ batch.batch_unit }} · 实际入库 {{ quantity(batch.actual_units) }} {{ batch.batch_unit }}</p>
+          <p v-if="batch.stock_bags || batch.new_bags">现货 {{ quantity(batch.stock_bags) }} 袋 · 新制 {{ quantity(batch.new_bags) }} 袋</p>
+          <p>本批预估 ¥{{ money(batch.estimated_amount) }} · 按原锁价结算 ¥{{ money(batch.actual) }} · 差额 {{ batch.difference > 0 ? '+' : '' }}{{ money(batch.difference) }} 元</p>
+          <small v-if="batch.source_work_order_ids?.length > 1">含 {{ batch.source_work_order_ids.length - 1 }} 张前道工单，随本批合并结算。</small>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>工单</th><th>费用</th><th>计算来源</th><th>实际数量</th><th>单价/倍率</th><th>金额</th></tr></thead>
@@ -131,6 +138,7 @@ import { apiGet, apiSend } from '../api/client'
 
 import SearchableSelect from '../components/SearchableSelect.vue'
 import { customerOptionMeta } from '../lib/workspace-mode'
+import { processingBatchSummaries } from '../lib/processing-batch-summary'
 import { basisLabel } from '../lib/processing-fee-basis'
 
 const props = defineProps({
@@ -141,6 +149,7 @@ const customers = ref([])
 const billingTemplates = ref([])
 const candidates = ref([])
 const preview = ref(null)
+const batchSummaries = computed(() => processingBatchSummaries(preview.value))
 const billingLoading = ref(false)
 const billingError = ref('')
 const billingOK = ref('')

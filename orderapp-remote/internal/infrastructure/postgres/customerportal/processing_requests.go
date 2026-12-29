@@ -67,7 +67,7 @@ func processingRequestHash(cmd customerportalapp.CreateProcessingRequestCommand)
 		items = append(items, itemHash{ProductID: item.ProductID, BomSpecID: item.BomSpecID, SpecG: item.SpecG, Qty: item.Qty, OperationStepIDs: item.OperationStepIDs, StockSource: item.StockSource, StockAction: item.StockAction})
 	}
 	var typed *customerportalapp.ProcessingWorkOrderInput
-	if cmd.WorkOrderTypeID > 0 {
+	if cmd.WorkOrderTypeID > 0 || cmd.PendingRequestID > 0 {
 		typed = &cmd.ProcessingWorkOrderInput
 	}
 	raw, err := json.Marshal(struct {
@@ -152,6 +152,15 @@ func (r Repository) PreviewProcessingRequest(ctx context.Context, cmd customerpo
 		return customerportalapp.ProcessingRequestPreview{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if cmd.DynamicProcessing || cmd.PendingRequestID > 0 {
+		// A pending recheck temporarily releases this request's own holds only
+		// inside the transaction. A preview always rolls it back.
+		d, e := r.dynamicPreviewTx(ctx, tx, cmd, false)
+		if e != nil {
+			return customerportalapp.ProcessingRequestPreview{}, e
+		}
+		return d.preview, nil
+	}
 	prepared, err := r.prepareProcessingRequestTx(ctx, tx, cmd, false)
 	if err != nil {
 		return customerportalapp.ProcessingRequestPreview{}, err
@@ -199,7 +208,7 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 	if cmd.CustomerID <= 0 {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("customer required")
 	}
-	if len(cmd.Items) == 0 && cmd.WorkOrderTypeID == 0 {
+	if len(cmd.Items) == 0 && cmd.WorkOrderTypeID == 0 && cmd.PendingRequestID == 0 {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("items required")
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -236,6 +245,16 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 		}
 	}
 
+	if cmd.DynamicProcessing || cmd.PendingRequestID > 0 {
+		id, e := r.createDynamicTx(ctx, tx, cmd, requestHash)
+		if e != nil {
+			return customerportalapp.ProcessingRequest{}, e
+		}
+		if e = tx.Commit(ctx); e != nil {
+			return customerportalapp.ProcessingRequest{}, e
+		}
+		return r.GetProcessingRequest(ctx, cmd.CustomerID, id)
+	}
 	prepared, err := r.prepareProcessingRequestTx(ctx, tx, cmd, true)
 	if err != nil {
 		return customerportalapp.ProcessingRequest{}, err
@@ -244,111 +263,8 @@ func (r Repository) createProcessingRequestV2(ctx context.Context, cmd customerp
 		return customerportalapp.ProcessingRequest{}, &customerportalapp.ProcessingMaterialsUnavailableError{Preview: prepared.Preview}
 	}
 
-	first := prepared.Resolved[0]
-	var requestID int64
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`
-		INSERT INTO %s.processing_job_requests(
-			customer_id,idempotency_key,request_hash,input_material_id,input_qty_g,target_product_id,target_spec_g,target_qty,
-			status,note,expected_completion_date,created_by_mini_user_id,material_reservation_validated
-		)
-		VALUES($1,$2,$3,0,0,$4,$5,$6,'awaiting_schedule',$7,NULLIF($8,'')::date,$9,true)
-		RETURNING id
-	`, r.schema), cmd.CustomerID, cmd.IdempotencyKey, requestHash, first.ProductID, first.SpecG, first.Qty, strings.TrimSpace(cmd.Note), cmd.ExpectedCompletionDate, cmd.CreatedByMiniUserID).Scan(&requestID); err != nil {
-		return customerportalapp.ProcessingRequest{}, err
-	}
-	if cmd.WorkOrderTypeID > 0 {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_requests SET work_order_type_id=$2,type_version_id=$3,work_order_type_name=$4 WHERE id=$1", r.schema), requestID, cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-	}
-	requestNo := fmt.Sprintf("PJ-%010d", requestID)
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_job_requests SET request_no=$2 WHERE id=$1`, r.schema), requestID, requestNo); err != nil {
-		return customerportalapp.ProcessingRequest{}, err
-	}
-
-	itemIDs := []int64{}
-	for _, item := range prepared.Resolved {
-		operationSnapshot, err := json.Marshal(prepared.Preview.Items[item.LineNo-1].Operations)
-		if err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-		identity := prepared.Identities[item.LineNo]
-		var requestItemID int64
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`
-			INSERT INTO %s.processing_job_request_items(
-				request_id,line_no,product_id,parent_product_id,bom_spec_id,bom_variant_id,
-				product_name,spec_name,inventory_unit,spec_g,target_qty,need_g,
-				target_warehouse,bom_version_id,bom_version_no,bom_source_product_id,bom_inherited,
-				material_snapshot_json,operation_selection,status,created_at,updated_at
-			)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,'awaiting_schedule',now(),now())
-			RETURNING id
-		`, r.schema), requestID, item.LineNo, item.ProductID, item.ParentProductID, identity.BomSpecID, identity.BomVariantID,
-			item.ProductName, identity.SpecName, identity.InventoryUnit, item.SpecG, item.Qty, item.NeedG,
-			prepared.Warehouse, item.BomVersionID, item.BomVersionNo,
-			item.BomSourceProductID, item.BomInherited, item.MaterialSnapshot, operationSnapshot).Scan(&requestItemID); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`
-			INSERT INTO %s.customer_processing_production_demands(
-				request_id,request_item_id,request_no,customer_id,product_id,bom_spec_id,bom_variant_id,
-				product_name,spec_name,inventory_unit,spec_g,target_qty,
-				need_g,target_warehouse,status,created_at,updated_at
-			)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'planned',now(),now())
-		`, r.schema), requestID, requestItemID, requestNo, cmd.CustomerID, item.ProductID,
-			identity.BomSpecID, identity.BomVariantID, item.ProductName, identity.SpecName, identity.InventoryUnit,
-			item.SpecG, item.Qty, item.NeedG, prepared.Warehouse); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-		itemIDs = append(itemIDs, requestItemID)
-		if err := r.reserveProcessingItemTx(ctx, tx, cmd.CustomerID, requestID, requestItemID, item, prepared); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-	}
-	if prepared.Roast != nil {
-		if err := r.saveRoastTx(ctx, tx, prepared.Roast, requestID, itemIDs, prepared.Warehouse); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-	}
-	if err := r.refreshProcessingRequestQuoteTx(ctx, tx, cmd.CustomerID, requestID, prepared); err != nil {
-		return customerportalapp.ProcessingRequest{}, err
-	}
-	actor := strings.TrimSpace(cmd.CreatedBy)
-	if actor == "" {
-		actor = portalMiniActor(cmd.CreatedByMiniUserID)
-	}
-	if prepared.PrivateProduct && prepared.Roast == nil {
-		var upstreamIDs []int64
-		for i, row := range prepared.Preview.Items {
-			for _, m := range row.Materials {
-				if m.Upstream != nil && m.Upstream.OutputG > 0 {
-					upstreamIDs = append(upstreamIDs, itemIDs[i])
-					break
-				}
-			}
-		}
-		if len(upstreamIDs) > 0 {
-			if err := postgresproduction.AutoPlanProcessingUpstreamTx(ctx, tx, r.schema, cmd.CustomerID, upstreamIDs, actor); err != nil {
-				return customerportalapp.ProcessingRequest{}, err
-			}
-		}
-	}
-	if cmd.ReplacesRequestID > 0 {
-		if err := r.linkRoastChangeTx(ctx, tx, cmd, requestID, actor); err != nil {
-			return customerportalapp.ProcessingRequest{}, err
-		}
-	}
-	audit := postgresinfra.AuditMeta{"customer_id": cmd.CustomerID, "request_no": requestNo, "item_count": len(prepared.Resolved), "idempotency_key": cmd.IdempotencyKey}
-	if cmd.WorkOrderTypeID > 0 {
-		if prepared.Roast != nil {
-			audit["roast_batch"] = prepared.Roast.Batch
-			audit["replaces_request_id"] = cmd.ReplacesRequestID
-		}
-		audit["work_order_type_id"], audit["type_version_id"], audit["work_order_type_name"] = cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName
-		audit["stock_source"], audit["target_qty"], audit["bom_version_id"] = cmd.StockSource, cmd.Qty, first.BomVersionID
-	}
-	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &requestID, "mini_submit", nil, nil, postgresinfra.StrPtr("awaiting_schedule"), audit); err != nil {
+	requestID, _, err := r.persistProcessingTx(ctx, tx, cmd, requestHash, prepared, false)
+	if err != nil {
 		return customerportalapp.ProcessingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -397,6 +313,13 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		}
 		if p.ProductID != cmd.ProductID || p.BomSpecID != cmd.BomSpecID || p.BomVariantID <= 0 {
 			return preparedProcessingRequest{}, customerportalapp.ErrWorkOrderTypeUnavailable
+		}
+		dynamic, err := r.dynamicEnabledTx(ctx, tx, cmd.CustomerID)
+		if err != nil {
+			return preparedProcessingRequest{}, err
+		}
+		if dynamic && cmd.PricingRequestID == 0 {
+			return preparedProcessingRequest{}, customerportalapp.ProcessingQuantityError("计费模板已更新，请刷新商品后重新试算")
 		}
 		privateConfig = p
 		edges, err := r.roastCatalogTx(ctx, tx, cmd.CustomerID)
@@ -1064,12 +987,12 @@ func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID in
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',to_jsonb(r)->'dynamic_plan'->'plan',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
 		LEFT JOIN %s.customers c ON c.id=r.customer_id
-		WHERE r.customer_id=$1
+		WHERE r.customer_id=$1 AND COALESCE((to_jsonb(r)->>'dynamic_parent_id')::bigint,0)=0
 		ORDER BY r.created_at DESC,r.id DESC
 		LIMIT $2 OFFSET $3
 	`, r.schema, r.schema, r.schema, r.schema), customerID, limit, offset)
@@ -1082,7 +1005,7 @@ func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID in
 		var row customerportalapp.ProcessingRequest
 		if err := rows.Scan(&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 			&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID); err != nil {
+			&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.ProcessingPlan, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1102,6 +1025,9 @@ func (r Repository) ListProcessingRequestPage(ctx context.Context, customerID in
 		out[index].Items = itemsByRequestID[out[index].ID]
 		applyProcessingRequestDerivedFields(&out[index])
 	}
+	if err := r.hydrateDynamicBatches(ctx, customerID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -1111,7 +1037,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 		SELECT r.id,r.request_no,r.customer_id,COALESCE(c.name,''),r.input_material_id,COALESCE(m.name,''),r.input_qty_g,
 		       r.target_product_id,COALESCE(p.name,''),r.target_spec_g,r.target_qty,
 		       r.status,r.note,COALESCE(to_char(r.expected_completion_date,'YYYY-MM-DD'),''),to_char(r.created_at,'YYYY-MM-DD HH24:MI'),
-		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
+		       COALESCE(to_char(r.accepted_at,'YYYY-MM-DD HH24:MI'),''),r.linked_work_order_id,to_jsonb(r)->'pricing_quote',to_jsonb(r)->'dynamic_plan'->'plan',COALESCE((to_jsonb(r)->>'work_order_type_id')::bigint,0),COALESCE((to_jsonb(r)->>'type_version_id')::bigint,0),COALESCE(to_jsonb(r)->>'work_order_type_name',''),to_jsonb(r)->'roast_batch',COALESCE((to_jsonb(r)->>'replaces_request_id')::bigint,0),COALESCE((to_jsonb(r)->>'replaced_by_request_id')::bigint,0)
 		FROM %s.processing_job_requests r
 		LEFT JOIN %s.materials m ON m.id=r.input_material_id
 		LEFT JOIN %s.products p ON p.id=r.target_product_id
@@ -1120,7 +1046,7 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 	`, r.schema, r.schema, r.schema, r.schema), customerID, requestID).Scan(
 		&row.ID, &row.RequestNo, &row.CustomerID, &row.CustomerName, &row.InputMaterialID, &row.InputMaterialName, &row.InputQtyG,
 		&row.TargetProductID, &row.TargetProductName, &row.TargetSpecG, &row.TargetQty,
-		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID,
+		&row.Status, &row.Note, &row.ExpectedCompletionDate, &row.CreatedAt, &row.AcceptedAt, &row.LinkedWorkOrderID, &row.PricingQuote, &row.ProcessingPlan, &row.WorkOrderTypeID, &row.TypeVersionID, &row.WorkOrderTypeName, &row.RoastBatch, &row.ReplacesRequestID, &row.ReplacedByRequestID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return customerportalapp.ProcessingRequest{}, fmt.Errorf("processing request not found")
@@ -1133,7 +1059,11 @@ func (r Repository) GetProcessingRequest(ctx context.Context, customerID, reques
 		return customerportalapp.ProcessingRequest{}, err
 	}
 	applyProcessingRequestDerivedFields(&row)
-	return row, nil
+	rows := []customerportalapp.ProcessingRequest{row}
+	if err := r.hydrateDynamicBatches(ctx, customerID, rows); err != nil {
+		return customerportalapp.ProcessingRequest{}, err
+	}
+	return rows[0], nil
 }
 
 func (r Repository) listProcessingRequestItems(ctx context.Context, customerID, requestID int64) ([]customerportalapp.ProcessingRequestItem, error) {
@@ -1145,11 +1075,21 @@ func (r Repository) listProcessingRequestItems(ctx context.Context, customerID, 
 }
 
 func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, customerID int64, requestIDs []int64) (map[int64][]customerportalapp.ProcessingRequestItem, error) {
+	out, err := r.processingRequestItemRows(ctx, r.pool, customerID, requestIDs)
+	if err != nil || len(requestIDs) == 0 {
+		return out, err
+	}
+	return out, r.attachProcessingSupplyLinks(ctx, customerID, requestIDs, out)
+}
+
+func (r Repository) processingRequestItemRows(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, customerID int64, requestIDs []int64) (map[int64][]customerportalapp.ProcessingRequestItem, error) {
 	out := make(map[int64][]customerportalapp.ProcessingRequestItem, len(requestIDs))
 	if len(requestIDs) == 0 {
 		return out, nil
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+	rows, err := q.Query(ctx, fmt.Sprintf(`
 		SELECT i.request_id,i.id,i.line_no,i.product_id,i.parent_product_id,i.bom_spec_id,i.bom_variant_id,
 		       i.product_name,i.spec_name,i.inventory_unit,i.spec_g,i.target_qty,i.need_g,
 		       i.target_warehouse,COALESCE(NULLIF(tw.name,i.target_warehouse),''),i.bom_version_id,i.bom_version_no,i.bom_source_product_id,i.bom_inherited,
@@ -1286,7 +1226,7 @@ func (r Repository) listProcessingRequestItemsForRequests(ctx context.Context, c
 		return nil, err
 	}
 	rows.Close()
-	return out, r.attachProcessingSupplyLinks(ctx, customerID, requestIDs, out)
+	return out, nil
 }
 
 func applyProcessingRequestDerivedFields(row *customerportalapp.ProcessingRequest) {
@@ -1401,4 +1341,119 @@ func (r Repository) reserveProcessingItemTx(ctx context.Context, tx pgx.Tx, cust
 		}
 	}
 	return nil
+}
+
+// persistProcessingTx keeps submitted quantities, quote, stock holds and audit
+// in the caller's transaction. A waiting parent must never create a demand.
+func (r Repository) persistProcessingTx(ctx context.Context, tx pgx.Tx, cmd customerportalapp.CreateProcessingRequestCommand, requestHash string, prepared preparedProcessingRequest, waiting bool) (int64, int64, error) {
+	first := prepared.Resolved[0]
+	var requestID int64
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		INSERT INTO %s.processing_job_requests(
+			customer_id,idempotency_key,request_hash,input_material_id,input_qty_g,target_product_id,target_spec_g,target_qty,
+			status,note,expected_completion_date,created_by_mini_user_id,material_reservation_validated
+		)
+		VALUES($1,$2,$3,0,0,$4,$5,$6,'awaiting_schedule',$7,NULLIF($8,'')::date,$9,true)
+		RETURNING id
+	`, r.schema), cmd.CustomerID, cmd.IdempotencyKey, requestHash, first.ProductID, first.SpecG, first.Qty, strings.TrimSpace(cmd.Note), cmd.ExpectedCompletionDate, cmd.CreatedByMiniUserID).Scan(&requestID); err != nil {
+		return 0, 0, err
+	}
+	if cmd.WorkOrderTypeID > 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_requests SET work_order_type_id=$2,type_version_id=$3,work_order_type_name=$4 WHERE id=$1", r.schema), requestID, cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName); err != nil {
+			return 0, 0, err
+		}
+	}
+	requestNo := fmt.Sprintf("PJ-%010d", requestID)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.processing_job_requests SET request_no=$2 WHERE id=$1`, r.schema), requestID, requestNo); err != nil {
+		return 0, 0, err
+	}
+
+	itemIDs := []int64{}
+	for _, item := range prepared.Resolved {
+		operationSnapshot, err := json.Marshal(prepared.Preview.Items[item.LineNo-1].Operations)
+		if err != nil {
+			return 0, 0, err
+		}
+		identity := prepared.Identities[item.LineNo]
+		var requestItemID int64
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`
+			INSERT INTO %s.processing_job_request_items(
+				request_id,line_no,product_id,parent_product_id,bom_spec_id,bom_variant_id,
+				product_name,spec_name,inventory_unit,spec_g,target_qty,need_g,
+				target_warehouse,bom_version_id,bom_version_no,bom_source_product_id,bom_inherited,
+				material_snapshot_json,operation_selection,status,created_at,updated_at
+			)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,'awaiting_schedule',now(),now())
+			RETURNING id
+		`, r.schema), requestID, item.LineNo, item.ProductID, item.ParentProductID, identity.BomSpecID, identity.BomVariantID,
+			item.ProductName, identity.SpecName, identity.InventoryUnit, item.SpecG, item.Qty, item.NeedG,
+			prepared.Warehouse, item.BomVersionID, item.BomVersionNo,
+			item.BomSourceProductID, item.BomInherited, item.MaterialSnapshot, operationSnapshot).Scan(&requestItemID); err != nil {
+			return 0, 0, err
+		}
+		if !waiting {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+			INSERT INTO %s.customer_processing_production_demands(
+				request_id,request_item_id,request_no,customer_id,product_id,bom_spec_id,bom_variant_id,
+				product_name,spec_name,inventory_unit,spec_g,target_qty,
+				need_g,target_warehouse,status,created_at,updated_at
+			)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'planned',now(),now())
+		`, r.schema), requestID, requestItemID, requestNo, cmd.CustomerID, item.ProductID,
+				identity.BomSpecID, identity.BomVariantID, item.ProductName, identity.SpecName, identity.InventoryUnit,
+				item.SpecG, item.Qty, item.NeedG, prepared.Warehouse); err != nil {
+				return 0, 0, err
+			}
+		}
+		itemIDs = append(itemIDs, requestItemID)
+		if err := r.reserveProcessingItemTx(ctx, tx, cmd.CustomerID, requestID, requestItemID, item, prepared); err != nil {
+			return 0, 0, err
+		}
+	}
+	if prepared.Roast != nil {
+		if err := r.saveRoastTx(ctx, tx, prepared.Roast, requestID, itemIDs, prepared.Warehouse); err != nil {
+			return 0, 0, err
+		}
+	}
+	if err := r.refreshProcessingRequestQuoteTx(ctx, tx, cmd.CustomerID, requestID, prepared); err != nil {
+		return 0, 0, err
+	}
+	actor := strings.TrimSpace(cmd.CreatedBy)
+	if actor == "" {
+		actor = portalMiniActor(cmd.CreatedByMiniUserID)
+	}
+	if prepared.PrivateProduct && prepared.Roast == nil && !cmd.DynamicProcessing {
+		var upstreamIDs []int64
+		for i, row := range prepared.Preview.Items {
+			for _, m := range row.Materials {
+				if m.Upstream != nil && m.Upstream.OutputG > 0 {
+					upstreamIDs = append(upstreamIDs, itemIDs[i])
+					break
+				}
+			}
+		}
+		if len(upstreamIDs) > 0 {
+			if err := postgresproduction.AutoPlanProcessingUpstreamTx(ctx, tx, r.schema, cmd.CustomerID, upstreamIDs, actor); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if cmd.ReplacesRequestID > 0 {
+		if err := r.linkRoastChangeTx(ctx, tx, cmd, requestID, actor); err != nil {
+			return 0, 0, err
+		}
+	}
+	audit := postgresinfra.AuditMeta{"customer_id": cmd.CustomerID, "request_no": requestNo, "item_count": len(prepared.Resolved), "idempotency_key": cmd.IdempotencyKey}
+	if cmd.WorkOrderTypeID > 0 {
+		if prepared.Roast != nil {
+			audit["roast_batch"] = prepared.Roast.Batch
+			audit["replaces_request_id"] = cmd.ReplacesRequestID
+		}
+		audit["work_order_type_id"], audit["type_version_id"], audit["work_order_type_name"] = cmd.WorkOrderTypeID, cmd.TypeVersionID, prepared.TypeName
+		audit["stock_source"], audit["target_qty"], audit["bom_version_id"] = cmd.StockSource, cmd.Qty, first.BomVersionID
+	}
+	if err := postgresinfra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &requestID, "mini_submit", nil, nil, postgresinfra.StrPtr("awaiting_schedule"), audit); err != nil {
+		return 0, 0, err
+	}
+	return requestID, itemIDs[0], nil
 }

@@ -4,6 +4,7 @@ import { createProcessingRequest, previewProcessingRequest, type ProcessingReque
 import { processingMaterialAmount, processingQuantityStep } from '../utils/customerFulfillment'
 import { canBuildWorkOrder, makeCatalogWorkOrderPayload, supplyOwnerLabel, type WorkOrderProduct } from '../utils/workOrderTypes'
 import CustomerWorkOrderReceipt from './CustomerWorkOrderReceipt.vue'
+import CustomerProcessingPlan from './CustomerProcessingPlan.vue'
 import CustomerProcessingQuote from './CustomerProcessingQuote.vue'
 
 const props = defineProps<{token: string; product: WorkOrderProduct; showFees: boolean}>()
@@ -16,6 +17,7 @@ const previewing = ref(false)
 const error = ref('')
 const preview = ref<ProcessingRequestPreview|null>(null)
 const receipt = ref<ProcessingRequest|null>(null)
+const ready = computed(() => preview.value?.can_submit && (!props.product.dynamic_processing || !!preview.value.processing_plan?.revision))
 const operationNames = computed(() => (preview.value?.items?.[0]?.operations || []).map(op => op.operation_name))
 const upstreamAction = computed(() => operationNames.value.some(name => /磨粉|研磨/.test(name)) ? '磨粉' : '前道加工')
 const hasShortage = computed(() => preview.value?.materials?.some(m => m.shortage_g || m.shortage_units || m.upstream?.shortage_g))
@@ -46,7 +48,7 @@ async function calculate(id = ++revision) {
     if (id === revision) previewing.value = false
   }
 }
-watch([quantity, () => props.product], () => {
+watch([quantity, () => props.product, () => props.token], () => {
   const id = ++revision
   clearTimeout(timer)
   preview.value = null
@@ -57,18 +59,22 @@ watch([quantity, () => props.product], () => {
 }, {flush:'sync'})
 
 async function submit() {
-  if (busy.value || receipt.value || !valid.value || !preview.value?.can_submit) return
+  if (busy.value || receipt.value || !valid.value || !ready.value) return
+  const id = revision
   busy.value = true
   emit('busy', true)
   try {
-    receipt.value = await createProcessingRequest(props.token, makeCatalogWorkOrderPayload(props.product, qty.value, retryKey))
+    const created = await createProcessingRequest(props.token, makeCatalogWorkOrderPayload(props.product, qty.value, retryKey, preview.value?.processing_plan?.revision))
+    if (id !== revision) return
+    receipt.value = created
     emit('submitted')
     if (receipt.value.id) uni.redirectTo({ url: '/pages/processing-request-detail/processing-request-detail?id=' + receipt.value.id })
   } catch (failure) {
+    if (id !== revision) return
     const reason = failure instanceof Error ? failure.message : '工单提交失败'
     preview.value = null
-    await calculate()
-    error.value = reason
+    await calculate(id)
+    if (id === revision) error.value = reason
   } finally { busy.value = false; emit('busy', false) }
 }
 onBeforeUnmount(() => { revision++; clearTimeout(timer) })
@@ -86,7 +92,7 @@ onBeforeUnmount(() => { revision++; clearTimeout(timer) })
         <text>{{ product.output_unit }}</text>
       </view>
       <text v-if="quantity && !valid" class="warning">{{ processingQuantityStep(product.output_unit) < 1 ? '重量须大于零，最多三位小数' : '数量须为正整数' }}</text>
-      <view v-if="product.bom_components?.length && !preview" class="quote">
+      <view v-if="!product.dynamic_processing && product.bom_components?.length && !preview" class="quote">
         <text class="name">BOM 组成</text>
         <view v-for="(component,index) in product.bom_components" :key="index" class="row">
           <text>{{ component.name }} · {{ component.is_semi_finished ? '加工半成品' : supplyOwnerLabel(component.owner_type) }}</text>
@@ -94,7 +100,12 @@ onBeforeUnmount(() => { revision++; clearTimeout(timer) })
         </view>
       </view>
       <text v-if="previewing" class="hint">正在试算…</text>
-      <view v-if="preview" class="quote">
+      <view v-if="preview?.processing_plan" class="quote">
+        <CustomerProcessingPlan :plan="preview.processing_plan" :can-submit="!!ready" />
+        <CustomerProcessingQuote v-if="showFees && preview.pricing_quote" :quote="preview.pricing_quote" dynamic />
+        <text v-if="!ready" class="warning">试算未通过，请核对生产配置后重新试算。</text>
+      </view>
+      <view v-else-if="preview && !product.dynamic_processing" class="quote">
         <text class="name">BOM 组成与用料试算</text>
         <text v-if="operationNames.length" class="hint">{{ operationNames.join(' → ') }}</text>
         <view v-for="(material,index) in preview.materials || []" :key="material.component_type+':'+material.material_id+':'+index" class="material">
@@ -116,8 +127,9 @@ onBeforeUnmount(() => { revision++; clearTimeout(timer) })
         <CustomerProcessingQuote v-if="showFees" :quote="preview.pricing_quote" split-material-fees/>
         <text v-if="!preview.can_submit" class="warning">{{ hasShortage ? '可用量已扣除占用，请补足缺料后再提交。' : '暂不能提交，请联系工厂核对生产配置。' }}</text>
       </view>
-      <button v-if="error && valid && !preview" class="link" @tap="calculate()">重新试算</button>
-      <button class="primary" :disabled="busy || !preview?.can_submit" @tap="submit">{{ busy ? '提交中…' : '确认提交' }}</button>
+      <text v-if="preview && product.dynamic_processing && !preview.processing_plan" class="warning">暂未获取生产计划，请重新试算。</text>
+      <button v-if="valid && !previewing && ((error && !preview) || (product.dynamic_processing && preview && !ready))" class="link" @tap="calculate()">重新试算</button>
+      <button class="primary" :disabled="busy || !ready" @tap="submit">{{ busy ? '提交中…' : '确认提交' }}</button>
     </template>
     <text v-if="error" class="warning">{{ error }}</text>
   </view>

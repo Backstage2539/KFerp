@@ -4,6 +4,7 @@ import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/un
 import CustomerRoastOrder from '../../components/CustomerRoastOrder.vue'
 import { roastWeight, roastResults, replacementProducts } from '../../utils/roastOrder'
 import CustomerProcessingCharges from '../../components/CustomerProcessingCharges.vue'
+import CustomerProcessingPlan from '../../components/CustomerProcessingPlan.vue'
 import CustomerProcessingQuote from '../../components/CustomerProcessingQuote.vue'
 import { fetchWorkOrderTypes, increaseProcessingRequest, fetchDirectShipCatalog, fetchProcessingRequestDetail, type ProcessingRequest, type ProcessingExecutionStep, type EmployeeOrderProductSpec } from '../../api/customerPortal'
 import MainTabBar from '../../components/MainTabBar.vue'
@@ -238,9 +239,10 @@ onShareTimeline(defaultMiniappTimelineShare)
       <view v-if="justSubmitted" class="submitted">✓ 工单已提交 <button class="return-list" @tap="backToWorkOrders">返回工单记录</button></view>
       <view class="hero">
         <view><text class="eyebrow">{{ request.work_order_type_name ? request.request_no : '工单' }}</text><text class="title">{{ request.work_order_type_name || request.request_no }}</text><text class="hint">{{ request.created_at }} · {{ session.currentCustomerName }}</text></view>
-        <text class="status">{{ productionStatusLabel(request.status,request.work_order_type_name) }}</text>
+        <text class="status">{{ productionStatusLabel(request.status,request.processing_plan ? '生产需求' : request.work_order_type_name) }}</text>
       </view>
-      <view class="timeline">
+      <CustomerProcessingPlan v-if="request.processing_plan" :plan="request.processing_plan" :request-id="request.id" :inbound="request.actual_inbound_qty" snapshot />
+      <view v-else class="timeline">
         <view v-for="step in timeline" :key="step.key" class="timeline-step" :class="step.state"><view class="dot" /><view><text class="step-label">{{ step.label }}</text><text class="hint">{{ step.time }}</text></view></view>
       </view>
       <view v-if="batch" class="card roast-result">
@@ -258,16 +260,16 @@ onShareTimeline(defaultMiniappTimelineShare)
         <button v-if="request.replaced_by_request_id" :disabled="saving" size="mini" @tap="openRelatedRequest(request.replaced_by_request_id)">查看调整后工单</button>
         <button v-if="canCorrect" :disabled="saving" size="mini" @tap="toggleCorrection">{{ correction ? '取消调整' : '调整整单' }}</button>
       </view>
-      <template v-else>
+      <template v-else-if="!request.processing_plan">
         <view v-for="progress in progressByUnit" :key="progress.unit" class="metrics">
           <view><text>申请数量</text><strong>{{ progress.requestedQty }} {{ progress.unit }}</strong></view><view><text>累计入库</text><strong>{{ progress.inboundQty }} {{ progress.unit }}</strong></view><view><text>有效预订</text><strong>{{ progress.activeReservedQty }} {{ progress.unit }}</strong></view><view><text>剩余可预订</text><strong>{{ progress.remainingReservableQty }} {{ progress.unit }}</strong></view>
         </view>
       </template>
       <CustomerRoastOrder v-if="correction && canCorrect" :previous="request" :products="correction" :token="session.token"
         :show-fees="session.capabilities.some(c => c.enabled && c.code === 'settlement')" @busy="saving=$event" />
-      <view class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
+      <view v-if="!request.processing_plan" class="notice" :class="{ warning: request.status === 'paused' || Number(request.output_shortfall_qty || 0) > 0 }">{{ currentOperation }}</view>
       <CustomerProcessingCharges v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :token="session.token" :customer-id="session.currentCustomerID" :request-no="request.request_no" :estimate="request.pricing_quote?.total_amount" />
-      <CustomerProcessingQuote v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :quote="request.pricing_quote" />
+      <CustomerProcessingQuote v-if="session.capabilities.some(item => item.enabled && item.code === 'settlement')" :quote="request.pricing_quote" :dynamic="!!request.processing_plan || !!request.pricing_quote?.dynamic_processing" :locked="!!request.pricing_quote && (!!request.processing_plan || !!request.pricing_quote.dynamic_processing)" />
       <view v-for="item in request.items || []" :key="item.id || item.line_no" class="card">
         <button v-if="dispatchableSpecs.has(stockKey(item))" class="continue-order" :disabled="continuing" @tap="continueOrder(item)">使用现货或在制产出继续下单</button>
         <view class="card-head"><text class="product">{{ item.product_name }}</text><text>{{ productionStatusLabel(item.status,request.work_order_type_name) }}</text></view>
@@ -298,7 +300,7 @@ onShareTimeline(defaultMiniappTimelineShare)
             <button size="mini" @tap="expandedWorkOrder=0">返回申请 {{ request.request_no }}</button>
           </view>
         </view>
-        <view v-if="!batch && item.can_increase && item.id && !session.isReadOnlyPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(customerUnit(item.inventory_unit))+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
+        <view v-if="!batch && !request.processing_plan && item.can_increase && item.id && !session.isReadOnlyPreview && session.capabilities.some(c => c.enabled && c.code === 'processing')" class="order"><input v-model="quantities[item.id]" :type="processingQuantityStep(item.inventory_unit) === 1 ? 'number' : 'digit'" :placeholder="'加单后的总量（'+(customerUnit(item.inventory_unit))+'）'"/><button size="mini" :disabled="increasing" @tap="increase(item)">保存加量</button></view>
         <text v-else-if="request.started_at || item.started_at" class="hint">工序已开工，工单数量已锁定</text>
         <view v-for="link in item.supply_links || []" :key="link.id" class="order"><view>
           <text class="product">{{ link.component_name }} · {{ link.source_request_no || warehouseLabel(link.source_warehouse_name) }} → {{ link.consumer_request_no }}</text>
