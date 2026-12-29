@@ -53,7 +53,7 @@ PR-639：物料唯一归属、独立复制、BOM 选料和库存货主校验，�
 
 PR-686：编辑价格计算模板时选择当前价格表商品/规格自动试算未保存参数，参见[成本核价手册](OP_MANUAL_COSTING.md)。
 
-PR-635、PR-864 的命名价格表配置、单表发布与选表下单见[成本核价手册](OP_MANUAL_COSTING.md)、[订单销售手册](OP_MANUAL_ORDER_SALES.md)和[员工小程序 ERP 手册](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md)。
+PR-635、PR-865 的命名价格表配置、单表发布与选表下单见[成本核价手册](OP_MANUAL_COSTING.md)、[订单销售手册](OP_MANUAL_ORDER_SALES.md)和[员工小程序 ERP 手册](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md)。
 
 PR-670：ERP 页面按需加载、库存商品选项搜索分页与库存详情回显，参见[库存作业手册](OP_MANUAL_STOCK.md)。
 
