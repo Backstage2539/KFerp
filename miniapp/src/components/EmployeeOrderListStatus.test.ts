@@ -49,6 +49,7 @@ const renderer = Vue.createRenderer<Element, Element>({
 })
 function nodes(root: Element): Element[] { return [root, ...root.children.flatMap(nodes)] }
 function text(root: Element): string { return nodes(root).map(el => el.text).join('') }
+function hasClass(el: Element, name: string): boolean { return (el.props.class || '').split(/\s+/).includes(name) }
 const pay = ['未付款', '预付款（付款未完成）', '已付款', '已收款'].map((name, i) => ({ name, id: i + 1 }))
 const ship = [{ id: 1, name: '未发货' }, { id: 2, name: '已发货' }]
 const cleanup: Array<() => void> = []
@@ -78,7 +79,7 @@ function mount(overrides: Record<string, unknown> = {}) {
     return el
   }
   const tap = async (el: Element) => { await el.props.onTap?.({ stopPropagation() {} }); await Vue.nextTick() }
-  const status = (prefix: string) => find(el => el.props.class === 'status' && text(el).includes(prefix))
+  const status = (prefix: string) => find(el => hasClass(el, 'status') && text(el).includes(prefix))
   const button = (label: string) => find(el => el.type === 'button' && text(el).includes(label))
   const selectStatus = async (index: number) => {
     find(el => el.type === 'picker').props.onChange({ detail: { value: index } })
@@ -91,8 +92,27 @@ function mount(overrides: Record<string, unknown> = {}) {
   return { root, changed, find, tap, status, button, selectStatus, input }
 }
 
+it('highlights only the unpaid payment dropdown and follows the draft selection', async () => {
+  const ui = mount()
+  expect(hasClass(ui.status('付款'), 'unpaid')).toBe(true)
+  expect(hasClass(ui.status('发货'), 'unpaid')).toBe(false)
+  await ui.tap(ui.status('付款'))
+  const picker = () => ui.find(el => el.type === 'picker').children[0]
+  expect(hasClass(picker(), 'unpaid')).toBe(true)
+  await ui.selectStatus(1)
+  expect(hasClass(picker(), 'unpaid')).toBe(false)
+  await ui.selectStatus(2)
+  expect(hasClass(picker(), 'unpaid')).toBe(false)
+  await ui.selectStatus(0)
+  expect(hasClass(picker(), 'unpaid')).toBe(true)
+  await ui.tap(ui.button('取消'))
+  await ui.tap(ui.status('发货'))
+  expect(hasClass(picker(), 'unpaid')).toBe(false)
+})
+
 it('saves a changed deposit without switching the payment status', async () => {
   const ui = mount({ pay_status_id: 2, pay_status: pay[1].name, prepayment_amount: '20.00' })
+  expect(hasClass(ui.status('付款'), 'unpaid')).toBe(false)
   await ui.tap(ui.status('付款'))
   await ui.input(0, '35.50')
   await ui.tap(ui.button('保存'))
@@ -101,6 +121,7 @@ it('saves a changed deposit without switching the payment status', async () => {
 })
 it('attaches a missing voucher to an already-paid order', async () => {
   const ui = mount({ pay_status_id: 3, pay_status: '已付款' })
+  expect(hasClass(ui.status('付款'), 'unpaid')).toBe(false)
   await ui.tap(ui.status('付款'))
   await ui.tap(ui.button('相册'))
   await ui.tap(ui.button('保存'))
@@ -164,7 +185,7 @@ it.each([{ status: 'confirmed' }, { status: 'closed' }, { status: 'pending', cor
     const ui = mount({ finance_review })
     expect(text(ui.root)).toContain('未付款')
     expect(text(ui.root)).toContain('未发货')
-    expect(nodes(ui.root).filter(el => el.props.class === 'status' && el.props.onTap)).toHaveLength(0)
+    expect(nodes(ui.root).filter(el => hasClass(el, 'status') && el.props.onTap)).toHaveLength(0)
     expect(api.update).not.toHaveBeenCalled()
   },
 )
