@@ -71,7 +71,30 @@ onBeforeUnmount(() => { generation++ })
     <text class="hint" @tap="toggle(bill)">出账 {{bill.issued_at || '未记录'}} · {{bill.current_due_amount_cents > 0 ? '未付 ¥'+money(bill.current_due_amount_cents) : '已付'}} · {{expanded===bill.batch_id ? '收起' : '展开'}}</text>
     <view v-if="expanded===bill.batch_id" class="detail">
      <text>账期 {{bill.period_from}} 至 {{bill.period_to}}</text><text>账后已付 ¥{{money(bill.current_received_cents)}} · 当前未付 ¥{{money(bill.current_due_amount_cents)}} · 调整 ¥{{money(bill.adjustment_cents)}}</text>
-     <view v-for="(line,index) in details[bill.batch_id]?.lines || []" :key="line.id || index" class="line"><text>{{line.description || line.charge_type}} · ¥{{money(line.amount_cents)}}</text><text v-if="line.detail?.order_no">订单：{{line.detail.order_no}}</text><text v-if="line.detail?.receiver_address">收件地址：{{line.detail.receiver_address}}</text><text v-for="(item,i) in line.detail?.items || []" :key="i">{{item.item_name}} {{item.spec}} · {{item.qty}}{{item.unit}} · 单价 ¥{{item.unit_price}} · 金额 ¥{{item.line_total}}</text><text v-if="line.detail?.other_fee_cents">其他费用 ¥{{money(line.detail.other_fee_cents)}}{{line.detail.other_fee_note ? '（'+line.detail.other_fee_note+'）' : ''}}</text><text v-for="(shipment,i) in line.detail?.shipments || []" :key="i">运单：{{shipment.tracking_no || '未记录'}} · 发货：{{shipment.shipped_at || '未记录'}}</text></view>
+     <view v-for="(line,index) in details[bill.batch_id]?.lines || []" :key="line.id || index" class="line">
+      <view class="line-summary">
+       <text class="line-name">{{line.description || line.charge_type}}</text>
+       <text class="line-money">¥{{money(line.amount_cents)}}</text>
+       <text v-if="line.occurred_at" class="line-date">订单日期 {{line.occurred_at}}</text>
+      </view>
+      <view class="line-details">
+       <view class="field"><text class="field-label">订单</text><text>{{line.detail?.order_no || '未记录'}}</text></view>
+       <view class="field"><text class="field-label">收货地址</text><text>{{line.detail?.receiver_address || '未记录'}}</text></view>
+       <view v-for="(shipment,i) in line.detail?.shipments || []" :key="i" class="shipment">
+        <view class="field"><text class="field-label">发货时间</text><text>{{shipment.shipped_at || '未记录'}}</text></view>
+        <view class="field"><text class="field-label">运单号</text><text>{{shipment.tracking_no || '未记录'}}</text></view>
+        <view v-if="shipment.settlement_weight_kg" class="field"><text class="field-label">寄件重量</text><text>{{shipment.settlement_weight_kg}} kg</text></view>
+       </view>
+       <view v-if="!line.detail?.shipments?.length" class="field">
+        <text class="field-label">发货时间</text><text>{{line.detail?.delivery_mode === 'customer_stock' ? '—' : '未记录'}}</text>
+       </view>
+       <view v-for="(item,i) in line.detail?.items || []" :key="i" class="line-item">
+        <text>{{item.item_name}} {{item.spec}} · {{item.qty}}{{item.unit}}</text>
+        <view class="line-prices"><text>单价 ¥{{item.unit_price}}</text><text>金额 ¥{{item.line_total}}</text></view>
+       </view>
+       <text v-if="line.detail?.other_fee_cents" class="line-item">其他费用 ¥{{money(line.detail.other_fee_cents)}}{{line.detail.other_fee_note ? '（'+line.detail.other_fee_note+'）' : ''}}</text>
+      </view>
+     </view>
      <view class="actions"><button @tap="download(bill,'pdf')">下载 PDF</button><button @tap="download(bill,'xlsx')">下载 Excel</button></view>
     </view>
    </view>
@@ -81,5 +104,17 @@ onBeforeUnmount(() => { generation++ })
  </view>
 </template>
 <style scoped>
-.workspace,.panel,.bill,.detail,.line{display:flex;flex-direction:column;gap:14rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:12rpx;background:white}.head,.dates,.actions{display:flex;align-items:center;justify-content:space-between;gap:12rpx}.title{font-size:30rpx;font-weight:900}.name,.amount{font-size:27rpx;font-weight:800}.amount{color:#5d3b17}.hint{font-size:23rpx;color:#707070;line-height:1.5}.chips{display:flex;gap:8rpx;flex-wrap:wrap}.chips button,.actions button,.small{margin:0;padding:8rpx 14rpx;font-size:23rpx;background:#fff;border:1rpx solid #ddd}.chips .active{background:#2b2118;color:white}.date{padding:12rpx;border:1rpx solid #ddd}.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:12rpx}.summary view{display:flex;flex-direction:column;gap:8rpx;padding:16rpx;background:#fafafa}.summary strong{font-size:28rpx}.bill{padding:18rpx;border:1rpx solid #eee;border-radius:10rpx}.detail,.line{font-size:24rpx}.line{padding:12rpx 0;border-top:1rpx dashed #ddd}.actions button{flex:1}.error{color:#b42318;font-size:24rpx}
+.workspace,.panel,.bill,.detail{display:flex;flex-direction:column;gap:14rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:12rpx;background:white}.head,.dates,.actions{display:flex;align-items:center;justify-content:space-between;gap:12rpx}.title{font-size:30rpx;font-weight:900}.name,.amount{font-size:27rpx;font-weight:800}.amount{color:#5d3b17}.hint{font-size:23rpx;color:#707070;line-height:1.5}.chips{display:flex;gap:8rpx;flex-wrap:wrap}.chips button,.actions button,.small{margin:0;padding:8rpx 14rpx;font-size:23rpx;background:#fff;border:1rpx solid #ddd}.chips .active{background:#2b2118;color:white}.date{padding:12rpx;border:1rpx solid #ddd}.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:12rpx}.summary view{display:flex;flex-direction:column;gap:8rpx;padding:16rpx;background:#fafafa}.summary strong{font-size:28rpx}.bill{padding:18rpx;border:1rpx solid #eee;border-radius:10rpx}.actions button{flex:1}.error{color:#b42318;font-size:24rpx}
+.detail { font-size: 28rpx; line-height: 1.55; }
+.line { border: 1px solid #e6e0d8; border-radius: 12rpx; overflow: hidden; font-size: 30rpx; overflow-wrap: anywhere; word-break: break-word; }
+.line-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4rpx 12rpx; background: #f7f2ea; padding: 16rpx; border-bottom: 1px solid #e6e0d8; }
+.line-name { flex: 1; min-width: 0; font-weight: 700; }
+.line-money { color: #5d3b17; font-size: 34rpx; font-weight: 800; font-variant-numeric: tabular-nums; }
+.line-date { width: 100%; font-size: 28rpx; color: #665a4f; }
+.line-details, .shipment { display: flex; flex-direction: column; gap: 8rpx; }
+.line-details { padding: 16rpx; }
+.field { display: flex; gap: 14rpx; }
+.line-prices { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4rpx 14rpx; font-variant-numeric: tabular-nums; }
+.field-label { flex: 0 0 124rpx; color: #665a4f; }
+.shipment + .shipment, .line-item { border-top: 1px dashed #e6e0d8; padding-top: 10rpx; }
 </style>

@@ -24,6 +24,8 @@ func freightSourceTrackingSQL(schema string) string {
 
 const splitShipmentTrackingSQL = `LEFT JOIN LATERAL regexp_split_to_table(trim(so.tracking_no),'[[:space:],;，；、]+') WITH ORDINALITY parcel(no,position) ON true`
 
+const billingDeliveryModeSQL = `coalesce(nullif(to_jsonb(o)->>'delivery_mode',''),'ship')`
+
 // billingLineDetail reads only sources belonging to the bill's customer.
 // It is used within the issuing transaction and, for older bills, read-only.
 func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, customerID int64, line app.SettlementLineSummary, source string) (*app.BillingLineDetail, error) {
@@ -38,7 +40,7 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		if feeSource == "order" {
+		if feeSource == "order" || feeSource == "direct_ship_order" {
 			orderID = feeSourceID
 		}
 		if feeSource == "freight_actual" && relationExists(ctx, q, r.schema+".freight_actual_entries") && relationExists(ctx, q, r.schema+".freight_actual_shipments") {
@@ -50,7 +52,10 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 	}
 	order := app.AccountOrder{}
 	if orderID > 0 {
-		err := q.QueryRow(ctx, fmt.Sprintf(`SELECT id,coalesce(order_no,''),round(coalesce(discount_amount,0)*100)::bigint,coalesce(receiver_address,''),round(coalesce((to_jsonb(o)->>'other_fee')::numeric,0)*100)::bigint,coalesce(to_jsonb(o)->>'other_fee_note','') FROM %s.orders o WHERE id=$1 AND customer_id=$2`, r.schema), orderID, customerID).Scan(&order.ID, &order.OrderNo, &order.DiscountCents, &order.ReceiverAddress, &order.OtherFeeCents, &order.OtherFeeNote)
+		err := q.QueryRow(ctx, fmt.Sprintf(`SELECT id,coalesce(order_no,''),round(coalesce(discount_amount,0)*100)::bigint,
+			coalesce(receiver_address,''),%s,round(coalesce((to_jsonb(o)->>'other_fee')::numeric,0)*100)::bigint,coalesce(to_jsonb(o)->>'other_fee_note','')
+			FROM %s.orders o WHERE id=$1 AND customer_id=$2`, billingDeliveryModeSQL, r.schema), orderID, customerID).
+			Scan(&order.ID, &order.OrderNo, &order.DiscountCents, &order.ReceiverAddress, &order.DeliveryMode, &order.OtherFeeCents, &order.OtherFeeNote)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
@@ -58,7 +63,8 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 	if order.ID == 0 && line.ChargeType != "order_goods" && line.ChargeType != "product" && line.ChargeType != "shipping" && line.ChargeType != "direct_ship_service" {
 		return nil, nil
 	}
-	if order.ID > 0 && (line.ChargeType == "order_goods" || line.ChargeType == "product") {
+	goods := line.ChargeType == "order_goods" || line.ChargeType == "product"
+	if order.ID > 0 && goods {
 		rows, err := q.Query(ctx, fmt.Sprintf(`SELECT coalesce(item_name,''),coalesce(spec,''),coalesce(qty,0)::text,coalesce(unit,''),coalesce(unit_price,0)::text,coalesce(line_total,0)::text FROM %s.order_items WHERE order_id=$1 AND qty>0 ORDER BY id`, r.schema), order.ID)
 		if err != nil {
 			return nil, err
@@ -79,9 +85,11 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 		}
 	}
 	shipments := []app.AccountShipment{}
-	if order.ID > 0 && (line.ChargeType == "shipping" || line.ChargeType == "direct_ship_service") && relationExists(ctx, q, r.schema+".order_shipment_orders") {
+	loadShipments := order.ID > 0 && (line.ChargeType == "shipping" || line.ChargeType == "direct_ship_service" || (goods && order.DeliveryMode != "customer_stock"))
+	hasReturns := loadShipments && relationExists(ctx, q, r.schema+".shipping_return_rows")
+	if loadShipments && relationExists(ctx, q, r.schema+".order_shipment_orders") {
 		join, fields := "", "''::text,''::text"
-		if relationExists(ctx, q, r.schema+".shipping_return_rows") {
+		if hasReturns {
 			join = fmt.Sprintf(`LEFT JOIN LATERAL (SELECT payload FROM %s.shipping_return_rows sr WHERE sr.status='applied' AND sr.selected_order_id=so.order_id AND sr.payload->>'tracking_no'=parcel.no ORDER BY sr.id DESC LIMIT 1) sr ON true`, r.schema)
 			fields = `coalesce(sr.payload->>'pickup_time',''),coalesce(sr.payload->>'settlement_weight_kg','')`
 		}
@@ -113,7 +121,7 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 			return nil, err
 		}
 	}
-	if order.ID > 0 && (line.ChargeType == "shipping" || line.ChargeType == "direct_ship_service") && relationExists(ctx, q, r.schema+".shipping_return_rows") {
+	if hasReturns {
 		rows, err := q.Query(ctx, fmt.Sprintf(`SELECT coalesce(payload->>'tracking_no',''),coalesce(payload->>'pickup_time',''),coalesce(payload->>'settlement_weight_kg','') FROM %s.shipping_return_rows WHERE status='applied' AND selected_order_id=$1 ORDER BY id DESC`, r.schema), order.ID)
 		if err != nil {
 			return nil, err
@@ -179,7 +187,7 @@ func (r *Repository) hydrateBillingLineDetails(ctx context.Context, q billingRea
 			if err := json.Unmarshal(raw, &d); err != nil {
 				return err
 			}
-			if err := r.fillMissingSnapshotAddress(ctx, q, customerID, lines[i], &d); err != nil {
+			if err := r.resolveLegacyBillingAddress(ctx, q, customerID, lines[i], &d); err != nil {
 				return err
 			}
 			if err := r.fillMissingSnapshotWeights(ctx, q, customerID, &d); err != nil {
@@ -202,10 +210,11 @@ func (r *Repository) hydrateBillingLineDetails(ctx context.Context, q billingRea
 	return nil
 }
 
-// Historical bills without an address snapshot can show only their own
-// customer's current order address, clearly labelled as current information.
-func (r *Repository) fillMissingSnapshotAddress(ctx context.Context, q billingReader, customerID int64, line app.SettlementLineSummary, d *app.BillingLineDetail) error {
-	if d.OrderID <= 0 || strings.TrimSpace(d.ReceiverAddress) != "" {
+// Older snapshots lack delivery_mode and may include a retained warehouse's
+// address. Only the original customer and order may supply this missing mode.
+// New snapshots already capture both fields and need no current-order lookup.
+func (r *Repository) resolveLegacyBillingAddress(ctx context.Context, q billingReader, customerID int64, line app.SettlementLineSummary, d *app.BillingLineDetail) error {
+	if d.OrderID <= 0 || d.DeliveryMode != "" {
 		return nil
 	}
 	matched := line.SourceType == "order" && line.SourceID == d.OrderID
@@ -219,7 +228,7 @@ func (r *Repository) fillMissingSnapshotAddress(ctx context.Context, q billingRe
 		if err != nil {
 			return err
 		}
-		matched = sourceType == "order" && sourceID == d.OrderID
+		matched = (sourceType == "order" || sourceType == "direct_ship_order") && sourceID == d.OrderID
 		if sourceType == "freight_actual" && relationExists(ctx, q, r.schema+".freight_actual_entries") && relationExists(ctx, q, r.schema+".freight_actual_shipments") {
 			err = q.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %[1]s.freight_actual_entries e JOIN %[1]s.freight_actual_shipments s ON s.id=e.shipment_id WHERE e.id=$1 AND s.customer_id=$2 AND s.order_id=$3)`, r.schema), sourceID, customerID, d.OrderID).Scan(&matched)
 			if err != nil {
@@ -230,16 +239,18 @@ func (r *Repository) fillMissingSnapshotAddress(ctx context.Context, q billingRe
 	if !matched {
 		return nil
 	}
-	var address string
-	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(receiver_address,'') FROM %s.orders WHERE id=$1 AND customer_id=$2`, r.schema), d.OrderID, customerID).Scan(&address)
+	var address, mode string
+	err := q.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(receiver_address,''),%s FROM %s.orders o WHERE id=$1 AND customer_id=$2`, billingDeliveryModeSQL, r.schema), d.OrderID, customerID).Scan(&address, &mode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(address) != "" {
-		d.ReceiverAddress, d.ReceiverAddressSource = address, "订单当前收货地址"
+	if mode == "customer_stock" || strings.TrimSpace(d.ReceiverAddress) == "" {
+		d.SetOrderAddress(mode, address, "原单当前信息")
+	} else {
+		d.DeliveryMode = mode
 	}
 	return nil
 }

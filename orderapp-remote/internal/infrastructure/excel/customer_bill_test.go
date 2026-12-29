@@ -56,7 +56,7 @@ func TestRenderCustomerBillIncludesOrderAndWaybillDetails(t *testing.T) {
 	if amount != "11.1" {
 		t.Fatalf("amount=%q", amount)
 	}
-	for cell, want := range map[string]string{"A2": "SO-117", "C2": "11.1", "M2": "SF-123", "N2": "1.2", "O1": "订单收货地址", "P1": "地址来源", "O2": "未记录"} {
+	for cell, want := range map[string]string{"A2": "SO-117", "C2": "11.1", "M2": "SF-123", "N2": "1.2", "O1": "收货地址", "P1": "地址来源", "O2": "未记录"} {
 		got, err := book.GetCellValue("订单明细", cell)
 		if err != nil || got != want {
 			t.Fatalf("订单明细 %s=%q err=%v, want %q", cell, got, err, want)
@@ -78,14 +78,57 @@ func TestRenderCustomerBillShowsOrderAddressSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer book.Close()
-	for cell, want := range map[string]string{"N2": "1.25", "O2": "云南省昆明市测试路1号", "P2": "出账时订单收货地址"} {
+	for cell, want := range map[string]string{"N2": "1.25", "O2": "云南省昆明市测试路1号", "P2": "出账快照"} {
 		got, err := book.GetCellValue("订单明细", cell)
 		if err != nil || got != want {
 			t.Fatalf("订单明细 %s=%q err=%v want %q", cell, got, err, want)
 		}
 	}
 	text, err := book.GetCellValue("费用明细", "J8")
-	if err != nil || !strings.Contains(text, "云南省昆明市测试路1号") || !strings.Contains(text, "出账时订单收货地址") || !strings.Contains(text, "1.25 kg") {
+	if err != nil || !strings.Contains(text, "云南省昆明市测试路1号") || !strings.Contains(text, "收货地址：云南省昆明市测试路1号") || strings.Contains(text, "出账时订单收货地址") || !strings.Contains(text, "1.25 kg") {
 		t.Fatalf("费用明细 J8=%q err=%v", text, err)
+	}
+}
+
+func TestRenderCustomerBillFilterableDeliveryFields(t *testing.T) {
+	bill := app.BillingBill{SettlementResult: app.SettlementResult{Lines: []app.SettlementLineSummary{
+		{ChargeType: "shipping", AmountCents: 800, Detail: &app.BillingLineDetail{
+			OrderID: 12, OrderNo: "SO-012", ReceiverAddress: "昆明市咖啡路 8 号", ReceiverAddressSource: "订单当前收货地址",
+			Shipments: []app.AccountShipment{{TrackingNo: "SF001", ShippedAt: "2026-12-09 10:00"}, {TrackingNo: "SF002", ShippedAt: "2026-12-10 12:00"}},
+		}},
+		{ChargeType: "order_goods", AmountCents: 5000, Detail: &app.BillingLineDetail{
+			OrderID: 13, OrderNo: "SO-013", DeliveryMode: "customer_stock", ReceiverAddress: "留厂库存", ReceiverAddressSource: "出账时订单收货地址",
+		}},
+		{ChargeType: "order_goods", AmountCents: 1000, Detail: &app.BillingLineDetail{OrderID: 14, OrderNo: "SO-014"}},
+		{ChargeType: "shipping", AmountCents: 200, SourceNo: "SF004"},
+	}}}
+	body, err := RenderCustomerBill(bill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	for sheet, checks := range map[string]map[string]string{
+		"费用明细": {
+			"K8": "订单", "L8": "收货地址", "M8": "发货时间",
+			"F9": "8", "K9": "SO-012", "L9": "昆明市咖啡路 8 号", "M9": "2026-12-09 10:00\n2026-12-10 12:00",
+			"F10": "50", "K10": "SO-013", "L10": "留厂库存", "M10": "—",
+			"F11": "10", "K11": "SO-014", "L11": "未记录", "M11": "未记录",
+			"F12": "2", "K12": "", "L12": "", "M12": "",
+		},
+		"订单明细": {
+			"C2": "8", "C3": "", "L2": "2026-12-09 10:00", "L3": "2026-12-10 12:00",
+			"M2": "SF001", "M3": "SF002", "P2": "当前订单", "O4": "留厂库存", "L4": "—",
+		},
+	} {
+		for cell, want := range checks {
+			got, err := book.GetCellValue(sheet, cell)
+			if err != nil || got != want {
+				t.Errorf("%s %s=%q err=%v want %q", sheet, cell, got, err, want)
+			}
+		}
 	}
 }

@@ -114,37 +114,35 @@
           </div>
         </div>
 
-        <div v-if="billingView === 'unbilled'" class="table-scroll">
-          <table class="billing-table unbilled-table">
-            <colgroup>
-              <col v-if="canInternal('stock.write')" class="select-col" />
-              <col class="date-col" /><col class="type-col" /><col class="source-col" />
-              <col /><col class="amount-col" /><col class="balance-col" /><col class="balance-col" /><col class="status-col" />
-            </colgroup>
-            <thead><tr>
-              <th v-if="canInternal('stock.write')"><input type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" /></th>
-              <th>订单日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>已收</th><th>未收</th><th>确认状态</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="row in unbilledCharges" :key="row.id">
-                <td v-if="canInternal('stock.write')"><input type="checkbox" :aria-label="`选择${row.source_no || row.description || row.id}`" :checked="selectedBillingSources.has(row.id)" :disabled="!isSelectableBillingRow(row)" @change="toggleBillingRow(row,$event.target.checked)" /></td>
-                <td>{{ row.occurred_at }}</td><td>{{ chargeTypeLabel(row.charge_type) }}</td>
-                <td><button v-if="row.charge_type === 'purchase_processing'" class="link-button" type="button" @click="openFulfillmentOrderDetail({id:row.order_id, order_no:row.source_no})">{{ row.source_no }}</button><button v-else-if="row.source_type === 'order'" class="link-button" type="button" @click="openSalesOrderDrawer({ id: row.source_id })">{{ row.source_no }}</button><span v-else>{{ row.source_no || (row.charge_type === 'shipping' ? '未记录' : `${businessLabel(row.source_type)} #${row.source_id}`) }}</span></td>
-                <td class="charge-description">{{ row.description || chargeTypeLabel(row.charge_type) }}<div v-if="row.detail?.order_id" class="billing-source-detail"><div>订单收货地址：{{ row.detail.receiver_address || '未记录' }}<span v-if="row.detail.receiver_address_source">（{{ row.detail.receiver_address_source }}）</span></div><div v-for="(shipment, index) in row.detail.shipments || []" :key="index">运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="row.charge_type === 'shipping' && !row.detail.shipments?.length">寄件重量：未记录</div></div></td><template v-if="row.charge_type === 'purchase_processing'"><td>{{ processingFeeAmount(row) }}</td><td>—</td><td>—</td></template><template v-else><td>{{ moneyFromCents(row.receivable_cents) }}</td><td>{{ moneyFromCents(row.received_cents) }}</td><td>{{ moneyFromCents(row.due_cents) }}</td></template><td>{{ confirmationLabel(row.confirmation_status) }}</td>
-              </tr>
-              <tr v-if="!billingLoading && !unbilledCharges.length"><td colspan="9" class="muted">没有符合条件的未出账费用</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <BillingLineTable v-if="billingView === 'unbilled'" mode="unbilled" :lines="unbilledCharges" :loading="billingLoading"
+          :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" @open-processing="openFulfillmentOrderDetail">
+          <template v-if="canInternal('stock.write')" #select-all>
+            <input type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" />
+          </template>
+          <template v-if="canInternal('stock.write')" #select="{ line }">
+            <input type="checkbox" :aria-label="`选择${line.source_no || line.description || line.id}`" :checked="selectedBillingSources.has(line.id)" :disabled="!isSelectableBillingRow(line)" @change="toggleBillingRow(line,$event.target.checked)" />
+          </template>
+        </BillingLineTable>
 
         <div v-if="billingView === 'bills'" class="billing-filters">
           <label><span>收款状态</span><select v-model="billStatusFilter" @change="loadBillingWorkspace(1)"><option value="all">全部账单</option><option value="unpaid">尚有未收</option><option value="paid">已收清</option></select></label>
           <span class="muted">共 {{ billTotal }} 张账单</span>
         </div>
-        <div v-if="billingView === 'bills'" class="table-scroll">
+        <div v-if="billingView === 'bills'" class="table-scroll issued-list">
           <table class="billing-table"><thead><tr><th>账单号</th><th>出账日期</th><th>费用期间</th><th>出账金额</th><th>已收</th><th>未收</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr v-for="bill in issuedBills" :key="bill.batch_id" @dblclick="openIssuedBill(bill.batch_id)">
-              <td>{{ bill.settlement_no }}</td><td>{{ bill.issued_at || '—' }}</td><td>{{ bill.period_from }} 至 {{ bill.period_to }}</td><td>{{ moneyFromCents(bill.total_amount_cents) }}</td><td>{{ moneyFromCents(bill.current_received_cents) }}</td><td>{{ moneyFromCents(bill.current_due_amount_cents) }}</td><td>{{ bill.current_due_amount_cents > 0 ? '未收清' : '已收清' }}</td><td><button class="link-button" type="button" @click="openIssuedBill(bill.batch_id)">费用明细</button><button v-if="canInternal('stock.write') && billPaymentAction(bill)" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill)">{{ billPaymentAction(bill) === 'pay' ? '标记已收清' : '撤销收款' }}</button><button v-if="canInternal('stock.write') && bill.payment_reversible && billPaymentAction(bill)==='pay'" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill,'reverse')">撤销最近收款</button></td>
+              <td data-label="账单号">{{ bill.settlement_no }}</td>
+              <td data-label="出账日期">{{ bill.issued_at || '—' }}</td>
+              <td data-label="费用期间">{{ bill.period_from }} 至 {{ bill.period_to }}</td>
+              <td data-label="出账金额">{{ moneyFromCents(bill.total_amount_cents) }}</td>
+              <td data-label="已收">{{ moneyFromCents(bill.current_received_cents) }}</td>
+              <td data-label="未收">{{ moneyFromCents(bill.current_due_amount_cents) }}</td>
+              <td data-label="状态">{{ bill.current_due_amount_cents > 0 ? '未收清' : '已收清' }}</td>
+              <td data-label="操作">
+                <button class="link-button" type="button" @click="openIssuedBill(bill.batch_id)">费用明细</button>
+                <button v-if="canInternal('stock.write') && billPaymentAction(bill)" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill)">{{ billPaymentAction(bill) === 'pay' ? '标记已收清' : '撤销收款' }}</button>
+                <button v-if="canInternal('stock.write') && bill.payment_reversible && billPaymentAction(bill)==='pay'" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill,'reverse')">撤销最近收款</button>
+              </td>
             </tr><tr v-if="!billingLoading && !issuedBills.length"><td colspan="8" class="muted">暂无已出账的履约结算单</td></tr></tbody>
           </table>
         </div>
@@ -155,9 +153,7 @@
         <div v-if="billingPreview" class="billing-preview">
           <div class="panel-head"><div><h4>确认出账</h4><p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreview.fee_items }} 笔</p></div><strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong></div>
           <div class="billing-category-totals"><span v-for="item in billingPreviewCategories" :key="item.type">{{ chargeTypeLabel(item.type) }}：¥{{ moneyFromCents(item.amount_cents) }}</span></div>
-          <div class="table-scroll"><table class="billing-table"><thead><tr><th>订单日期</th><th>类型</th><th>单号</th><th>费用明细</th><th>应收</th><th>出账前已收</th><th>本次出账</th></tr></thead><tbody>
-            <tr v-for="line in billingPreview.lines" :key="`${line.charge_type}-${line.source_type}-${line.source_id}`"><td>{{ line.occurred_at }}</td><td>{{ chargeTypeLabel(line.charge_type) }}</td><td>{{ line.source_no || (line.charge_type === 'shipping' ? '未记录' : line.source_id) }}</td><td>{{ line.description }}<small v-if="line.adjustment_cents"> · 订单处理调整 ¥{{ moneyFromCents(-line.adjustment_cents) }}</small><div v-if="line.detail?.order_id" class="billing-source-detail"><div>订单收货地址：{{ line.detail.receiver_address || '未记录' }}<span v-if="line.detail.receiver_address_source">（{{ line.detail.receiver_address_source }}）</span></div><div v-if="line.detail.other_fee_cents">其他费用 ¥{{ moneyFromCents(line.detail.other_fee_cents) }}{{ line.detail.other_fee_note ? '（' + line.detail.other_fee_note + '）' : '' }}</div><div v-for="(shipment, index) in line.detail.shipments || []" :key="index">运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="line.charge_type === 'shipping' && !line.detail.shipments?.length">寄件重量：未记录</div></div></td><td>{{ moneyFromCents(line.receivable_cents) }}</td><td>{{ moneyFromCents(line.issued_received_cents || line.received_cents) }}</td><td>{{ moneyFromCents(line.amount_cents) }}</td></tr>
-          </tbody></table></div>
+          <BillingLineTable mode="preview" :lines="billingPreview.lines" :charge-type-label="chargeTypeLabel" />
           <div class="head-actions"><button class="secondary" type="button" :disabled="billingExportLoading" @click="exportBillingPreview">{{ billingExportLoading ? '导出中…' : '导出预览 Excel' }}</button><button class="secondary" type="button" :disabled="billingIssueLoading" @click="billingPreview = null">取消</button><button class="primary" type="button" :disabled="billingIssueLoading" @click="confirmBillingIssue">{{ billingIssueLoading ? '出账中…' : '确认出账' }}</button></div>
         </div>
       </div>
@@ -335,13 +331,7 @@
         <p v-if="billPaymentNotice" class="ok" role="status">{{ billPaymentNotice }}</p>
         <p v-if="canInternal('stock.write') && activeBill.status === 'paid' && !activeBill.payment_reversible" class="muted">{{ activeBill.payment_reversal_reason || '该账单没有可撤销的收款记录，请核对历史收款。' }}</p>
         <p class="muted">无关联订单的费用显示费用发生日。历史账单保留出账时记录的日期。</p>
-        <div class="table-scroll"><table class="billing-table"><thead><tr><th>订单日期</th><th>费用类型</th><th>单号</th><th>费用名称</th><th>应收</th><th>出账</th><th>出账前已收</th><th>出账后已收</th><th>当前未收</th></tr></thead><tbody>
-          <template v-for="line in activeBill.lines || []" :key="line.id || `${line.charge_type}-${line.source_type}-${line.source_id}`">
-            <tr><td>{{ line.occurred_at }}</td><td>{{ chargeTypeLabel(line.charge_type) }}</td><td><button v-if="line.detail?.order_id || line.source_type === 'order'" class="link-button" type="button" @click="openSalesOrderDrawer({ id: line.detail?.order_id || line.source_id })">{{ line.charge_type === 'shipping' ? (line.source_no || '未记录') : (line.detail?.order_no || line.source_no) }}</button><span v-else>{{ line.source_no || (line.charge_type === 'shipping' ? '未记录' : line.source_id) }}</span></td><td>{{ line.description }}</td><td>{{ moneyFromCents(line.receivable_cents) }}</td><td>{{ moneyFromCents(line.amount_cents) }}</td><td>{{ moneyFromCents(line.issued_received_cents || 0) }}</td><td>{{ moneyFromCents(line.received_cents) }}</td><td>{{ moneyFromCents(line.due_cents) }}</td></tr>
-            <tr v-if="line.source_type==='customer_fee_item' && line.adjustment_cents"><td colspan="9">费用冲减 ¥{{ moneyFromCents(line.adjustment_cents) }} · 原收款 ¥{{ moneyFromCents(line.cash_received_cents || 0) }} · 资金已处置 ¥{{ moneyFromCents(line.settled_out_cents || 0) }}。原出账和收款凭据保留。</td></tr>
-            <tr v-if="line.detail"><td colspan="9"><div class="billing-source-detail"><div>订单：{{ line.detail.order_no || '未记录' }} · {{ line.detail.information_source }}</div><div v-if="line.detail.order_id">订单收货地址：{{ line.detail.receiver_address || '未记录' }}<span v-if="line.detail.receiver_address_source">（{{ line.detail.receiver_address_source }}）</span></div><div v-for="(item, index) in line.detail.items || []" :key="`item-${index}`">商品：{{ item.item_name || '未记录' }} · 规格：{{ item.spec || '未记录' }} · 数量：{{ item.qty || '未记录' }}{{ item.unit }} · 单价：{{ item.unit_price || '未记录' }} · 金额：{{ item.line_total || '未记录' }}</div><div v-if="['order_goods', 'product'].includes(line.charge_type)">订单优惠：¥{{ moneyFromCents(line.detail.discount_cents || 0) }}<span v-if="!line.detail.items?.length"> · 商品明细：未记录</span></div><div v-for="(shipment, index) in line.detail.shipments || []" :key="`shipment-${index}`">发货时间：{{ shipment.shipped_at || '未记录' }} · 运单号：{{ shipment.tracking_no || '未记录' }} · 寄件重量：{{ shipment.settlement_weight_kg ? `${shipment.settlement_weight_kg} kg` : '未记录' }}</div><div v-if="['shipping', 'direct_ship_service'].includes(line.charge_type) && !line.detail.shipments?.length">发货时间、运单号、寄件重量：未记录</div></div></td></tr>
-          </template>
-        </tbody></table></div>
+        <BillingLineTable mode="issued" :lines="activeBill.lines" :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" />
         <section v-if="canInternal('stock.write') && canInternal('settings.write')" class="bill-pdf-settings"><h4>PDF 公章</h4><div class="billing-filters"><label><span>系统公章</span><select v-model.number="billPDFSettings.seal_asset_id" @change="onBillingSealChanged"><option :value="0">不加盖公章</option><option v-for="seal in billSeals" :key="seal.id" :value="Number(seal.id)">{{ seal.filename || `公章 ${seal.id}` }}</option></select></label><button class="secondary" type="button" :disabled="billPdfLoading" @click="saveBillingPDFSettings">保存公章设置</button></div>
           <div v-if="billPDFSettings.seal_asset_id && billPDFPages.length" class="billing-seal-pages" aria-label="选择盖章页"><label v-for="page in billPDFPages" :key="page.pageNumber"><input type="checkbox" :checked="hasBillingSealPage(page.pageNumber)" @change="toggleBillingSealPage(page,$event.target.checked)" />第 {{ page.pageNumber }} 页</label></div>
           <PDFStampPreview v-if="activeBill" :key="`bill-pdf-${activeBill.batch_id}`" :pdf-url="`${customerBillExportURL(normalizedCustomerId, activeBill.batch_id, 'pdf')}?unstamped=1`" :placements="billPDFSettings.placements || []" :seal-url="selectedBillSeal?.url || ''" seal-label="公章" :editable="Boolean(selectedBillSeal)" @loaded="onBillPDFLoaded" @placement-change="updateBillPDFPlacement" @placement-commit="saveBillingPDFSettings" />
@@ -380,7 +370,8 @@ import ProcessingParcelShipment from '../components/ProcessingParcelShipment.vue
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingHistory from '../components/ProcessingHistory.vue'
 import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
-import { isSelectableBillingRow } from '../lib/customer-billing.js'
+import BillingLineTable from '../components/BillingLineTable.vue'
+import { isSelectableBillingRow, moneyFromCents } from '../lib/customer-billing.js'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
 import FulfillmentOperationsOverview from '../components/FulfillmentOperationsOverview.vue'
 import FulfillmentInventory from '../components/FulfillmentInventory.vue'
@@ -1206,22 +1197,6 @@ function chargeTypeLabel(value) {
   return settlementChargeOptions.value.find(row => row.value === value)?.label || businessLabel(value)
 }
 
-function processingFeeAmount(row) {
-  const amount = '¥' + moneyFromCents(row.display_amount_cents)
-  if (row.confirmation_status === 'pending_billing') return amount
-  if (row.confirmation_status === 'partially_billed') return '原行预计 ' + amount
-  return '预计 ' + amount
-}
-
-function confirmationLabel(value) {
-  if (value === 'awaiting_completion') return '待完工'
-  if (value === 'partially_billed') return '部分已出账，余量待完工'
-  if (value === 'confirmed') return '已确认'
-  if (value === 'pending_confirmation') return '待确认'
-  if (value === 'pending_billing') return '待出账'
-  return businessLabel(value)
-}
-
 function recipientOptionLabel(option) {
   const label = [option?.receiver_name, option?.receiver_phone].filter(Boolean).join(' ')
   return label || option?.receiver_address || ''
@@ -1257,10 +1232,6 @@ function orderFeeLines(row) {
 
 function isShipped(row) {
   return String(row?.ship_status || '').includes('已发货')
-}
-
-function moneyFromCents(value) {
-  return (Number(value || 0) / 100).toFixed(2)
 }
 
 function money(value) {
@@ -1321,7 +1292,6 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 }
 .embedded-processing { grid-column: 1 / -1; width: 100%; min-width: 0 }
 
-.billing-source-detail { display: grid; gap: 4px; padding: 7px 12px; color: #526174; background: #f6f9f7; line-height: 1.6; overflow-wrap: anywhere; }
 .customer-fulfillment {
   display: flex;
   flex-direction: column;
@@ -1906,24 +1876,33 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 /* Product Creator workspace surface: quiet hierarchy, stable modules, tables first. */
 .customer-fulfillment{padding:24px;background:#f7f9fb;color:#142033;gap:0;min-height:calc(100vh - 120px);box-sizing:border-box}.workspace-header{padding:4px 0 22px}.workspace-heading{display:flex;justify-content:space-between;gap:20px;align-items:center}.eyebrow{font-size:12px;color:#718097;margin:0 0 10px}.workspace-heading h2{font-size:27px;letter-spacing:-.7px;line-height:1.25;margin:0;color:#142033}.workspace-subtitle{font-size:14px;color:#718097;margin:10px 0 0}.head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.icon-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:12px}.customer-context{display:flex;align-items:end;gap:20px;margin-top:24px;flex-wrap:wrap}.customer-picker-field{width:300px;min-width:240px}.customer-picker-field>span{font-size:11px;color:#718097;margin-bottom:3px}.customer-service-tags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:36px}.service-tag{border-radius:5px;padding:5px 8px;background:#e8f6ed;color:#278456;font-size:11px}.configuration-caption{font-size:11px;color:#718097;margin-left:5px}.module-tabs{display:flex;gap:26px;border-bottom:1px solid #e1e7ee;margin:0 0 4px}.module-tabs button{border:0;border-bottom:2px solid transparent;background:none;border-radius:0;color:#718097;padding:12px 4px;font-size:14px;min-width:50px}.module-tabs button.active{border-bottom-color:#278456;color:#278456;font-weight:650}.module-toolbar{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:24px 0 18px}.module-toolbar h3{font-size:20px;margin:0 0 7px}.module-toolbar p{font-size:12px;color:#718097;margin:0}.workspace-empty{display:flex;align-items:center;flex-direction:column;padding:100px 20px;color:#718097;text-align:center}.workspace-empty h3{font-size:18px;color:#142033;font-weight:600}.workspace-empty p{font-size:13px}.workspace-message{margin-top:16px}.readonly-notice{font-size:12px;color:#718097;background:#eef1f5;border-radius:7px;padding:12px;margin:0 0 16px}.panel{border-color:#e1e7ee;padding:20px;border-radius:10px}.primary{background:#278456;border-color:#278456}.secondary{color:#526174;border-color:#e1e7ee}.action-panel{margin:18px 0}.ops-grid{grid-template-columns:1fr}.ops-panel{background:#fff;border:0;padding:0}.ops-panel>h3{display:none}.grid-2{margin:18px 0 0;gap:16px}.grid-2:empty{display:none}.fulfillment-orders-panel{margin-top:18px;order:0}.fulfillment-orders-table th{background:#f7f9fb;font-weight:500;color:#718097}.fulfillment-orders-table td{border-color:#edf0f4;padding-top:16px;padding-bottom:16px}.order-link,.link-button,.text-link{color:#278456}.order-filters{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0;flex-wrap:wrap}.queue-tabs{display:flex;gap:4px;flex-wrap:wrap}.queue-tabs button{background:transparent;border:0;color:#718097;font-size:12px}.queue-tabs button.active{background:#e8f6ed;color:#278456}.order-search{display:flex;gap:6px}.order-search input{min-width:160px;font-size:12px}.fee-summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.fee-summary-grid>div{background:#fff;border:1px solid #e1e7ee;border-radius:9px;padding:18px}.fee-summary-grid span{font-size:12px;color:#718097}.fee-summary-grid strong{display:block;font-size:23px;margin:14px 0;font-weight:600}.fee-summary-grid small{font-size:11px;color:#718097}td>small{display:block;color:#718097;font-size:11px;margin-top:5px}.fulfillment-settings-mask{position:fixed;inset:0;z-index:1000;background:#14203340;display:flex;justify-content:flex-end}.fulfillment-settings-drawer{width:min(660px,96vw);height:100%;background:white;padding:28px;box-sizing:border-box;overflow-y:auto;box-shadow:-8px 0 40px #14203312}.fulfillment-settings-drawer h3{margin:4px 0;font-size:23px}.fulfillment-settings-drawer .drawer-head{padding:0 0 18px;border-bottom:1px solid #e1e7ee}.fulfillment-settings-drawer .drawer-head p{margin:0;font-size:12px;color:#718097}.settings-intro{font-size:12px;color:#718097;line-height:1.8;margin:20px 0}.settings-switch{display:flex;background:#f7f9fb;border-radius:7px;padding:4px;gap:4px;margin-bottom:20px}.settings-switch button{flex:1;border:0;background:none;color:#718097;font-size:12px}.settings-switch .active{background:white;color:#278456;box-shadow:0 1px 3px #14203312}.text-link{background:none;border:0;margin-top:20px;padding:0;font-size:12px}button:focus-visible,input:focus-visible{outline:2px solid #278456;outline-offset:3px}@media(max-width:1000px){.workspace-heading,.module-toolbar{align-items:flex-start;flex-direction:column}.fee-summary-grid{grid-template-columns:repeat(2,1fr)}.grid-2{grid-template-columns:1fr}}@media(max-width:650px){.customer-fulfillment{padding:16px}.module-tabs{gap:12px}.customer-picker-field{width:100%}.workspace-heading h2{font-size:24px}.fulfillment-settings-drawer{padding:20px}}
 .fulfillment-orders-table{min-width:860px}.fulfillment-orders-table .amount-column{text-align:right;white-space:nowrap}.fulfillment-orders-table td{vertical-align:middle;padding-top:14px;padding-bottom:14px}.fulfillment-orders-table .receiver-cell{max-width:270px}.receiver-address{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:270px}.receiver-cell strong>span{font-weight:400;color:#718097;margin-left:6px}.order-status-label{display:inline-block;background:#f1f4f7;color:#526174;border-radius:4px;padding:4px 7px;font-size:11px;white-space:nowrap}.order-status-label.status-complete{color:#278456;background:#e8f6ed}.compact-order-actions{flex-wrap:nowrap;gap:12px}.cell-meta{margin-top:7px;font-size:11px;color:#718097}.fulfillment-orders-panel>.panel-head p{font-size:12px}.fulfillment-orders-panel>.panel-head h3{font-size:17px}.fulfillment-orders-panel{margin-top:10px}
- .billing-summary-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 18px}.billing-summary-grid>div{padding:16px 18px}.billing-summary-grid strong{margin:9px 0 0}.billing-workspace{display:grid;gap:14px;margin:0 0 18px}.billing-tabs,.billing-period-picker{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.billing-tabs{border-bottom:1px solid #e1e7ee;padding-bottom:10px}.billing-tabs button,.billing-period-picker button{background:transparent;border:0;color:#718097;border-radius:6px;padding:8px 12px;font-size:12px}.billing-tabs button.active,.billing-period-picker button.active{background:#e8f6ed;color:#278456;font-weight:600}.billing-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.billing-filters label{min-width:160px}.billing-filters label span{display:block;color:#718097;font-size:11px;margin-bottom:4px}.billing-table{min-width:920px;width:100%;border-collapse:collapse}.billing-table th{background:#f7f9fb;color:#718097;font-size:11px;font-weight:550;white-space:nowrap}.billing-table td,.billing-table th{border-bottom:1px solid #edf0f4;padding:10px 9px;text-align:left}.billing-table td{font-size:12px;vertical-align:middle}.billing-table input[type=checkbox]{width:auto}.billing-pagination{display:flex;justify-content:flex-end;align-items:center;gap:8px;color:#718097;font-size:12px}.billing-preview{border:1px solid #d8e4dc;border-radius:9px;background:#fbfefc;padding:16px;display:grid;gap:12px}.billing-preview>.panel-head{margin:0}.billing-preview h4,.bill-pdf-settings h4{margin:0;font-size:15px}.billing-category-totals{display:flex;gap:8px;flex-wrap:wrap}.billing-category-totals span{background:#eef6f0;color:#267a4e;border-radius:5px;padding:5px 8px;font-size:11px}.billing-seal-pages{display:flex;gap:10px;flex-wrap:wrap;color:#526174;font-size:12px}.billing-seal-pages label{display:inline-flex;align-items:center;gap:5px}.billing-seal-pages input{width:auto}.billing-bill-mask{z-index:1200}.billing-bill-drawer{width:min(1160px,98vw);max-width:1160px}.billing-bill-summary{display:flex;gap:16px;flex-wrap:wrap;padding:12px 0;color:#526174;font-size:12px}.billing-bill-summary span:first-child{font-weight:650;color:#142033}.billing-bill-drawer>.table-scroll{max-height:42vh;overflow:auto;margin:12px 0 18px}.bill-pdf-settings{border-top:1px solid #e1e7ee;padding-top:16px;display:grid;gap:12px}.order-row-unpaid{background:#fff1f0;color:#b42318}.order-row-unpaid td{border-color:#f7d4d1}.order-row-unpaid .cell-meta,.order-row-unpaid .receiver-cell strong>span{color:#b42318}.order-row-unpaid .order-status-label.status-unpaid{color:#b42318;background:#fee4e2}.order-row-complete{background:#e8f6ed;color:#278456}.order-row-complete td{border-color:#d8efdf}.order-status-label.status-unpaid{color:#b42318;background:#fee4e2}
-@media(max-width:800px){.billing-summary-grid{grid-template-columns:1fr}.billing-filters{align-items:stretch}.billing-bill-drawer{padding:16px}.billing-bill-summary{gap:9px}}
+ .billing-summary-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 18px}.billing-summary-grid>div{padding:16px 18px}.billing-summary-grid strong{margin:9px 0 0}.billing-workspace{display:grid;gap:14px;margin:0 0 18px}.billing-tabs,.billing-period-picker{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.billing-tabs{border-bottom:1px solid #e1e7ee;padding-bottom:10px}.billing-tabs button,.billing-period-picker button{background:transparent;border:0;color:#718097;border-radius:6px;padding:8px 12px;font-size:12px}.billing-tabs button.active,.billing-period-picker button.active{background:#e8f6ed;color:#278456;font-weight:600}.billing-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.billing-filters label{min-width:160px}.billing-filters label span{display:block;color:#718097;font-size:11px;margin-bottom:4px}.billing-table{min-width:920px;width:100%;border-collapse:collapse}.billing-table th{background:#f7f9fb;color:#718097;font-size:11px;font-weight:550;white-space:nowrap}.billing-table td,.billing-table th{border-bottom:1px solid #edf0f4;padding:10px 9px;text-align:left}.billing-table td{font-size:12px;vertical-align:middle}.billing-table input[type=checkbox]{width:auto}.billing-pagination{display:flex;justify-content:flex-end;align-items:center;gap:8px;color:#718097;font-size:12px}.billing-preview{border:1px solid #d8e4dc;border-radius:9px;background:#fbfefc;padding:16px;display:grid;gap:12px}.billing-preview>.panel-head{margin:0}.billing-preview h4,.bill-pdf-settings h4{margin:0;font-size:15px}.billing-category-totals{display:flex;gap:8px;flex-wrap:wrap}.billing-category-totals span{background:#eef6f0;color:#267a4e;border-radius:5px;padding:5px 8px;font-size:11px}.billing-seal-pages{display:flex;gap:10px;flex-wrap:wrap;color:#526174;font-size:12px}.billing-seal-pages label{display:inline-flex;align-items:center;gap:5px}.billing-seal-pages input{width:auto}.billing-bill-mask{z-index:1200}.billing-bill-drawer{width:min(1160px,100vw);box-sizing:border-box;padding:20px;overflow-wrap:anywhere}.billing-bill-summary{display:flex;gap:16px;flex-wrap:wrap;padding:12px 0;color:#526174;font-size:15px}.billing-bill-summary span:first-child{font-weight:650;color:#142033}.bill-pdf-settings{border-top:1px solid #e1e7ee;padding-top:16px;display:grid;gap:12px}.order-row-unpaid{background:#fff1f0;color:#b42318}.order-row-unpaid td{border-color:#f7d4d1}.order-row-unpaid .cell-meta,.order-row-unpaid .receiver-cell strong>span{color:#b42318}.order-row-unpaid .order-status-label.status-unpaid{color:#b42318;background:#fee4e2}.order-row-complete{background:#e8f6ed;color:#278456}.order-row-complete td{border-color:#d8efdf}.order-status-label.status-unpaid{color:#b42318;background:#fee4e2}
+@media(max-width:800px){.billing-summary-grid{grid-template-columns:1fr}.billing-filters{align-items:stretch}.billing-bill-drawer{padding:12px}.billing-bill-summary{gap:9px}}
 .bill-payment-mask{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;background:#14203380;padding:16px}.bill-payment-dialog{width:min(420px,100%);background:#fff;box-sizing:border-box;display:grid;gap:14px}.bill-payment-dialog h3,.bill-payment-dialog p{margin:0}.bill-payment-dialog label{display:grid;gap:6px}.bill-payment-dialog .head-actions{justify-content:flex-end}
  .processing-product { display:flex;justify-content:space-between;gap:16px;align-items:center;padding:16px 0;border-bottom:1px solid #e5ebef }
 .processing-product:last-child { border-bottom:0 }
 .processing-product h4,.processing-product p { margin:0 }
 .processing-product p { margin-top:5px;color:#596b79 }
 
-.unbilled-table .select-col { width: 34px; }
-.unbilled-table .date-col { width: 100px; }
-.unbilled-table .type-col { width: 82px; }
-.unbilled-table .source-col { width: 156px; }
-.unbilled-table .amount-col { width: 115px; }
-.unbilled-table .balance-col { width: 82px; }
-.unbilled-table .status-col { width: 112px; }
-.unbilled-table .charge-description { white-space: normal; overflow-wrap: anywhere; }
-.unbilled-table td:last-child { white-space: normal; }
+.issued-list { container: issued / inline-size; }
+@container issued (max-width: 920px) {
+  .issued-list .billing-table { display: block; min-width: 0; }
+  .issued-list thead { display: none; }
+  .issued-list tbody { display: grid; gap: 16px; }
+  .issued-list tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border: 1px solid #d5e1dc; border-radius: 8px; padding: 12px; }
+  .issued-list .billing-table td { grid-column: 1 / -1; font-size: 16px; border: 0; padding: 0; height: auto; white-space: normal; overflow-wrap: anywhere; }
+  .issued-list td[data-label]::before { content: attr(data-label); font-size: 14px; color: #526574; margin-right: 8px; }
+  .issued-list .billing-table td:nth-child(n+4):nth-child(-n+6) { grid-column: span 1; }
+  .issued-list td:nth-child(n+4):nth-child(-n+6)::before { display: block; }
+  .issued-list td[data-label="操作"]::before { display: none; }
+  .issued-list td:last-child { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+  .issued-list .link-button { padding: 6px 0; font-size: 16px; }
+}
+.billing-bill-drawer > .billing-lines { margin: 12px 0 18px; }
 @media(max-width:650px){
+  .billing-workspace.panel, .billing-preview { padding: 10px; }
+  .billing-preview .panel-head, .billing-bill-drawer .panel-head { flex-wrap: wrap; }
+  .billing-category-totals span, .billing-preview .head-actions button { font-size: 14px; }
   .module-tabs{overflow-x:auto;max-width:100%;gap:10px}
   .module-tabs button{flex:0 0 auto;white-space:nowrap}
   .panel{min-width:0}

@@ -49,10 +49,14 @@ func RenderCustomerBillPNG(ctx context.Context, bill app.BillingBill, settings a
 			break
 		}
 	}
-	if pageCount < 1 || pageCount > 24 {
+	// The two-row layout uses more pages. Keep the original raster budget
+	// (24 A4 pages at 144 dpi) and at least 72 dpi, about 842 pixels wide.
+	const normalDPI, pageBudget = 144, 24
+	if pageCount < 1 || pageCount > 2*pageBudget {
 		return nil, fmt.Errorf("账单过长，无法生成完整图片，请下载 PDF")
 	}
-	command := exec.CommandContext(renderCtx, "pdftoppm", "-png", "-r", "144", input, filepath.Join(dir, "page"))
+	dpi := min(normalDPI, normalDPI*pageBudget/pageCount)
+	command := exec.CommandContext(renderCtx, "pdftoppm", "-png", "-r", strconv.Itoa(dpi), input, filepath.Join(dir, "page"))
 	if out, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("账单图片生成失败: %w (%s)", err, string(out))
 	}
@@ -102,7 +106,8 @@ func RenderCustomerBillPNG(ctx context.Context, bill app.BillingBill, settings a
 		y += sizes[index].Y
 	}
 	var out bytes.Buffer
-	if err = png.Encode(&out, canvas); err != nil {
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err = encoder.Encode(&out, canvas); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
