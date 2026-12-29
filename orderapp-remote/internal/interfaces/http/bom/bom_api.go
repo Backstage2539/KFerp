@@ -870,6 +870,18 @@ func registerBomAPI(e *echo.Echo, bomSvc *bomapp.Service) {
 		return c.JSON(http.StatusOK, rows)
 	})
 
+	e.GET("/api/bom/material-warehouses", func(c echo.Context) error {
+		owner, err := bomOwnerParam(c)
+		if err != nil || owner == nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Error: "请指定有效的模板归属"})
+		}
+		rows, err := bomSvc.MaterialWarehouses(c.Request().Context(), *owner)
+		if err != nil {
+			return c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "仓库物料查询失败"})
+		}
+		return c.JSON(http.StatusOK, rows)
+	})
+
 	e.GET("/api/bom/bag-spec-mappings", func(c echo.Context) error {
 		rows, err := bomSvc.BagSpecMappings(c.Request().Context())
 		if err != nil {

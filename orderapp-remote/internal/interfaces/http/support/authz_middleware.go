@@ -15,6 +15,16 @@ func AuthorizationMiddleware(authz AuthzService) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			path := strings.TrimPrefix(c.Request().URL.Path, "/app")
+			if path == "/api/bom/material-warehouses" && c.Request().Method == http.MethodGet {
+				actor, ok, err := CurrentActor(c, authz)
+				if err != nil || !ok {
+					return permissionJSONError(c, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
+				}
+				if actor.AccountType == AccountTypeChannelCustomer || !actor.Can("bom.read") || !actor.Can("stock.read") {
+					return permissionJSONError(c, http.StatusForbidden, map[string]string{"error": "仅限有 BOM 和库存查看权限的内部员工"})
+				}
+				return next(c)
+			}
 			if isPaymentVoucherPath(path) {
 				actor, ok, err := CurrentActor(c, authz)
 				if err != nil || !ok {

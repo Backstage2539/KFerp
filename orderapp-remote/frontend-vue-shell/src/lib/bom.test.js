@@ -999,19 +999,19 @@ test('BOM product components always require a published BOM specification', asyn
   assert.match(source, /selectedComponentBomSpec\.value\?\.inventory_unit/)
 })
 
-test('BOM specification template variants edit material and published product-spec components independently', async () => {
+test('BOM templates pick materials and published product specifications through one object field', async () => {
   const fs = await import('node:fs')
   const source = fs.readFileSync(new URL('../views/BomView.vue', import.meta.url), 'utf8')
   const template = source.split('<script setup>')[0] || source
   const templateEditor = template.match(/<div v-if="selectedSpecTemplateVersion" class="spec-template-version-editor">[\s\S]*?<p v-if="!templateDraftVariants\.length"/)?.[0] || ''
 
-  assert.match(templateEditor, /v-model="item\.component_type"/)
-  assert.match(templateEditor, /<option value="material">物料<\/option>/)
-  assert.match(templateEditor, /<option value="product"[^>]*>商品组件<\/option>/)
-  assert.match(templateEditor, /v-model="item\.component_product_id"/)
+  assert.doesNotMatch(templateEditor, /v-model="item\.component_type"|<option value="material">物料<\/option>/)
+  assert.match(templateEditor, /spec-object-picker/)
+  assert.match(templateEditor, /选择对象/)
+  assert.match(templateEditor, /!item\.warehouse_filter/)
   assert.match(templateEditor, /v-model\.number="item\.component_bom_spec_id"/)
   assert.match(templateEditor, /item\.component_bom_spec_options/)
-  assert.match(source, /loadTemplateComponentProductSpecs\(variantIndex,\s*itemIndex/)
+  assert.match(source, /loadTemplateComponentProductSpecs\(/)
   assert.match(source, /\/api\/products\/\$\{id\}\/bom-spec-options/)
   assert.match(source, /templateVariantRecipeMode\(variant\)/)
   assert.match(source, /templateVariantItemConsumeUnitOptions\(variant,\s*item\)/)
