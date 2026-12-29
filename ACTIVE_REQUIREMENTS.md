@@ -1,3 +1,9 @@
+### PR-850-RETAIL-CUSTOMER-DEFAULTS
+
+- 分支 codex/retail-customer-defaults-1229，目标 develop 与开发环境。Codex 开发，Van 验收。
+- DEV-PR850-NAME 新建零售客户时按收件人填写可编辑的客户名称。DEV-PR850-DEFAULTS 来源优先微信，负责人默认当前员工。
+- 验证员工客户编辑器、创建请求、负责人权限、操作日志、两套手册及构建。待测试和开发部署。
+
 ### PR-849-SPEC-PACKAGING-BY-CUSTOMER
 
 - 分支 codex/bom-spec-customer-1229，目标 develop 及开发环境 ERP。Van 业务验收。

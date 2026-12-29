@@ -57,7 +57,40 @@ const form = reactive<EmployeeCustomerPayload>({
   portal_enabled: false,
 })
 
+const newRetail = computed(() => !props.customerId && form.customer_type === 'retail')
+let nameEdited = false
+let sourceEdited = false
+let employeeEdited = false
+
+const customerName = computed({
+  get: () => form.name,
+  set(value: string) {
+    nameEdited = true
+    form.name = value
+  },
+})
+
+watch([newRetail, () => form.contact], ([retail, contact]) => {
+  if (!props.customerId && !nameEdited) form.name = retail ? (contact || '').trim() : ''
+})
+
+function applyNewCustomerDefaults() {
+  if (props.customerId) return
+  if (!sourceEdited) {
+    const sources = props.context?.sources || []
+    const source = newRetail.value ? sources.find(row => row.name.trim() === '微信') : sources[0]
+    form.default_source_id = Number(source?.id || 0)
+  }
+  if (!employeeEdited) {
+    const self = props.context?.employees?.find(row => Number(row.id) === session.employeeID)
+    form.responsible_employee_id = newRetail.value && isAdmin.value ? Number(self?.id || 0) : 0
+  }
+}
+
 function resetForm(customer?: EmployeeCustomer) {
+  nameEdited = false
+  sourceEdited = false
+  employeeEdited = false
   Object.assign(form, {
     name: customer?.name || '',
     customer_type: customer?.customer_type || props.context?.customer_type_options?.[0]?.value || '',
@@ -73,11 +106,16 @@ function resetForm(customer?: EmployeeCustomer) {
     active: customer?.active !== false,
     portal_enabled: Boolean(customer?.portal_enabled),
   })
+  if (!customer) applyNewCustomerDefaults()
 }
 
 function selectedIndex(rows: Array<{ id: number }>, id?: number): number {
   return Math.max(0, rows.findIndex((row) => Number(row.id) === Number(id || 0)))
 }
+
+const selectedSourceName = computed(() =>
+  props.context?.sources?.find(row => Number(row.id) === form.default_source_id)?.name,
+)
 
 function selectedTypeIndex(): number {
   return Math.max(0, (props.context?.customer_type_options || [])
@@ -104,9 +142,11 @@ function switchValue(event: unknown): boolean {
 
 function chooseCustomerType(event: { detail?: { value?: number | string } }) {
   form.customer_type = props.context?.customer_type_options?.[pickerValue(event)]?.value || ''
+  applyNewCustomerDefaults()
 }
 
 function chooseSource(event: { detail?: { value?: number | string } }) {
+  sourceEdited = true
   form.default_source_id = Number(props.context?.sources?.[pickerValue(event)]?.id || 0)
 }
 
@@ -115,6 +155,7 @@ function chooseOrderType(event: { detail?: { value?: number | string } }) {
 }
 
 function chooseEmployee(event: { detail?: { value?: number | string } }) {
+  employeeEdited = true
   form.responsible_employee_id = Number(props.context?.employees?.[pickerValue(event)]?.id || 0)
 }
 
@@ -262,7 +303,7 @@ watch(
       <view v-else-if="errorMessage" class="state error">{{ errorMessage }}</view>
       <scroll-view v-else scroll-y class="form-scroll">
         <text class="label">客户名称 *</text>
-        <input v-model="form.name" class="field" placeholder="客户名称" />
+        <input v-model="customerName" class="field" :placeholder="newRetail ? '客户名称默认用收件人姓名，可修改' : '客户名称'" />
 
         <text class="label">客户类型 *</text>
         <picker
@@ -315,7 +356,7 @@ watch(
           :value="selectedIndex(context?.sources || [], form.default_source_id)"
           @change="chooseSource"
         >
-          <view class="field selector">{{ context?.sources?.[selectedIndex(context?.sources || [], form.default_source_id)]?.name || '请选择来源' }}</view>
+          <view class="field selector">{{ selectedSourceName || '请选择来源' }}</view>
         </picker>
 
         <text class="label">默认订单类型 *</text>
