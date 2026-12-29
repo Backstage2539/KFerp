@@ -2,7 +2,9 @@
 
 - 分支 codex/public-price-list-publish，Van 验收。公共价格表按当前表发布与固定价输入优化。
 - DEV-PR865-PUBLISH 等待本表试算完成并仅提交当前表，保留其他表的草稿与发布记录。DEV-PR865-CATALOG 兼容整批历史版本，录单及恢复按表保留有效报价。DEV-PR865-INPUT 固定价连续输入时避免逐键整表计算。
-- Chrome 已复现并验证修复。40 项定向测试、103 个 Go 测试包、2,437 项 Vue 测试及构建通过。目标为 develop 和开发环境 ERP，Van 业务验收待确认。见 orderapp-remote/docs/acceptance/2026-12-30-public-price-list.md。
+- 验证同步至最新 develop 后的 40 项隔离回归、103 个 Go 测试包和 2,442 项 Vue 测试全部通过，Vite 构建成功。Chrome 复现和耗时对比见 [验收记录](orderapp-remote/docs/acceptance/2026-12-30-public-price-list.md)。
+- 2026-12-30 03:17 开发环境 ERP 已部署。功能分支及 origin/develop 的交付提交为 `1d4edbbcb333041b50bf07670e38c4836bca553c`，执行 `KFERP_ERP_ONLY=1 ./deploy_orderapp.sh development` 返回 0。源码备份为 `/opt/stacks/erp/orderapp.backup.deploy-20261230030348-1d4edbbcb333`，回退镜像为 `kferp-orderapp-rollback:development-20261230030348-1d4edbbcb333`。
+- 服务运行，登录页 200，首页匿名与认证均为 303 跳转到订单，首页处理逻辑与前版一致。价格表摘要接口匿名 401、认证 200，返回两张当前表和一个默认标记。已核对页面脚本、成本手册、PR review 和三项 DEV done。开发环境公共表中未找到同名表，验证未发布真实报价。未发布生产或小程序。Van 业务验收待确认。
 
 ### PR-864-PENDING-PROCESSING-FEES
 
