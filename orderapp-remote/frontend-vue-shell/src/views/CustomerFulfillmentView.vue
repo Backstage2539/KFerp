@@ -43,7 +43,7 @@
           </div>
         </div>
       </section>
-      <div v-if="activeTab === 'fees'" class="fee-summary-grid billing-summary-grid">
+      <div v-if="activeTab === 'fees' && (billingView === 'bills' || !showProcessingSubtotal)" class="fee-summary-grid billing-summary-grid">
         <div><span>履约待收合计</span><strong>¥ {{ moneyFromCents(billingTotals.total_unpaid_cents || 0) }}</strong></div>
         <div><span>履约待出账</span><strong>¥ {{ moneyFromCents(billingTotals.unbilled_cents || 0) }}</strong></div>
         <div><span>履约已出账待收</span><strong>¥ {{ moneyFromCents(billingTotals.issued_cents || 0) }}</strong></div>
@@ -97,7 +97,6 @@
         </nav>
 
         <div v-if="billingView === 'unbilled'" class="billing-filters">
-          <label><span>费用类型</span><select v-model="billingFilter.fee_type"><option v-for="option in billingFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
           <div class="billing-order-date" role="group" aria-label="订单日期">
             <span>订单日期</span>
             <div class="billing-period-picker">
@@ -108,9 +107,24 @@
             <label><span>开始日期</span><input v-model="billingFilter.date_from" type="date" /></label>
             <label><span>结束日期</span><input v-model="billingFilter.date_to" type="date" /></label>
           </template>
-          <div class="billing-count muted">
-            <span>共 {{ billingTotal }} 笔费用，其中 {{ billingSelectableTotal }} 笔可出账</span>
-            <small>无关联订单的费用按费用发生日显示和筛选。</small>
+          <label class="billing-fee-choice"><span>费用类型</span>
+            <select v-model="billingFilter.fee_type">
+              <option value="">全部费用类型</option>
+              <option v-for="option in billingFilterOptions" :key="option.value" :value="option.value">{{ option.label || chargeTypeLabel(option.value) }}</option>
+            </select>
+          </label>
+          <div class="billing-count" aria-live="polite">
+            <span v-if="billingLoading">正在加载费用…</span>
+            <span v-else>共 {{ billingTotal }} 笔费用<template v-if="canInternal('stock.write')">，履约出账可勾选 {{ billingSelectableTotal }} 笔</template></span>
+            <small>加工单按申请日，无关联订单的其他费用按费用发生日。</small>
+          </div>
+          <div v-if="showProcessingSubtotal && !billingLoading && billingTotal" class="billing-processing-subtotal">
+            <span>待出账合计 <strong>¥{{ moneyFromCents(fulfillmentCents + processingCents) }}</strong></span>
+            <span>履约费用 <strong>¥{{ moneyFromCents(fulfillmentCents) }}</strong></span>
+            <span>加工费 <strong>¥{{ moneyFromCents(processingCents) }}</strong></span>
+            <small>按筛选汇总，不含预计和待核价项</small>
+            <button v-if="canOpenProcessingBilling" type="button" class="link-button" title="按工单锁定的模板版本分别出账" @click="openProcessingBilling">代加工账单</button>
+            <span v-else>由代加工账单单独出账</span>
           </div>
         </div>
 
@@ -639,7 +653,22 @@ const enabledCapabilities = computed(() => Array.isArray(overview.value?.capabil
 const workbenchSections = computed(() => customerFulfillmentWorkbenchSections(enabledCapabilities.value))
 const settlementChargeOptions = computed(() => buildSettlementChargeOptions(overview.value.fees || []))
 const billingPageSelection = computed(() => pageSelectionState(unbilledCharges.value, new Set(selectedBillingSources.value.keys())))
-const billingFilterOptions = computed(() => [{ value: '', label: '全部费用类型' }, ...settlementChargeOptions.value, ...(canSeeProcessingBills.value ? [{value:'purchase_processing', label:'代加工'}] : [])])
+const billingFilterOptions = ref([])
+const processingCents = ref(0)
+const fulfillmentCents = ref(0)
+const showProcessingSubtotal = computed(() => canSeeProcessingBills.value &&
+  billingFilterOptions.value.some(option => ['processing_work', 'purchase_processing'].includes(option.value)))
+const canOpenProcessingBilling = computed(() => canInternal('finance.read') && isViewAllowed('processingBilling', props.actor?.allowed_views))
+function openProcessingBilling() {
+  if (!canOpenProcessingBilling.value) return
+  const customerID = normalizedCustomerId.value
+  window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail: {
+    key: 'processingBilling',
+    viewContext: { type: 'customer', customerID, customerName: overview.value.customer_name || selectedCustomerLabel.value },
+    params: { customer_id: customerID },
+    returnNavigation: { key: 'customerFulfillment', label: '返回客户费用', params: { customer_id: customerID, tab: 'fees' } },
+  } }))
+}
 const billingPreviewCategories = computed(() => {
   const totals = new Map()
   for (const line of billingPreview.value?.lines || []) totals.set(line.charge_type, (totals.get(line.charge_type) || 0) + Number(line.amount_cents || 0))
@@ -651,6 +680,9 @@ const selectedBillSeal = computed(() => {
 })
 watch(() => [billingFilter.fee_type, billingFilter.date_from, billingFilter.date_to], () => {
   selectedBillingSources.value = new Map()
+  unbilledCharges.value = []
+  billingTotal.value = billingSelectableTotal.value = 0
+  processingCents.value = fulfillmentCents.value = 0
   billingPreview.value = null
   billingIdempotencyKey.value = ''
   billingPage.value = 1
@@ -715,6 +747,10 @@ function resetCustomerWorkspace() {
  selectedSalesOrders.value=[]; activeSalesOrderIDs.value=[]; customerLoadSequence++; orderLoadSequence++; overview.value={}; fulfillmentOrders.value=[]; fulfillmentOrdersSummary.value={}; effectiveSettings.value=null
 
  processingPrefill.value=null;fromOrderRequest.value=0;activeTab.value='overview';activeAction.value='';orderQueue.value='';orderSearch.value='';settingsDrawerOpen.value=false;editingDefaults.value=false;dispatchMode.value=''
+ billingLoadSequence++
+ billingFilterOptions.value = []
+ billingTotal.value = processingCents.value = fulfillmentCents.value = 0
+ billingLoading.value = false
  billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingSelectableTotal.value=0;billingPage.value=1;billPage.value=1
  billingIdempotencyKey.value='';billPaymentError.value='';billPaymentNotice.value='';billPaymentNeedsRefresh.value=false;billPaymentPrompt.value=null;billPaymentMethod.value='';billPDFSettings.value={seal_asset_id:0,placements:[]};billSeals.value=[];billPDFPages.value=[]
 }
@@ -764,7 +800,15 @@ async function loadBillingWorkspace(page = 1) {
     if (sequence !== billingLoadSequence || customerID !== normalizedCustomerId.value) return
     billingTotals.value = totals || { total_unpaid_cents: 0, unbilled_cents: 0, issued_cents: 0 }
     if (billingView.value === 'unbilled') {
-      unbilledCharges.value = listing?.rows || []
+      const rows = listing?.rows || []
+      billingFilterOptions.value = listing?.fee_options ?? Array.from(new Set(rows.map(row => row.charge_type)), value => ({ value }))
+      if (billingFilter.fee_type && listing?.fee_options && !billingFilterOptions.value.some(option => option.value === billingFilter.fee_type)) {
+        billingFilter.fee_type = ''
+        return
+      }
+      fulfillmentCents.value = Number(listing?.fulfillment_cents ?? billingTotals.value.unbilled_cents ?? 0)
+      processingCents.value = Number(listing?.processing_cents || 0)
+      unbilledCharges.value = rows
       billingTotal.value = Number(listing?.total || 0)
       billingSelectableTotal.value = Number(listing?.selectable_total ?? listing?.total ?? 0)
       billingPage.value = Number(listing?.page || page)
@@ -841,13 +885,17 @@ function billingSources() {
 
 async function openBillingPreview() {
   if (!normalizedCustomerId.value || !selectedBillingSources.value.size) return
+  const selection = selectedBillingSources.value
   billingPreviewLoading.value = true
   error.value = ''
   ok.value = ''
   try {
-    billingPreview.value = await previewCustomerBill(normalizedCustomerId.value, { sources: billingSources() })
+    const preview = await previewCustomerBill(normalizedCustomerId.value, { sources: billingSources() })
+    if (selection !== selectedBillingSources.value) return
+    billingPreview.value = preview
     billingIdempotencyKey.value = createBillingIdempotencyKey()
   } catch (err) {
+    if (selection !== selectedBillingSources.value) return
     error.value = billingErrorMessage(err.message)
     await loadBillingWorkspace(billingPage.value)
   } finally {
@@ -1193,7 +1241,8 @@ function closeDeliveryNoteDrawer() {
 }
 
 function chargeTypeLabel(value) {
-  if (value === 'purchase_processing') return '代加工'
+  if (value === 'processing_work') return '代加工'
+  if (value === 'purchase_processing') return '购豆代加工'
   return settlementChargeOptions.value.find(row => row.value === value)?.label || businessLabel(value)
 }
 
@@ -1285,10 +1334,32 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
 }
 .billing-count {
   display: grid;
-  gap: 4px;
+  gap: 3px;
+  margin-left: auto;
+  font-size: 13px;
+  color: #384c5b;
 }
-.billing-count small {
-  font-size: 12px;
+.billing-count small { font-size: 12px; color: #627486; }
+.billing-fee-choice { width: min(100%, 242px); }
+.billing-fee-choice select { width: 100%; text-overflow: ellipsis; }
+.billing-processing-subtotal {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: baseline;
+  padding-top: 10px;
+  border-top: 1px solid #e5ebef;
+  font-size: 13px;
+  color: #5d7180;
+}
+.billing-processing-subtotal strong { margin-left: 5px; font-size: 17px; font-variant-numeric: tabular-nums; color: #122e39; }
+.billing-processing-subtotal small { font-size: 12px; }
+.billing-processing-subtotal button { margin-left: auto; }
+@media (max-width: 800px) {
+  .billing-count { margin-left: 0; }
+  .billing-fee-choice { width: 100%; }
+  .billing-period-picker button { padding-inline: 7px; }
 }
 .embedded-processing { grid-column: 1 / -1; width: 100%; min-width: 0 }
 

@@ -155,6 +155,113 @@ test('库存代发显示客户绑定仓名称和类型，缺名时保留可辨�
     document.body.innerHTML = '<div id="app"></div>'
   }
 })
+test('未出账每笔默认只显示一行，同单不同费用可单独展开，切页收起且不改变勾选', async () => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const goods = {
+    id: 'order_goods:order:61', source_type: 'order', source_id: 61, source_no: 'SO-61', charge_type: 'order_goods',
+    occurred_at: '2026-12-29', description: '现做现发货款', receivable_cents: 500, received_cents: 100, due_cents: 400,
+    detail: { order_id: 61, order_no: 'SO-61', receiver_address: '测试地址', items: [{ item_name: '山茶', qty: '1', unit: '袋' }] },
+  }
+  const service = {
+    ...goods, id: 'service:customer_fee_item:61', source_type: 'customer_fee_item', charge_type: 'direct_ship_service',
+    description: '代发服务费', detail: { order_id: 61, order_no: 'SO-61', receiver_address: '测试地址' },
+  }
+  const lines = ref([goods, service, { id: 'other', charge_type: 'other', description: '临时包材费' }])
+  const opened = []
+  const app = createApp({ render: () => h(component, {
+    mode: 'unbilled', lines: lines.value, onOpenOrder: row => opened.push(row.id),
+    chargeTypeLabel: value => ({ order_goods: '订单款项', direct_ship_service: '代发服务费', other: '其他费用' })[value],
+  }, { select: () => h('input', { type: 'checkbox', checked: true }) }) })
+  try {
+    app.mount(document.querySelector('#app'))
+    const table = document.querySelector('.billing-table')
+    const [first, second, third] = table.tBodies
+    assert.equal(table.querySelectorAll('tbody tr').length, 3)
+    assert.deepEqual([...table.tHead.querySelectorAll('th')].slice(1).map(th => th.textContent),
+      ['订单日期', '费用类型', '单号', '应收', '已收', '未收', '确认状态', '明细'])
+    assert.match(first.textContent, /订单款项.*现做现发货款.*SO-61.*5.00.*1.00.*4.00/)
+    assert.equal(second.textContent.split('代发服务费').length, 2, '费用类型和名称相同时只显示一次')
+    assert.doesNotMatch(table.textContent, /测试地址|山茶/)
+    assert.equal(third.querySelector('button[aria-expanded]'), null)
+    const toggle = first.querySelector('button[aria-expanded="false"]')
+    toggle.click()
+    await nextTick()
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(document.getElementById(toggle.getAttribute('aria-controls')), first.rows[1])
+    assert.equal(first.rows[1].cells[0].colSpan, table.tHead.rows[0].cells.length)
+    assert.match(first.rows[1].textContent, /测试地址.*山茶.*1袋/)
+    assert.equal(second.rows.length, 1)
+    assert.ok(first.querySelector('input').checked)
+    assert.deepEqual(opened, [])
+    toggle.click()
+    await nextTick()
+    assert.equal(first.rows.length, 1)
+    first.querySelector('.source button').click()
+    assert.deepEqual(opened, [61])
+    second.querySelector('button[aria-expanded]').click()
+    await nextTick()
+    assert.equal(second.rows.length, 2)
+    lines.value = [service]
+    await nextTick()
+    assert.doesNotMatch(table.textContent, /测试地址/)
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
+test('未出账分开显示工序费和待核价工单，服务费明细核对商品计费份数与调整', async () => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const work = {
+    id: 'work:1', charge_type: 'processing_work', source_type: 'processing_work_order', source_no: 'PJ-1',
+    description: '研磨费', display_amount_cents: 3900, confirmation_status: 'pending_billing',
+    processing: { work_order_no: 'WO-1', batch_no: 'PJ-1-B1', product_name: '拼配咖啡', operation_name: '研磨',
+      version_no: 4, basis: 'actual_output_kg', base_quantity: 12.5, billing_unit: 'kg', unit_price: 3.12 },
+  }
+  const service = {
+    id: 'fee:1', receivable_cents: 140, charge_type: 'direct_ship_service', source_type: 'customer_fee_item', source_no: 'SO-1',
+    service_fee: { mode: 'on_demand', settings_revision: 3, package_qty: 3, fixed_fee_cents: 100,
+      per_package_fee_cents: 50, calculated_service_fee_cents: 250, service_fee_cents: 200 },
+  }
+  const lines = [
+    work,
+    { ...work, id: 'work:2', confirmation_status: 'needs_review', processing: { work_order_no: 'WO-2' } },
+    service,
+    { ...service, id: 'fee:2', service_fee: undefined, detail: { order_id: 4, order_no: 'SO-4' } },
+    { ...service, id: 'fee:3', service_fee: { ...service.service_fee, per_package_fee_cents: 0, calculated_service_fee_cents: 100, service_fee_cents: 100 } },
+  ]
+  const app = createApp(component, { mode: 'unbilled', lines, chargeTypeLabel: type => type === 'processing_work' ? '代加工' : '代发服务费' })
+  try {
+    app.mount(document.querySelector('#app'))
+    const table = document.querySelector('.billing-table')
+    const [first, review, fee, legacy, fixed] = table.tBodies
+    assert.match(first.textContent, /研磨 · 研磨费.*PJ-1.*WO-1.*39\.00.*—.*—.*待出账/)
+    assert.match(fee.textContent, /代发服务费.*现做现发 · 3 份/)
+    assert.doesNotMatch(first.textContent, /预计|0.00/)
+    assert.match(review.textContent, /—.*—.*—.*待核价/)
+    assert.doesNotMatch(review.textContent, /39.00|0.00/)
+    for (const row of table.tBodies) row.querySelector('button[aria-expanded]').click()
+    await nextTick()
+    assert.equal(first.rows[1].cells[0].colSpan, table.tHead.rows[0].cells.length)
+    for (const part of ['WO-1', 'PJ-1-B1', '拼配咖啡', '研磨', 'V4', '实际产出', '12.5 kg', '3.12', '代加工账单']) {
+      assert.ok(first.rows[1].textContent.includes(part), part)
+    }
+    assert.doesNotMatch(first.rows[1].textContent, /收货地址|发货时间/)
+    assert.match(review.rows[1].textContent, /WO-2/)
+    assert.doesNotMatch(review.rows[1].textContent, /0.00|39.00/)
+    assert.match(fee.rows[1].textContent, /现做现发.*3.*固定.*1.00.*3 份.*0.50.*2.50.*调整.*2.00/)
+    assert.doesNotMatch(fee.rows[1].textContent, /3 包裹|收货地址/)
+    assert.match(fee.rows[1].textContent, /原单计价.*调整后.*2.00.*当前应收.*1.40/)
+    assert.match(legacy.rows[1].textContent, /未记录计费依据/)
+    assert.doesNotMatch(legacy.rows[1].textContent, /固定|0.50|现做现发/)
+    assert.match(fixed.textContent, /每单固定费.*1.00/)
+    assert.doesNotMatch(fixed.textContent, /3 份|商品数量/)
+  } finally {
+    app.unmount()
+    document.body.innerHTML = '<div id="app"></div>'
+  }
+})
+
 test('运费清单和历史账单显示运单号而非内部来源编号', async () => {
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue');const original=globalThis.fetch
  const freight={id:15,charge_type:'shipping',source_type:'customer_fee_item',source_id:17,source_no:'SF1224903286779',description:'运费',occurred_at:'2026-10-10',receivable_cents:1810,amount_cents:1810,due_cents:1810,confirmation_status:'confirmed',detail:{order_id:190,order_no:'SO-20260922-000190',receiver_address:'云南省昆明市测试路1号',receiver_address_source:'出账时订单收货地址',shipments:[{tracking_no:'SF1224903286779',shipped_at:'2026-10-22 18:42',settlement_weight_kg:'1.25'}]}}
@@ -163,7 +270,9 @@ test('运费清单和历史账单显示运单号而非内部来源编号', async
  globalThis.fetch=async url=>{const path=String(url);if(path.includes('/overview'))return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement'],operations:{},assets:[]});if(path.includes('/customers'))return response({customers:[{id:8,name:'测试客户'}]});if(path.endsWith('/billing/bills/9'))return response(bill);if(path.includes('/billing/bills'))return response({rows:[bill],total:1});if(path.includes('/billing/unbilled'))return response({rows:[freight],total:1});return response({rows:[],summary:{orders:0},modes:[]})}
  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}});app.config.warnHandler=()=>{}
  try{app.mount(document.querySelector('#app'));await flush();button('费用').click();await flush()
-  const table=document.querySelector('.billing-workspace .billing-table');assert.match(table.textContent,/单号/);assert.doesNotMatch(table.textContent,/来源单号/);assert.match(table.textContent,/SF1224903286779/);assert.match(table.textContent,/云南省昆明市测试路1号/);assert.match(table.textContent,/寄件重量：1\.25 kg/)
+  const table=document.querySelector('.billing-workspace .billing-table');assert.match(table.textContent,/单号/);assert.doesNotMatch(table.textContent,/来源单号/);assert.match(table.textContent,/SF1224903286779/);assert.doesNotMatch(table.textContent,/云南省昆明市测试路1号/)
+  table.querySelector('button[aria-expanded="false"]').click();await flush()
+  assert.match(table.textContent,/云南省昆明市测试路1号/);assert.match(table.textContent,/寄件重量：1\.25 kg/)
   button('已出账').click();await flush();button('费用明细').click();await flush()
   const drawer=document.querySelector('.billing-bill-drawer');const first=drawer.querySelector('tbody tr');assert.match(drawer.textContent,/单号/);assert.match(first.textContent,/SF1224903286779/);assert.doesNotMatch(first.textContent,/SO-20260922-000190/);assert.match(drawer.textContent,/云南省昆明市测试路1号/);assert.doesNotMatch(drawer.textContent,/订单收货地址/);assert.match(drawer.textContent,/寄件重量：1\.25 kg/)
   assert.doesNotMatch(table.textContent,/订单收货地址/)
@@ -906,7 +1015,7 @@ test('仅购豆加工的客户可以在工单、订单和费用核对同一销�
       assert.match(charge.textContent,/代加工.*SO-TEST-TRACE.*预计 ¥108.00.*—.*—.*待完工/)
       assert.ok(charge.querySelector('input').disabled)
     }
-    assert.match(document.querySelector('.billing-filters').textContent,/共 2 笔费用，其中 0 笔可出账/)
+    assert.match(document.querySelector('.billing-filters').textContent,/共 2 笔费用，履约出账可勾选 0 笔/)
     charges[0].querySelector('button').click();await flush()
     assert.match(document.querySelector('.order-detail-drawer').textContent,/预计合计 ¥1104.00/)
   }finally{app.unmount();globalThis.fetch=original;document.body.innerHTML='<div id="app"></div>'}
@@ -1811,4 +1920,64 @@ test('PR861 固定整批订单显示各项数量和预估费用，避免把各�
     assert.equal(button('重新核料并安排'),undefined)
     assert.ok(button('结束剩余需求'))
   } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('未出账从完整账目取工序选项，按独立加工费筛选、清除勾选并可返回客户费用',async t=>{
+  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+  const goods={id:'goods',charge_type:'order_goods',source_no:'SO-1',source_type:'order',source_id:7,due_cents:80}
+  const job={id:'wo1',source_type:'processing_work_order',source_id:99,source_no:'PJ-3',charge_type:'processing_work',description:'装盒组合',confirmation_status:'pending_billing',display_amount_cents:1300,processing:{work_order_no:'WO-99'}}
+  let finishFilter, finishPreview
+  const filter='processing_work:4:装盒组合'
+  const fee_options=[{value:'order_goods'},{value:'processing_work'},{value:filter,label:'包装 · 装盒组合'}]
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async url=>{
+    const {pathname,searchParams}=new URL(url,window.location.origin)
+    if(pathname.endsWith('/settlements/preview')){
+      await new Promise(resolve=>{finishPreview=resolve})
+      return response({customer_name:'失效预览',lines:[],total_amount_cents:80})
+    }
+    if(pathname.endsWith('/overview'))return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement'],fees:[{fee_type:'unrelated',fee_name:'历史旧费'}]})
+    if(pathname.endsWith('/billing/unbilled')){
+      const type=searchParams.get('fee_type')
+      calls.push(type)
+      if(searchParams.has('date_from'))return response({fee_options:[{value:'order_goods'}],rows:type?[]:[goods],total:type?0:1,selectable_total:type?0:1})
+      if(type)await new Promise(resolve=>{finishFilter=resolve})
+      return response({fee_options,rows:type?[job]:[goods],total:type?1:2,selectable_total:type?0:1,processing_cents:1300,fulfillment_cents:type?0:80})
+    }
+    return response({rows:[],customers:[]})
+  })
+  const app=createApp(component,{customerContextId:8,actor:{basic_auth_admin:true}})
+  app.config.warnHandler=()=>{}
+  const events=[]
+  const onNavigate=e=>events.push(e.detail)
+  window.addEventListener('kferp:navigate-view',onNavigate)
+  try{
+    app.mount(document.querySelector('#app'));await flush();button('费用').click();await flush()
+    const select=document.querySelector('.billing-filters select')
+    assert.deepEqual([...select.options].map(o=>o.textContent),['全部费用类型','订单款项','代加工','包装 · 装盒组合'])
+    assert.match(document.querySelector('.billing-workspace').textContent,/待出账合计.*13\.80/)
+    document.querySelector('.billing-table tbody input').click();await flush()
+    button('出账（1）').click();await flush()
+    select.value=filter;select.dispatchEvent(new Event('change'));await flush()
+    assert.equal(calls.at(-1),filter)
+    assert.equal(document.querySelector('.billing-table tbody input'),null)
+    assert.doesNotMatch(document.querySelector('.billing-workspace').textContent,/13\.80/)
+    finishFilter();finishPreview();await flush()
+    assert.equal(document.querySelector('.billing-preview'),null)
+    assert.match(document.querySelector('.billing-table').textContent,/装盒组合/)
+    assert.equal(select.options.length,4)
+    assert.ok(document.querySelector('.billing-table thead input').disabled)
+    assert.ok(button('出账').disabled)
+    assert.match(document.querySelector('.billing-workspace').textContent,/加工费.*13\.00/)
+    button('代加工账单').click()
+    assert.equal(events[0].key,'processingBilling')
+    assert.equal(events[0].returnNavigation.params.tab,'fees')
+    button('当月').click();await flush()
+    assert.equal(select.value,'')
+    assert.equal(calls.at(-1),null)
+    assert.equal(select.options.length,2)
+  }finally{
+    window.removeEventListener('kferp:navigate-view',onNavigate)
+    app.unmount();document.body.innerHTML='<div id="app"></div>'
+  }
 })
