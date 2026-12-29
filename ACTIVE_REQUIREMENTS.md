@@ -1,3 +1,9 @@
+### PR-853-BOM-SPEC-MOVE
+
+- 分支 codex/bom-spec-move，目标 develop 和开发环境 ERP。Codex 开发，Van 验收。
+- DEV-PR853-MOVE 在新建和编辑商品 BOM 草稿时，每个规格可上移或下移一位，首尾和只读状态受保护。DEV-PR853-ORDER 保存后按新顺序展示，保留默认规格、条码和对应配方。
+- 计划验证 Vue 点击与保存请求、草稿接口与回读、桌面和窄屏对齐、手册及构建。待合并及开发部署。
+
 ### PR-851-BOM-SPEC-TAB-REMOVE
 
 - 分支 codex/bom-spec-tab-remove，目标 develop 及开发环境 ERP，Van 验收。
