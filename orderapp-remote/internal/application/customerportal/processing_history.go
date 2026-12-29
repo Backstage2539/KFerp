@@ -150,12 +150,16 @@ func BillSheets(b CustomerBillDetail) []ProcessingHistoryPage {
 	return []ProcessingHistoryPage{summary, lines}
 }
 
-// MeWithWorkOrderHistory also checks the customer's archived entries on the
-// home screen. Routine stock, order, and fulfillment calls need only Me.
+// MeWithWorkOrderHistory adds navigation hints for the miniapp home screen.
+// Routine stock, order, and fulfillment calls need only Me.
 func (s *Service) MeWithWorkOrderHistory(ctx context.Context, token string) (CurrentContext, error) {
 	current, err := s.Me(ctx, token)
-	if err != nil || current.CurrentCustomerID <= 0 || current.AccountType == "employee" || current.HasCapability(CapabilityProcessing) {
+	if err != nil || current.CurrentCustomerID <= 0 || current.AccountType == "employee" {
 		return current, err
+	}
+	if current.HasCapability(CapabilityProcessing) {
+		s.setProcessingPriceTableHint(ctx, &current)
+		return current, nil
 	}
 	if r, ok := s.repo.(interface {
 		HasProcessingRequests(context.Context, int64) (bool, error)

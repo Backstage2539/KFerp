@@ -6,7 +6,9 @@ import { exitPreview } from '../api/customerPreview'
 import { customerMainTabs, type CustomerTabKey as MainTabKey } from '../utils/beanCenter'
 defineProps<{ current?: MainTabKey; bannerOnly?: boolean }>()
 const session = useSessionStore()
-const tabs = computed(()=>customerMainTabs(session.currentCustomerID>0, session.capabilities, session.accountType))
+const tabs = computed(() => customerMainTabs(
+  session.currentCustomerID > 0, session.capabilities, session.accountType, session.hasBoundPriceTable,
+))
 const leaving = ref(false)
 
 async function returnToEmployee() {

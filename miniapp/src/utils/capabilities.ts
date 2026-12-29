@@ -3,6 +3,7 @@ import { customerDestinations, customerDestinationURL } from './customerNavigati
 export type Capability = {
   code: string
   enabled: boolean
+  config?: { required_by_fulfillment?: boolean }
 }
 
 export type HomeEntry = {

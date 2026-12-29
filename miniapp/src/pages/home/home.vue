@@ -23,6 +23,7 @@ import PullUpBrandFooter from '../../components/PullUpBrandFooter.vue'
 import { employeeOrderEntryPath, useHomeOrderEntry } from '../../composables/useHomeOrderEntry'
 import { usePullUpBrandGesture } from '../../composables/usePullUpBrandGesture'
 import { useSessionStore } from '../../stores/session'
+import { hasProcessingWithoutPrices } from '../../utils/beanCenter'
 import { visibleHomeEntries } from '../../utils/capabilities'
 import { previewSafeEntries } from '../../utils/customerPreview'
 import { miniappThemeClass, miniappThemeMeta } from '../../utils/themes'
@@ -97,6 +98,10 @@ const visibleEntries = computed(() => {
 const customerName = computed(() => session.accountType === 'employee' ? `${session.employeeName || '员工'} · 简易 ERP` : (session.currentCustomerName || '客户中心'))
 const themeClass = computed(() => miniappThemeClass(session.themeKey))
 const themeMeta = computed(() => miniappThemeMeta(session.themeKey))
+const subtitle = computed(() => session.accountType !== 'employee' && session.currentCustomerID > 0
+  && hasProcessingWithoutPrices(session.capabilities, session.hasBoundPriceTable)
+  ? '查看代加工进度和寄存库存。'
+  : themeMeta.value.subtitle)
 
 function openEntry(url: string) {
   if (url === employeeOrderEntryPath && session.accountType === 'employee') openOrder()
@@ -178,7 +183,7 @@ onShow(() => { void refreshMiniappShareMenu() })
     <view class="header">
       <text class="eyebrow">{{ themeMeta.eyebrow }}</text>
       <text class="title">{{ customerName }}</text>
-      <text class="subtitle">{{ themeMeta.subtitle }}</text>
+      <text class="subtitle">{{ subtitle }}</text>
     </view>
 
     <view v-if="session.accountType !== 'employee' && hasFulfillmentOverview && !loading" class="overview-grid">
