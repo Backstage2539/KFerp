@@ -4,6 +4,12 @@
 - DEV-PR865-PUBLISH 等待本表试算完成并仅提交当前表，保留其他表的草稿与发布记录。DEV-PR865-CATALOG 兼容整批历史版本，录单及恢复按表保留有效报价。DEV-PR865-INPUT 固定价连续输入时避免逐键整表计算。
 - Chrome 已复现并验证修复。40 项定向测试、103 个 Go 测试包、2,437 项 Vue 测试及构建通过。目标为 develop 和开发环境 ERP，Van 业务验收待确认。见 orderapp-remote/docs/acceptance/2026-12-30-public-price-list.md。
 
+### PR-864-PENDING-PROCESSING-FEES
+
+- 分支 codex/pending-processing-fees，Van 验收。待出账逐项核对加工费用和代发服务费，区分可出账金额与预计费用。
+- DEV-PR864-LEDGER 核对加工工单计费来源与权限。DEV-PR864-FILTER 从实际账目生成费用类型及工序选项。DEV-PR864-VIEW 突出主账目，展开查看计费依据。
+- 隔离 PostgreSQL 和 HTTP 定向 27 项、Vue 实际挂载、Chrome 桌面及窄屏核对通过。常规检查用 scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build。见 orderapp-remote/docs/acceptance/2026-12-30-pending-processing-fees.md。目标为 develop 的 ERP 开发环境。
+
 ### PR-863-ORDER-PRICE-PRODUCTION
 
 - 分支 codex/order-unit-price-production，Van 验收。内部员工可更正未发货、未对账无库存代发订单原行单价，已排产仅可改价，生产数量、规格和加工安排不变。

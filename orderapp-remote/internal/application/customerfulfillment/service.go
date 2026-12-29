@@ -106,10 +106,36 @@ type BillingSource struct {
 	SourceID   int64  `json:"source_id"`
 }
 
+// BillingServiceFee exposes just the pricing fields of the saved order quote.
+type BillingServiceFee struct {
+	Mode                      string `json:"mode"`
+	SettingsRevision          int64  `json:"settings_revision"`
+	PackageQty                int64  `json:"package_qty"`
+	FixedFeeCents             int64  `json:"fixed_fee_cents"`
+	PerPackageFeeCents        int64  `json:"per_package_fee_cents"`
+	CalculatedServiceFeeCents int64  `json:"calculated_service_fee_cents"`
+	ServiceFeeCents           int64  `json:"service_fee_cents"`
+}
+
+type BillingProcessingDetail struct {
+	Basis         string  `json:"basis,omitempty"`
+	WorkOrderNo   string  `json:"work_order_no"`
+	BatchNo       string  `json:"batch_no,omitempty"`
+	ProductName   string  `json:"product_name"`
+	VersionNo     int64   `json:"version_no"`
+	OperationID   int64   `json:"operation_id,omitempty"`
+	OperationName string  `json:"operation_name,omitempty"`
+	BaseQuantity  float64 `json:"base_quantity"`
+	BillingUnit   string  `json:"billing_unit"`
+	UnitPrice     float64 `json:"unit_price"`
+}
+
 type BillingCharge struct {
-	OrderID            int64  `json:"order_id,omitempty"`
-	DisplayAmountCents int64  `json:"display_amount_cents,omitempty"`
-	ID                 string `json:"id"`
+	Processing         *BillingProcessingDetail `json:"processing,omitempty"`
+	ServiceFee         *BillingServiceFee       `json:"service_fee,omitempty"`
+	OrderID            int64                    `json:"order_id,omitempty"`
+	DisplayAmountCents int64                    `json:"display_amount_cents,omitempty"`
+	ID                 string                   `json:"id"`
 	BillingSource
 	Detail             *BillingLineDetail `json:"detail,omitempty"`
 	SourceNo           string             `json:"source_no,omitempty"`
@@ -150,12 +176,20 @@ type BillingReceipt struct {
 	Reversed    bool   `json:"reversed"`
 }
 
+type BillingFeeOption struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+}
+
 type BillingPage struct {
-	SelectableTotal int             `json:"selectable_total"`
-	Rows            []BillingCharge `json:"rows"`
-	Total           int             `json:"total"`
-	Page            int             `json:"page"`
-	Limit           int             `json:"limit"`
+	FulfillmentCents int64              `json:"fulfillment_cents"`
+	FeeOptions       []BillingFeeOption `json:"fee_options"`
+	ProcessingCents  int64              `json:"processing_cents"`
+	SelectableTotal  int                `json:"selectable_total"`
+	Rows             []BillingCharge    `json:"rows"`
+	Total            int                `json:"total"`
+	Page             int                `json:"page"`
+	Limit            int                `json:"limit"`
 }
 
 type IssuedBillSummary struct {

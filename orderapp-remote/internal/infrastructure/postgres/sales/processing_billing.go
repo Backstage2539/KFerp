@@ -341,6 +341,8 @@ func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.
 	return row, rules, nil
 }
 
+var errNoMatchingProcessingCharge = errors.New("没有匹配的计费工序，请核对价目模板")
+
 func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.Tx, customerID int64, workOrderIDs []int64, template salesapp.OutsourceTemplate, rules []salesapp.OutsourceTemplateRule, allowLocked bool) (salesapp.ProcessingBillingPreview, error) {
 	var customerName string
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(name,'') FROM %s.customers WHERE id=$1`, r.schema), customerID).Scan(&customerName); err != nil {
@@ -421,7 +423,7 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 			subtotal = salesapp.ApplyProcessingLocks(lines, metrics.LockedLines)
 		}
 		if len(lines) == 0 && !roast {
-			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s 没有匹配的计费工序，请核对价目模板", metrics.WorkOrderNo)
+			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s %w", metrics.WorkOrderNo, errNoMatchingProcessingCharge)
 		}
 		for _, line := range lines {
 			if line.Basis == salesapp.BillingBasisFactoryMaterialActualCost {
