@@ -249,19 +249,42 @@ test('materials category target executes immediately and only clears move state 
   assert.doesNotMatch(failureSource, /loadMaterialBusinessGroupAssignments/, 'failed refresh keeps the pre-move assignment snapshot for a retry')
 })
 
+test('material rows keep names, codes and industry values on one line with full text available', () => {
+  const table = materialsSource.slice(materialsSource.indexOf('<table class="materials-table"'), materialsSource.indexOf('</table>'))
+  const styles = materialsSource.split('<style scoped>')[1]
+  assert.match(table, /class="industry-col"[\s\S]*class="manufacture-col"[\s\S]*class="owner-col"/)
+  assert.match(table, /class="material-name-button"[^>]*:title="row\.name"/)
+  assert.match(table, /<small :title="row\.code"/)
+  assert.match(table, /:title="industryFieldSummary\(row\)"/)
+  assert.doesNotMatch(table, /businessGroupItemIndentStyle/)
+  assert.match(styles, /table-layout:\s*fixed/)
+  const namePercent = styles.match(/\.name-col\s*\{\s*width:\s*([\d.]+)%/)?.[1]
+  assert.ok(Number(namePercent) >= 25, 'reserve at least a quarter of the table for the material name and code')
+  assert.match(styles, /\.industry-col\s*\{\s*width:\s*auto/)
+  assert.match(styles, /\.material-cell-line\s*\{[^}]*display:\s*flex/)
+  assert.match(styles, /\.materials-table td\s*\{[^}]*white-space:\s*nowrap/)
+  assert.doesNotMatch(styles, /\.industry-fields-cell\s*\{[^}]*white-space:\s*normal/)
+})
+
+test('material list copy stays clickable next to the owner without a bordered button', () => {
+  const table = materialsSource.slice(materialsSource.indexOf('<tbody>'), materialsSource.indexOf('</tbody>'))
+  assert.match(table, /:title="materialOwnerLabel\(row, companyName\)"/)
+  assert.match(table, /class="material-copy-link"[^>]*:disabled="loading \|\| materialCategoryMoveActive"[^>]*@click\.stop="copyMaterial\(row\)">复制/)
+  assert.match(materialsSource, /\.material-copy-link\s*\{[^}]*border:\s*0[^}]*background:\s*transparent/)
+  assert.match(materialsSource, /\.material-copy-link\s*\{[^}]*flex:\s*none/)
+})
+
+test('material category pagination sizes all controls consistently within this view', () => {
+  assert.match(materialsSource, /<PaginationControls\s+v-if="group\.needsPagination"\s+class="material-pagination"/)
+  assert.match(materialsSource, /\.material-pagination\s*\{[^}]*font-size:\s*13px/)
+  assert.match(materialsSource, /\.material-pagination :deep\(:is\(button, input, select\)\)\s*\{[^}]*box-sizing:\s*border-box[^}]*height:\s*34px[^}]*font:\s*inherit/)
+})
+
 test('materials list owns filters, selection and batch deprecate layout', () => {
   assert.match(materialsSource, /class="material-list-toolbar"/)
   assert.match(materialsSource, /deprecateSelectedMaterials/)
   assert.match(materialsSource, /全选物料/)
   assert.match(materialsSource, /toggleMaterialRows\(group\.rows\)/)
-  assert.match(materialsSource, /table-layout:\s*fixed/)
-  assert.match(materialsSource, /min-width:\s*660px/)
-  assert.match(materialsSource, /overflow-x:\s*auto/)
-  assert.match(materialsSource, /col\.name-col\)\s*\{\s*width:\s*130px;\s*\}/)
-  assert.match(materialsSource, /\.materials-table th:nth-child\(2\)\),\s*\.table-wrap :deep\(\.materials-table td:nth-child\(2\)\)\s*\{\s*width:\s*130px;\s*max-width:\s*130px;/)
-  assert.match(materialsSource, /\.material-name-button\s*\{[^}]*overflow-wrap:\s*anywhere/)
-  assert.match(materialsSource, /td small\)\s*\{[^}]*max-width:\s*120px/)
-  assert.doesNotMatch(materialsSource, /col\.name-col\)\s*\{\s*width:\s*390px;\s*\}/)
 
   const compactHeadStart = materialsSource.indexOf('<section class="panel compact-head">')
   const compactHeadEnd = materialsSource.indexOf('<div class="materials-layout">')

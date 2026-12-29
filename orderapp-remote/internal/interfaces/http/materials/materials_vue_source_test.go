@@ -85,9 +85,11 @@ func TestMaterialsViewListLayoutSupportsBulkSelection(t *testing.T) {
 		"deprecateSelectedMaterials",
 		"批量失效",
 		"table-layout: fixed",
-		"min-width: 660px",
-		"col.name-col) { width: 130px; }",
-		"max-width: 130px",
+		"material-cell-line",
+		"material-copy-link",
+		"material-pagination",
+		"white-space: nowrap",
+		"text-overflow: ellipsis",
 		"overflow-x: auto",
 	} {
 		if !strings.Contains(src, want) {
@@ -95,8 +97,8 @@ func TestMaterialsViewListLayoutSupportsBulkSelection(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{
-		"min-width: 920px",
-		"col.name-col) { width: 390px; }",
+		"col.name-col) { width: 130px; }",
+		"max-width: 130px",
 	} {
 		if strings.Contains(src, forbidden) {
 			t.Fatalf("MaterialsView.vue still contains old list width marker %q", forbidden)
