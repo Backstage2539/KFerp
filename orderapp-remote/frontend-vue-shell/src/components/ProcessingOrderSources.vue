@@ -28,10 +28,10 @@ watch(
 </script>
 <template>
   <div v-if="sources.length">
-    来源工单
+    来源加工订单
     <button v-for="row in sources" :key="row.id" @click="emit('open-request', row.id)">
       {{ row.request_no }}
     </button>
   </div>
-  <p v-if="sourceError" role="alert">读取来源工单失败，{{ sourceError }}</p>
+  <p v-if="sourceError" role="alert">读取来源加工订单失败，{{ sourceError }}</p>
 </template>

@@ -187,6 +187,10 @@ func auditSearchTerms(q string) []string {
 	q = strings.TrimSpace(q)
 	terms := []string{q}
 	aliases := map[string][]string{
+		"processing_job_request":             {"加工订单"},
+		"fulfillment_order":                  {"提交加工订单"},
+		"release_batch":                      {"安排生产批次"},
+		"close_pending":                      {"结束剩余需求"},
 		"customer_delegation":                {"代客操作"},
 		"ui_setting":                         {"系统设置"},
 		keyMiniappShareImageNeedShowEntrance: {"小程序设置", "分享图片携带小程序入口", "分享图片小程序入口"},
@@ -257,6 +261,18 @@ func auditMenuFeature(entityType, action, field string, meta *string) (string, s
 	action = strings.TrimSpace(action)
 	field = strings.TrimSpace(field)
 	switch entityType {
+	case "processing_job_request":
+		switch action {
+		case "fulfillment_order", "close_pending":
+			return "客户履约运营台", labelAction(action)
+		case "release_batch":
+			if firstMetaText(auditMetaMap(meta), "source") == "production_planning" {
+				return "生产管理 / 生产流程 / 生产计划", labelAction(action)
+			}
+			return "客户履约运营台", labelAction(action)
+		default:
+			return "客户代加工", labelAction(action)
+		}
 	case "order":
 		switch action {
 		case "void":
@@ -767,6 +783,22 @@ func auditSummary(r *AuditLogRow, rawEntityType, rawAction, rawField string) str
 		actor = "unknown"
 	}
 	menuName := leafMenuName(r.Menu)
+	if rawEntityType == "processing_job_request" {
+		target := auditTargetName(r, rawEntityType)
+		switch rawAction {
+		case "fulfillment_order":
+			return fmt.Sprintf("%s 在%s提交了%s", actor, menuName, target)
+		case "close_pending":
+			return fmt.Sprintf("%s 在%s结束了%s的剩余需求", actor, menuName, target)
+		case "release_batch":
+			summary := fmt.Sprintf("%s 在%s为%s安排了生产批次", actor, menuName, target)
+			meta := auditMetaMap(r.Meta)
+			if qty := firstMetaText(meta, "assigned_qty"); qty != "" {
+				summary += "，本批 " + qty + " " + firstMetaText(meta, "unit")
+			}
+			return strings.TrimSpace(summary)
+		}
+	}
 	if rawEntityType == "customer_delegation" {
 		return fmt.Sprintf("%s %s（%s）", actor, r.Feature, ptrText(r.EntityLabel))
 	}
@@ -891,6 +923,8 @@ func auditTargetName(r *AuditLogRow, rawEntityType string) string {
 func auditTargetHint(r *AuditLogRow, rawEntityType string) string {
 	meta := auditMetaMap(r.Meta)
 	switch rawEntityType {
+	case "processing_job_request":
+		return firstMetaText(meta, "request_no")
 	case "order":
 		return firstMetaText(meta, "order_no", "order_id")
 	case "company_profile":
@@ -1158,6 +1192,8 @@ func ptrText(v *string) string {
 
 func labelEntityType(t string) string {
 	switch strings.TrimSpace(t) {
+	case "processing_job_request":
+		return "加工订单"
 	case "customer_delegation":
 		return "代客操作"
 	case "order":
@@ -1261,6 +1297,16 @@ func labelEntityType(t string) string {
 
 func labelAction(a string) string {
 	switch strings.TrimSpace(a) {
+	case "fulfillment_order":
+		return "提交加工订单"
+	case "release_batch":
+		return "安排生产批次"
+	case "close_pending":
+		return "结束剩余需求"
+	case "mini_submit":
+		return "登记加工需求"
+	case "processing_plan":
+		return "记录加工安排"
 	case "enter":
 		return "进入"
 	case "exit":

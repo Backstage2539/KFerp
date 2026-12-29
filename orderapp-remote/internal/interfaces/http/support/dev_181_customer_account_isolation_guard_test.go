@@ -72,7 +72,7 @@ func TestCustomerAccountIsolationGuardManualDocumentsFailureHandling(t *testing.
 	} {
 		manual := string(readOrderAppFileForTest(t, path))
 		for _, want := range []string{
-			"代加工模板账号才会显示和提交加工工单",
+			"代加工模板账号才会显示和提交加工订单",
 			"共享履约界面按能力展示库存代发和无库存代发",
 			"customer capability processing unavailable",
 		} {

@@ -30,14 +30,14 @@
       <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" />
       <section v-if="activeTab === 'processingProducts' && workbenchSections.processing" class="panel">
         <p v-if="productsLoading" role="status">正在读取客户专属商品…</p>
-        <p v-else-if="!groupedProcessingProducts.length">暂无可独立生产的商品，请核对客户商品及已发布规格。</p>
+        <p v-else-if="!groupedProcessingProducts.length">暂无可下单的加工商品，请核对客户商品及已发布规格。</p>
         <div v-if="processingPrefill">
           <ProcessingTypeOrderForm :can-configure-workstations="canConfigureWorkstations" :base="processingBase" :prefill="processingPrefill" :can-read-charges="canSeeProcessingBills" @cancel="processingPrefill = null" @created="processingCreated" />
         </div>
         <div v-for="row in groupedProcessingProducts" v-else :key="row.product_id" class="processing-product">
           <div><h4>{{ row.product_name }}</h4><p>{{ row.specs.length === 1 ? `${row.specs[0].spec_name} · ${row.specs[0].output_unit}` : `共 ${row.specs.length} 个规格` }}</p></div>
           <div class="head-actions">
-            <button v-if="canCreateProcessing && row.canProduce" class="primary" type="button" @click="openInventoryProcessing({ product: row })">生产</button>
+            <button v-if="canCreateProcessing && row.canProduce" class="primary" type="button" @click="openInventoryProcessing({ product: row })">下单</button>
             <select v-if="canDispatchProduct && row.specs.length > 1" v-model="dispatchSelections[row.product_id]" aria-label="发货规格"><option :value="0">请选择发货规格</option><option v-for="spec in row.specs" :key="spec.id" :value="spec.id">{{ spec.spec_name }}</option></select>
             <button v-if="canDispatchProduct" class="secondary" type="button" :disabled="row.specs.length > 1 && !dispatchSelections[row.product_id]" @click="openProductDispatch(row.specs.length === 1 ? row.specs[0] : row.specs.find(spec => spec.id === dispatchSelections[row.product_id]))">发货</button>
           </div>

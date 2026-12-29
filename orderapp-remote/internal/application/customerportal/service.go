@@ -1147,7 +1147,10 @@ type ProcessingWorkOrderInput struct {
 }
 
 type CreateProcessingRequestCommand struct {
-	ManageBatches bool `json:"-"`
+	// Roles are assigned by the authenticated HTTP route, never by the payload.
+	FulfillmentOrder   bool `json:"-"`
+	ProductionPlanning bool `json:"-"`
+	ManageBatches      bool `json:"-"`
 	ProcessingWorkOrderInput
 	PricingRequestID    int64 `json:"-"`
 	CustomerID          int64
@@ -3433,6 +3436,12 @@ func (s *Service) ListProcessingCatalogTargetsForCustomer(ctx context.Context, c
 }
 
 func normalizeProcessingTarget(cmd *CreateProcessingRequestCommand) error {
+	if cmd.FulfillmentOrder && (cmd.PendingRequestID != 0 || cmd.ClosePending || cmd.CreatedByMiniUserID != 0) {
+		return ProcessingQuantityError("请在生产计划核料并安排加工订单")
+	}
+	if cmd.ProductionPlanning && (cmd.PendingRequestID <= 0 || cmd.ClosePending) {
+		return ErrWorkOrderTypeUnavailable
+	}
 	if cmd.PendingRequestID != 0 || cmd.ClosePending {
 		if !cmd.ManageBatches || cmd.PendingRequestID <= 0 || cmd.CreatedByMiniUserID != 0 || cmd.WorkOrderTypeID != 0 || cmd.ProductID != 0 || cmd.BomSpecID != 0 || cmd.StockSource != nil || cmd.RoastBatch != nil || len(cmd.Items) > 0 || cmd.ReplacesRequestID != 0 || cmd.Qty < 0 || math.IsNaN(cmd.Qty) || math.IsInf(cmd.Qty, 0) {
 			return ProcessingQuantityError("仅工厂可复核待补料工单")

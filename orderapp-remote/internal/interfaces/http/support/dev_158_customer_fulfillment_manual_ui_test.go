@@ -60,9 +60,9 @@ func TestCustomerFulfillmentManualVisibleInVueShell(t *testing.T) {
 		}
 	}
 	form := string(readOrderAppFileForTest(t, filepath.Join("frontend-vue-shell", "src", "components", "ProcessingTypeOrderForm.vue")))
-	for _, want := range []string{"选择工单类型", "我的原料", "work_order_type_id", "type_version_id", "stock_source", "/processing-requests/preview", "idempotency_key"} {
+	for _, want := range []string{"新建加工订单", "选择加工类型", "确认下单", "我的原料", "work_order_type_id", "type_version_id", "stock_source", "/processing-requests/preview", "idempotency_key"} {
 		if !strings.Contains(form, want) {
-			t.Errorf("new work-order form missing %q", want)
+			t.Errorf("new processing order form missing %q", want)
 		}
 	}
 	for _, want := range []string{

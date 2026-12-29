@@ -86,6 +86,28 @@ func TestPendingProcessingRequestsAreReadOnlyInPlanning(t *testing.T) {
 	if got := fetch(""); len(got) != 0 {
 		t.Fatalf("released parent still visible: %+v", got)
 	}
+	// A ready order is still unassigned. Once a 200-box batch completes,
+	// only qualified, posted receipts count against the customer target.
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`
+ UPDATE %[1]s.processing_job_requests SET status='awaiting_schedule',dynamic_plan='{"plan":{"target_qty":200,"pending_qty":200,"unit":"盒","batches":[]}}' WHERE id=3`, s))
+	if got := fetch(""); len(got) != 1 || got[0]["pending_qty"] != float64(200) {
+		t.Fatalf("ready order lost: %+v", got)
+	}
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf(`
+ UPDATE %[1]s.processing_job_requests SET status='planned',dynamic_plan='{"plan":{"target_qty":200,"pending_qty":0,"unit":"盒","batches":[{"id":4,"qty":200}]}}' WHERE id=3;
+ INSERT INTO %[1]s.work_orders(id,work_order_no,status,output_type,output_product_id,customer_id) VALUES(8881,'WO-RECHECK','completed','product',1,101);
+ UPDATE %[1]s.processing_job_request_items SET linked_work_order_id=8881,target_qty=200 WHERE request_id=4;
+ INSERT INTO %[1]s.stock_entries(id,entry_no,entry_type,source_type,status,work_order_id) VALUES(8882,'REC-RECHECK','finished_receipt','work_order_complete','submitted',8881);
+ INSERT INTO %[1]s.stock_entry_items(stock_entry_id,item_type,product_id,owner_customer_id,to_warehouse,qty_units,batch_code) VALUES(8882,'finished_product',1,101,'FIN',198,'PJ-RECHECK');
+ INSERT INTO %[1]s.stock_batches(batch_code,item_type,item_id,owner_customer_id,qty_units,remaining_units) VALUES('PJ-RECHECK','finished_product',1,101,198,198)
+ `, s))
+	if got := fetch(""); len(got) != 1 || got[0]["pending_qty"] != float64(2) {
+		t.Fatalf("actual shortfall should be 2: %+v", got)
+	}
+	mustExecProductionFlowTestSQL(t, ctx, pool, fmt.Sprintf("UPDATE %s.processing_job_requests SET dynamic_plan=jsonb_set(dynamic_plan,'{plan,closed_qty}','2') WHERE id=3", s))
+	if got := fetch(""); len(got) != 0 {
+		t.Fatalf("closed remainder reopened: %+v", got)
+	}
 	assertProductionFlowCount(t, pool, s, "customer_processing_production_demands", "true", 0)
 	assertProductionFlowCount(t, pool, s, "production_plans", "true", 0)
 }

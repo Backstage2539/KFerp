@@ -162,3 +162,40 @@ test('explicit all-demand links and draft cancellation keep pending customer ord
     assert.deepEqual(app.calls, [])
   } finally { app.close() }
 })
+
+test('production permission gates material review independently of order access', async () => {
+  const demandData = { rows: [], pending_processing_requests: [pendingRequest] }
+  for (const [actor, allowed] of [
+    [{ allowed_views: ['customerFulfillment'] }, false],
+    [{ permissions: ['production.run'] }, true],
+    [{ permissions: ['*'] }, true],
+    [{ basic_auth_admin: true }, true],
+    [{ account_type: 'channel_customer', permissions: ['production.run'] }, false],
+  ]) {
+    const app = await setup(null, { demandData, actor })
+    try {
+      assert.equal(app.state.canArrangePendingRequest.value, allowed)
+      assert.deepEqual(app.calls, [])
+    } finally { app.close() }
+  }
+})
+
+test('arranged customer batches refresh the order queue and preserve the active search', async () => {
+  const demandData = { rows: [], pending_processing_requests: [pendingRequest] }
+  const app = await setup(null, { demandData, actor: { permissions: ['production.run'] } })
+  try {
+    const s = app.state
+    s.demandKeyword.value = 'PJ-0000000003'
+    s.pendingReview.value = pendingRequest
+    demandData.pending_processing_requests = [{ ...pendingRequest, pending_qty: 120 }]
+    await s.onProcessingArranged({ id: 3, request_no: pendingRequest.request_no, processing_plan: { batches: [{ id: 9, request_no: 'PJ-9', status: 'awaiting_schedule' }] } })
+    assert.equal(s.pendingReview.value, null)
+    assert.equal(s.visiblePendingRequests.value[0].pending_qty, 120)
+    assert.equal(s.demandKeyword.value, 'PJ-0000000003')
+    assert.match(s.notice.value, /PJ-9.*待计划/)
+    demandData.pending_processing_requests = []
+    await s.onProcessingArranged({ id: 3, request_no: pendingRequest.request_no, status: 'awaiting_schedule' })
+    assert.equal(s.visiblePendingRequests.value.length, 0)
+    assert.match(s.notice.value, /PJ-0000000003.*待计划/)
+  } finally { app.close() }
+})

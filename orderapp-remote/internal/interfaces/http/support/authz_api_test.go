@@ -381,6 +381,10 @@ func TestProductionExecutionAPIPermissionsSeparateReadAndRun(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/production/workstation-overview", "production.read"},
 		{http.MethodPost, "/api/production/workstation/tasks/91/exception", "production.run"},
+		{http.MethodPost, "/api/production/processing-requests/88/preview", "production.run"},
+		{http.MethodPost, "/api/production/processing-requests/88/arrange", "production.run"},
+		{http.MethodPost, "/app/api/production/processing-requests/88/preview", "production.run"},
+		{http.MethodPost, "/app/api/production/processing-requests/88/arrange", "production.run"},
 		{http.MethodGet, "/api/job-cards/91", "production.read"},
 		{http.MethodPost, "/api/job-cards/91/start", "production.run"},
 		{http.MethodPost, "/api/produce/job-cards/91/correct-output", "production.run"},

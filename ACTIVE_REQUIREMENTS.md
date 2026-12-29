@@ -1,3 +1,9 @@
+### PR-862-FULFILLMENT-ORDER-PLANNING
+
+- 分支 codex/fulfillment-order-planning，Van 验收。ERP 履约接单时库存只提示缺口，齐料和缺料均不自动生成生产批次、工单或物料预留。由生产计划复核并明确安排，兼容原待补料记录。
+- DEV-PR862-ORDER 分离履约下单和生产安排，保留配方、报价和权限校验。DEV-PR862-PLAN 生产计划核料、按可做量安排并防重复。DEV-PR862-VIEW 更新履约和生产入口及操作手册。
+- 已通过常规 Go、Vue 测试和构建，另用隔离库与浏览器验证。目标为 develop 的 ERP 开发环境，生产与小程序不发布。详见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-order-planning.md。
+
 ### PR-860-PENDING-PROCESSING
 
 - 分支 codex/pending-processing-discovery，Van 验收。在生产计划与生产流程的选需求页查询已提交但缺料未安排的客户加工母单，单独列出未安排数量及上次核料缺口，防止误排。

@@ -180,3 +180,15 @@ func (s *Service) ListProcessingWorkOrderTypesForCustomer(ctx context.Context, i
 	}
 	return r.ListProcessingWorkOrderTypesForCustomer(ctx, id)
 }
+
+// ERP orders can name a depleted customer source. The miniapp keeps its
+// existing positive-stock catalogue through ListProcessingWorkOrderTypesForCustomer.
+func (s *Service) ListFulfillmentWorkOrderTypesForCustomer(ctx context.Context, id int64) ([]ProcessingWorkOrderType, error) {
+	r, ok := s.repo.(interface {
+		ListFulfillmentWorkOrderTypesForCustomer(context.Context, int64) ([]ProcessingWorkOrderType, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("工单配置服务不可用")
+	}
+	return r.ListFulfillmentWorkOrderTypesForCustomer(ctx, id)
+}

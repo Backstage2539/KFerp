@@ -19,7 +19,7 @@ test('PR-667 ERP delivery keeps product, demand, work-order and receipt trace sc
   }
   assert.match(product, /customer-order-price-table-bindings\?customer_id=/)
   assert.match(product, /一件代发已绑定/)
-  for (const label of ['需求来源', '客户工单', '目标仓库', '现货不冲减客户申请数量']) {
+  for (const label of ['需求来源', '加工订单', '目标仓库', '现货不冲减客户申请数量']) {
     assert.match(demand, new RegExp(label))
   }
   for (const label of ['客户生产申请', '生产计划', '目标仓库 / 货权', '物料预订', '关联']) {

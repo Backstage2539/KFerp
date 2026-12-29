@@ -59,7 +59,7 @@ func (r Repository) loadTypeRecipeTx(ctx context.Context, tx pgx.Tx, cmd app.Cre
 		return workOrderRecipe{}, app.ErrProcessingStockRouteUnavailable
 	}
 	p := workOrderRecipe{config: cfg, source: *cmd.StockSource, specName: "散装熟豆"}
-	p.sourceKind, err = r.workOrderTypeSourceTx(ctx, tx, cmd.CustomerID, cfg.InputKind, p.source)
+	p.sourceKind, err = r.workOrderTypeSourceTx(ctx, tx, cmd.CustomerID, cfg.InputKind, p.source, cmd.FulfillmentOrder || cmd.ProductionPlanning)
 	if err != nil {
 		return p, err
 	}
@@ -141,7 +141,7 @@ func (r Repository) previewNewTypeRecipeTx(ctx context.Context, tx pgx.Tx, cmd a
 		available.ShortageUnits = nonnegativeInt64(requiredN - available.AvailableUnits)
 		if available.ShortageG+available.ShortageUnits > 0 {
 			preview.MaterialsReady = false
-			preview.CanSubmit = false
+			preview.CanSubmit = cmd.FulfillmentOrder
 		}
 		if g > 0 {
 			item.MaxProducibleQty = math.Min(item.MaxProducibleQty, maxProcessingQuantity(available.AvailableG, cmd.Qty, requiredG, c.OutputUnit, g))

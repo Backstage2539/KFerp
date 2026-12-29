@@ -164,21 +164,44 @@ func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 	}
 	exec("UPDATE %s.material_batch_locations SET qty_g=6449 WHERE material_id=$1", f.BeanID)
 	short := preview(645)
-	if short.CanSubmit || short.Items[0].MaxProducibleQty != 644 {
+	if !short.CanSubmit || short.MaterialsReady || short.Items[0].MaxProducibleQty != 644 {
 		t.Fatalf("one gram short %#v", short)
 	}
 	checkSupply(short, 6450, 6450, 6449, 1)
-	post("", 645, 409)
+	var placed app.ProcessingRequest
+	must(json.Unmarshal([]byte(post("", 645, 200)), &placed))
+	if placed.Status != "awaiting_materials" || placed.ProcessingPlan == nil || placed.ProcessingPlan.PendingQty != 645 || !placed.ProcessingPlan.FixedBatch {
+		t.Fatal("缺料订单没有待安排")
+	}
+	if number("SELECT count(*) FROM %s.customer_processing_material_reservations") != 0 || number("SELECT count(*) FROM %s.customer_processing_production_demands") != 0 || number("SELECT count(*) FROM %s.work_orders") != 0 {
+		t.Fatal("下单即占用或排产")
+	}
+	arrange := func() (app.ProcessingRequest, error) {
+		a := app.CreateProcessingRequestCommand{ProductionPlanning: true, ManageBatches: true, CustomerID: f.CustomerID, CreatedBy: "test846", IdempotencyKey: "confirm", ProcessingWorkOrderInput: app.ProcessingWorkOrderInput{PendingRequestID: placed.ID}}
+		check, e := repo.PreviewProcessingRequest(ctx, a)
+		if e != nil {
+			t.Fatal("核料失败", e)
+		}
+		if check.ProcessingPlan == nil || len(check.ProcessingPlan.Nodes) == 0 {
+			t.Fatal("missing check")
+		}
+		a.PlanRevision = check.ProcessingPlan.Revision
+		a.Qty = 645
+		return repo.CreateProcessingRequest(ctx, a)
+	}
+	if _, e := arrange(); e == nil {
+		t.Fatal("缺料不能安排")
+	}
 	exec("UPDATE %s.material_batch_locations SET qty_g=6450 WHERE material_id=$1", f.BeanID)
 	exec("UPDATE %s.material_batches SET owner_customer_id=9999 WHERE material_id=$1", f.BeanID)
 	wrong := preview(645)
 	checkSupply(wrong, 6450, 6450, 0, 6450)
-	if wrong.CanSubmit {
+	if wrong.MaterialsReady {
 		t.Fatal("used another customer's lot")
 	}
 	exec("UPDATE %s.material_batches SET owner_customer_id=$2 WHERE material_id=$1", f.BeanID, f.CustomerID)
 	exec("UPDATE %s.materials SET is_customer_supplied=false WHERE id=$1", f.BeanID)
-	if preview(645).CanSubmit {
+	if preview(645).MaterialsReady {
 		t.Fatal("treated purchased material as customer input")
 	}
 	exec("UPDATE %s.materials SET is_customer_supplied=true WHERE id=$1", f.BeanID)
@@ -204,7 +227,8 @@ func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 	}
 	if stock > 0 {
 		var mixed app.ProcessingRequest
-		must(json.Unmarshal([]byte(post("", 645, 200)), &mixed))
+		mixed, err = arrange()
+		must(err)
 		if number("SELECT planned_output_g FROM %s.work_orders WHERE output_material_id=$1", powder) != 6450-stock ||
 			number("SELECT sum(required_g) FROM %s.work_order_dependencies WHERE material_id=$1", powder) != 6450-stock {
 			t.Fatal("expected only the uncovered powder to be scheduled")
@@ -221,10 +245,10 @@ func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 	}
 	exec("UPDATE %s.material_batches SET quality_status='hold' WHERE material_id=$1", powder)
 	exec("UPDATE %s.manufacturing_workstations SET status='disabled' WHERE id=$1", station)
-	if !strings.Contains(post("", 645, 400), "工位") {
-		t.Fatal("missing station not reported")
+	if _, e := arrange(); e == nil || !strings.Contains(e.Error(), "工位") {
+		t.Fatal("missing station not reported", e)
 	}
-	if number("SELECT count(*) FROM %s.processing_job_requests") != 0 || number("SELECT count(*) FROM %s.customer_processing_supply_reservations") != 0 || number("SELECT count(*) FROM %s.production_plans") != 0 {
+	if number("SELECT count(*) FROM %s.processing_job_requests") != 1 || number("SELECT count(*) FROM %s.customer_processing_supply_reservations") != 0 || number("SELECT count(*) FROM %s.production_plans") != 0 {
 		t.Fatal("unschedulable request left reservations or plan")
 	}
 	exec("UPDATE %s.manufacturing_workstations SET status='active' WHERE id=$1", station)
@@ -236,7 +260,8 @@ func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 		t.Fatal("preview wrote work orders")
 	}
 	var created, again app.ProcessingRequest
-	must(json.Unmarshal([]byte(post("", 645, 200)), &created))
+	created, err = arrange()
+	must(err)
 	must(json.Unmarshal([]byte(post("", 645, 200)), &again))
 	if created.ID == 0 || created.ID != again.ID || number("SELECT count(*) FROM %s.work_orders") != 2 {
 		t.Fatalf("one upstream and one output work order expected, request=%d", created.ID)
@@ -266,7 +291,7 @@ func testCustomerUpstream(t *testing.T, stock int64, mini bool) {
 		}
 	}
 	after := preview(1)
-	if after.CanSubmit {
+	if after.MaterialsReady {
 		t.Fatal("reserved inputs reused")
 	}
 	checkSupply(after, 10, 10, 0, 10)

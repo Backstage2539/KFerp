@@ -104,9 +104,9 @@ test('customer workspace separates pages and shares the employee order form', ()
   assert.doesNotMatch(source,/JSON\.stringify|submitCustomerDirectShipOrder|directShipItems/)
 })
 
-test('typed work orders use the existing authoritative preview and reservation actions', () => {
+test('fulfillment orders use the authoritative material preview before submission', () => {
   const source = fs.readFileSync(path.join(currentDir, '..', 'components', 'ProcessingTypeOrderForm.vue'), 'utf8')
-  for (const marker of ['/work-order-types','/processing-requests/preview','用料试算','确认提交']) assert.ok(source.includes(marker), marker)
+  for (const marker of ['/work-order-types','/processing-requests/preview','用料试算','确认下单']) assert.ok(source.includes(marker), marker)
   assert.doesNotMatch(source, /raw_bean_item_id|input_quantity_g|planned_output_units/)
 })
 

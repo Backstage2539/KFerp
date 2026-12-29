@@ -13,12 +13,12 @@ func (a api) workOrderTypes(c echo.Context) error {
 		return err
 	}
 	svc, ok := a.sharedProcessing.(interface {
-		ListProcessingWorkOrderTypesForCustomer(context.Context, int64) ([]app.ProcessingWorkOrderType, error)
+		ListFulfillmentWorkOrderTypesForCustomer(context.Context, int64) ([]app.ProcessingWorkOrderType, error)
 	})
 	if !ok {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "工单类型服务不可用"})
 	}
-	rows, err := svc.ListProcessingWorkOrderTypesForCustomer(c.Request().Context(), scope.CustomerID)
+	rows, err := svc.ListFulfillmentWorkOrderTypesForCustomer(c.Request().Context(), scope.CustomerID)
 	if err != nil {
 		return customerPortalError(c, err)
 	}

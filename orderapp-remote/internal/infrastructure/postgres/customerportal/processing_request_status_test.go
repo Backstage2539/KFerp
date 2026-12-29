@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	customerportalapp "orderapp/internal/application/customerportal"
+	dbprod "orderapp/internal/infrastructure/postgres/production"
 )
 
 func TestApplyProcessingRequestDerivedFieldsRequiresInboundQuantityForCompletion(t *testing.T) {
@@ -28,11 +29,8 @@ func TestApplyProcessingRequestDerivedFieldsRequiresInboundQuantityForCompletion
 }
 
 func TestProcessingRequestReceiptTraceIncludesWorkOrderCompletionEntries(t *testing.T) {
-	source, err := os.ReadFile("processing_requests.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(source), "se.source_type='work_order_complete'") {
+	source := dbprod.ProcessingReceiptJoinSQL("erp")
+	if !strings.Contains(source, "se.source_type='work_order_complete'") {
 		t.Fatal("processing request receipt trace must include final work-order completion entries")
 	}
 }
@@ -52,11 +50,8 @@ func TestProcessingRequestListLoadsItemTraceInOneBatch(t *testing.T) {
 }
 
 func TestProcessingRequestInboundTraceAcceptsProductionRunFinishedBatches(t *testing.T) {
-	source, err := os.ReadFile("processing_requests.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(source)
+	source := dbprod.ProcessingReceiptJoinSQL("erp")
+	body := source
 	if strings.Contains(body, "finished_batch.source_doc_type='stock_entry' AND finished_batch.source_doc_id=se.id") {
 		t.Fatal("processing request inbound trace must not exclude finished batches created by production runs")
 	}

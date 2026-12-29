@@ -356,7 +356,12 @@ func (a api) previewSharedProcessingRequest(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
-	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, ManageBatches: strings.TrimSpace(c.Param("customer_id")) != "", CustomerID: customerID, Items: req.Items})
+	if req.PendingRequestID != 0 || req.ClosePending {
+		return customerFulfillmentError(c, http.StatusForbidden, fmt.Errorf("请在生产计划核料和安排生产"))
+	}
+	preview, err := a.sharedProcessing.PreviewProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{
+		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, FulfillmentOrder: true, CustomerID: customerID, Items: req.Items,
+	})
 	if err != nil {
 		return customerPortalError(c, err)
 	}
@@ -376,8 +381,13 @@ func (a api) submitSharedProcessingRequest(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
+	closeRemaining := strings.TrimSpace(c.Param("customer_id")) != "" && req.ClosePending && req.PendingRequestID > 0 && req.Qty == 0
+	if (req.PendingRequestID != 0 || req.ClosePending) && !closeRemaining {
+		return customerFulfillmentError(c, http.StatusForbidden, fmt.Errorf("请在生产计划核料和安排生产"))
+	}
 	row, err := a.sharedProcessing.CreateProcessingRequestForCustomer(c.Request().Context(), customerportalapp.CreateProcessingRequestCommand{
-		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, ManageBatches: strings.TrimSpace(c.Param("customer_id")) != "", CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
+		ProcessingWorkOrderInput: req.ProcessingWorkOrderInput, ManageBatches: closeRemaining, FulfillmentOrder: !closeRemaining,
+		CustomerID: customerID, CreatedBy: currentCustomerFulfillmentActor(c), IdempotencyKey: req.IdempotencyKey,
 		Items: req.Items, Note: req.Note, ExpectedCompletionDate: req.ExpectedCompletionDate,
 	})
 	if err != nil {

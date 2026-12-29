@@ -133,5 +133,7 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/preview", api.previewSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests", api.submitSharedProcessingRequest)
 	e.POST("/api/customer-processing/internal/:customer_id/processing-requests/:id/increase", api.increaseSharedProcessingRequest)
+	e.POST("/api/production/processing-requests/:id/preview", api.planProcessingRequest(false))
+	e.POST("/api/production/processing-requests/:id/arrange", api.planProcessingRequest(true))
 	e.POST("/api/customer-processing/portal/direct-ship-orders", api.submitCustomerDirectShipOrder)
 }

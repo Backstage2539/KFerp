@@ -36,7 +36,7 @@ func (r Repository) IncreaseProcessingRequest(ctx context.Context, cmd app.Proce
 		return empty, app.ProcessingQuantityError("已联动安排前道加工，请为新增数量另提工单")
 	}
 	if isRoast {
-		return empty, app.ProcessingQuantityError("咖啡烘焙请整单调整，不能单独增加某一规格")
+		return empty, app.ProcessingQuantityError("不能单独增加此订单的数量，请按整单调整或另行下单")
 	}
 	if workID > 0 {
 		if err = prod.LockProcessingWorkOrderTx(ctx, tx, r.schema, workID); err != nil {

@@ -2,7 +2,7 @@
 import { computed, reactive, ref, onBeforeUnmount, watch } from 'vue'
 import { apiSend, appURL } from '../api/client'
 import { RoastOrder, roastWeight } from '../lib/roast-order'
-import { processingMaterialQuantities } from '../lib/customer-processing-workflow'
+import { processingMaterialQuantities, processingOrderNotice } from '../lib/customer-processing-workflow'
 import ProcessingQuote from './ProcessingQuote.vue'
 
 const props = defineProps({ base:String, products:Array, showFees:Boolean, previous:Object, inlineTitle:Boolean, canConfigureWorkstations:Boolean })
@@ -43,7 +43,7 @@ async function submit() {
 <template>
   <fieldset class="roast" :disabled="saving">
     <legend v-if="!inlineTitle">咖啡烘焙</legend>
-    <p v-if="previous">按当前配方及费率重新试算，确认后将用新工单替换 {{ previous.request_no }}。</p>
+    <p v-if="previous">按当前配方及费率重新试算，确认后将用新加工订单替换 {{ previous.request_no }}。新订单待安排，由生产计划重新核料。</p>
     <div class="choices">
       <div class="group" role="group" aria-label="包装规格">
         <span>包装规格</span>
@@ -123,26 +123,28 @@ async function submit() {
       <a :href="appURL('/vue-shell?view=manufacturingWorkstations')" target="_blank" rel="noopener">打开工位/设备</a>
     </aside>
     <template v-if="order.input">
-      <details v-if="order.preview?.materials?.length" :open="!order.preview.can_submit">
+      <details v-if="order.preview?.materials?.length" :open="!order.preview.materials_ready">
         <summary>原料及包材明细</summary>
         <p v-for="(row,i) in order.preview.materials" :key="i">
           {{ row.material_name || row.name }}<template v-if="row.owner_type"> · {{ row.owner_type==='factory' ? '工厂提供' : '客户提供' }}</template> · 需 {{ processingMaterialQuantities(row).required }}
           <span v-if="row.shortage_g || row.shortage_units" class="alert">缺 {{ processingMaterialQuantities(row).shortage }}</span>
         </p>
       </details>
+      <p v-if="order.ready" role="status" :class="{ warning: order.preview.materials_ready === false }">{{ processingOrderNotice(order.preview) }}</p>
       <ProcessingQuote v-if="showFees && order.preview?.pricing_quote" :quote="order.preview.pricing_quote" />
       <details><summary>期望日期和备注</summary>
         <div class="group"><label>期望日期<input v-model="date" type="date" /></label><label>备注<input v-model.trim="note" /></label></div>
       </details>
       <div class="row submit">
-        <div><small>工单预览</small><strong>{{ order.summary || '—' }}</strong></div>
-        <button type="button" class="primary" :disabled="!order.ready || saving" @click="submit">{{ saving ? '提交中…' : previous ? '确认调整' : '确认提交' }}</button>
+        <div><small>加工订单预览</small><strong>{{ order.summary || '—' }}</strong></div>
+        <button type="button" class="primary" :disabled="!order.ready || saving" @click="submit">{{ saving ? '提交中…' : previous ? '确认调整' : '确认下单' }}</button>
       </div>
     </template>
   </fieldset>
 </template>
 
 <style scoped>
+.warning{color:#914408}
 .roast{display:grid;gap:14px;margin:0;padding:0;min-width:0;border:0;font-size:14px;line-height:1.5;color:#172638;font-variant-numeric:tabular-nums}
 .roast legend{margin-bottom:14px;background:#eaf6ef;color:#13724b;padding:4px 9px;border-radius:6px}
 .roast p,.roast h4{margin:0}

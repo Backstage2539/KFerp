@@ -128,7 +128,7 @@
         </div>
       </div>
       <div v-if="error" class="error">{{ error }}</div>
-      <div v-if="notice" class="ok">{{ notice }}</div>
+      <div v-if="notice" ref="planNotice" class="ok" role="status">{{ notice }}</div>
       <div v-if="stockTip" class="ok direct-ship-tip">
         <div>
           <strong>{{ stockTip }}</strong>
@@ -186,7 +186,7 @@
         </label>
         <label>
           <span>需求来源</span>
-          <select v-model="demandSourceFilter"><option value="">全部来源</option><option value="customer_processing">客户工单</option><option value="sales_order">销售订单</option></select>
+          <select v-model="demandSourceFilter"><option value="">全部来源</option><option value="customer_processing">加工订单</option><option value="sales_order">销售订单</option></select>
         </label>
         </div>
       </details>
@@ -206,13 +206,14 @@
           </div>
           <div class="panel-head-actions">
             <span class="muted">已选 {{ insufficientSelection.selectedCount }} / {{ insufficientSelection.total }}</span>
-            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号（含 PJ）" aria-label="搜索当前状态下的生产需求，支持客户工单号" />
+            <input v-model.trim="demandKeyword" class="demand-search" type="search" placeholder="搜索商品、客户或订单号" aria-label="搜索当前状态下的生产需求，支持 PJ 加工订单号" />
           </div>
         </div>
         <p class="muted demand-lookup-note">查历史订单时，需求状态选“全部”后搜索订单号。计划完工后，请在订单履约进度中核对整单发货条件。</p>
-        <section v-if="visiblePendingRequests.length" class="pending-processing" aria-label="待补料客户工单">
-          <h3>待补料客户工单 · {{ visiblePendingRequests.length }} 单</h3>
-          <p>补料后，请在客户履约运营台的「工单」中打开原单，重新核料并安排。这里仅供查看。</p>
+        <section v-if="visiblePendingRequests.length" class="pending-processing" aria-label="待安排客户订单">
+          <h3>待安排客户订单 · {{ visiblePendingRequests.length }} 单</h3>
+          <p v-if="canArrangePendingRequest">下单时的库存仅供参考。请先核对物料，确认本批数量后再安排生产。</p>
+          <p v-else>下单时的库存仅供参考。请联系有生产操作权限的同事核料并安排生产。</p>
           <ul>
             <li v-for="request in visiblePendingRequests" :key="request.request_id">
               <div>
@@ -224,11 +225,20 @@
               <div>
                 <small>上次核料快照</small>
                 <span v-for="(item, index) in request.shortages" :key="index">{{ item.name }} 缺 {{ item.shortage }} {{ item.unit }}</span>
-                <span v-if="!request.shortages?.length">请在原工单重新核料</span>
+                <small v-if="!request.shortages?.length">上次未记录缺料</small>
               </div>
+              <button v-if="canArrangePendingRequest" class="secondary compact" type="button" :disabled="loading || saving" @click="pendingReview = request">核对物料</button>
             </li>
           </ul>
         </section>
+        <ProductionProcessingReview
+          v-if="pendingReview && canArrangePendingRequest"
+          :key="pendingReview.request_id"
+          :request="pendingReview"
+          :customer-context-id="props.customerContextId"
+          @close="pendingReview = null"
+          @arranged="onProcessingArranged"
+        />
         <div class="table-wrap drag-scroll-wrap" aria-label="待生产需求横向滚动表格">
           <table class="demand-table" data-auto-pagination="off">
             <thead>
@@ -736,6 +746,7 @@ import { actorHasFullViewAccess, isViewAllowed } from '../lib/menu-permissions.j
 import { isCustomerAccountActor } from '../lib/workspace-mode.js'
 import { IconClipboardList, IconChevronRight, IconAlertCircle, IconCheck } from '@tabler/icons-vue'
 import ProductionSupplyAllocations from '../components/ProductionSupplyAllocations.vue'
+import ProductionProcessingReview from '../components/ProductionProcessingReview.vue'
 import ProductionPlanDetailWorkspace from '../components/ProductionPlanDetailWorkspace.vue'
 import ProductionPlanTransferDrawer from '../components/ProductionPlanTransferDrawer.vue'
 import ProductionPlanCapacityWorkspace from '../components/ProductionPlanCapacityWorkspace.vue'
@@ -992,6 +1003,25 @@ const visiblePendingRequests = computed(() => {
 })
 const canOpenPendingRequest = computed(() => !isCustomerAccountActor(props.actor)
   && (actorHasFullViewAccess(props.actor) || isViewAllowed('customerFulfillment', props.actor?.allowed_views || [])))
+
+const pendingReview = ref(null)
+const planNotice = ref(null)
+const canArrangePendingRequest = computed(() => !isCustomerAccountActor(props.actor)
+  && (actorHasFullViewAccess(props.actor) || (props.actor?.permissions || []).some(code => code === '*' || code === 'production.run')))
+watch([() => props.customerContextId, () => props.viewParams?.customer_id, canArrangePendingRequest], () => { pendingReview.value = null })
+
+async function onProcessingArranged(order) {
+  pendingReview.value = null
+  // Hide the old quantity even if the follow-up read fails.
+  pendingProcessingRequests.value = pendingProcessingRequests.value.filter(row => row.request_id !== order.id)
+  const batch = order.processing_plan?.batches?.at(-1) || order
+  notice.value = ['awaiting_schedule', 'pending', 'submitted'].includes(batch.status)
+    ? `批次 ${batch.request_no} 已进入「待计划」，请搜索该单号，勾选需求后继续排产。`
+    : `已安排批次 ${batch.request_no}，请查看计划记录。`
+  await Promise.all([load(false), loadProductionPlans()])
+  await nextTick()
+  planNotice.value?.scrollIntoView?.({ block: 'nearest' })
+}
 
 function openPendingRequest(request) {
   if (!canOpenPendingRequest.value || !request.customer_id || !request.request_id) return
@@ -2982,13 +3012,14 @@ td small { display: block; color: #666; line-height: 1.6; }
 .advanced-filters summary { color:#2563a5; font-size:13px; }
 .advanced-filters .filters { margin-top:12px; }
 .demand-panel .demand-search { width:220px; padding:7px 10px; font-size:13px; border-color:var(--plan-border); }
-.pending-processing { margin:0 14px 14px; padding:12px 14px; border:1px solid #f1d9aa; border-radius:8px; background:#fffbf2; font-size:13px; line-height:1.5; }
-.pending-processing h3 { margin:0; color:#85450d; font-size:14px; }
-.pending-processing p { margin:4px 0 8px; color:#635847; }
+.pending-processing { margin:0 14px 14px; padding:12px 14px; border:1px solid #d3e6da; border-radius:8px; background:#f4f9f5; font-size:13px; line-height:1.5; }
+.pending-processing h3 { margin:0; color:#205641; font-size:14px; }
+.pending-processing p { margin:4px 0 8px; color:#526b5d; }
 .pending-processing ul { margin:0; padding:0; max-height:280px; overflow:auto; list-style:none; }
-.pending-processing li { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:9px 0; border-top:1px solid #f1e6d1; overflow-wrap:anywhere; }
+.pending-processing li { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:10px; align-items:center; padding:9px 0; border-top:1px solid #dce6e0; overflow-wrap:anywhere; }
 .pending-processing li>div { display:grid; justify-items:start; align-content:start; gap:2px; }
-.pending-processing small { color:#675e50; font-size:12px; }
+.pending-processing li>button { justify-self:start; }
+.pending-processing small { color:#526b5d; font-size:12px; }
 .pending-processing span { color:#9a3e09; }
 @media(max-width:680px) { .pending-processing li { grid-template-columns:1fr; gap:6px; } }
 .demand-table { min-width:1100px; width:100%; table-layout:fixed; font-size:13px; }

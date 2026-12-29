@@ -84,7 +84,7 @@ func (r Repository) releaseRoastTx(ctx context.Context, tx pgx.Tx, c app.CreateP
 		"UPDATE %[1]s.customer_processing_supply_reservations SET status='released' WHERE consumer_request_item_id IN(SELECT id FROM %[1]s.processing_job_request_items WHERE request_id=$1) AND status='reserved'",
 		"UPDATE %s.customer_processing_production_demands SET status='cancelled',updated_at=now() WHERE request_id=$1",
 		"UPDATE %s.processing_job_request_items SET status='cancelled',updated_at=now() WHERE request_id=$1",
-		"UPDATE %s.processing_job_requests SET status='cancelled' WHERE id=$1",
+		"UPDATE %s.processing_job_requests SET status='cancelled',dynamic_plan=dynamic_plan-'plan' WHERE id=$1",
 	} {
 		if _, err = tx.Exec(ctx, fmt.Sprintf(q, r.schema), old); err != nil {
 			return err

@@ -16,10 +16,12 @@ import (
 )
 
 type dynamicState struct {
-	Plan    app.ProcessingPlan           `json:"plan"`
-	Input   app.ProcessingWorkOrderInput `json:"input"`
-	Recipe  string                       `json:"recipe"`
-	Actions map[string]string            `json:"actions,omitempty"`
+	OrderOnly bool                               `json:"order_only,omitempty"`
+	Items     []app.ProcessingRequestItemCommand `json:"items,omitempty"`
+	Plan      app.ProcessingPlan                 `json:"plan"`
+	Input     app.ProcessingWorkOrderInput       `json:"input"`
+	Recipe    string                             `json:"recipe"`
+	Actions   map[string]string                  `json:"actions,omitempty"`
 }
 type dynamicPreview struct {
 	cmd          app.CreateProcessingRequestCommand
@@ -121,10 +123,18 @@ func (r Repository) pendingDynamicTx(ctx context.Context, tx pgx.Tx, d *dynamicP
 	if _, _, err = refreshDynamicProgress(c.PendingRequestID, &d.state.Plan, items); err != nil {
 		return err
 	}
-	if d.state.Plan.PendingQty <= 0 || d.locked == nil {
+	if d.state.Plan.PendingQty <= 0 || (d.locked == nil && !d.state.Plan.FixedBatch) {
 		return app.ProcessingQuantityError("此申请已无待补数量，请刷新")
 	}
+	if d.state.OrderOnly && !(c.ProductionPlanning || c.ClosePending) {
+		return app.ErrWorkOrderTypeUnavailable
+	}
 	d.cmd.ProcessingWorkOrderInput = d.state.Input
+	if d.state.Plan.FixedBatch {
+		d.cmd.Items = d.state.Items
+		d.cmd.PricingRequestID = c.PendingRequestID
+		return nil
+	}
 	d.cmd.Qty = d.state.Plan.PendingQty
 	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_processing_material_reservations SET status='released',returned_g=reserved_g,returned_units=reserved_units,updated_at=now()
  WHERE request_id=$1 AND request_item_id=$2 AND customer_id=$3 AND status='reserved' AND coalesce(work_order_id,0)=0`, r.schema), c.PendingRequestID, d.parentItem, c.CustomerID)
@@ -139,6 +149,9 @@ func (r Repository) dynamicPreviewTx(ctx context.Context, tx pgx.Tx, cmd app.Cre
 		}
 		if d.replay || cmd.ClosePending {
 			return d, nil
+		}
+		if d.state.Plan.FixedBatch {
+			return d, r.checkFixedOrderTx(ctx, tx, d, cmd.PendingRequestID, submit)
 		}
 	}
 	c := d.cmd
@@ -207,12 +220,19 @@ func (r Repository) dynamicPreviewTx(ctx context.Context, tx pgx.Tx, cmd app.Cre
 		x.plan.ClosedQty = d.state.Plan.ClosedQty
 		d.preview.CanSubmit = x.plan.ReadyQty > 0
 	}
-	x.plan.Revision, err = dynamicDigest(c.CustomerID, cmd.PendingRequestID, c.WorkOrderTypeID, c.TypeVersionID, identity, x.plan, b.sources, d.preview.PricingQuote)
+	if c.FulfillmentOrder {
+		// An ERP estimate is tied to the product, recipe and price version, not
+		// to today's on-hand balance. Production checks its own stock revision.
+		x.plan.PendingQty = c.Qty
+		x.plan.Revision, err = dynamicDigest(c.CustomerID, c.WorkOrderTypeID, c.TypeVersionID, c.Qty, identity, b.meta, b.rules)
+	} else {
+		x.plan.Revision, err = dynamicDigest(c.CustomerID, cmd.PendingRequestID, c.WorkOrderTypeID, c.TypeVersionID, identity, x.plan, b.sources, d.preview.PricingQuote)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if d.locked == nil {
-		d.state = dynamicState{Plan: x.plan, Recipe: identity, Input: c.ProcessingWorkOrderInput}
+		d.state = dynamicState{OrderOnly: c.FulfillmentOrder, Plan: x.plan, Recipe: identity, Input: c.ProcessingWorkOrderInput}
 		d.state.Input.PlanRevision = ""
 		d.locked = d.preview.PricingQuote
 	}
@@ -270,6 +290,9 @@ func (r Repository) createDynamicTx(ctx context.Context, tx pgx.Tx, c app.Create
 	p := &state.Plan
 	action := "processing_plan"
 	qty := 0.0
+	if p.FixedBatch && !c.ClosePending {
+		return id, r.arrangeFixedOrderTx(ctx, tx, c, d)
+	}
 	if c.ClosePending {
 		if c.PlanRevision == "" || c.PlanRevision != p.Revision {
 			return 0, app.ProcessingQuantityError("待补数量已变化，请刷新后重试")
@@ -281,14 +304,13 @@ func (r Repository) createDynamicTx(ctx context.Context, tx pgx.Tx, c app.Create
 		if c.PlanRevision == "" || c.PlanRevision != d.run.plan.Revision {
 			return 0, app.ProcessingQuantityError("库存、配方或计费已变化，请重新试算")
 		}
+		if c.FulfillmentOrder {
+			return r.saveProcessingOrderTx(ctx, tx, c, hash, d.prepared, d.state)
+		}
 		if id == 0 {
 			qty = d.run.plan.ReadyQty
 			if d.run.short {
-				// Waiting rows retain the ordered quantity and tier, but never create a production demand.
-				held := d.prepared
-				held.Resolved = append([]prod.CustomerProcessingResolvedItem(nil), held.Resolved...)
-				held.Resolved[0].Materials = nil
-				id, d.parentItem, err = r.persistProcessingTx(ctx, tx, d.cmd, hash, held, true)
+				id, d.parentItem, err = r.persistProcessingTx(ctx, tx, d.cmd, hash, d.prepared, true)
 				if err != nil {
 					return 0, err
 				}
@@ -327,8 +349,10 @@ func (r Repository) createDynamicTx(ctx context.Context, tx pgx.Tx, c app.Create
 			p.SnapshotQty = left.plan.TargetQty
 			p.Nodes = left.plan.Nodes
 			p.ReadyQty = left.plan.ReadyQty
-			if err = r.reserveProcessingItemTx(ctx, tx, c.CustomerID, id, d.parentItem, prod.CustomerProcessingResolvedItem{Materials: left.needs}, d.prepared); err != nil {
-				return 0, err
+			if !state.OrderOnly {
+				if err = r.reserveProcessingItemTx(ctx, tx, c.CustomerID, id, d.parentItem, prod.CustomerProcessingResolvedItem{Materials: left.needs}, d.prepared); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
@@ -337,7 +361,7 @@ func (r Repository) createDynamicTx(ctx context.Context, tx pgx.Tx, c app.Create
 		return 0, err
 	}
 	if d.parentItem > 0 && !d.firstIsBatch {
-		status := "awaiting_materials"
+		status := processingPendingStatus(*p)
 		if p.PendingQty == 0 {
 			status = "planned"
 			if len(p.Batches) == 0 {
@@ -347,14 +371,22 @@ func (r Repository) createDynamicTx(ctx context.Context, tx pgx.Tx, c app.Create
 		if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_requests SET material_reservation_validated=false,status=$2 WHERE id=$1", r.schema), id, status); err != nil {
 			return 0, err
 		}
-		if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_request_items SET status=$2 WHERE id=$1", r.schema), d.parentItem, status); err != nil {
+		if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_request_items SET status=$2 WHERE request_id=$1", r.schema), id, status); err != nil {
 			return 0, err
 		}
 	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf("UPDATE %s.processing_job_requests SET dynamic_plan=$2 WHERE id=$1", r.schema), id, state); err != nil {
 		return 0, err
 	}
-	err = infra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &id, action, nil, nil, nil, infra.AuditMeta{"customer_id": c.CustomerID, "assigned_qty": qty, "pending_qty": p.PendingQty, "closed_qty": p.ClosedQty, "batches": p.Batches, "template_version_id": d.locked.TemplateVersionID})
+	var templateID int64
+	if d.locked != nil {
+		templateID = d.locked.TemplateVersionID
+	}
+	meta := infra.AuditMeta{"customer_id": c.CustomerID, "assigned_qty": qty, "pending_qty": p.PendingQty, "closed_qty": p.ClosedQty, "batches": p.Batches, "template_version_id": templateID, "request_no": fmt.Sprintf("PJ-%010d", id), "unit": p.Unit}
+	if c.ProductionPlanning {
+		meta["source"] = "production_planning"
+	}
+	err = infra.AuditInsertTx(ctx, tx, r.schema, actor, "processing_job_request", &id, action, nil, nil, nil, meta)
 	return id, err
 }
 
@@ -429,9 +461,13 @@ func (r Repository) hydrateDynamicBatches(ctx context.Context, customerID int64,
 		row.RemainingReservableQty = 0
 		switch {
 		case p.PendingQty > 0:
-			row.Status = "awaiting_materials"
+			row.Status = processingPendingStatus(*p)
+			if row.RoastBatch != nil {
+				row.CanReplaceRoast = row.ReplacedByRequestID == 0
+			}
 		case len(p.Batches) == 0:
 			row.Status = "cancelled"
+			row.CanReplaceRoast = false
 		case done == len(p.Batches):
 			row.Status = "completed"
 		case actual > 0:
@@ -448,4 +484,11 @@ func (r Repository) hydrateDynamicBatches(ctx context.Context, customerID int64,
 		}
 	}
 	return nil
+}
+
+func processingPendingStatus(p app.ProcessingPlan) string {
+	if p.ReadyQty >= p.PendingQty && p.PendingQty > 0 {
+		return "awaiting_schedule"
+	}
+	return "awaiting_materials"
 }

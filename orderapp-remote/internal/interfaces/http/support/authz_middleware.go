@@ -334,7 +334,8 @@ func requiredPermissionForRequest(method, path string) string {
 	if method == http.MethodPost && reconcileProcessingOutputPath(path) {
 		return "production.run"
 	}
-	if strings.HasPrefix(path, "/app/api/production-plans/") || path == "/app/api/packaging-remainders" || (strings.HasPrefix(path, "/app/api/job-cards/") && strings.HasSuffix(path, "/wip-top-up")) {
+	if strings.HasPrefix(path, "/app/api/production-plans/") || strings.HasPrefix(path, "/app/api/production/processing-requests/") ||
+		path == "/app/api/packaging-remainders" || (strings.HasPrefix(path, "/app/api/job-cards/") && strings.HasSuffix(path, "/wip-top-up")) {
 		path = strings.TrimPrefix(path, "/app")
 	}
 	if method == http.MethodPost && strings.HasPrefix(path, "/api/production-plans/") && strings.HasSuffix(path, "/material-transfers/preview") {

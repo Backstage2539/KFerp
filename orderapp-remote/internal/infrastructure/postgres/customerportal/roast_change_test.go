@@ -28,7 +28,7 @@ func TestRoastReplaceIsolatedDraft(t *testing.T) {
 		return j
 	}
 	j := submit()
-	plan := prod.CreateProductionPlanCommand{SourceType: "customer_processing", CustomerID: c.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{}, Operator: "测试", RequestID: "roast-draft"}
+	plan := prod.CreateProductionPlanCommand{SourceType: "erp_order", CustomerID: c.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{}, Operator: "测试", RequestID: "roast-draft"}
 	for _, line := range j.Items {
 		plan.Selected[fmt.Sprintf("product:%d:bom_spec:%d::customer:%d::target:%s", line.ProductID, line.BomSpecID, c.CustomerID, line.TargetWarehouse)] = true
 	}

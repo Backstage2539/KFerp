@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import {
   processingMaterialQuantities,
+  processingOrderNotice,
   processingMaterialSourceLabel,
   processingQuantityStep,
   validProcessingQuantity,
@@ -43,7 +44,6 @@ const valid = computed(() => (boundProduct.value || source.value) && validProces
 const materials = computed(() => boundProduct.value
   ? preview.value?.items?.[0]?.materials || preview.value?.materials || []
   : preview.value?.materials || [])
-const hasUpstream = computed(() => materials.value.some(row => row.upstream?.output_g > 0))
 const maxQty = computed(() => preview.value?.items?.[0]?.max_producible_qty)
 const stock = computed(() => preview.value?.stock_input)
 let sequence = 0,
@@ -166,15 +166,15 @@ async function submit() {
 }
 </script>
 <template>
-  <section class="type-order" aria-label="新建工单">
+  <section class="type-order" aria-label="新建加工订单">
     <header>
-      <h3>{{ prefill?.product ? prefill.product.product_name : step === 1 ? '选择工单类型' : type?.product_name || type?.name }} <span v-if="roastOnly" class="roast-tag">咖啡烘焙</span></h3>
+      <h3>{{ prefill?.product ? prefill.product.product_name : step === 1 ? '选择加工类型' : type?.product_name || type?.name }} <span v-if="roastOnly" class="roast-tag">咖啡烘焙</span></h3>
       <button type="button" class="quiet" :disabled="submitting" @click="emit('cancel')">返回商品</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="loading" role="status">正在读取可用工单类型…</p>
+    <p v-if="loading" role="status">正在读取可用加工类型…</p>
     <template v-else-if="step === 1">
-      <p v-if="!types.length && !error">当前没有可用的工单类型，请联系工厂配置。</p>
+      <p v-if="!types.length && !error">当前没有可用的加工类型，请联系工厂配置。</p>
       <label v-for="row in types" :key="row.id" class="type-option" :class="{ selected: typeID === row.id }">
         <input v-model="typeID" type="radio" :value="row.id" name="work-order-type" /><strong>{{
           row.name
@@ -194,7 +194,7 @@ async function submit() {
       @busy="submitting=$event" @created="emit('created',$event)" />
     <form v-else @submit.prevent="submit">
       <fieldset :disabled="submitting">
-        <label v-if="prefill?.product && types.length > 1">生产规格
+        <label v-if="prefill?.product && types.length > 1">加工规格
           <select v-model.number="typeID" required>
             <option :value="0" disabled>请选择规格</option>
             <option v-for="row in types" :key="row.id" :value="row.id">{{ row.spec_name }}（{{ row.output_unit }}）</option>
@@ -240,8 +240,9 @@ async function submit() {
       <RoastOrderForm v-if="useRoast" :base="base" :products="byRoast ? roastProducts : [type]" :key="type.id" :show-fees="canReadCharges" :can-configure-workstations="canConfigureWorkstations"
         @busy="submitting=$event" @created="emit('created',$event)" />
       <section v-else-if="dynamic && preview" class="trial" aria-live="polite">
-        <ProcessingPlanSummary v-if="preview.processing_plan" :plan="preview.processing_plan" :can-submit="!!ready" />
-        <p v-if="!ready" role="status">试算未通过，请核对生产配置后重新试算。</p>
+        <ProcessingPlanSummary v-if="preview.processing_plan" :plan="preview.processing_plan" />
+        <p v-if="ready" role="status" :class="{ warning: preview.materials_ready === false }">{{ processingOrderNotice(preview) }}</p>
+        <p v-else role="status">试算未通过，请核对生产配置后重新试算。</p>
         <ProcessingQuote v-if="canReadCharges && preview.pricing_quote" :quote="preview.pricing_quote" dynamic />
       </section>
       <section v-else-if="preview" class="trial" aria-live="polite">
@@ -267,11 +268,11 @@ async function submit() {
             预计需用原料 <strong>{{ kg(stock.required_g) }}</strong>
           </p>
           <p>
-            {{ stock.required_g > stock.available_g ? '原料缺口' : '提交后可用' }}
+            {{ stock.required_g > stock.available_g ? '原料缺口' : '预计剩余' }}
             <strong>{{ kg(Math.abs(stock.available_g - stock.required_g)) }}</strong>
           </p>
         </template>
-        <p v-if="maxQty != null && !preview.can_submit">
+        <p v-if="maxQty != null && !preview.materials_ready">
           当前最多可做 <strong>{{ maxQty }} {{ unit }}</strong>
         </p>
         <details v-if="materials.length" :open="boundProduct">
@@ -301,8 +302,8 @@ async function submit() {
             </p>
           </template>
         </details>
-        <p v-if="hasUpstream && preview.can_submit">确认提交后自动生成前道工单，并按工序安排工位。</p>
-        <p v-if="!preview.can_submit" role="status">当前不能提交，请核对用料、库存和目标数量。</p>
+        <p v-if="ready" role="status" :class="{ warning: preview.materials_ready === false }">{{ processingOrderNotice(preview) }}</p>
+        <p v-else role="status">试算未通过，请核对加工配置和目标数量。</p>
         <ProcessingQuote v-if="canReadCharges" :quote="preview.pricing_quote" />
       </section>
       <footer v-if="!useRoast">
@@ -318,7 +319,7 @@ async function submit() {
           {{ previewing ? '正在试算…' : '用料试算' }}
         </button>
         <button class="primary" :disabled="!ready || submitting">
-          {{ submitting ? '提交中…' : '确认提交' }}
+          {{ submitting ? '提交中…' : '确认下单' }}
         </button>
       </footer>
     </form>
@@ -443,6 +444,9 @@ async function submit() {
   border-top: 1px solid #dce4df;
   padding-top: 8px;
   margin-top: 8px;
+}
+.warning {
+  color: #914408;
 }
 .error {
   color: #ab3228;

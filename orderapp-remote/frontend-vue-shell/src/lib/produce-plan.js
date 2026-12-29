@@ -75,7 +75,7 @@ export function demandSourceKey(row = {}) {
 }
 
 export function demandSourceLabel(row = {}) {
-  return demandSourceKey(row) === 'customer_processing' ? '客户工单' : '销售订单'
+  return demandSourceKey(row) === 'customer_processing' ? '加工订单' : '销售订单'
 }
 
 export function demandGroupSourceLabel(rows = []) {

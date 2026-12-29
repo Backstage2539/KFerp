@@ -21,7 +21,13 @@ func (s batchCustomerScope) InternalCustomerPortalOverview(ctx context.Context, 
 	return s.CustomerPortalOverview(ctx, id)
 }
 func TestDynamicProcessingAcrossHTTPClients(t *testing.T) {
-	pool, schema, c := seedDynamicBox(t, 0, 0)
+	testProcessingHTTP(t, 0)
+}
+func TestFulfillmentPlanningHTTP(t *testing.T) {
+	testProcessingHTTP(t, 1250)
+}
+func testProcessingHTTP(t *testing.T, beans int64) {
+	pool, schema, c := seedDynamicBox(t, 0, beans)
 	for _, q := range []string{"UPDATE %[1]s.customer_portal_profiles SET enabled=true WHERE customer_id=%[2]d", "INSERT INTO %[1]s.mini_users(id,openid) VALUES(850,'mini-box')", "INSERT INTO %[1]s.customer_portal_user_bindings(mini_user_id,customer_id,role,status) VALUES(850,%[2]d,'owner','approved')", "INSERT INTO %[1]s.mini_sessions(token,mini_user_id,current_customer_id,expire_at) VALUES('customer',850,%[2]d,now()+interval '1 day')"} {
 		if _, err := pool.Exec(context.Background(), fmt.Sprintf(q, schema, c.CustomerID)); err != nil {
 			t.Fatal(err)
@@ -31,6 +37,7 @@ func TestDynamicProcessingAcrossHTTPClients(t *testing.T) {
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			c.Set("employee_id", int64(9))
+			c.Set("basic_auth_admin", true)
 			c.Set("operator_employee", "test856")
 			return next(c)
 		}
@@ -67,10 +74,49 @@ func TestDynamicProcessingAcrossHTTPClients(t *testing.T) {
 	}
 	post(mini+"/preview", input(""), &a)
 	post(web+"/preview", input(""), &b)
-	if a.PricingQuote != nil || b.PricingQuote == nil || a.ProcessingPlan == nil || b.ProcessingPlan == nil || !a.CanSubmit || a.ProcessingPlan.PendingQty != 10 || a.ProcessingPlan.Revision != b.ProcessingPlan.Revision {
+	if a.PricingQuote != nil || b.PricingQuote == nil || a.ProcessingPlan == nil || b.ProcessingPlan == nil || !a.CanSubmit || !b.CanSubmit || b.ProcessingPlan.Revision == "" {
 		t.Fatalf("inconsistent plan/permissions mini=%+v web=%+v", a.ProcessingPlan, b.ProcessingPlan)
 	}
 	var created app.ProcessingRequest
+	if beans > 0 {
+		post(internal, input(b.ProcessingPlan.Revision), &created)
+		if created.ProcessingPlan == nil || len(created.ProcessingPlan.Batches) != 0 || created.ProcessingPlan.PendingQty != 10 || created.Status != "awaiting_schedule" {
+			t.Fatalf("齐料履约下单应全量待安排，得到 %s %v", created.Status, created.ProcessingPlan != nil && len(created.ProcessingPlan.Batches) > 0)
+		}
+		count := func(table string) int {
+			var n int
+			if e := pool.QueryRow(context.Background(), "SELECT count(*) FROM "+schema+"."+table).Scan(&n); e != nil {
+				t.Fatal(e)
+			}
+			return n
+		}
+		for _, table := range []string{"customer_processing_material_reservations", "customer_processing_production_demands", "production_plans", "work_orders"} {
+			if n := count(table); n != 0 {
+				t.Fatalf("unexpected %s = %d", table, n)
+			}
+		}
+		pending := fmt.Sprintf(`{"pending_request_id":%d,"manage_batches":true,"production_planning":true}`, created.ID)
+		post(internal+"/preview", pending, nil)
+		endpoint := fmt.Sprintf("/api/production/processing-requests/%d", created.ID)
+		var check app.ProcessingRequestPreview
+		post(endpoint+"/preview", "{}", &check)
+		if !check.CanSubmit || check.ProcessingPlan == nil || check.ProcessingPlan.ReadyQty != 10 || check.PricingQuote != nil {
+			t.Fatal("planner did not get a safe material check")
+		}
+		confirm := fmt.Sprintf(`{"qty":6,"plan_revision":%q,"idempotency_key":"plan-6"}`, check.ProcessingPlan.Revision)
+		post(internal, strings.Replace(pending, "}", ","+confirm[1:], 1), nil)
+		if count("customer_processing_material_reservations") != 0 {
+			t.Fatal("preview or forged submit held stock")
+		}
+		var res app.ProcessingRequest
+		post(endpoint+"/arrange", confirm, &res)
+		post(endpoint+"/arrange", confirm, &res)
+		if res.ProcessingPlan == nil || len(res.ProcessingPlan.Batches) != 1 || res.ProcessingPlan.PendingQty != 4 || count("customer_processing_production_demands") != 1 {
+			t.Fatal("partial allocation or idempotency failed")
+		}
+		post(endpoint+"/arrange", strings.Replace(confirm, "plan-6", "retry-6", 1), nil)
+		return
+	}
 	post(mini, input(a.ProcessingPlan.Revision), &created)
 	if created.ProcessingPlan == nil || created.PricingQuote != nil || created.Status != "awaiting_materials" || len(created.ProcessingPlan.Batches) != 0 {
 		t.Fatal("missing or invalid waiting record")

@@ -44,7 +44,7 @@ export function replacementProducts(batch, catalog) {
   const frozen = byType(batch, first)
   const eligible = catalog.filter(p=>p.roast_required && !p.roast_downstream)
   const selected = eligible.find(p=>p.id === first && p.product_id === frozen?.product_id && p.bom_spec_id === frozen?.bom_spec_id)
-  if (!selected) throw new Error('原工单规格已变更，请联系工厂核对后再调整。')
+  if (!selected) throw new Error('原订单规格已变更，请联系工厂核对后再调整。')
   return [selected, ...eligible.filter(p=>p.product_id === selected.product_id && p.id !== first)]
 }
 

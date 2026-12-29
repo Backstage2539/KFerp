@@ -5,7 +5,7 @@
         <button v-for="item in types" :key="item.key" :class="{active: type === item.key}" role="tab" :aria-selected="type === item.key" @click="type = item.key">{{ item.label }} <span>{{ rows.filter(r => fulfillmentInventoryTab(r) === item.key).length }}</span></button>
       </div>
       <label class="inventory-search"><IconSearch :size="17" aria-hidden="true" /><input v-model="query" placeholder="搜索商品、规格或编码" aria-label="搜索客户库存" /></label>
-      <button v-if="canProcess" class="text-button" @click="$emit('process')">前往我的商品生产</button>
+      <button v-if="canProcess" class="text-button" @click="$emit('process')">前往我的商品下单</button>
     </div>
     <h3>实物库存</h3>
     <div class="inventory-table-wrap"><table>

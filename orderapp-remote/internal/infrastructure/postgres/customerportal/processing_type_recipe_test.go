@@ -2,16 +2,21 @@ package customerportal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/labstack/echo/v4"
 	app "orderapp/internal/application/customerportal"
 	productionapp "orderapp/internal/application/production"
 	"orderapp/internal/infrastructure/postgres/manufacturing"
 	"orderapp/internal/infrastructure/postgres/productcreator"
 	dbprod "orderapp/internal/infrastructure/postgres/production"
 	dbsales "orderapp/internal/infrastructure/postgres/sales"
+	httpfulfillment "orderapp/internal/interfaces/http/customerfulfillment"
 )
 
 // Exercises the public request entry points, including first use with no generated product or BOM.
@@ -204,6 +209,103 @@ func TestPublishedTypeCreatesCustomerRecipeOnlyOnSuccessfulSubmission(t *testing
 		if e != nil || !p.CanSubmit || p.StockInput.RequiredG != 2000 {
 			t.Fatalf("%s preview: %+v %v", x.name, p, e)
 		}
+		if x.kind == "bagged" {
+			t.Run("ERP retains the customer's depleted roasted product only as a shortage", func(t *testing.T) {
+				order := cmd
+				order.IdempotencyKey, order.FulfillmentOrder = "depleted-roasted", true
+				exec("UPDATE %s.stock_batches SET remaining_g=0 WHERE batch_code='ROAST-RECEIPT'")
+				defer exec("UPDATE %s.stock_batches SET remaining_g=10000,quality_status='unchecked' WHERE batch_code='ROAST-RECEIPT'")
+				if _, e := repo.PreviewProcessingRequest(ctx, cmd); !errors.Is(e, app.ErrProcessingStockRouteUnavailable) {
+					t.Fatalf("miniapp must retain its positive-stock rule: %v", e)
+				}
+				mini, e := repo.ListProcessingWorkOrderTypesForCustomer(ctx, f.CustomerID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, typ := range mini {
+					for _, s := range typ.Sources {
+						if s.ProcessingStockSource == source {
+							t.Fatal("depleted product leaked to miniapp list")
+						}
+					}
+				}
+				view, e := repo.PreviewProcessingRequest(ctx, order)
+				if e != nil || !view.CanSubmit || view.MaterialsReady || view.StockInput == nil || view.StockInput.AvailableG != 0 || view.StockInput.RequiredG != 2000 {
+					t.Fatalf("ERP should warn and allow a depleted source: %+v %v", view.StockInput, e)
+				}
+				handler := echo.New()
+				handler.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+					return func(c echo.Context) error {
+						c.Set("employee_id", int64(9))
+						c.Set("basic_auth_admin", true)
+						return next(c)
+					}
+				})
+				httpfulfillment.RegisterRoutes(handler, httpfulfillment.Dependencies{CustomerFulfillment: batchCustomerScope{upstreamCustomerScope{customer: f.CustomerID}}, SharedProcessing: app.NewService(repo, nil)})
+				visible := func() bool {
+					t.Helper()
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/customer-processing/internal/%d/work-order-types", f.CustomerID), nil))
+					var body struct{ Rows []app.ProcessingWorkOrderType }
+					if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+						t.Fatalf("ERP catalog: %d %s", rec.Code, rec.Body.String())
+					}
+					for _, typ := range body.Rows {
+						if typ.ID != c.ID {
+							continue
+						}
+						for _, s := range typ.Sources {
+							if s.ProcessingStockSource == source {
+								if s.AvailableQtyG != 0 {
+									t.Fatalf("depleted source should have zero grams, got %d", s.AvailableQtyG)
+								}
+								return true
+							}
+						}
+					}
+					return false
+				}
+				if !visible() {
+					t.Fatal("depleted source missing from ERP catalog")
+				}
+				cross := order
+				cross.CustomerID = other
+				if _, e := repo.PreviewProcessingRequest(ctx, cross); !errors.Is(e, app.ErrProcessingStockRouteUnavailable) {
+					t.Fatalf("another customer could select the source: %v", e)
+				}
+				altered := source
+				altered.BomVariantID++
+				forged := order
+				forged.StockSource = &altered
+				if _, e := repo.PreviewProcessingRequest(ctx, forged); !errors.Is(e, app.ErrProcessingStockRouteUnavailable) {
+					t.Fatalf("mismatched variant accessible: %v", e)
+				}
+				exec("UPDATE %s.stock_ledger_entries SET warehouse='RAW' WHERE source_batch_code='ROAST-RECEIPT'")
+				if _, e := repo.PreviewProcessingRequest(ctx, order); !errors.Is(e, app.ErrProcessingStockRouteUnavailable) || visible() {
+					t.Fatalf("wrong warehouse accessible: %v", e)
+				}
+				exec("UPDATE %s.stock_ledger_entries SET warehouse='PR600-CUSTOMER-FINISHED' WHERE source_batch_code='ROAST-RECEIPT'")
+				exec("UPDATE %s.stock_batches SET quality_status='hold' WHERE batch_code='ROAST-RECEIPT'")
+				if _, e := repo.PreviewProcessingRequest(ctx, order); !errors.Is(e, app.ErrProcessingStockRouteUnavailable) || visible() {
+					t.Fatalf("held batch accessible: %v", e)
+				}
+				exec("UPDATE %s.stock_batches SET quality_status='unchecked' WHERE batch_code='ROAST-RECEIPT'")
+				pending, e := repo.CreateProcessingRequest(ctx, order)
+				if e != nil || pending.Status != "awaiting_materials" || len(pending.Items) != 1 || pending.Items[0].MaterialReservedG != 0 {
+					t.Fatalf("ERP submission: %q %v", pending.Status, e)
+				}
+				check := app.CreateProcessingRequestCommand{CustomerID: f.CustomerID, ManageBatches: true, ProductionPlanning: true, ProcessingWorkOrderInput: app.ProcessingWorkOrderInput{PendingRequestID: pending.ID}}
+				q, e := repo.PreviewProcessingRequest(ctx, check)
+				if e != nil || q.CanSubmit || q.ProcessingPlan == nil || q.ProcessingPlan.ReadyQty != 0 {
+					t.Fatalf("cannot plan while depleted: %v", e)
+				}
+				exec("UPDATE %s.stock_batches SET remaining_g=10000 WHERE batch_code='ROAST-RECEIPT'")
+				q, e = repo.PreviewProcessingRequest(ctx, check)
+				if e != nil || !q.CanSubmit || q.ProcessingPlan == nil || q.ProcessingPlan.ReadyQty != float64(x.qty) {
+					t.Fatalf("production recheck after refill: %v", e)
+				}
+			})
+		}
 		j, e := repo.CreateProcessingRequest(ctx, cmd)
 		if e != nil || j.WorkOrderTypeName != x.name || len(j.Items) != 1 {
 			t.Fatalf("%s submit %+v %v", x.name, j, e)
@@ -216,7 +318,7 @@ func TestPublishedTypeCreatesCustomerRecipeOnlyOnSuccessfulSubmission(t *testing
 				t.Fatalf("expected 2kg grinding + 1.96kg packing: %+v / %+v", p.PricingQuote, j.PricingQuote)
 			}
 			key := fmt.Sprintf("product:%d:bom_spec:%d::customer:%d::target:%s", j.Items[0].ProductID, j.Items[0].BomSpecID, f.CustomerID, j.Items[0].TargetWarehouse)
-			plan, e := dbprod.NewRepository(pool, schema).CreateProductionPlan(ctx, productionapp.CreateProductionPlanCommand{SourceType: "customer_processing", CustomerID: f.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{key: true}, Operator: "测试", RequestID: "plan-type-drip"})
+			plan, e := dbprod.NewRepository(pool, schema).CreateProductionPlan(ctx, productionapp.CreateProductionPlanCommand{SourceType: "erp_order", CustomerID: f.CustomerID, From: "2020-01-01", To: "2099-01-01", Selected: map[string]bool{key: true}, Operator: "测试", RequestID: "plan-type-drip"})
 			if e != nil || len(plan.Items) != 2 {
 				t.Fatalf("typed grind + drip production plan: %+v %v", plan.Items, e)
 			}

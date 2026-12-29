@@ -249,6 +249,11 @@ test('historical plans stay with their frozen variant and appear once per group'
   assert.deepEqual(group.specs[1].plans, [])
 })
 
+test('customer processing order source stays distinct from production work orders', () => {
+  assert.equal(plan.demandSourceLabel({ demand_source: 'customer_processing' }), '加工订单')
+  assert.equal(plan.demandSourceLabel({ demand_source: 'sales_order' }), '销售订单')
+})
+
 test('pending customer order panel presents snapshot shortages separately from checkboxes', async () => {
   const source = fs.readFileSync(new URL('../views/ProducePlanView.vue', import.meta.url), 'utf8')
   const start = source.indexOf('<section v-if="visiblePendingRequests.length"')
@@ -262,12 +267,15 @@ test('pending customer order panel presents snapshot shortages separately from c
     request_id: 3, request_no: 'PJ-3', customer_name: '验收客户', product_name: '盒装挂耳',
     pending_qty: 200, unit: '盒', shortages: [{ name: '挂耳盒', shortage: 200, unit: '盒' }],
   }
-  for (const canOpenPendingRequest of [true, false]) {
+  for (const canOpenPendingRequest of [true, false]) for (const canArrangePendingRequest of [true, false]) {
     const html = await renderToString(Vue.createSSRApp({ render, setup: () => ({
-      visiblePendingRequests: [request], canOpenPendingRequest, openPendingRequest() {},
+      visiblePendingRequests: [request, { ...request, request_id: 4, request_no: 'PJ-4', shortages: [] }],
+      canOpenPendingRequest, canArrangePendingRequest, openPendingRequest() {}, loading: false, saving: false,
     }) }))
-    assert.match(html, /待补料客户工单.*PJ-3.*验收客户.*盒装挂耳.*待安排 200 盒.*上次核料快照.*挂耳盒 缺 200 盒/s)
-    assert.doesNotMatch(html, /checkbox/)
-    assert.equal(html.includes('<button'), canOpenPendingRequest)
+    assert.match(html, /待安排客户订单.*PJ-3.*验收客户.*盒装挂耳.*待安排 200 盒.*上次核料快照.*挂耳盒 缺 200 盒/s)
+    assert.doesNotMatch(html, /checkbox|履约运营台|这里仅供查看/)
+    assert.match(html, /PJ-4.*未记录缺料/s)
+    assert.equal(html.includes('link-button'), canOpenPendingRequest)
+    assert.equal((html.match(/>核对物料<\/button>/g) || []).length, canArrangePendingRequest ? 2 : 0)
   }
 })

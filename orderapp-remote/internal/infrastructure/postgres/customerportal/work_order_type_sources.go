@@ -39,11 +39,11 @@ func (r Repository) processingWorkOrderTypeTx(ctx context.Context, tx pgx.Tx, cu
 func acceptsWorkOrderSource(input, kind string) bool {
 	return input == kind || input == "roasted_or_powder" && (kind == "roasted" || kind == "powder")
 }
-func (r Repository) workOrderTypeSourceTx(ctx context.Context, tx pgx.Tx, customerID int64, kind string, source app.ProcessingStockSource) (string, error) {
+func (r Repository) workOrderTypeSourceTx(ctx context.Context, tx pgx.Tx, customerID int64, kind string, source app.ProcessingStockSource, allowDepleted bool) (string, error) {
 	if source.ItemID <= 0 {
 		return "", app.ErrProcessingStockRouteUnavailable
 	}
-	rows, err := r.workOrderSourceCandidates(ctx, tx, customerID, source.ItemID)
+	rows, err := r.workOrderSourceCandidates(ctx, tx, customerID, source.ItemID, allowDepleted)
 	if err != nil {
 		return "", err
 	}
@@ -54,7 +54,7 @@ func (r Repository) workOrderTypeSourceTx(ctx context.Context, tx pgx.Tx, custom
 	}
 	return "", app.ErrProcessingStockRouteUnavailable
 }
-func (r Repository) workOrderSourceCandidates(ctx context.Context, tx pgx.Tx, customerID, itemID int64) ([]app.ProcessingWorkOrderSource, error) {
+func (r Repository) workOrderSourceCandidates(ctx context.Context, tx pgx.Tx, customerID, itemID int64, allowDepleted bool) ([]app.ProcessingWorkOrderSource, error) {
 	// A material recorded as generic semi-finished is classified only when its active manufacturing BOM's route matches a configured roasting or grinding route.
 	q := fmt.Sprintf(`WITH configured AS (
  SELECT v.config c FROM %[1]s.processing_work_order_type_versions v JOIN %[1]s.processing_work_order_types t ON t.published_version_id=v.id WHERE t.active AND (v.config->>'all_customers'='true' OR v.config->'customer_ids' @> to_jsonb(ARRAY[$1::bigint]))
@@ -74,9 +74,25 @@ func (r Repository) workOrderSourceCandidates(ctx context.Context, tx pgx.Tx, cu
  SELECT DISTINCT p.id,p.name,'roasted','finished_product',p.id,b.bom_spec_id,b.bom_variant_id FROM %[1]s.stock_batches b JOIN %[1]s.products p ON p.id=b.item_id AND p.active AND p.product_kind IN ('roasted','roasted_bean')
  JOIN %[1]s.production_bom_version_variants v ON v.id=b.bom_variant_id AND v.bom_spec_id=b.bom_spec_id
  JOIN %[1]s.production_bom_specs sp ON sp.id=v.bom_spec_id
- WHERE b.owner_customer_id=$1 AND b.item_type='finished_product' AND b.spec_g=0 AND ($2::bigint=0 OR b.item_id=$2) AND lower(trim(COALESCE(NULLIF(v.inventory_unit,''),sp.inventory_unit))) IN ('g','kg','克','千克','公斤') AND (b.remaining_g>0 OR b.remaining_units>0) AND COALESCE(b.quality_status,'unchecked') NOT IN ('reject','hold')
+ WHERE b.owner_customer_id=$1 AND b.item_type='finished_product' AND b.spec_g=0 AND ($2::bigint=0 OR b.item_id=$2) AND lower(trim(COALESCE(NULLIF(v.inventory_unit,''),sp.inventory_unit))) IN ('g','kg','克','千克','公斤')
+ AND COALESCE(b.quality_status,'unchecked') NOT IN ('reject','hold')
+ -- Retain an exhausted source for ERP ordering only if that same eligible
+ -- batch belongs to the customer and was held in their finished warehouse.
+ AND (b.remaining_g>0 OR b.remaining_units>0 OR (
+   $3::boolean AND b.remaining_g=0 AND b.remaining_units=0 AND EXISTS (
+     SELECT 1 FROM %[1]s.warehouses w
+     WHERE w.active AND w.is_virtual AND w.customer_id=$1
+       AND w.kind IN ('finished','customer_finished','customer_processing','customer','shared_finished')
+       AND w.code=(
+         SELECT l.warehouse FROM %[1]s.stock_ledger_entries l
+         WHERE l.item_type=b.item_type AND l.item_id=b.item_id AND l.bom_spec_id=b.bom_spec_id
+           AND l.owner_customer_id=b.owner_customer_id AND (l.source_batch_code=b.batch_code OR l.source_batch_id=b.batch_code)
+         ORDER BY l.id DESC LIMIT 1
+       )
+   )
+ ))
  ORDER BY 2,1,6,7`, r.schema)
-	rows, err := tx.Query(ctx, q, customerID, itemID)
+	rows, err := tx.Query(ctx, q, customerID, itemID, allowDepleted)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +142,14 @@ func (r Repository) workOrderSourceCandidates(ctx context.Context, tx pgx.Tx, cu
 	return append(visible, expected...), nil
 }
 func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context, customerID int64) ([]app.ProcessingWorkOrderType, error) {
+	return r.listProcessingWorkOrderTypes(ctx, customerID, false)
+}
+
+func (r Repository) ListFulfillmentWorkOrderTypesForCustomer(ctx context.Context, customerID int64) ([]app.ProcessingWorkOrderType, error) {
+	return r.listProcessingWorkOrderTypes(ctx, customerID, true)
+}
+
+func (r Repository) listProcessingWorkOrderTypes(ctx context.Context, customerID int64, allowDepleted bool) ([]app.ProcessingWorkOrderType, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -189,7 +213,7 @@ func (r Repository) ListProcessingWorkOrderTypesForCustomer(ctx context.Context,
 				types[i].RoastDownstream = !types[i].RoastRequired
 			}
 		}
-		sources, e := r.workOrderSourceCandidates(ctx, tx, customerID, 0)
+		sources, e := r.workOrderSourceCandidates(ctx, tx, customerID, 0, allowDepleted)
 		if e != nil {
 			return nil, e
 		}

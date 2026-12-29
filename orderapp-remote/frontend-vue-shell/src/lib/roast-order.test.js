@@ -146,8 +146,8 @@ test('a retired batch refreshes capacity choices and preserves the entered rows 
 test('a catalog handoff with an updated SKU may not be silently substituted during replacement', async () => {
   const {replacementProducts} = await import('./roast-order.js')
   const batch = {options:[{...bean,product_id:88,bom_spec_id:19}],lines:[{work_order_type_id:41}]}
-  assert.throws(()=>replacementProducts(batch,[{...product,bom_spec_id:20}]),/原工单规格/)
-  assert.throws(()=>replacementProducts(batch,[{...product,roast_downstream:true}]),/原工单规格/)
+  assert.throws(()=>replacementProducts(batch,[{...product,bom_spec_id:20}]),/原订单规格/)
+  assert.throws(()=>replacementProducts(batch,[{...product,roast_downstream:true}]),/原订单规格/)
   assert.deepEqual(replacementProducts(batch,[{...product,product_id:99},product]),[product])
 })
 

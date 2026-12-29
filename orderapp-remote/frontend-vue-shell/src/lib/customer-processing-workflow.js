@@ -13,7 +13,7 @@ export function customerReceiptPayload(customerId, material, warehouse, lot, qua
 }
 
 export function increasedQuantity(item, quantity, key) {
-  if (!item?.can_increase) throw new Error('工单已锁定，请刷新查看进度')
+  if (!item?.can_increase) throw new Error('加工订单已锁定，请刷新查看进度')
   const total = Number(quantity)
   if (!validProcessingQuantity(total,item.inventory_unit) || total <= Number(item.qty)) throw new Error('新总量必须大于原数量')
   return { item_id: item.id, expected_qty: item.qty, qty: total, idempotency_key: key }
@@ -41,6 +41,11 @@ export function processingQuantityStep(unit) {
 export function validProcessingQuantity(quantity, unit) {
   const steps = Number(quantity) * (processingQuantityStep(unit) === 1 ? 1 : 1000)
   return steps >= 1 && Number.isSafeInteger(Math.round(steps)) && Math.abs(steps - Math.round(steps)) < 1e-8
+}
+
+export function processingOrderNotice(preview) {
+  const shortage = preview?.materials_ready === false ? '库存不足，仍可下单。' : ''
+  return shortage + '下单不占用库存，由生产计划核料并安排工单。'
 }
 
 export function processingMaterialSourceLabel(row) {
