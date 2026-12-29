@@ -139,7 +139,7 @@ async function save() {
 <template>
   <view class="statuses">
     <view v-if="locked" class="status">付款 {{ order.pay_status || '-' }}</view>
-    <view v-else-if="order.pay_status !== '无需收款'" class="status" @tap.stop="open('pay')">付款 {{ order.pay_status || '-' }} <text>⌄</text></view>
+    <view v-else-if="order.pay_status !== '无需收款'" class="status" :class="{ unpaid: order.pay_status === '未付款' }" @tap.stop="open('pay')">付款 {{ order.pay_status || '-' }} <text>⌄</text></view>
     <view v-else class="status">无需收款</view>
     <view v-if="order.delivery_mode === 'customer_stock'" class="status">无需发货</view>
     <view v-else-if="locked || order.confirmation_required" class="status">发货 {{ order.ship_status || '-' }}</view>
@@ -149,7 +149,7 @@ async function save() {
     <view class="sheet" @tap.stop>
       <text class="title">{{ field === 'pay' ? '修改付款状态' : '修改发货状态' }}</text>
       <picker :range="options" range-key="name" :value="Math.max(0, options.findIndex(item => item.id === selected))" @change="selected = options[Number($event.detail.value)]?.id || 0">
-        <view class="input">{{ selectedName || '请选择状态' }} ⌄</view>
+        <view class="input" :class="{ unpaid: field === 'pay' && selectedName === '未付款' }">{{ selectedName || '请选择状态' }} ⌄</view>
       </picker>
       <template v-if="field === 'pay'">
         <template v-if="selectedName.includes('预付款') || Number(prepayment) > 0">
@@ -179,4 +179,5 @@ async function save() {
 
 <style scoped>
 .statuses{display:flex;gap:20rpx;margin:14rpx 0;color:#28624a;font-size:24rpx}.status{padding:10rpx 12rpx;background:#edf6f1;border-radius:8rpx}.overlay{position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.4);display:flex;align-items:flex-end}.sheet{width:100%;background:white;border-radius:24rpx 24rpx 0 0;padding:32rpx;box-sizing:border-box;display:flex;flex-direction:column;gap:14rpx;max-height:85vh;overflow:auto}.title{font-size:32rpx;font-weight:700}.input{padding:18rpx;background:#f4f7f5;border-radius:10rpx}.error{color:#b42318}.actions{display:flex;gap:20rpx}.actions button{flex:1}
+.unpaid { background: #fee2e2; color: #b91c1c; }
 </style>
