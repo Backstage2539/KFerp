@@ -8,7 +8,7 @@ for (const key of ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGE
 const { createApp, nextTick } = await import('vue')
 
 const bom = componentURL('../views/BomView.vue', {
-  '../components/BusinessGroupInlineWorkspace.vue': 'data:text/javascript,export default {inheritAttrs:false,render(){return this.$slots["toolbar-extra"]?.()}}',
+  '../components/BusinessGroupInlineWorkspace.vue': 'data:text/javascript,' + encodeURIComponent('export default {inheritAttrs:false,render(){return this.$slots["toolbar-extra"]?.()}}'),
   '../components/SearchableSelect.vue': componentURL('../components/SearchableSelect.vue'),
 })
 const Settings = (await import(componentURL('../views/ProductionSettingsView.vue', { './BomView.vue': bom }))).default
