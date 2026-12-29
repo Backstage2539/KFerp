@@ -1,3 +1,9 @@
+### PR-863-ORDER-PRICE-PRODUCTION
+
+- 分支 codex/order-unit-price-production，Van 验收。内部员工可更正未发货、未对账无库存代发订单原行单价，已排产仅可改价，生产数量、规格和加工安排不变。
+- DEV-PR863-PRICE 预览保存复核原行及收款、更新金额和操作日志。DEV-PR863-EDITOR 编辑入口及行金额联动，锁定生产相关字段。
+- 29 项隔离库与接口回归、102 个 Go 测试包、2,422 项 Vue 测试、构建和 Chrome 桌面与手机宽度通过。交付目标为 develop 和开发环境 ERP，Van 业务验收待确认。命令及操作证据见 orderapp-remote/docs/acceptance/2026-12-30-order-production-price.md。
+
 ### PR-862-FULFILLMENT-ORDER-PLANNING
 
 - 分支 codex/fulfillment-order-planning，Van 验收。ERP 履约接单时库存只提示缺口，齐料和缺料均不自动生成生产批次、工单或物料预留。由生产计划复核并明确安排，兼容原待补料记录。

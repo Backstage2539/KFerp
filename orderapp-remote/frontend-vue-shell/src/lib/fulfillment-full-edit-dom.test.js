@@ -211,6 +211,7 @@ test('real OrdersView and OrderEntry templates load a fulfillment edit without n
     assert.equal(recipient.value, '张测试', 'the exact stored recipient is hydrated into the shared input')
     assert.equal(document.querySelector('.drawer-section > .quote-source-summary'), null, '库存代发不再重复展示来源')
     assert.match(document.querySelector('.order-edit-panel .quote-source-summary').textContent, /原购货库存\/权益/)
+    assert.equal(document.querySelector('.line-item .price-control input').readOnly, true, '库存代发不重复计价')
     assert.ok(button('新增明细'), 'the same product editor supports adding items')
     assert.ok(button('保存订单'), 'full-order save is available')
     assert.equal([...document.querySelectorAll('.order-detail-drawer button')].filter(node => node.textContent.trim() === '保存订单').length, 1, 'the drawer has one save action at the bottom')
@@ -280,8 +281,8 @@ test('on-demand full editor shows its authorized pricing and submits quantity th
     spec.dispatchEvent(new Event('change', { bubbles: true }))
     await flush()
     assert.equal(price.value, '32', 'reselecting the original spec does not reprice an existing order')
-    assert.equal(price.readOnly, true)
-    assert.match(document.body.textContent, /授权代发价格表按数量核价/)
+    assert.equal(price.readOnly, false, '无库存代发原行可以纠正单价')
+    assert.match(document.body.textContent, /原单价/)
     assert.match(document.body.textContent, /服务费已结清/)
     assert.match(document.body.textContent, /已出账 ¥9.00/)
     const quantity = document.querySelector('.line-item input[type="number"][step="1"]')
@@ -300,6 +301,76 @@ test('on-demand full editor shows its authorized pricing and submits quantity th
     globalThis.fetch = originalFetch
     document.body.innerHTML = '<div id="app"></div>'
   }
+})
+
+test('无库存代发生产完成待发货时只改原行单价，核算与保存使用相同商品和数量', async t => {
+  const { component } = await loadComponent('../views/OrdersView.vue')
+  const original = globalThis.fetch, writes = [], errors = []
+  const saved = { ...editData, fulfillment_mode: 'on_demand', can_edit: false, edit_block_reason: '订单已进入生产流程，不能再编辑',
+    process_status: '生产完成', ship_status: '待发货', finance_review: { status: 'pending', fulfillment_started: true } }
+  const demand = { ...context, fulfillment_mode: 'on_demand', price_only: true, can_edit: true, goods_total_cents: 500,
+    items: [{ ...items[0], qty: 1, unit_price: 5, line_amount: 5, publication_id: 80, spec_name: '200g',
+      processing_options: { options: [{ target_variant_id: 123, grams: 10 }] } }], catalog: { product_families: [] } }
+  globalThis.fetch = async (url, options = {}) => {
+    const path = new URL(String(url), window.location.origin).pathname
+    if (path === '/api/orders') return response({ rows: [saved], summary: {} })
+    if (path.endsWith('/detail') || path === '/api/order/form') return response({ ...formData, edit_data: saved })
+    if (path.endsWith('/fulfillment/preview')) {
+      writes.push(JSON.parse(options.body))
+      return response({ goods_total_cents: 5160, fees, preview_token: 'price-preview' })
+    }
+    if (path.endsWith('/fulfillment') && options.method === 'PATCH') {
+      writes.push(JSON.parse(options.body))
+      demand.items[0].unit_price = 51.6
+      demand.items[0].line_amount = 51.6
+      demand.goods_total_cents = 5160
+      return response({ ok: true, order_id: 117 })
+    }
+    if (path.endsWith('/fulfillment')) return response(demand)
+    return response({ rows: [], profiles: [], groups: [], assignments: [], regions: [] })
+  }
+  const app = createApp(component, writer)
+  app.config.warnHandler = () => {}
+  app.config.errorHandler = e => errors.push(String(e))
+  t.after(() => { app.unmount(); globalThis.fetch = original; document.body.innerHTML = '<div id="app"></div>' })
+  app.mount('#app')
+  await flush()
+  document.querySelector('.order-link').click()
+  await flush()
+  assert.ok(button('修改订单'), '应按代发专用接口允许更正单价')
+  assert.ok(button('回填'), '改价入口保留原先独立的快递回填操作')
+  await enterOrderEditor()
+  assert.equal(button('回填'), undefined)
+  const panel = document.querySelector('.order-edit-panel')
+  assert.match(panel.textContent, /仅可修改单价/)
+  assert.doesNotMatch(panel.textContent, /修改商品、客户或数量|不能再编辑|历史规格，当前价格表不可用/)
+  assert.equal(document.querySelector('.fulfillment-recipient-section, .order-fields, .fulfillment-adjustment, .fulfillment-regions, .purchase-processing input'), null)
+  assert.equal(button('新增明细', panel), undefined)
+  assert.equal(button('删除', panel), undefined)
+  assert.ok(panel.querySelector('.product-cell input').disabled)
+  assert.ok(panel.querySelector('.spec-control select').disabled)
+  assert.equal(panel.querySelector('.spec-control select').selectedOptions[0].textContent.trim(), '200g')
+  assert.ok(panel.querySelector('.line-item input[step="1"]').disabled)
+  const price = panel.querySelector('.price-control input')
+  assert.equal(price.readOnly, false)
+  assert.equal(price.value, '5')
+  const enter = async value => { price.value = value; price.dispatchEvent(new Event('input', { bubbles: true })); await flush() }
+  const save = button('保存订单', panel)
+  assert.ok(save.disabled, '不可重复提交未修改的单价')
+  await enter('10.001')
+  assert.ok(save.disabled)
+  await enter('51.60')
+  assert.equal(panel.querySelector('.line-total strong').textContent, '51.60')
+  assert.match(document.querySelector('.order-summary .fulfillment-fees').textContent, /商品货款¥51.60.*本单费用合计¥65.60/)
+  assert.equal(save.disabled, false)
+  save.click()
+  await flush()
+  assert.equal(writes.length, 2)
+  assert.deepEqual(writes[1], { ...writes[0], preview_token: 'price-preview' })
+  assert.equal(writes[1].items[0].unit_price, 51.6)
+  assert.equal(writes[1].items[0].qty, 1)
+  assert.equal(writes[1].items[0].item_id, 21)
+  assert.deepEqual(errors, [])
 })
 
 test('real full-edit controls add a customer entitlement spec, preserve failed edits, save once, reload and close', async () => {
