@@ -1,3 +1,9 @@
+### PR-869-ON-DEMAND-CONFIRMATION
+
+- 分支 codex/dropship-confirm-speed-1230，Van 验收。缩短无库存代发提交到继续录单和查看新单的等待。
+- DEV-PR869-QUOTE 仅在需要选择加工路线时加载选项，按绑定价表核价并在计费后读取一次订单。DEV-PR869-VIEW 无库存代发保留目录，列表与概览同时刷新。
+- 验证使用隔离 PostgreSQL、真实 API、Vue 和本机浏览器。目标为 ERP 开发及生产环境，保留小程序包。生产发布以 PR-867/868 完成且运行版本与 main 一致为前提，业务验收待确认。见 orderapp-remote/docs/acceptance/2026-12-30-on-demand-confirmation.md。
+
 ### PR-868-ISSUED-BILL-A4
 
 - 分支 codex/issued-bill-a4-1230，Van 验收。已出账账单按订单日期核对，代发可查货物，导出大字 A4 账单。

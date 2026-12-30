@@ -1583,18 +1583,9 @@ func (r *Repository) SubmitPreparedMiniDirectShipOrder(ctx context.Context, prep
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
-	result, err := r.recordMiniDirectShipOrderTx(ctx, tx, prepared, order)
+	result, err := r.recordMiniDirectShipOrderTx(ctx, tx, prepared, order, fees)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
-	}
-	if fees != nil && cmd.FulfillmentMode != "" {
-		if err = r.SaveFulfillmentOrderFeesTx(ctx, tx, cmd.CustomerID, order.OrderID, result.ID, cmd.FulfillmentMode, *fees, cmd.Actor); err != nil {
-			return app.MiniDirectShipRequest{}, err
-		}
-		result, err = r.loadMiniDirectShipRequest(ctx, tx, cmd.CustomerID, result.ID)
-		if err != nil {
-			return app.MiniDirectShipRequest{}, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return app.MiniDirectShipRequest{}, err
@@ -1611,7 +1602,7 @@ func (r *Repository) RecordMiniDirectShipOrder(ctx context.Context, prepared app
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, fmt.Sprintf("mini-direct-ship:%d", prepared.Command.CustomerID)); err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
-	result, err := r.recordMiniDirectShipOrderTx(ctx, tx, prepared, order)
+	result, err := r.recordMiniDirectShipOrderTx(ctx, tx, prepared, order, nil)
 	if err != nil {
 		return app.MiniDirectShipRequest{}, err
 	}
@@ -1621,7 +1612,7 @@ func (r *Repository) RecordMiniDirectShipOrder(ctx context.Context, prepared app
 	return result, nil
 }
 
-func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx, prepared app.PreparedMiniDirectShipOrder, order app.DirectShipOrderSummary) (app.MiniDirectShipRequest, error) {
+func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx, prepared app.PreparedMiniDirectShipOrder, order app.DirectShipOrderSummary, fees *app.FulfillmentFeeQuote) (app.MiniDirectShipRequest, error) {
 	cmd := prepared.Command
 	var existingID int64
 	var existingHash string
@@ -1859,6 +1850,13 @@ func (r *Repository) recordMiniDirectShipOrderTx(ctx context.Context, tx pgx.Tx,
 		"processing_output_allocation_count": len(outputAllocations), "production_required": needsProduction, "physical_stock_only": cmd.PhysicalStockOnly,
 	}); err != nil {
 		return app.MiniDirectShipRequest{}, err
+	}
+	// The fee snapshot can change the order total and freight. Load the complete
+	// request only once, after all writes in this transaction have succeeded.
+	if fees != nil && cmd.FulfillmentMode != "" {
+		if err := r.SaveFulfillmentOrderFeesTx(ctx, tx, cmd.CustomerID, order.OrderID, requestID, cmd.FulfillmentMode, *fees, cmd.Actor); err != nil {
+			return app.MiniDirectShipRequest{}, err
+		}
 	}
 	return r.loadMiniDirectShipRequest(ctx, tx, cmd.CustomerID, requestID)
 }

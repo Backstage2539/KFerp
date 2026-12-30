@@ -814,7 +814,7 @@ type Repository interface {
 
 type CustomerSalesService interface {
 	SaveOrder(context.Context, salesapp.SaveOrderCommand) (salesapp.SaveOrderResult, error)
-	CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error)
+	CustomerOrderCatalog(context.Context, salesapp.CustomerOrderCatalogQuery) (salesapp.OrderFormData, error)
 }
 
 type Service struct {

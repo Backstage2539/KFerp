@@ -531,6 +531,10 @@ func (s *Service) miniDirectShipRepository() (MiniDirectShipRepository, error) {
 	return repo, nil
 }
 
+func (q MiniDirectShipCatalogQuery) includesPurchaseProcessing() bool {
+	return q.UsageCode == "product_order" || q.editOnDemand && q.FulfillmentMode == "on_demand"
+}
+
 func (s *Service) MiniDirectShipCatalog(ctx context.Context, query MiniDirectShipCatalogQuery) (MiniDirectShipCatalog, error) {
 	if query.CustomerID <= 0 {
 		return MiniDirectShipCatalog{}, fmt.Errorf("customer required")
@@ -614,7 +618,10 @@ func (s *Service) MiniDirectShipCatalog(ctx context.Context, query MiniDirectShi
 		for _, table := range tables {
 			ids = append(ids, table.ID)
 		}
-		form, formErr := s.sales.CustomerOrderCatalog(ctx, query.CustomerID, ids)
+		form, formErr := s.sales.CustomerOrderCatalog(ctx, salesapp.CustomerOrderCatalogQuery{
+			CustomerID: query.CustomerID, PublicationIDs: ids,
+			IncludePurchaseProcessing: query.includesPurchaseProcessing(),
+		})
 		if formErr != nil {
 			return MiniDirectShipCatalog{}, formErr
 		}
@@ -667,7 +674,7 @@ func (s *Service) MiniOrderPriceTablePreview(ctx context.Context, query MiniOrde
 	for _, table := range tables {
 		ids = append(ids, table.ID)
 	}
-	form, err := s.sales.CustomerOrderCatalog(ctx, query.CustomerID, ids)
+	form, err := s.sales.CustomerOrderCatalog(ctx, salesapp.CustomerOrderCatalogQuery{CustomerID: query.CustomerID, PublicationIDs: ids})
 	if err != nil {
 		return MiniOrderPriceTablePreview{}, err
 	}
@@ -844,7 +851,9 @@ func (s *Service) pricePreparedMiniDirectShipOrder(ctx context.Context, prepared
 		}
 		return items, 0, nil
 	}
-	form, err := s.sales.CustomerOrderCatalog(ctx, prepared.Command.CustomerID, prepared.SelectedPriceTableIDs)
+	form, err := s.sales.CustomerOrderCatalog(ctx, salesapp.CustomerOrderCatalogQuery{
+		CustomerID: prepared.Command.CustomerID, PublicationIDs: prepared.SelectedPriceTableIDs,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1122,7 +1131,7 @@ func miniDirectShipCatalogFromSales(query MiniDirectShipCatalogQuery, tables []M
 				specRow["sku_id"] = option.ParentProductID
 				specRow["bom_spec_id"] = option.BomSpecID
 				specRow["bom_variant_id"] = option.BomVariantID
-				if (query.UsageCode == "product_order" || query.editOnDemand && query.FulfillmentMode == "on_demand") && option.PurchaseProcessing != nil {
+				if query.includesPurchaseProcessing() && option.PurchaseProcessing != nil {
 					specRow["purchase_processing"] = option.PurchaseProcessing
 				}
 				specRow["spec_code"] = option.SpecCode

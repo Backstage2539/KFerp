@@ -83,6 +83,10 @@ func (r Repository) EmployeeEntryRevision(ctx context.Context, part string, cust
 }
 
 func (r Repository) EmployeeEntryData(ctx context.Context, part string, customerID int64) (salesapp.OrderFormData, error) {
+	return r.orderEntryData(ctx, part, customerID, true)
+}
+
+func (r Repository) orderEntryData(ctx context.Context, part string, customerID int64, includePurchaseProcessing bool) (salesapp.OrderFormData, error) {
 	if part == "base" {
 		return r.employeeEntryBase(ctx)
 	}
@@ -105,17 +109,17 @@ func (r Repository) EmployeeEntryData(ctx context.Context, part string, customer
 		return data, err
 	}
 	data.ProductBOMSpecOptions, err = r.fetchOrderBOMSpecOptions(ctx)
-	if err == nil {
+	if err == nil && includePurchaseProcessing {
 		err = r.PopulatePurchaseProcessingOptions(ctx, customerID, data.ProductBOMSpecOptions)
 	}
 	return data, err
 }
 
 // CustomerOrderCatalog loads the publications explicitly selected for one customer's order.
-func (r Repository) CustomerOrderCatalog(ctx context.Context, customerID int64, publicationIDs []int64) (salesapp.OrderFormData, error) {
-	if len(publicationIDs) == 0 {
+func (r Repository) CustomerOrderCatalog(ctx context.Context, query salesapp.CustomerOrderCatalogQuery) (salesapp.OrderFormData, error) {
+	if len(query.PublicationIDs) == 0 {
 		return salesapp.OrderFormData{}, fmt.Errorf("customer order requires a bound price table")
 	}
-	r.entryPublicationIDs = publicationIDs
-	return r.EmployeeEntryData(ctx, "catalog", customerID)
+	r.entryPublicationIDs = query.PublicationIDs
+	return r.orderEntryData(ctx, "catalog", query.CustomerID, query.IncludePurchaseProcessing)
 }

@@ -421,7 +421,7 @@ func TestPR703ConfiguredModeCancellationAndSourceDependencyGuards(t *testing.T) 
 	if e != nil {
 		t.Fatal(e)
 	}
-	request, e := repo.recordMiniDirectShipOrderTx(ctx, tx, app.PreparedMiniDirectShipOrder{Command: cmd, RequestHash: "CANCEL-HASH"}, order)
+	request, e := repo.recordMiniDirectShipOrderTx(ctx, tx, app.PreparedMiniDirectShipOrder{Command: cmd, RequestHash: "CANCEL-HASH"}, order, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
