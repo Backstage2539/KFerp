@@ -19,7 +19,7 @@
           <template v-if="mode === 'issued'"><th>费用类型</th><th>单号</th></template>
           <th v-else :colspan="mode === 'preview' ? 3 : 2">订单号 / 费用项目</th>
           <template v-if="mode === 'issued'">
-            <th class="amount">出账金额</th><th class="amount">出账后已收</th><th class="amount">当前未收</th>
+            <th class="amount">出账金额</th><th class="amount">{{ issuedReceivedLabel }}</th><th class="amount">{{ issuedDueLabel }}</th>
           </template>
           <template v-else-if="mode === 'unbilled'">
             <th class="amount">应收</th><th class="amount">已收</th><th class="amount">未收</th><th>{{ canBill ? '状态 / 操作' : '确认状态' }}</th>
@@ -66,6 +66,7 @@
             <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing' && !financeOnly" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
             <button v-else-if="linkedOrder(line)" type="button" @click="$emit('open-order', { id: linkedOrder(line) })">{{ sourceNumber(line) }}</button>
             <span v-else>{{ sourceNumber(line) }}</span>
+            <small v-if="showBillSource && line.source_settlement_no">来源 {{ line.source_settlement_no }}</small>
             <small v-if="mode === 'unbilled' && !line.processing_items?.length && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
           </td>
           <td v-if="mode === 'preview' && !line.orderItems" data-label="费用名称" class="description" :class="{ redundant: !line.description || line.description === chargeTypeLabel(line.charge_type) }">{{ line.description || chargeTypeLabel(line.charge_type) }}</td>
@@ -84,8 +85,8 @@
               {{ moneyFromCents(line.amount_cents) }}
               <small v-if="line.adjustment_cents > 0" class="credit">已冲减 ¥{{ moneyFromCents(line.adjustment_cents) }}</small>
             </td>
-            <td data-label="出账后已收" class="amount">{{ moneyFromCents(line.received_cents) }}</td>
-            <td data-label="当前未收" class="amount balance">{{ moneyFromCents(line.due_cents) }}</td>
+            <td :data-label="issuedReceivedLabel" class="amount">{{ moneyFromCents(line.received_cents) }}</td>
+            <td :data-label="issuedDueLabel" class="amount balance">{{ moneyFromCents(line.due_cents) }}</td>
           </template>
           <template v-else>
             <td data-label="应收" class="amount">{{ moneyFromCents(line.receivable_cents) }}</td>
@@ -230,6 +231,8 @@ import { fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-op
 
 const props = defineProps({
   mode: { type: String, required: true },
+  showBillSource: Boolean,
+  mergedSource: Boolean,
   lines: { type: Array, default: () => [] },
   chargeTypeLabel: { type: Function, required: true },
   loading: Boolean,
@@ -239,6 +242,8 @@ const props = defineProps({
 })
 defineEmits(['select-order', 'open-order', 'open-processing','preview-work','edit-work'])
 
+const issuedReceivedLabel = computed(() => props.mergedSource ? '合并时已收' : '出账后已收')
+const issuedDueLabel = computed(() => props.mergedSource ? '合并时未收' : '当前未收')
 const displayLines = computed(() => props.mode === 'issued' ? props.lines : groupBillingOrderLines(props.lines))
 const expandable = computed(() => displayLines.value.filter(canExpand))
 const selections = computed(() => {

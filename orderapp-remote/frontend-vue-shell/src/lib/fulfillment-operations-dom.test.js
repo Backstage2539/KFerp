@@ -637,6 +637,11 @@ for (const customerAccountActor of [false, true]) test(`${customerAccountActor ?
     assert.deepEqual([...workspace.querySelectorAll('tbody .line-summary')].map(row => row.querySelector('td:not(:has(input))').textContent), ['2026-11-04', '2026-11-15'])
     button('已出账').click()
     await flush()
+    if (customerAccountActor) {
+      assert.equal(workspace.querySelector('.issued-list input[type=checkbox]'), null)
+      assert.equal(workspace.querySelector('option[value=merged]'), null)
+      assert.equal(button('合并账单'), undefined)
+    }
     const issued = requests.findLast(url => url.pathname === root + '/bills').searchParams
     assert.ok(!issued.has('date_from') && !issued.has('date_to'))
     assert.equal(issued.get('order_date_sort'), 'desc')
@@ -2615,4 +2620,170 @@ for (const mode of ['unbilled', 'preview']) test(mode + ' 同订单不同服务�
   assert.match(groups[0].rows[2].textContent, /人工调整.*调整后 ¥3.00/)
   assert.equal(groups[0].querySelectorAll('.fee-basis').length, 2)
   assert.doesNotMatch(groups[0].textContent, /V99/)
+})
+
+test('合并账单跨页勾选、核对冲减和来源，预览过期时不提交，确认生成新单，原单只读', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const bills = [17610, 120410, 103200, 0].map((due, i) => ({
+    batch_id: i + 1, settlement_no: 'CB-T' + (i + 1), customer_id: 8, status: due ? 'confirmed' : 'paid',
+    total_amount_cents: [17610, 223610, 103200, 11010][i], current_received_cents: due ? 0 : 11010,
+    adjustment_cents: i === 1 ? 103200 : 0, current_due_amount_cents: due,
+  }))
+  const requests = []
+  let completeLate, mergedBill
+  const archived = { ...bills[0], status: 'merged', merged_into_id: 11, merged_into_no: 'CB-NEW', payment_reversible: true }
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const { pathname: path, searchParams } = new URL(url)
+    requests.push({ path, searchParams, method: init.method || 'GET', body: init.body })
+    if (path.endsWith('/overview')) return response({ customer_id: 8, customer_name: '测试客户', capabilities: ['settlement'], operations: {}, assets: [] })
+    if (path.endsWith('/customers')) return response({ customers: [{ id: 8, name: '测试客户' }] })
+    if (path.endsWith('/billing/bills')) {
+      const page = Number(searchParams.get('page'))
+      if (searchParams.get('status') === 'merged') return response({ rows: [archived], total: 1, page })
+      if (mergedBill) return response({ rows: [mergedBill], total: 1, page })
+      return response({ rows: page === 1 ? bills.slice(0, 2) : bills.slice(2), total: 27, page })
+    }
+    if (path.endsWith('/bills/merged')) {
+      const payload = response({
+        batch_id: 0, status: 'merge_preview', customer_id: 8, customer_name: '测试客户', merged_bills: bills.slice(0, 3),
+        total_amount_cents: 344420, adjustment_cents: 103200, current_received_cents: 0, current_due_amount_cents: 241220, merge_version: 'v1',
+        lines: [1, 2].map(i => ({ id: i, source_no: 'SO-' + i, source_settlement_no: 'CB-T' + i, occurred_at: '2026-12-0' + i, charge_type: 'shipping', due_cents: 500 })),
+      })
+      if (requests.filter(r => r.path.endsWith('/bills/merged')).length === 1) return new Promise(resolve => { completeLate = () => resolve(payload) })
+      return payload
+    }
+    if (path.endsWith('/bills/merge')) {
+      mergedBill = { ...bills[0], batch_id: 11, settlement_no: 'CB-NEW', merged_bills: bills.slice(0, 3), current_due_amount_cents: 241220 }
+      return response(mergedBill)
+    }
+    if (path.endsWith('/bills/1')) return response(archived)
+    if (path.endsWith('/bills/11')) return response(mergedBill)
+    return response({ rows: [], modes: [] })
+  })
+  t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  await flush()
+  const click = async el => { el.click(); await flush() }
+  for (const label of ['费用', '已出账']) await click(button(label))
+  const all = () => document.querySelector('.issued-list thead input')
+  const rows = () => document.querySelectorAll('.issued-list tbody input')
+  assert.ok(all())
+  assert.ok(button('合并账单').disabled)
+  await click(rows()[0])
+  assert.ok(all().indeterminate)
+  assert.ok(button('合并账单').disabled)
+  await click(all())
+  assert.ok(all().checked)
+  assert.equal(button('合并账单').disabled, false)
+  await click(button('下一页'))
+  assert.equal(all().checked, false)
+  assert.ok(rows()[1].disabled)
+  await click(all())
+  assert.match(document.querySelector('.bill-merge-tools').textContent, /已选 3 张.*2412.20/)
+  await click(button('合并账单'))
+  const filter = document.querySelector('.billing-workspace .billing-filters select')
+  const changeFilter = async value => {
+    filter.value = value
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+  }
+  await changeFilter('unpaid')
+  completeLate()
+  await flush()
+  assert.equal(document.querySelector('.billing-bill-drawer'), null)
+  assert.ok(button('合并账单').disabled)
+  assert.ok([...rows()].every(r => !r.checked))
+  await click(all())
+  await click(button('下一页'))
+  await click(all())
+  await click(button('合并账单'))
+  const drawer = document.querySelector('.billing-bill-drawer')
+  assert.match(drawer.textContent, /合并账单/)
+  assert.match(drawer.querySelector('.billing-bill-summary').textContent, /原出账 ¥3444.20.*已冲减 ¥1032.00.*未收 ¥2412.20/)
+  assert.match(drawer.querySelector('.bill-merge-sources').textContent, /CB-T1.*CB-T2.*CB-T3/)
+  assert.match(drawer.querySelector('.line-summary').textContent, /CB-T1/)
+  assert.doesNotMatch([...drawer.querySelectorAll('button')].map(b => b.textContent).join(' '), /标记已收清|撤销收款|保存公章设置|下载费用 PDF/)
+  await click(button('倒序'))
+  assert.match(drawer.querySelector('.line-summary').textContent, /CB-T2/)
+  assert.ok(requests.every(r => r.method === 'GET' && !r.path.includes('pdf-settings')))
+  const confirm = button('确认合并')
+  confirm.click()
+  confirm.click()
+  await flush()
+  const posted = requests.filter(r => r.method === 'POST')
+  assert.equal(posted.length, 1)
+  const payload = JSON.parse(posted[0].body)
+  assert.equal(payload.merge_version, 'v1')
+  assert.deepEqual(payload.bill_ids, [1, 2, 3])
+  assert.ok(payload.idempotency_key)
+  const currentDrawer = () => document.querySelector('.billing-bill-drawer')
+  const close = () => click([...currentDrawer().querySelectorAll('button')].find(b => b.textContent.trim() === '关闭'))
+  assert.match(currentDrawer().textContent, /CB-NEW/)
+  assert.match(currentDrawer().textContent, /标记已收清/)
+  assert.match(currentDrawer().textContent, /下载费用 PDF/)
+  await close()
+  assert.equal(rows()[0].disabled, false, '未收清的新单可继续合并补单')
+  assert.equal(rows()[0].checked, false)
+  await changeFilter('merged')
+  assert.equal(button('合并账单'), undefined)
+  assert.doesNotMatch(document.querySelector('.issued-list').textContent, /标记已收清|撤销收款/)
+  await click(button('费用明细'))
+  assert.match(currentDrawer().textContent, /CB-NEW/)
+  assert.match(currentDrawer().querySelector('.issued-table thead').textContent, /合并时已收.*合并时未收/)
+  assert.doesNotMatch(currentDrawer().textContent, /标记已收清|撤销收款|保存公章设置|下载费用 PDF/)
+  await click([...currentDrawer().querySelectorAll('button')].find(b => b.textContent.includes('CB-NEW')))
+  assert.match(currentDrawer().textContent, /下载费用 PDF/)
+})
+
+test('合并账单预览及提交遇到冲突后清空勾选，网络重试沿用同一幂等键，权限变化关闭预览', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const bills = [1, 2].map(batch_id => ({ batch_id, customer_id: 8, settlement_no: 'CB-' + batch_id, status: 'confirmed', current_due_amount_cents: 500 }))
+  const conflict = () => new Response(JSON.stringify({ error: '账单已变化' }), { status: 409 })
+  const actor = ref({ permissions: ['stock.write'] })
+  const submits = []
+  let version = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/overview')) return response({ customer_id: 8, capabilities: ['settlement'] })
+    if (path.endsWith('/billing/bills')) return response({ rows: bills, total: 2, page: 1 })
+    if (path.endsWith('/bills/merged')) {
+      if (++version === 1) return conflict()
+      return response({ status: 'merge_preview', customer_id: 8, merged_bills: bills, merge_version: 'v' + version })
+    }
+    if (path.endsWith('/bills/merge')) {
+      submits.push(JSON.parse(init.body))
+      if (submits.length === 1) throw new Error('连接中断')
+      return conflict()
+    }
+    return response({ rows: [], modes: [] })
+  })
+  const app = createApp({ render: () => h(component, { customerContextId: 8, actor: actor.value }) })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  const click = async el => { el.click(); await flush() }
+  await flush()
+  for (const name of ['费用', '已出账']) await click(button(name))
+  const select = () => document.querySelector('.issued-list thead input')
+  const preview = async () => { await click(select()); await click(button('合并账单')) }
+  await preview()
+  assert.equal(select().checked, false)
+  assert.match(document.body.textContent, /账单已变化/)
+  await preview()
+  await click(button('确认合并'))
+  assert.match(document.querySelector('.merge-confirm').textContent, /连接中断/)
+  await click(button('确认合并'))
+  assert.equal(submits.length, 2)
+  assert.deepEqual(submits[0], submits[1])
+  assert.equal(select().checked, false)
+  assert.equal(button('确认合并'), undefined)
+  await preview()
+  actor.value = { permissions: ['stock.read'] }
+  await flush()
+  assert.equal(button('确认合并'), undefined)
+  assert.equal(button('合并账单'), undefined)
+  assert.equal(select(), null)
 })

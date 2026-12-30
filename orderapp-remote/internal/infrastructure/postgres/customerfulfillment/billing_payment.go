@@ -345,7 +345,7 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 				return app.BillingBill{}, e
 			}
 			receivable := currentBill.TotalAmountCents
-			if len(shippingDueByOrder) > 0 && currentBill.AdjustmentCents > 0 {
+			if len(currentBill.MergedBills) > 0 || (len(shippingDueByOrder) > 0 && currentBill.AdjustmentCents > 0) {
 				// A corrected original-freight bill keeps the original goods
 				// snapshot internally. Report the net bill on its receipt.
 				receivable = currentBill.ReceivedCents + currentBill.DueAmountCents

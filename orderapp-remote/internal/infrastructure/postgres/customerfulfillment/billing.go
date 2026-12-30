@@ -280,7 +280,12 @@ func pageBillingCharges(rows []app.BillingCharge, page, limit int) app.BillingPa
 }
 
 func (r *Repository) BillingSummary(ctx context.Context, customerID int64) (app.BillingTotals, error) {
-	charges, err := r.loadUnbilledCharges(ctx, r.pool, app.BillingQuery{CustomerID: customerID, Page: 1, Limit: 200})
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return app.BillingTotals{}, err
+	}
+	defer tx.Rollback(ctx)
+	charges, err := r.loadUnbilledCharges(ctx, tx, app.BillingQuery{CustomerID: customerID, Page: 1, Limit: 200})
 	if err != nil {
 		return app.BillingTotals{}, err
 	}
@@ -289,7 +294,7 @@ func (r *Repository) BillingSummary(ctx context.Context, customerID int64) (app.
 		totals.UnbilledCents += row.DueCents
 	}
 	var ids []int64
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id FROM %s.customer_settlement_batches WHERE customer_id=$1 AND status IN('confirmed','paid','settled') AND COALESCE(processing_billing_run_id,0)=0`, r.schema), customerID)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id FROM %s.customer_settlement_batches WHERE customer_id=$1 AND status IN('confirmed','paid','settled') AND COALESCE(processing_billing_run_id,0)=0`, r.schema), customerID)
 	if err != nil {
 		return totals, err
 	}
@@ -307,7 +312,7 @@ func (r *Repository) BillingSummary(ctx context.Context, customerID int64) (app.
 		return totals, err
 	}
 	for _, id := range ids {
-		bill, err := r.GetIssuedBill(ctx, customerID, id)
+		bill, err := r.getIssuedBill(ctx, tx, customerID, id, nil)
 		if err != nil {
 			return totals, err
 		}
@@ -318,7 +323,12 @@ func (r *Repository) BillingSummary(ctx context.Context, customerID int64) (app.
 }
 
 func (r *Repository) ListIssuedBills(ctx context.Context, query app.BillingQuery) (app.BillingBillsPage, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT id FROM %s.customer_settlement_batches WHERE customer_id=$1 AND status IN('confirmed','paid','settled') AND COALESCE(processing_billing_run_id,0)=0 AND ($2='' OR (COALESCE(confirmed_at,created_at) AT TIME ZONE 'Asia/Shanghai')::date >= NULLIF($2,'')::date) AND ($3='' OR (COALESCE(confirmed_at,created_at) AT TIME ZONE 'Asia/Shanghai')::date <= NULLIF($3,'')::date) ORDER BY COALESCE(confirmed_at,created_at) DESC,id DESC`, r.schema), query.CustomerID, query.DateFrom, query.DateTo)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return app.BillingBillsPage{}, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT id FROM %s.customer_settlement_batches WHERE customer_id=$1 AND (($4 AND status='merged') OR (NOT $4 AND status IN('confirmed','paid','settled'))) AND COALESCE(processing_billing_run_id,0)=0 AND ($2='' OR (COALESCE(confirmed_at,created_at) AT TIME ZONE 'Asia/Shanghai')::date >= NULLIF($2,'')::date) AND ($3='' OR (COALESCE(confirmed_at,created_at) AT TIME ZONE 'Asia/Shanghai')::date <= NULLIF($3,'')::date) ORDER BY COALESCE(confirmed_at,created_at) DESC,id DESC`, r.schema), query.CustomerID, query.DateFrom, query.DateTo, query.Status == "merged")
 	if err != nil {
 		return app.BillingBillsPage{}, err
 	}
@@ -338,7 +348,7 @@ func (r *Repository) ListIssuedBills(ctx context.Context, query app.BillingQuery
 	}
 	out := make([]app.BillingBill, 0, len(ids))
 	for _, id := range ids {
-		bill, err := r.GetIssuedBill(ctx, query.CustomerID, id)
+		bill, err := r.getIssuedBill(ctx, tx, query.CustomerID, id, nil)
 		if err != nil {
 			return app.BillingBillsPage{}, err
 		}
@@ -363,19 +373,36 @@ func (r *Repository) ListIssuedBills(ctx context.Context, query app.BillingQuery
 	if end > len(out) {
 		end = len(out)
 	}
-	return app.BillingBillsPage{Rows: out[start:end], Total: len(out), Page: page, Limit: limit, Summary: app.SummarizeIssuedBills(out)}, nil
+	summary := app.SummarizeIssuedBills(out)
+	if query.Status == "merged" {
+		summary = app.IssuedBillSummary{Count: len(out)}
+	}
+	return app.BillingBillsPage{Rows: out[start:end], Total: len(out), Page: page, Limit: limit, Summary: summary}, nil
 }
 
 func (r *Repository) GetIssuedBill(ctx context.Context, customerID, batchID int64) (app.BillingBill, error) {
-	return r.getIssuedBill(ctx, r.pool, customerID, batchID, nil)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return app.BillingBill{}, err
+	}
+	defer tx.Rollback(ctx)
+	return r.getIssuedBill(ctx, tx, customerID, batchID, nil)
 }
 
 func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, customerID, batchID int64, receipts map[int64]int64) (app.BillingBill, error) {
 	var out app.BillingBill
 	var total int64
-	err := query.QueryRow(ctx, fmt.Sprintf(`SELECT b.settlement_no,COALESCE(to_char(b.period_from,'YYYY-MM-DD'),''),COALESCE(to_char(b.period_to,'YYYY-MM-DD'),''),b.status,round(b.total_amount*100)::bigint,COALESCE(to_char(COALESCE(b.confirmed_at,b.created_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),''),COALESCE(c.name,'') FROM %s.customer_settlement_batches b LEFT JOIN %s.customers c ON c.id=b.customer_id WHERE b.id=$1 AND b.customer_id=$2 AND b.status IN('confirmed','paid','settled') AND COALESCE(b.processing_billing_run_id,0)=0`, r.schema, r.schema), batchID, customerID).Scan(&out.SettlementNo, &out.PeriodFrom, &out.PeriodTo, &out.Status, &total, &out.IssuedAt, &out.CustomerName)
+	var mergeInfo, archived []byte
+	err := query.QueryRow(ctx, fmt.Sprintf(`SELECT b.settlement_no,COALESCE(to_char(b.period_from,'YYYY-MM-DD'),''),COALESCE(to_char(b.period_to,'YYYY-MM-DD'),''),b.status,round(b.total_amount*100)::bigint,COALESCE(to_char(COALESCE(b.confirmed_at,b.created_at) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI'),''),COALESCE(c.name,''),b.merge_info,b.merged_snapshot FROM %s.customer_settlement_batches b LEFT JOIN %s.customers c ON c.id=b.customer_id WHERE b.id=$1 AND b.customer_id=$2 AND b.status IN('confirmed','paid','settled','merged') AND COALESCE(b.processing_billing_run_id,0)=0`, r.schema, r.schema), batchID, customerID).Scan(&out.SettlementNo, &out.PeriodFrom, &out.PeriodTo, &out.Status, &total, &out.IssuedAt, &out.CustomerName, &mergeInfo, &archived)
 	if err != nil {
 		return out, err
+	}
+	if out.Status == "merged" {
+		var snapshot app.BillingBill
+		if json.Unmarshal(archived, &snapshot) != nil || snapshot.CustomerID != customerID || snapshot.BatchID != batchID || snapshot.Status != "merged" || snapshot.MergedIntoID <= 0 {
+			return out, fmt.Errorf("原账单合并记录不完整，请核对")
+		}
+		return snapshot, nil
 	}
 	lines, err := listSettlementLines(ctx, query, r.schema, customerID, batchID)
 	if err != nil {
@@ -383,6 +410,16 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 	}
 	if err = r.hydrateBillingLineDetails(ctx, query, customerID, lines); err != nil {
 		return out, err
+	}
+	if len(mergeInfo) > 0 {
+		var info billMergeInfo
+		if err = json.Unmarshal(mergeInfo, &info); err != nil {
+			return out, err
+		}
+		out.MergedBills = info.Sources
+		for i := range lines {
+			lines[i].SourceSettlementNo = info.LineOrigins[lines[i].ID]
+		}
 	}
 	for i := range lines {
 		line := &lines[i]
@@ -1002,7 +1039,7 @@ func (r *Repository) GetBillingPDFSettings(ctx context.Context, customerID, sett
 		return app.BillingPDFSettings{}, err
 	}
 	if !hasSavedSettings && relationExists(ctx, r.pool, r.schema+".sales_order_settings") {
-		if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(seal_asset_id,0) FROM %s.sales_order_settings WHERE id=1`, r.schema)).Scan(&out.SealAssetID); err != nil {
+		if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE((SELECT seal_asset_id FROM %s.sales_order_settings WHERE id=1),0)`, r.schema)).Scan(&out.SealAssetID); err != nil {
 			return app.BillingPDFSettings{}, err
 		}
 	}

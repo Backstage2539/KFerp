@@ -33,6 +33,15 @@ export function fetchCustomerIssuedBills(customerId, options = {}) {
   return apiGet(`${root(customerId, options.customerPortal)}/bills${queryString(options)}`)
 }
 
+export function fetchMergedCustomerBill(customerId, billIds, orderDateSort) {
+  const params = new URLSearchParams({ bill_ids: billIds.join(','), order_date_sort: orderDateSort || 'asc' })
+  return apiGet(`${root(customerId)}/bills/merged?${params}`)
+}
+
+export function mergeCustomerBills(customerId, payload) {
+  return apiSend(`${root(customerId)}/bills/merge`, { body: payload })
+}
+
 export function previewCustomerBill(customerId, payload) {
   return apiSend(`/api/customer-fulfillment/${Number(customerId)}/settlements/preview`, { body: payload })
 }

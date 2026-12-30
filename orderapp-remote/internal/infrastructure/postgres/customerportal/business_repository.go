@@ -2332,7 +2332,7 @@ func (r Repository) listSettlementBatches(ctx context.Context, customerID int64,
 		       status, to_char(total_amount, 'FM999999990.00'), COALESCE(to_char(confirmed_at,'YYYY-MM-DD HH24:MI'), ''),
 		       COALESCE(to_char(paid_at,'YYYY-MM-DD HH24:MI'), ''), to_char(created_at,'YYYY-MM-DD HH24:MI')
 		FROM %s.customer_settlement_batches
-		WHERE customer_id=$1
+		WHERE customer_id=$1 AND status<>'merged'
 		ORDER BY created_at DESC, id DESC
 		LIMIT $2
 	`, r.schema), customerID, limit)

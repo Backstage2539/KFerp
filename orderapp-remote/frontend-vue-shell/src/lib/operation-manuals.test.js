@@ -126,3 +126,13 @@ test('履约运营台手册区分代发服务费的现行规则和正式账单',
   assert.match(text, /0 元.*不计入应收/)
   assert.doesNotMatch(text, /默认变更仅用于后续新订单|历史订单沿用原费用快照/)
 })
+
+test('履约手册覆盖补单后的合并、原账单、新账单与收款', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const file = manualDocNameForView('customerFulfillmentManual')
+  const markdown = await readFile(new URL(`../../../docs/${file}`, import.meta.url), 'utf8')
+  const section = markdown.split('### 补单后合并账单')[1]?.split('###')[0] || ''
+  assert.match(section, /已出账.*合并账单/)
+  assert.match(section, /确认合并.*新账单/)
+  assert.match(section, /已合并原单.*收款/)
+})

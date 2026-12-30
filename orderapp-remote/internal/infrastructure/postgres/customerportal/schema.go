@@ -200,6 +200,13 @@ CREATE TABLE IF NOT EXISTS %[1]s.customer_settlement_payment_order_audit_refs (
  order_id BIGINT NOT NULL, order_audit_id BIGINT NOT NULL, PRIMARY KEY(payment_id,order_audit_id)
 );
 ALTER TABLE %[1]s.customer_settlement_batches ADD COLUMN IF NOT EXISTS processing_billing_run_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE %[1]s.customer_settlement_batches
+ ADD COLUMN IF NOT EXISTS merge_key TEXT,
+ ADD COLUMN IF NOT EXISTS merge_info JSONB,
+ ADD COLUMN IF NOT EXISTS merged_into_id BIGINT REFERENCES %[1]s.customer_settlement_batches(id),
+ ADD COLUMN IF NOT EXISTS merged_snapshot JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS customer_settlement_merge_key_uq
+ ON %[1]s.customer_settlement_batches(customer_id,merge_key) WHERE merge_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS %[1]s.customer_settlement_bill_pdf_settings (
 	customer_id BIGINT NOT NULL REFERENCES %[1]s.customers(id) ON DELETE CASCADE,
 	settlement_id BIGINT NOT NULL REFERENCES %[1]s.customer_settlement_batches(id) ON DELETE CASCADE,

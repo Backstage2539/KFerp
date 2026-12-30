@@ -152,3 +152,19 @@ test('按订单真实标识汇总，不能按单号合并独立费用、加工�
   assert.deepEqual(billingSelectionTotals([goods, fee, others[1]]), { orders: 1, cents: 5200 })
   assert.equal(groupBillingOrderLines([{ ...goods, detail: null }])[0].order_id, 61)
 })
+
+test('合并账单仅允许未收清的有效履约账单，原单和预览不再显示收款入口', async () => {
+  const { canMergeBill, isMergedSource } = await import('./customer-billing.js')
+  const issued = { status: 'confirmed', batch_id: 53, current_due_amount_cents: 11, current_received_cents: 10, payment_reversible: true }
+  assert.ok(canMergeBill(issued))
+  assert.ok(canMergeBill({ ...issued, merged_bills: [{ batch_id: 51 }, { batch_id: 52 }] }))
+  for (const props of [{ status: 'merged' }, { merged_into_id: 23 }, { status: 'merge_preview' }]) {
+    const row = { ...issued, ...props }
+    assert.equal(canMergeBill(row), false)
+    assert.equal(billPaymentAction(row), '')
+    assert.equal(isMergedSource(row), props.status !== 'merge_preview')
+  }
+  for (const props of [{ status: 'paid' }, { status: 'settled' }, { batch_id: 0 }, { current_due_amount_cents: 0 }]) {
+    assert.equal(canMergeBill({ ...issued, ...props }), false)
+  }
+})

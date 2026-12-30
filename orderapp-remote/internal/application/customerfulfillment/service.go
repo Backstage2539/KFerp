@@ -174,9 +174,13 @@ type BillingTotals struct {
 }
 
 type BillingBill struct {
-	PaymentReversalReason    string `json:"payment_reversal_reason,omitempty"`
-	PaymentAdditionalAllowed bool   `json:"payment_additional_allowed"`
-	AdjustmentCents          int64  `json:"adjustment_cents"`
+	MergedBills              []BillingBill `json:"merged_bills,omitempty"`
+	MergeVersion             string        `json:"merge_version,omitempty"`
+	MergedIntoID             int64         `json:"merged_into_id,omitempty"`
+	MergedIntoNo             string        `json:"merged_into_no,omitempty"`
+	PaymentReversalReason    string        `json:"payment_reversal_reason,omitempty"`
+	PaymentAdditionalAllowed bool          `json:"payment_additional_allowed"`
+	AdjustmentCents          int64         `json:"adjustment_cents"`
 	SettlementResult
 	CustomerName      string           `json:"customer_name"`
 	Status            string           `json:"status"`
@@ -658,6 +662,7 @@ type SettlementResult struct {
 }
 
 type SettlementLineSummary struct {
+	SourceSettlementNo  string             `json:"source_settlement_no,omitempty"`
 	CashReceivedCents   int64              `json:"cash_received_cents,omitempty"`
 	SettledOutCents     int64              `json:"settled_out_cents,omitempty"`
 	AdjustmentCents     int64              `json:"adjustment_cents,omitempty"`

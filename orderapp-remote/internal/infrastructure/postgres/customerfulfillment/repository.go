@@ -5841,7 +5841,7 @@ func (r *Repository) listSettlements(ctx context.Context, customerID int64) ([]a
 			status,
 			ROUND(total_amount * 100)::bigint
 		FROM %s.customer_settlement_batches
-		WHERE customer_id=$1
+		WHERE customer_id=$1 AND status<>'merged'
 		ORDER BY created_at DESC, id DESC
 		LIMIT 100
 	`, r.schema), customerID)

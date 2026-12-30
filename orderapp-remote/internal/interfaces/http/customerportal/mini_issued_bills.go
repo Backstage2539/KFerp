@@ -50,6 +50,9 @@ func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfi
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
+		for i := range rows.Rows {
+			rows.Rows[i] = rows.Rows[i].CustomerCopy()
+		}
 		return c.JSON(200, rows)
 	})
 	e.GET("/api/mini/customer-issued-bills/:id", func(c echo.Context) error {
@@ -82,7 +85,10 @@ func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfi
 		if err != nil {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "账单不存在"})
 		}
-		bill = bill.OrderedLines(order)
+		if bill.Status == "merged" {
+			return c.JSON(409, map[string]string{"error": "此账单已合并，请刷新后查看新账单"})
+		}
+		bill = bill.CustomerCopy().OrderedLines(order)
 		if kind == "" {
 			return c.JSON(200, bill)
 		}

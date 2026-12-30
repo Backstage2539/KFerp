@@ -1,3 +1,9 @@
+### PR-874-ISSUED-BILL-MERGE
+
+- 分支 codex/issued-bill-merge-1231，Van 验收。在客户履约的已出账列表勾选多张同客户履约结算单，合并为新正式账单并导出，保留每张账单的收款及冲减。
+- DEV-PR874-MERGE 按原账单快照和实时余额核对，隔离不同客户。DEV-PR874-VIEW 统一勾选、确认、原单追溯和导出。
+- 隔离 PostgreSQL 10 项、Vue 2,481 项及构建通过。合并后收款及撤销、再次补单、原单历史和客户下载见 orderapp-remote/docs/acceptance/2026-12-31-issued-bill-merge.md。使用 scripts/verify_kferp.sh changed、backend、frontend 验证。交付目标为开发环境 ERP，保留小程序。产品待 Van 验收。
+
 ### PR-873-STOCK-BILL-FREIGHT
 
 - 分支 codex/bill-dispatch-details-1231，Van 验收。库存代发的费用展开和导出只展示收货地址、订单货物名称及规格，原单已计运费只收一次。

@@ -76,9 +76,18 @@ func (a api) issuedBills(c echo.Context) error {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
 	query.OrderDateSort = order
+	portal := strings.HasPrefix(c.Path(), "/api/customer-processing/portal/")
+	if portal && query.Status == "merged" {
+		return customerFulfillmentError(c, http.StatusForbidden, fmt.Errorf("无权查看已合并原单"))
+	}
 	row, err := a.svc.ListIssuedBills(c.Request().Context(), query)
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	if portal {
+		for i := range row.Rows {
+			row.Rows[i] = row.Rows[i].CustomerCopy()
+		}
 	}
 	return c.JSON(http.StatusOK, row)
 }
@@ -108,6 +117,13 @@ func (a api) issuedBill(c echo.Context) error {
 	bill, err := a.svc.GetIssuedBill(c.Request().Context(), customerID, billID)
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusNotFound, err)
+	}
+	portal := strings.HasPrefix(c.Path(), "/api/customer-processing/portal/")
+	if bill.Status == "merged" && (format != "" || portal) {
+		return customerFulfillmentError(c, http.StatusConflict, fmt.Errorf("此账单已合并，请使用新账单"))
+	}
+	if portal {
+		bill = bill.CustomerCopy()
 	}
 	bill = bill.OrderedLines(order)
 	if format == "" {

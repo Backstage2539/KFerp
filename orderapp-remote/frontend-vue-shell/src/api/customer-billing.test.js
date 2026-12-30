@@ -71,3 +71,28 @@ test('客户门户的已出账明细与导出沿用绑定账号路径及订单�
   assert.deepEqual(requests.map(url => url.pathname + url.search), ['', '.png', '.xlsx', '.pdf'].map(ext =>
     '/api/customer-processing/portal/fulfillment/billing/bills/91' + ext + '?order_date_sort=desc'))
 })
+
+test('合并账单预览只读，确认带账单 ID、版本和幂等键，原单单独筛选', async t => {
+  const { fetchMergedCustomerBill, mergeCustomerBills } = await import('./customer-billing.js')
+  const oldWindow = globalThis.window
+  globalThis.window = { location: { origin: 'https://erp.qacoohee.com' }, localStorage: { getItem: () => '' } }
+  t.after(() => { globalThis.window = oldWindow })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url: new URL(url), method: init.method || 'GET', body: init.body })
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  })
+  await fetchMergedCustomerBill(488, [91, 37], 'asc')
+  const payload = { bill_ids: [91, 37], merge_version: 'v1', idempotency_key: 'id-1' }
+  await mergeCustomerBills(488, payload)
+  await fetchCustomerIssuedBills(488, { status: 'merged' })
+  const [preview, confirm, merged] = requests
+  assert.equal(preview.method, 'GET')
+  assert.equal(preview.url.pathname, '/api/customer-fulfillment/488/billing/bills/merged')
+  assert.equal(preview.url.searchParams.get('bill_ids'), '91,37')
+  assert.equal(preview.url.searchParams.get('order_date_sort'), 'asc')
+  assert.equal(confirm.method, 'POST')
+  assert.equal(confirm.url.pathname, '/api/customer-fulfillment/488/billing/bills/merge')
+  assert.deepEqual(JSON.parse(confirm.body), payload)
+  assert.equal(merged.url.searchParams.get('status'), 'merged')
+})

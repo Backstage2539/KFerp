@@ -533,7 +533,7 @@ func customerStatementRevisionTx(ctx context.Context, tx pgx.Tx, schema string, 
 	var settlementNo, periodFrom, periodTo, total string
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT settlement_no,COALESCE(period_from::text,''),COALESCE(period_to::text,''),total_amount::text
-		FROM %s.customer_settlement_batches WHERE id=$1 AND customer_id=$2
+		FROM %s.customer_settlement_batches WHERE id=$1 AND customer_id=$2 AND status<>'merged'
 	`, schema), settlementID, customerID).Scan(&settlementNo, &periodFrom, &periodTo, &total); err != nil {
 		return "", err
 	}

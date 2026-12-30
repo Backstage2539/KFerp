@@ -75,9 +75,18 @@ export function isSelectableBillingRow(row) {
   return row?.confirmation_status !== 'pending_billing' && (amount === undefined || Number(amount) > 0)
 }
 
+export function isMergedSource(bill) {
+  return bill?.status === 'merged' || Number(bill?.merged_into_id) > 0
+}
+
+export function canMergeBill(bill) {
+  return !isMergedSource(bill) && bill?.status === 'confirmed' && Number(bill.current_due_amount_cents) > 0 && Number(bill.batch_id) > 0
+}
+
 // An approved resolution may reopen a receivable without reversing cash
 // already received. Legacy paid bills still require separate reconciliation.
 export function billPaymentAction(bill) {
+  if (isMergedSource(bill) || bill?.status === 'merge_preview') return ''
   if (bill?.status === 'confirmed' && Number(bill?.current_due_amount_cents || 0) > 0) return 'pay'
   if (bill?.payment_additional_allowed && Number(bill?.current_due_amount_cents || 0) > 0 && bill?.status === 'paid' && bill?.payment_reversible) return 'pay'
   if (bill?.payment_reversible) return 'reverse'

@@ -165,18 +165,44 @@
           :customer-id="normalizedCustomerId" :actor="actor" :customer-portal="customerAccountActor" @changed="refreshIssuedSummary" />
         <h3 v-if="!financeOnly && billingView === 'bills' && canViewIssuedWork">履约结算单</h3>
         <div v-if="!financeOnly && billingView === 'bills'" class="billing-filters">
-          <label><span>收款状态</span><select v-model="billStatusFilter" @change="loadBillingWorkspace(1)"><option value="all">全部账单</option><option value="unpaid">尚有未收</option><option value="paid">已收清</option></select></label>
+          <label><span>账单状态</span>
+            <select v-model="billStatusFilter" @change="sortBillList">
+              <option value="all">有效账单</option><option value="unpaid">尚有未收</option><option value="paid">已收清</option>
+              <option v-if="showBillHistory" value="merged">已合并原单</option>
+            </select>
+          </label>
           <label><span>最新订单日期</span>
             <select v-model="billListSort" aria-label="最新订单日期排序" @change="sortBillList">
               <option value="desc">倒序（从新到旧）</option><option value="asc">正序（从旧到新）</option>
             </select>
           </label>
           <span class="muted" aria-live="polite">{{ billingLoading ? '正在加载账单…' : `共 ${billTotal} 张账单` }}</span>
+          <div v-if="canSelectIssuedBills" class="bill-merge-tools">
+            <span v-if="mergeSelection.size" aria-live="polite">已选 {{ mergeSelection.size }} 张 · 未收 <strong>¥{{ moneyFromCents(mergeDueCents) }}</strong></span>
+            <span v-else class="muted">勾选 2 至 50 张未收清账单</span>
+            <button class="primary" type="button" :disabled="mergeSelection.size < 2 || mergeBusy" @click="previewBillMerge">{{ mergePreviewing ? '核对中…' : '合并账单' }}</button>
+          </div>
         </div>
         <div v-if="!financeOnly && billingView === 'bills'" class="table-scroll issued-list">
-          <table class="billing-table"><thead><tr><th>账单号</th><th>出账日期</th><th>费用期间</th><th>出账金额</th><th>已收</th><th>未收</th><th>状态</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="bill in issuedBills" :key="bill.batch_id" @dblclick="openIssuedBill(bill.batch_id)">
-              <td data-label="账单号">{{ bill.settlement_no }}</td>
+          <table class="billing-table" :class="{ 'select-issued': canSelectIssuedBills }"><thead><tr>
+            <th>
+              <label v-if="canSelectIssuedBills" class="issued-check">
+                <input type="checkbox" aria-label="全选本页可合并账单" :disabled="mergeBusy || !mergePage.rows.length"
+                  :checked="mergePage.checked" :indeterminate="mergePage.indeterminate" @change="toggleMergeBills(mergePage.rows, $event)" />
+                <span class="issued-header">账单号</span><span class="issued-mobile">全选本页可合并账单</span>
+              </label>
+              <template v-else>账单号</template>
+            </th><th>出账日期</th><th>费用期间</th><th>出账金额</th><th>已收</th><th>未收</th><th>状态</th><th>操作</th>
+          </tr></thead>
+            <tbody><tr v-for="bill in issuedBills" :key="bill.batch_id" :class="{ 'issued-picked': mergeSelection.has(bill.batch_id) }" @dblclick="openIssuedBill(bill.batch_id)">
+              <td data-label="账单号" :title="bill.settlement_no">
+                <label v-if="canSelectIssuedBills" class="issued-check" @dblclick.stop>
+                  <input type="checkbox" :aria-label="'选择账单 ' + bill.settlement_no" :disabled="mergeBusy || !canMergeBill(bill)"
+                    :checked="mergeSelection.has(bill.batch_id)" @change="toggleMergeBills([bill], $event)" />
+                  <span>{{ bill.settlement_no }}</span>
+                </label>
+                <template v-else>{{ bill.settlement_no }}</template>
+              </td>
               <td data-label="出账日期">{{ bill.issued_at || '—' }}</td>
               <td data-label="费用期间">{{ bill.period_from }} 至 {{ bill.period_to }}</td>
               <td data-label="出账金额">
@@ -184,13 +210,14 @@
                 <small v-if="bill.adjustment_cents > 0" class="bill-credit">已冲减 ¥{{ moneyFromCents(bill.adjustment_cents) }}</small>
               </td>
               <td data-label="已收">{{ moneyFromCents(bill.current_received_cents) }}</td>
-              <td data-label="未收">{{ moneyFromCents(bill.current_due_amount_cents) }}</td>
-              <td data-label="状态">{{ bill.current_due_amount_cents > 0 ? '未收清' : '已收清' }}</td>
-              <td data-label="操作">
+              <td data-label="未收">{{ isMergedSource(bill) ? '—' : moneyFromCents(bill.current_due_amount_cents) }}</td>
+              <td data-label="状态">{{ isMergedSource(bill) ? '已合并' : bill.current_due_amount_cents > 0 ? '未收清' : '已收清' }}</td>
+              <td data-label="操作"><div class="issued-actions">
+                <button v-if="bill.merged_into_id" class="link-button" type="button" :title="bill.merged_into_no" @click="openIssuedBill(bill.merged_into_id)">查看新单</button>
                 <button class="link-button" type="button" @click="openIssuedBill(bill.batch_id)">费用明细</button>
                 <button v-if="canInternal('stock.write') && billPaymentAction(bill)" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill)">{{ billPaymentAction(bill) === 'pay' ? '标记已收清' : '撤销收款' }}</button>
                 <button v-if="canInternal('stock.write') && bill.payment_reversible && billPaymentAction(bill)==='pay'" class="link-button" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(bill,'reverse')">撤销最近收款</button>
-              </td>
+              </div></td>
             </tr><tr v-if="!billingLoading && !issuedBills.length"><td colspan="8" class="muted">暂无已出账的履约结算单</td></tr></tbody>
           </table>
         </div>
@@ -375,23 +402,40 @@
       </aside>
     </div>
 
-    <div v-if="activeBill" class="sales-order-drawer-mask billing-bill-mask" @click.self="activeBill = null">
-      <aside class="sales-order-drawer billing-bill-drawer" aria-label="已出账费用明细">
+    <div v-if="activeBill" class="sales-order-drawer-mask billing-bill-mask" @click.self="closeIssuedBill">
+      <aside :key="activeBill.batch_id" class="sales-order-drawer billing-bill-drawer" aria-label="已出账费用明细">
         <header class="panel-head">
           <div>
-            <h3>{{ activeBill.settlement_no }}</h3>
+            <h3>{{ mergePreview ? '合并账单预览' : activeBill.settlement_no }}</h3>
             <p>{{ activeBill.customer_name }} · {{ activeBill.period_from }} 至 {{ activeBill.period_to }}</p>
           </div>
-          <button class="secondary" type="button" @click="activeBill = null">关闭</button>
+          <button class="secondary" type="button" :disabled="mergeSaving" @click="closeIssuedBill">{{ mergePreview ? '取消' : '关闭' }}</button>
         </header>
         <div class="billing-bill-summary">
           <span>原出账 ¥{{ moneyFromCents(activeBill.total_amount_cents) }}</span>
           <span v-if="activeBill.adjustment_cents > 0" class="bill-credit">已冲减 ¥{{ moneyFromCents(activeBill.adjustment_cents) }}</span>
           <span v-else-if="activeBill.adjustment_cents < 0">订单处理调整 ¥{{ moneyFromCents(-activeBill.adjustment_cents) }}</span>
-          <span>已收 ¥{{ moneyFromCents(activeBill.current_received_cents) }}</span>
-          <strong>未收 ¥{{ moneyFromCents(activeBill.current_due_amount_cents) }}</strong>
-          <small>出账时间 {{ activeBill.issued_at || '未记录' }}</small>
+          <span>{{ isMergedSource(activeBill) ? '合并时已收' : '已收' }} ¥{{ moneyFromCents(activeBill.current_received_cents) }}</span>
+          <strong>{{ isMergedSource(activeBill) ? '合并时未收' : '未收' }} ¥{{ moneyFromCents(activeBill.current_due_amount_cents) }}</strong>
+          <small v-if="!mergePreview">出账时间 {{ activeBill.issued_at || '未记录' }}</small>
         </div>
+        <p v-if="isMergedSource(activeBill)" class="bill-note">
+          原账单已合并，仅供核对。收款及导出请查看
+          <button v-if="activeBill.merged_into_id" type="button" class="link-button" @click="openIssuedBill(activeBill.merged_into_id)">{{ activeBill.merged_into_no || '新账单' }}</button>
+        </p>
+        <details v-if="showBillHistory && activeBill.merged_bills?.length" class="bill-merge-sources" :open="mergePreview">
+          <summary>来源账单（{{ activeBill.merged_bills.length }} 张）</summary>
+          <div class="merge-source-list">
+            <div v-for="source in activeBill.merged_bills" :key="source.batch_id">
+              <strong>{{ source.settlement_no }}</strong>
+              <span>原出账 ¥{{ moneyFromCents(source.total_amount_cents) }}</span>
+              <span v-if="source.adjustment_cents < 0">调整 ¥{{ moneyFromCents(-source.adjustment_cents) }}</span>
+              <span v-else>冲减 ¥{{ moneyFromCents(source.adjustment_cents) }}</span>
+              <span>合并时已收 ¥{{ moneyFromCents(source.current_received_cents) }}</span>
+              <span>合并时未收 ¥{{ moneyFromCents(source.current_due_amount_cents) }}</span>
+            </div>
+          </div>
+        </details>
         <details v-if="activeBill.receipts?.length"><summary>本账单逐笔收款</summary><p v-for="receipt in activeBill.receipts" :key="receipt.receipt_no">{{ receipt.receipt_no }} · 到账 {{ receipt.receipt_date || '未记录' }} · ¥{{ moneyFromCents(receipt.amount_cents) }}{{ receipt.reversed ? ' · 已撤销' : '' }}</p></details>
         <div class="bill-tools">
           <div class="billing-period-picker" role="group" aria-label="费用明细订单日期排序">
@@ -402,7 +446,7 @@
               @click="sortBillDetails(sort)">{{ label }}</button>
             <span class="muted">共 {{ billLines.length }} 笔</span>
           </div>
-          <div class="head-actions">
+          <div v-if="!mergePreview && !isMergedSource(activeBill)" class="head-actions">
             <button v-if="canInternal('stock.write') && billPaymentAction(activeBill)" class="primary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill)">{{ billPaymentLoading ? '处理中…' : billPaymentAction(activeBill) === 'pay' ? '标记已收清' : '撤销收款' }}</button>
             <button v-if="canInternal('stock.write') && activeBill.payment_reversible && billPaymentAction(activeBill)==='pay'" class="secondary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill,'reverse')">撤销最近收款</button>
             <button class="secondary" type="button" :disabled="billingExportLoading" @click="downloadBillFile('xlsx')">导出费用 Excel</button>
@@ -414,8 +458,16 @@
         <p v-if="billPaymentError" class="error" role="alert">{{ billPaymentError }}</p>
         <p v-if="billPaymentNotice" class="ok" role="status">{{ billPaymentNotice }}</p>
         <p v-if="canInternal('stock.write') && activeBill.status === 'paid' && !activeBill.payment_reversible" class="muted">{{ activeBill.payment_reversal_reason || '该账单没有可撤销的收款记录，请核对历史收款。' }}</p>
-        <BillingLineTable mode="issued" :lines="billLines" :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" />
-        <p class="bill-note">无关联订单的费用按费用发生日排序，历史账单沿用出账时记录的日期。导出顺序与上表一致。</p>
+        <BillingLineTable mode="issued" :lines="billLines" :show-bill-source="showBillHistory" :merged-source="isMergedSource(activeBill)" :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" />
+        <footer v-if="mergePreview" class="merge-confirm">
+          <div>
+            <strong>将生成 1 张正式账单，未收 ¥{{ moneyFromCents(activeBill.current_due_amount_cents) }}</strong>
+            <p>保留原账单的已收和冲减记录。合并后原账单仅供查看，不能单独收款或撤销收款。</p>
+            <p v-if="mergeError" role="alert" class="error">{{ mergeError }}</p>
+          </div>
+          <button type="button" class="primary" :disabled="!canSelectIssuedBills || !mergeRequest || mergeSaving" @click="confirmBillMerge">{{ mergeSaving ? '合并中…' : '确认合并' }}</button>
+        </footer>
+        <p v-else-if="!isMergedSource(activeBill)" class="bill-note">无关联订单的费用按费用发生日排序，历史账单沿用出账时记录的日期。导出顺序与上表一致。</p>
         <section v-if="canEditBillSeal" class="bill-pdf-settings">
           <h4>A4 账单预览与公章</h4>
           <p v-if="billSettingsError" class="error" role="alert">{{ billSettingsError }}</p>
@@ -495,7 +547,7 @@ import { apiFetch, apiGet, appURL } from '../api/client'
 
 import { fulfillmentModuleTabs, fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
 import { settlementChargeOptions as buildSettlementChargeOptions, settlementPeriodRange } from '../lib/customer-settlement.js'
-import { billPaymentAction, billingPartialAllocation, customerOrderPayment, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
+import { billPaymentAction, canMergeBill, isMergedSource, billingPartialAllocation, customerOrderPayment, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
 import PDFStampPreview from '../components/PDFStampPreview.vue'
 import {freightLabel} from '../lib/freight'
 import PurchaseProcessingLine from '../components/PurchaseProcessingLine.vue'
@@ -532,6 +584,8 @@ import {
   fetchCustomerBill,
   fetchCustomerBillPDFSettings,
   fetchCustomerIssuedBills,
+  fetchMergedCustomerBill,
+  mergeCustomerBills,
   fetchCustomerUnbilledCharges,
   issueCustomerBill,
   previewCustomerBill,
@@ -752,7 +806,8 @@ const billPartialSummary = computed(() => { try { return billingPartialAllocatio
 const billPaymentDialogElement = ref(null)
 useDialogFocus(computed(() => Boolean(billPaymentPrompt.value)), billPaymentDialogElement, () => { billPaymentPrompt.value = null })
 const activeBill = ref(null), billPDFSettings = ref({ seal_asset_id: 0, placements: [] }), billSeals = ref([]), billPDFPages = ref([]), billPdfLoading = ref(false)
-const canEditBillSeal = computed(() => canInternal('stock.write') && canInternal('settings.write'))
+const mergePreview = computed(() => activeBill.value?.status === 'merge_preview')
+const canEditBillSeal = computed(() => !mergePreview.value && !isMergedSource(activeBill.value) && canInternal('stock.write') && canInternal('settings.write'))
 const billSettingsLoading = ref(false), billSettingsSaving = ref(false), billSettingsDirty = ref(false)
 const billSettingsError = ref(''), billSettingsSaveError = ref(''), billExportError = ref('')
 let billOpenSequence = 0, billSettingsSequence = 0
@@ -787,6 +842,103 @@ const showProcessingSubtotal = computed(() => canSeeProcessingBills.value &&
 const workEditor = ref(null)
 const selectedWorks = ref(new Map())
 const issuedGeneration = ref(0)
+const showBillHistory = computed(() => !props.customerAccountActor && !isCustomerAccountMode(props.actor))
+const canSelectIssuedBills = computed(() => showBillHistory.value && canInternal('stock.write') && !financeOnly.value && ['all', 'unpaid'].includes(billStatusFilter.value))
+const mergeSelection = ref(new Map()), mergeRequest = ref(null), mergeError = ref('')
+const mergePreviewing = ref(false), mergeSaving = ref(false)
+const mergeBusy = computed(() => billingLoading.value || billPaymentLoading.value || billPaymentNeedsRefresh.value || mergePreviewing.value || mergeSaving.value)
+const mergeDueCents = computed(() => Array.from(mergeSelection.value.values()).reduce((total, cents) => total + cents, 0))
+const mergePage = computed(() => {
+  const rows = issuedBills.value.filter(canMergeBill)
+  const count = rows.filter(row => mergeSelection.value.has(row.batch_id)).length
+  return { rows, checked: count > 0 && count === rows.length, indeterminate: count > 0 && count < rows.length }
+})
+watch([normalizedCustomerId, activeTab, billingView, billStatusFilter, issuedGeneration, canSelectIssuedBills, () => props.actor], resetBillMerge, { flush: 'sync' })
+function resetBillMerge() {
+  mergeSelection.value = new Map()
+  mergeRequest.value = null
+  mergePreviewing.value = false
+  mergeError.value = ''
+  if (mergePreview.value) activeBill.value = null
+}
+function toggleMergeBills(rows, event) {
+  if (!canSelectIssuedBills.value || mergeBusy.value) return
+  const selected = new Map(mergeSelection.value)
+  for (const row of rows.filter(canMergeBill)) {
+    if (event.target.checked) selected.set(row.batch_id, Number(row.current_due_amount_cents))
+    else selected.delete(row.batch_id)
+  }
+  if (selected.size > 50) {
+    event.target.checked = false
+    event.target.indeterminate = rows.length > 1 && mergePage.value.indeterminate
+    error.value = '一次最多合并 50 张账单，请减少勾选数量。'
+    return
+  }
+  error.value = ''
+  mergeSelection.value = selected
+}
+async function previewBillMerge() {
+  const customerID = normalizedCustomerId.value
+  const selection = mergeSelection.value
+  if (!customerID || !canSelectIssuedBills.value || mergeBusy.value || selection.size < 2 || selection.size > 50) return
+  const sequence = ++billOpenSequence
+  const ids = [...selection.keys()]
+  mergePreviewing.value = true
+  error.value = mergeError.value = ''
+  try {
+    const preview = await fetchMergedCustomerBill(customerID, ids, billDetailSort.value)
+    if (sequence !== billOpenSequence || selection !== mergeSelection.value) return
+    if (preview.status !== 'merge_preview' || !preview.merge_version || preview.customer_id !== customerID ||
+        preview.merged_bills?.length !== ids.length || !ids.every(id => preview.merged_bills.some(row => row.batch_id === id))) {
+      throw new Error('预览与勾选的账单不一致，请刷新后重试。')
+    }
+    billPaymentError.value = billPaymentNotice.value = billExportError.value = ''
+    mergeRequest.value = { bill_ids: ids, merge_version: preview.merge_version, idempotency_key: createBillingIdempotencyKey() }
+    activeBill.value = preview
+  } catch (err) {
+    if (sequence !== billOpenSequence || selection !== mergeSelection.value) return
+    if (err.status === 409) await refreshAfterMergeConflict(err)
+    else error.value = err.message || '合并预览失败，请刷新后重试。'
+  } finally {
+    if (selection === mergeSelection.value) mergePreviewing.value = false
+  }
+}
+async function refreshAfterMergeConflict(err) {
+  resetBillMerge()
+  error.value = (err.message || '账单状态已变化') + '，请重新勾选并核对预览。'
+  await loadBillingWorkspace(1)
+}
+async function confirmBillMerge() {
+  const customerID = normalizedCustomerId.value
+  const request = mergeRequest.value
+  if (!canSelectIssuedBills.value || !mergePreview.value || !request || mergeSaving.value || activeBill.value.customer_id !== customerID) return
+  mergeSaving.value = true
+  mergeError.value = ''
+  try {
+    const created = await mergeCustomerBills(customerID, request)
+    if (request !== mergeRequest.value || customerID !== normalizedCustomerId.value) return
+    if (!created?.batch_id || created.customer_id !== customerID) throw new Error('未能确认合并结果，请刷新核对。')
+    resetBillMerge()
+    issuedBills.value = []
+    billPage.value = 1
+    activeBill.value = created
+    ok.value = `已合并 ${request.bill_ids.length} 张账单，新账单号 ${created.settlement_no}`
+    await Promise.all([loadBillingWorkspace(1), canEditBillSeal.value && loadBillSettings(true)])
+  } catch (err) {
+    if (request !== mergeRequest.value) return
+    if (err.status === 409) await refreshAfterMergeConflict(err)
+    // If a response was lost, retry only the same version and idempotency key.
+    else mergeError.value = err.message || '未能确认合并结果，请重试或刷新核对。'
+  } finally {
+    mergeSaving.value = false
+  }
+}
+function closeIssuedBill() {
+  if (mergeSaving.value) return
+  billOpenSequence++
+  mergeRequest.value = null
+  activeBill.value = null
+}
 function toggleProcessing(group,checked) {
   const selected=new Map(selectedWorks.value)
   for(const work of processingWorks(group)) {
@@ -905,6 +1057,7 @@ function resetCustomerWorkspace() {
  billOpenSequence++
  billSettingsSequence++
  billListSort.value = 'desc'
+ billStatusFilter.value = 'all'
  billDetailSort.value = 'asc'
  billingFilterOptions.value = []
  billingTotal.value = billingOrderTotal.value = processingCents.value = fulfillmentCents.value = 0
@@ -986,6 +1139,11 @@ async function loadBillingWorkspace(page = 1) {
       billingPage.value = Number(listing?.page || page)
     } else {
       issuedBills.value = listing?.rows || []
+      for (const bill of issuedBills.value) {
+        if (!mergeSelection.value.has(bill.batch_id)) continue
+        if (canMergeBill(bill)) mergeSelection.value.set(bill.batch_id, Number(bill.current_due_amount_cents))
+        else mergeSelection.value.delete(bill.batch_id)
+      }
       billTotal.value = Number(listing?.total || 0)
       billPage.value = Number(listing?.page || page)
     }
@@ -1111,7 +1269,7 @@ async function confirmBillingIssue() {
 }
 
 function requestBillPayment(bill, requestedAction = '') {
-  if (!canInternal('stock.write') || billPaymentLoading.value || billPaymentNeedsRefresh.value) return
+  if (!canInternal('stock.write') || isMergedSource(bill) || mergePreview.value || billPaymentLoading.value || billPaymentNeedsRefresh.value) return
   const action = requestedAction || billPaymentAction(bill)
   if (action === 'pay') {
     billPaymentPrompt.value = { ...bill }
@@ -1141,8 +1299,9 @@ function confirmBillPayment() {
 async function changeBillPayment(bill, action, paymentMethod = '', receiptDate = '', allocation = null) {
   const customerID = normalizedCustomerId.value
   const batchID = Number(bill?.batch_id || 0)
-  if (!canInternal('stock.write') || !customerID || !batchID || billPaymentLoading.value || billPaymentNeedsRefresh.value || (action === 'pay' ? billPaymentAction(bill) !== 'pay' : !bill.payment_reversible)) return
+  if (!canInternal('stock.write') || isMergedSource(bill) || !customerID || !batchID || billPaymentLoading.value || billPaymentNeedsRefresh.value || (action === 'pay' ? billPaymentAction(bill) !== 'pay' : !bill.payment_reversible)) return
   if (action === 'pay' && !orderReceiptMethodOptions.includes(paymentMethod)) return
+  resetBillMerge()
   billPaymentLoading.value = true
   billPaymentError.value = ''; billPaymentNotice.value = ''; error.value = ''; ok.value = ''
   let saved = false
@@ -1205,7 +1364,7 @@ function sortBillList() {
 
 function sortBillDetails(sort) {
   if (sort === billDetailSort.value) return
-  if (billSettingsDirty.value && !window.confirm('切换排序会重新加载已保存的盖章页。放弃未保存的公章改动？')) return
+  if (canEditBillSeal.value && billSettingsDirty.value && !window.confirm('切换排序会重新加载已保存的盖章页。放弃未保存的公章改动？')) return
   billDetailSort.value = sort
   if (canEditBillSeal.value) loadBillSettings()
 }
@@ -1274,7 +1433,7 @@ async function onBillingSealChanged() {
 }
 
 async function saveBillingPDFSettings() {
-  if (!activeBill.value || billSettingsSaving.value) return
+  if (!activeBill.value || !canEditBillSeal.value || billSettingsSaving.value) return
   const sequence = billSettingsSequence
   billSettingsSaving.value = true
   billSettingsSaveError.value = ''
@@ -1295,13 +1454,13 @@ async function saveBillingPDFSettings() {
 
 async function downloadBillFile(format) {
   const bill = activeBill.value
-  if (!bill) return
+  if (!bill || mergePreview.value || isMergedSource(bill)) return
   const loadingFile = format === 'xlsx' ? billingExportLoading : billPdfLoading
   billExportError.value = ''
   loadingFile.value = true
   try {
     const blob = await downloadCustomerBill(normalizedCustomerId.value, bill.batch_id, format, props.customerAccountActor, billDetailSort.value)
-    saveBillingBlob(blob, `${bill.settlement_no}.${format}`)
+    if (activeBill.value === bill) saveBillingBlob(blob, `${bill.settlement_no}.${format}`)
   } catch (err) {
     if (activeBill.value === bill) billExportError.value = err.message || '账单导出失败'
   } finally {
@@ -2163,6 +2322,40 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 .processing-product h4,.processing-product p { margin:0 }
 .processing-product p { margin-top:5px;color:#596b79 }
 
+.bill-merge-tools, .issued-actions, .issued-check, .merge-confirm {
+  display: flex; align-items: center; gap: 8px 14px;
+}
+.bill-merge-tools, .issued-actions, .merge-confirm { flex-wrap: wrap; }
+.bill-merge-tools { margin-left: auto; font-size: 14px; font-variant-numeric: tabular-nums; }
+.bill-merge-tools strong { color: #176742; font-size: 17px; }
+.issued-check { gap: 9px; color: inherit; font: inherit; }
+.issued-check span { overflow-wrap: anywhere; }
+.issued-check input[type=checkbox] { width: 16px; min-width: 16px; height: 16px; margin: 0; accent-color: #187549; cursor: pointer; }
+.issued-check input:disabled { cursor: default; }
+.issued-mobile { display: none; }
+.issued-list .issued-picked { background: #eff9f3; }
+.issued-list .bill-credit { display: block; margin-top: 3px; }
+.bill-merge-sources summary { cursor: pointer; color: #235a48; font-weight: 600; }
+.merge-source-list { margin-top: 8px; padding: 0 12px; border-radius: 6px; background: #f5f8f7; }
+.merge-source-list > div {
+  display: grid; grid-template-columns: 1.35fr repeat(4,minmax(0,1fr)); gap: 6px 14px;
+  align-items: baseline; padding: 10px 0; color: #3c515d; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.merge-source-list > div + div { border-top: 1px solid #dce6e2; }
+.merge-source-list span { text-align: right; }
+.merge-confirm {
+  position: sticky; bottom: 0; z-index: 1; justify-content: space-between;
+  margin-top: 18px; padding: 14px 0; background: #fff; border-top: 1px solid #dce6e2;
+}
+.merge-confirm p { margin: 6px 0 0; font-size: 14px; line-height: 1.5; }
+.merge-confirm strong { font-size: 16px; color: #176742; }
+@media (max-width: 880px) {
+  .merge-source-list > div { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .merge-source-list strong { grid-column: 1 / -1; }
+  .merge-source-list span { text-align: left; }
+  .merge-confirm { position: static; }
+  .bill-merge-tools { width: 100%; justify-content: space-between; }
+}
 .issued-list { container: issued / inline-size; font-variant-numeric: tabular-nums; }
 .issued-list .billing-table th { background: #254c42; color: #fff; font-size: 13px; }
 .issued-list .billing-table td { font-size: 14px; }
@@ -2170,11 +2363,21 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 .issued-list td[data-label="未收"] { font-weight: 650; color: #176742; }
 @container issued (width > 920px) {
   .issued-list :is(th, td):nth-child(n+4):nth-child(-n+6) { text-align: right; white-space: nowrap; }
-  .issued-list .billing-table td { overflow-wrap: anywhere; }
+  .issued-list .billing-table { table-layout: auto; }
+  .issued-list .billing-table th { height: auto; vertical-align: middle; }
+  .issued-list .billing-table td { overflow-wrap: anywhere; white-space: normal; }
+  .issued-list .billing-table td:first-child { width: 21%; }
+  .issued-list .billing-table td:last-child { width: 18%; }
+  .issued-list .billing-table :is(th, td):nth-child(n+4):nth-child(-n+7) { white-space: nowrap; }
+  .issued-actions button { white-space: nowrap; }
 }
 @container issued (max-width: 920px) {
   .issued-list .billing-table { display: block; min-width: 0; }
   .issued-list thead { display: none; }
+  .issued-list .select-issued thead, .issued-list .select-issued thead tr { display: block; padding: 0; border: 0; }
+  .issued-list .select-issued thead th:first-child { display: block; height: auto; margin-bottom: 10px; border-radius: 6px; }
+  .issued-list .select-issued thead th:not(:first-child), .issued-header, .issued-list .select-issued td[data-label="账单号"]::before { display: none; }
+  .issued-mobile { display: inline; }
   .issued-list tbody { display: grid; gap: 16px; }
   .issued-list tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border: 1px solid #d5e1dc; border-radius: 8px; padding: 12px; }
   .issued-list .billing-table td { grid-column: 1 / -1; font-size: 16px; border: 0; padding: 0; height: auto; white-space: normal; overflow-wrap: anywhere; }
