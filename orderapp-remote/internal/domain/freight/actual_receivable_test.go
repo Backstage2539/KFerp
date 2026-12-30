@@ -14,3 +14,15 @@ func TestActualReceivable(t *testing.T) {
 		}
 	}
 }
+
+func TestActualReceivableKeepsConvertedStockFreight(t *testing.T) {
+	for _, cost := range []int64{0, 1900, 3500} {
+		d, err := ConfirmActualReceivable(ActualReceivableInput{Actual: cost, Current: 2710, Surcharge: 120, KeepOriginal: true})
+		if err != nil || d.TargetCents != 2710 || d.Review || d.Reason != "库存代发保留原运费，仅记录成本" {
+			t.Fatalf("cost %d: %+v, %v", cost, d, err)
+		}
+	}
+	if _, err := ConfirmActualReceivable(ActualReceivableInput{Actual: -1, Current: 2710, KeepOriginal: true}); err == nil {
+		t.Fatal("invalid cost accepted")
+	}
+}

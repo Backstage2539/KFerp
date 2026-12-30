@@ -3,8 +3,8 @@ package freight
 import "fmt"
 
 type ActualReceivableInput struct {
-	Actual, Surcharge, Current, Paid int64
-	Free, UnknownPayment             bool
+	Actual, Surcharge, Current, Paid   int64
+	Free, UnknownPayment, KeepOriginal bool
 }
 type ActualReceivableDecision struct {
 	TargetCents int64
@@ -18,6 +18,8 @@ func ConfirmActualReceivable(a ActualReceivableInput) (ActualReceivableDecision,
 		return d, fmt.Errorf("实际运费或附加费无效")
 	}
 	switch {
+	case a.KeepOriginal:
+		d.Reason = "库存代发保留原运费，仅记录成本"
 	case a.Free:
 		d.Reason = "包邮，仅记录成本"
 	case a.UnknownPayment:

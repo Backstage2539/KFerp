@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	app "orderapp/internal/application/customerfulfillment"
+	domain "orderapp/internal/domain/freight"
 )
 
 // Keep the logistics context and its integrity check independent of pricing.
@@ -54,7 +55,8 @@ func (r *Repository) serviceRateJoin() string {
 }
 
 const automaticServiceFee = `(
- COALESCE(s.quote_json->>'adjustment_reason','')=''
+ COALESCE(s.quote_json#>>'{freight,protocol}','')<>'` + domain.OrderProtocol + `'
+ AND COALESCE(s.quote_json->>'adjustment_reason','')=''
  AND (s.quote_json->>'service_pricing'='current' OR
   (s.quote_json ?& ARRAY['settings_revision','package_qty','fixed_fee_cents','per_package_fee_cents','calculated_service_fee_cents','service_fee_cents']
    AND s.quote_json->>'service_fee_cents'=s.quote_json->>'calculated_service_fee_cents'))
@@ -132,7 +134,7 @@ func (r *Repository) billingServiceFees(ctx context.Context, q billingReader, cu
 }
 
 func (r *Repository) hydrateServiceFee(ctx context.Context, db billingReader, customerID, orderID int64, q *app.FulfillmentFeeQuote) error {
-	if q.PackageQty <= 0 || (q.FulfillmentMode != "stock" && q.FulfillmentMode != "on_demand") {
+	if (q.Freight != nil && q.Freight.Protocol == domain.OrderProtocol) || q.PackageQty <= 0 || (q.FulfillmentMode != "stock" && q.FulfillmentMode != "on_demand") {
 		return nil
 	}
 	fees, err := r.billingServiceFees(ctx, db, customerID, []int64{orderID})
