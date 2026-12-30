@@ -90,7 +90,7 @@ func TestProcessingBillingPreviewConfirmSnapshotsAndIdempotency(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	for workOrderID, wantInputKG := range map[int64]float64{91: 8, 93: 10, 94: 7.5, 95: 5} {
-		metrics, metricsErr := repo.processingBillingMetricsTx(ctx, tx, 19, workOrderID)
+		metrics, metricsErr := repo.processingBillingMetricsTx(ctx, tx, 19, workOrderID, false)
 		if metricsErr != nil || metrics.ActualInputKG != wantInputKG {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("work order %d actual input=%v want=%v err=%v", workOrderID, metrics.ActualInputKG, wantInputKG, metricsErr)

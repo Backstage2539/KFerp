@@ -288,6 +288,12 @@ func verifyPurchaseThroughShipping(t *testing.T, direct bool, check purchaseDraf
 	if e != nil || len(page.Rows) != 1 || page.Rows[0].DisplayAmountCents != 10560 || page.Rows[0].DueCents != 0 || page.SelectableTotal != 0 {
 		t.Fatalf("实际加工费 %+v %v", page, e)
 	}
+	groupQuery := feeQuery
+	groupQuery.GroupProcessing = true
+	grouped, groupErr := historyRepo.ListUnbilledCharges(ctx, groupQuery)
+	if groupErr != nil || len(grouped.Rows) != 1 || len(grouped.Rows[0].ProcessingItems) == 0 || grouped.Rows[0].ProcessingItems[0].SourceID != dripWork || grouped.Rows[0].ProcessingTotalCents != 10560 || grouped.ProcessingCents != 10560 {
+		t.Fatalf("购豆加工需显示已完工计费明细 %+v %v", grouped, groupErr)
+	}
 	billCmd := sales.ConfirmProcessingBillingCommand{CustomerID: f.CustomerID, TemplateVersionID: 791, WorkOrderIDs: []int64{dripWork}, Actor: "财务"}
 	bill, err := repo.ConfirmProcessingBilling(ctx, billCmd)
 	if err != nil || bill.TotalAmount != 105.6 {

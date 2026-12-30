@@ -527,6 +527,17 @@ WHERE v.version_no=1 AND x.unit_price > 0
 
 func ensureProcessingBillingTables(ctx context.Context, pool *pgxpool.Pool, schema string) error {
 	q := fmt.Sprintf(`
+CREATE TABLE IF NOT EXISTS %[1]s.processing_billing_overrides (
+	work_order_id BIGINT PRIMARY KEY,
+	customer_id BIGINT NOT NULL,
+	source_version_id BIGINT REFERENCES %[1]s.outsource_template_versions(id) ON DELETE RESTRICT,
+	template_version_id BIGINT NOT NULL REFERENCES %[1]s.outsource_template_versions(id) ON DELETE RESTRICT,
+	amounts_json JSONB NOT NULL DEFAULT '{}',
+	revision BIGINT NOT NULL DEFAULT 1,
+	reason TEXT NOT NULL,
+	updated_by TEXT NOT NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS %[1]s.processing_billing_runs (
 	id BIGSERIAL PRIMARY KEY,
 	customer_id BIGINT NOT NULL DEFAULT 0,

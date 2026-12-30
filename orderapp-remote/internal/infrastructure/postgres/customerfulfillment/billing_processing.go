@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +21,7 @@ func appendProcessingCharges(rows []app.BillingCharge, work []salespg.UnbilledPr
 	for _, item := range work {
 		source := app.BillingSource{ChargeType: processingWorkCharge, SourceType: "processing_work_order", SourceID: item.WorkOrderID}
 		base := app.BillingCharge{BillingSource: source, ID: billingSourceID(source.ChargeType, source.SourceType, source.SourceID), SourceNo: item.RequestNo, OccurredAt: item.Date, ConfirmationStatus: "pending_billing"}
-		detail := app.BillingProcessingDetail{WorkOrderNo: item.WorkOrderNo, ProductName: item.ProductName, BatchNo: item.BatchNo, VersionNo: item.VersionNo}
+		detail := app.BillingProcessingDetail{TemplateID: item.TemplateID, VersionID: item.VersionID, ProductQuantity: item.ProductQuantity, ProductUnit: item.ProductUnit, Updated: item.Updated, WorkOrderNo: item.WorkOrderNo, ProductName: item.ProductName, BatchNo: item.BatchNo, VersionNo: item.VersionNo}
 		if item.NeedsReview {
 			base.Processing = &detail
 			base.Description = "请核对计价模板与工单实绩"
@@ -37,6 +38,8 @@ func appendProcessingCharges(rows []app.BillingCharge, work []salespg.UnbilledPr
 			}
 			row.DisplayAmountCents = int64(math.Round(line.Amount * 100))
 			d := detail
+			d.RuleID, d.Position = line.RuleID, i+1
+			d.Manual, d.CalculatedCents = line.Manual, int64(math.Round(line.CalculatedAmount*100))
 			d.Basis = line.Basis
 			d.OperationID, d.OperationName = line.OperationID, strings.TrimSpace(line.OperationName)
 			d.BaseQuantity, d.BillingUnit, d.UnitPrice = line.BaseQuantity, line.BillingUnit, line.UnitPrice
@@ -45,6 +48,59 @@ func appendProcessingCharges(rows []app.BillingCharge, work []salespg.UnbilledPr
 		}
 	}
 	return rows
+}
+
+func processingOption(row app.BillingCharge) (string, string) {
+	d := row.Processing
+	if d == nil || row.ConfirmationStatus != "pending_billing" {
+		return "", ""
+	}
+	label := row.Description
+	if d.OperationName != "" && d.OperationName != label {
+		label = d.OperationName + " · " + label
+	}
+	return fmt.Sprintf("%s:%d:%s", processingWorkCharge, d.OperationID, row.Description), label
+}
+
+// Group before paging. A fee filter narrows the subtotal, while inspection and
+// settlement always use the complete work order, including sibling operations.
+func groupProcessingCharges(rows []app.BillingCharge) []app.BillingCharge {
+	out := make([]app.BillingCharge, 0, len(rows))
+	indexes := make(map[string]int)
+	for _, row := range rows {
+		if row.ChargeType != processingWorkCharge || row.Processing == nil {
+			out = append(out, row)
+			continue
+		}
+		key := strings.TrimSpace(row.SourceNo)
+		if key == "" {
+			key = fmt.Sprintf("wo-%d", row.SourceID)
+		}
+		key += ":" + row.ConfirmationStatus
+		index, exists := indexes[key]
+		if !exists {
+			index = len(out)
+			indexes[key] = index
+			parent := row
+			parent.ID = "processing_group:" + key
+			parent.Description = row.Processing.ProductName
+			parent.DisplayAmountCents = 0
+			out = append(out, parent)
+		}
+		g := &out[index]
+		g.ProcessingItems = append(g.ProcessingItems, row)
+		g.ProcessingTotalCents += row.DisplayAmountCents
+	}
+	for i := range out {
+		items := out[i].ProcessingItems
+		sort.SliceStable(items, func(a, b int) bool {
+			if items[a].SourceID != items[b].SourceID {
+				return items[a].SourceID < items[b].SourceID
+			}
+			return items[a].Processing.Position < items[b].Processing.Position
+		})
+	}
+	return out
 }
 
 // Different rules may share an operation, and identical fee names may occur
@@ -58,18 +114,32 @@ func filterBillingCharges(rows []app.BillingCharge, query app.BillingQuery) app.
 			seen[value] = true
 		}
 	}
+	if query.GroupProcessing {
+		rows = groupProcessingCharges(rows)
+	}
 	selected := make([]app.BillingCharge, 0, len(rows))
 	var amount, fulfillment int64
 	selectable := 0
 	for _, row := range rows {
 		add(row.ChargeType, "")
 		match := query.FeeType == "" || query.FeeType == row.ChargeType
-		if d := row.Processing; d != nil && row.ConfirmationStatus == "pending_billing" {
-			key := fmt.Sprintf("%s:%d:%s", processingWorkCharge, d.OperationID, row.Description)
-			label := row.Description
-			if d.OperationName != "" && d.OperationName != label {
-				label = d.OperationName + " · " + label
+		if len(row.ProcessingItems) > 0 {
+			whole := match
+			row.DisplayAmountCents = 0
+			for i := range row.ProcessingItems {
+				item := &row.ProcessingItems[i]
+				key, label := processingOption(*item)
+				if key != "" {
+					add(key, label)
+				}
+				item.OutsideFilter = !whole && key != query.FeeType
+				if !item.OutsideFilter {
+					match = true
+					row.DisplayAmountCents += item.DisplayAmountCents
+				}
 			}
+		} else if d := row.Processing; d != nil && row.ConfirmationStatus == "pending_billing" {
+			key, label := processingOption(row)
 			add(key, label)
 			match = match || query.FeeType == key
 		}

@@ -26,7 +26,7 @@ func (a api) registerProcessingHistory(e *echo.Echo) {
 		if err != nil {
 			return support.ProcessingHistoryScope{}, echo.NewHTTPError(400, "客户无效")
 		}
-		// The customer-fulfillment prefix enforces an internal employee with stock.read.
+		// Internal bill detail requires finance.read. Other sections keep the stock.read gate.
 		o, err := a.svc.InternalCustomerPortalOverview(c.Request().Context(), id)
 		if err != nil {
 			return support.ProcessingHistoryScope{}, echo.NewHTTPError(404, "客户不存在")
@@ -34,6 +34,14 @@ func (a api) registerProcessingHistory(e *echo.Echo) {
 		actor, ok, err := support.CurrentActor(c, a.authz)
 		if err != nil || !ok {
 			return support.ProcessingHistoryScope{}, echo.NewHTTPError(403, "无权查看客户履约记录")
+		}
+		// Staff opening a bill listed in finance may still need its snapshot
+		// after processing ends. The reader binds the batch to this customer.
+		if c.Param("bill_id") != "" {
+			if !actor.Can("finance.read") {
+				return support.ProcessingHistoryScope{}, echo.NewHTTPError(403, "无权查看加工账单")
+			}
+			return support.ProcessingHistoryScope{ID: id, Name: o.CustomerName, Sections: []string{"bills"}}, nil
 		}
 		sections, err := app.WorkOrderHistorySections(c.Request().Context(), a.sharedProcessing, id, func(code string) bool {
 			return slices.Contains(o.Capabilities, code) && (code != app.CapabilitySettlement || actor.Can("finance.read"))

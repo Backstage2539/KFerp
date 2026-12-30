@@ -120,22 +120,34 @@ func (r Repository) CustomerPurchaseProcessing(ctx context.Context, customer, be
 	return result, nil
 }
 
-// UnbilledPurchaseProcessingAmount values completed work at the sale's frozen rate.
+// UnbilledPurchaseProcessingWork keeps each completed work separately editable
+// when different batches from the same purchase have different rates.
+func (r Repository) UnbilledPurchaseProcessingWork(ctx context.Context, tx pgx.Tx, customer, version int64, works []int64) ([]UnbilledProcessingItem, error) {
+	items := make([]UnbilledProcessingItem, 0, len(works))
+	templates := map[int64]app.OutsourceTemplate{}
+	for _, work := range works {
+		item := UnbilledProcessingItem{WorkOrderID: work}
+		if err := r.priceUnbilledProcessingWork(ctx, tx, customer, &item, templates); err != nil {
+			return nil, err
+		}
+		if item.NeedsReview || (!item.Updated && item.VersionID != version) {
+			return nil, fmt.Errorf("未找到加工工单 %d 的费用记录", work)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
 func (r Repository) UnbilledPurchaseProcessingAmount(ctx context.Context, tx pgx.Tx, customer, version int64, works []int64) (float64, error) {
-	_, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, 0, version, true)
+	items, err := r.UnbilledPurchaseProcessingWork(ctx, tx, customer, version, works)
 	if err != nil {
 		return 0, err
 	}
 	total := 0.0
-	for _, work := range works {
-		_, _, amount, found, err := r.purchaseProcessingBillingTx(ctx, tx, customer, work, version, rules)
-		if err != nil {
-			return 0, err
+	for _, item := range items {
+		for _, line := range item.Lines {
+			total = roundProcessingBillingMoney(total + line.Amount)
 		}
-		if !found {
-			return 0, fmt.Errorf("未找到加工工单 %d 的费用记录", work)
-		}
-		total += amount
 	}
 	return total, nil
 }

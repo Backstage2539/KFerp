@@ -35,7 +35,7 @@ func (f *historyFake) ProcessingHistoryExport(_ context.Context, id int64, q app
 }
 func (f *historyFake) GetProcessingBillForCustomer(_ context.Context, customerID, billID int64) (app.CustomerBillDetail, error) {
 	if customerID == 74 && billID == 10 {
-		return app.CustomerBillDetail{CustomerBillSummary: app.CustomerBillSummary{ID: 10, SettlementNo: "PB-74", Status: "confirmed", TotalAmount: "18.25", Currency: "CNY"}, Lines: []app.CustomerBillLine{{FeeName: "烘焙", BaseQuantity: "10.00", Amount: "18.25"}}}, nil
+		return app.CustomerBillDetail{CustomerBillSummary: app.CustomerBillSummary{ID: 10, SettlementNo: "PB-74", Status: "confirmed", TotalAmount: "18.25", Currency: "CNY"}, Lines: []app.CustomerBillLine{{FeeName: "烘焙费", OperationName: "烘焙", BaseQuantity: "10.00", UnitPrice: "2.00", Manual: true, CalculatedAmount: "20.00", Amount: "18.25"}}}, nil
 	}
 	return app.CustomerBillDetail{}, app.ErrCustomerBillNotFound
 }
@@ -88,6 +88,10 @@ func TestProcessingHistoryDocumentDownloadsUseSnapshotAndAuthorizedSections(t *t
 		r := httptest.NewRecorder()
 		e.ServeHTTP(r, req)
 		return r
+	}
+	detail := call("bill/10")
+	if detail.Code != 200 || !strings.Contains(detail.Body.String(), `"manual":true`) || !strings.Contains(detail.Body.String(), `"calculated_amount":"20.00"`) || !strings.Contains(detail.Body.String(), `"amount":"18.25"`) || !strings.Contains(detail.Body.String(), `"operation_name":"烘焙"`) {
+		t.Fatalf("bill detail %d %s", detail.Code, detail.Body)
 	}
 	for _, tc := range []struct{ part, header, prefix string }{{"bill/10.pdf", "application/pdf", "%PDF-"}, {"bill/10.xlsx", "application/vnd.openxmlformats", "PK"}, {"report.xlsx?product=生豆&customer_id=75", "application/vnd.openxmlformats", "PK"}} {
 		r := call(tc.part)

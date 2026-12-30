@@ -10,6 +10,7 @@ function queryString(options = {}) {
     const value = Number(options[key] || 0)
     if (value > 0) params.set(key, String(value))
   }
+  if (options.groupProcessing) params.set('group_processing','1')
   const query = params.toString()
   return query ? `?${query}` : ''
 }
@@ -21,6 +22,7 @@ export function fetchCustomerBillingSummary(customerId, customerPortal = false) 
 }
 
 export function fetchCustomerUnbilledCharges(customerId, options = {}) {
+  if (options.financeOnly && !options.customerPortal) return apiGet(`/api/finance/customer-processing-billing/unbilled/${Number(customerId)}${queryString(options)}`)
   return apiGet(`${root(customerId, options.customerPortal)}/unbilled${queryString(options)}`)
 }
 

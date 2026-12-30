@@ -36,6 +36,7 @@ func (a api) unbilledCharges(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
+	query.GroupProcessing = c.QueryParam("group_processing") == "1"
 	// The portal wrapper binds the customer and verifies the settlement capability.
 	if c.Path() == "/api/customer-processing/portal/fulfillment/billing/unbilled" {
 		query.IncludePurchaseProcessing = true
@@ -45,6 +46,12 @@ func (a api) unbilledCharges(c echo.Context) error {
 			return actorErr
 		}
 		query.IncludePurchaseProcessing = ok && actor.Can("finance.read")
+		if c.Path() == "/api/finance/customer-processing-billing/unbilled/:customer_id" {
+			if !query.IncludePurchaseProcessing {
+				return echo.NewHTTPError(http.StatusForbidden, "无权查看加工费用")
+			}
+			query.ProcessingOnly, query.GroupProcessing = true, true
+		}
 	}
 	row, err := a.svc.ListUnbilledCharges(c.Request().Context(), query)
 	if err != nil {

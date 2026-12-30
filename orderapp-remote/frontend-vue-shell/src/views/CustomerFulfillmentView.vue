@@ -3,13 +3,13 @@
     <ProductionReturnLink v-if="!customerAccountActor" :source="viewParams.return_navigation" />
     <section class="workspace-header">
       <div class="workspace-heading"><div><p class="eyebrow">客户管理 / 履约运营</p><h2>客户履约运营台</h2><p class="workspace-subtitle">{{ overview.customer_name || selectedCustomerLabel || '选择客户，开始处理履约业务' }}</p></div>
-        <div class="head-actions"><button v-if="!customerAccountActor" class="secondary icon-button" type="button" @click="openManual"><IconBook :size="16" />使用手册</button><button class="secondary icon-button" type="button" @click="loadAll" :disabled="loading || !normalizedCustomerId"><IconRefresh :size="16" />刷新</button><button v-if="canInternal('customers.write')" class="secondary icon-button" type="button" @click="settingsDrawerOpen = true" :disabled="!normalizedCustomerId"><IconSettings :size="16" />客户设置</button></div>
+        <div class="head-actions"><button v-if="!customerAccountActor" class="secondary icon-button" type="button" @click="openManual"><IconBook :size="16" />使用手册</button><button class="secondary icon-button" type="button" @click="loadAll" :disabled="loading || !normalizedCustomerId"><IconRefresh :size="16" />刷新</button><button v-if="!financeOnly && canInternal('customers.write')" class="secondary icon-button" type="button" @click="settingsDrawerOpen = true" :disabled="!normalizedCustomerId"><IconSettings :size="16" />客户设置</button></div>
       </div>
-      <div class="customer-context"><label v-if="!customerAccountActor && !customerContextId" class="customer-picker-field"><span>当前客户</span><SearchableSelect v-model="customerId" :options="customerOptions" :option-label="customerFulfillmentCustomerOptionLabel" :option-meta="customerFulfillmentCustomerOptionMeta" :option-value="optionNumericValue" placeholder="搜索并切换客户" empty-text="没有匹配客户" :disabled="loading" @select="selectCustomer" /></label>
+      <div v-if="!financeOnly" class="customer-context"><label v-if="!customerAccountActor && !customerContextId" class="customer-picker-field"><span>当前客户</span><SearchableSelect v-model="customerId" :options="customerOptions" :option-label="customerFulfillmentCustomerOptionLabel" :option-meta="customerFulfillmentCustomerOptionMeta" :option-value="optionNumericValue" placeholder="搜索并切换客户" empty-text="没有匹配客户" :disabled="loading" @select="selectCustomer" /></label>
         <div class="customer-service-tags"><span v-for="mode in effectiveSettings?.modes?.filter(row => row.enabled) || []" :key="mode.mode" class="service-tag">{{ businessLabel(mode.mode) }}</span><span v-if="!customerAccountActor" class="configuration-caption">{{ configurationCaption }}</span></div>
       </div>
     </section>
-    <nav class="module-tabs" role="tablist" aria-label="客户履约模块"><button v-for="tab in moduleTabs" :key="tab.key" type="button" role="tab" :aria-selected="activeTab === tab.key" :class="{ active: activeTab === tab.key }" @click="changeTab(tab.key)">{{ tab.label }}</button></nav>
+    <nav v-if="!financeOnly" class="module-tabs" role="tablist" aria-label="客户履约模块"><button v-for="tab in moduleTabs" :key="tab.key" type="button" role="tab" :aria-selected="activeTab === tab.key" :class="{ active: activeTab === tab.key }" @click="changeTab(tab.key)">{{ tab.label }}</button></nav>
     <div v-if="error" class="error workspace-message" role="alert">{{ error }}</div><div v-if="ok" class="ok workspace-message" role="status">{{ ok }}</div>
     <div v-if="!normalizedCustomerId" class="workspace-empty"><IconUsers :size="36" /><h3>先选择一个履约客户</h3><p>查看客户待办、库存、订单和费用。</p></div>
     <template v-else>
@@ -24,7 +24,8 @@
       </template>
       <div v-if="activeTab !== 'overview'" class="module-toolbar"><div><h3>{{ activeModule.label }}管理</h3><p>{{ activeModule.description }}</p></div><div class="head-actions">
         <template v-if="activeTab === 'dispatch' && (customerAccountActor ? canCustomerSubmit : canInternal('stock.write'))"><button v-for="option in dispatchOptions" :key="option.mode" class="primary" type="button" :disabled="!workbenchSections.directShip || !option.enabled" :class="{ selected: activeAction === 'directShip' && dispatchMode === option.mode }" :aria-pressed="activeAction === 'directShip' && dispatchMode === option.mode" @click="openDirectShip(option.mode)">{{ option.label }}</button></template>
-        <button v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">出账{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
+        <button v-if="activeTab === 'fees' && billingView === 'unbilled' && selectedWorks.size && canBillProcessing" class="primary" type="button" @click="openWorkPreview([...selectedWorks.values()])">加工出账（{{ selectedWorks.size }}）</button>
+        <button v-if="!financeOnly && activeTab === 'fees' && billingView === 'unbilled' && canInternal('stock.write')" class="primary" type="button" @click="openBillingPreview" :disabled="!selectedBillingSources.size || billingPreviewLoading">{{ showProcessingSubtotal ? '履约出账' : '出账' }}{{ selectedBillingSources.size ? `（${selectedBillingSources.size}）` : '' }}</button>
       </div></div>
       <p v-if="activeTab !== 'overview' && !moduleCanCreate" class="readonly-notice">此客户未开通当前业务，历史数据仍可查看；如需新建，请先调整客户能力与履约设置。</p>
       <FulfillmentInventory :customer-id="normalizedCustomerId" :can-process="canCreateProcessing" :can-read-history="workbenchSections.inventory" :customer-portal="customerAccountActor" @process="changeTab('processingProducts')" v-if="activeTab === 'inventory'" :key="normalizedCustomerId" :rows="overview.assets || []" :pending-inbound="overview.pending_inbound || []" :can-reserve="canDispatchProduct" @reserve="openPendingDispatch" />
@@ -43,7 +44,7 @@
           </div>
         </div>
       </section>
-      <div v-if="activeTab === 'fees' && (billingView === 'bills' || !showProcessingSubtotal)" class="fee-summary-grid billing-summary-grid">
+      <div v-if="!financeOnly && activeTab === 'fees' && (billingView === 'bills' || !showProcessingSubtotal)" class="fee-summary-grid billing-summary-grid">
         <div><span>履约待收合计</span><strong>¥ {{ moneyFromCents(billingTotals.total_unpaid_cents || 0) }}</strong></div>
         <div><span>履约待出账</span><strong>¥ {{ moneyFromCents(billingTotals.unbilled_cents || 0) }}</strong></div>
         <div><span>履约已出账待收</span><strong>¥ {{ moneyFromCents(billingTotals.issued_cents || 0) }}</strong></div>
@@ -120,29 +121,39 @@
           </div>
           <div v-if="showProcessingSubtotal && !billingLoading && billingTotal" class="billing-processing-subtotal">
             <span>待出账合计 <strong>¥{{ moneyFromCents(fulfillmentCents + processingCents) }}</strong></span>
-            <span>履约费用 <strong>¥{{ moneyFromCents(fulfillmentCents) }}</strong></span>
-            <span>加工费 <strong>¥{{ moneyFromCents(processingCents) }}</strong></span>
+            <span v-if="!financeOnly">履约费用 <strong>¥{{ moneyFromCents(fulfillmentCents) }}</strong></span>
+            <span v-if="!financeOnly">加工费 <strong>¥{{ moneyFromCents(processingCents) }}</strong></span>
             <small>按筛选汇总，不含预计和待核价项</small>
-            <button v-if="canOpenProcessingBilling" type="button" class="link-button" title="按工单锁定的模板版本分别出账" @click="openProcessingBilling">代加工账单</button>
-            <span v-else>由代加工账单单独出账</span>
+            <small v-if="canBillProcessing">展开可改费，同一模板版本可合并出账</small>
           </div>
         </div>
 
         <BillingLineTable v-if="billingView === 'unbilled'" mode="unbilled" :lines="unbilledCharges" :loading="billingLoading"
-          :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" @open-processing="openFulfillmentOrderDetail">
-          <template v-if="canInternal('stock.write')" #select-all>
-            <input type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" />
+          :charge-type-label="chargeTypeLabel" :can-bill="canBillProcessing" :finance-only="financeOnly"
+          @preview-work="openWorkPreview" @edit-work="editWork"
+          @open-order="openSalesOrderDrawer" @open-processing="openFulfillmentOrderDetail">
+          <template v-if="!financeOnly && canInternal('stock.write')" #select-all>
+            <input title="全选本页履约费用" type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" />
           </template>
-          <template v-if="canInternal('stock.write')" #select="{ line }">
-            <input type="checkbox" :aria-label="`选择${line.source_no || line.description || line.id}`" :checked="selectedBillingSources.has(line.id)" :disabled="!isSelectableBillingRow(line)" @change="toggleBillingRow(line,$event.target.checked)" />
+          <template v-if="!financeOnly && canInternal('stock.write') || canBillProcessing" #select="{ line }">
+            <input v-if="canBillProcessing && line.processing_items?.length" type="checkbox" :aria-label="'合并加工出账 ' + line.source_no"
+              :checked="processingWorks(line).every(work=>selectedWorks.has(work.id))" @change="toggleProcessing(line,$event.target.checked)" />
+            <input v-else-if="!financeOnly && canInternal('stock.write')" type="checkbox" :aria-label="`选择${line.source_no || line.description || line.id}`" :checked="selectedBillingSources.has(line.id)" :disabled="!isSelectableBillingRow(line)" @change="toggleBillingRow(line,$event.target.checked)" />
           </template>
         </BillingLineTable>
 
-        <div v-if="billingView === 'bills'" class="billing-filters">
+        <ProcessingBillEditor v-if="workEditor && canBillProcessing && billingView === 'unbilled'"
+          :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-name="overview.customer_name"
+          :works="workEditor.works" :editing="workEditor.editing" @close="workEditor = null"
+          @saved="refreshWorkFees" @issued="showIssuedWork" />
+        <ProcessingIssuedBills v-if="billingView === 'bills' && canViewIssuedWork" :key="normalizedCustomerId + '-' + issuedGeneration"
+          :customer-id="normalizedCustomerId" :actor="actor" :customer-portal="customerAccountActor" @changed="refreshIssuedSummary" />
+        <h3 v-if="!financeOnly && billingView === 'bills' && canViewIssuedWork">履约结算单</h3>
+        <div v-if="!financeOnly && billingView === 'bills'" class="billing-filters">
           <label><span>收款状态</span><select v-model="billStatusFilter" @change="loadBillingWorkspace(1)"><option value="all">全部账单</option><option value="unpaid">尚有未收</option><option value="paid">已收清</option></select></label>
           <span class="muted">共 {{ billTotal }} 张账单</span>
         </div>
-        <div v-if="billingView === 'bills'" class="table-scroll issued-list">
+        <div v-if="!financeOnly && billingView === 'bills'" class="table-scroll issued-list">
           <table class="billing-table"><thead><tr><th>账单号</th><th>出账日期</th><th>费用期间</th><th>出账金额</th><th>已收</th><th>未收</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr v-for="bill in issuedBills" :key="bill.batch_id" @dblclick="openIssuedBill(bill.batch_id)">
               <td data-label="账单号">{{ bill.settlement_no }}</td>
@@ -162,7 +173,7 @@
         </div>
 
         <div v-if="billingView === 'unbilled'" class="billing-pagination"><span>第 {{ billingPage }} 页 / {{ Math.max(1, Math.ceil(billingTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billingPage <= 1" @click="loadBillingWorkspace(billingPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billingPage * billingLimit >= billingTotal" @click="loadBillingWorkspace(billingPage + 1)">下一页</button></div>
-        <div v-if="billingView === 'bills'" class="billing-pagination"><span>第 {{ billPage }} 页 / {{ Math.max(1, Math.ceil(billTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billPage <= 1" @click="loadBillingWorkspace(billPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billPage * billingLimit >= billTotal" @click="loadBillingWorkspace(billPage + 1)">下一页</button></div>
+        <div v-if="!financeOnly && billingView === 'bills'" class="billing-pagination"><span>第 {{ billPage }} 页 / {{ Math.max(1, Math.ceil(billTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billPage <= 1" @click="loadBillingWorkspace(billPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billPage * billingLimit >= billTotal" @click="loadBillingWorkspace(billPage + 1)">下一页</button></div>
 
         <div v-if="billingPreview" class="billing-preview">
           <div class="panel-head"><div><h4>确认出账</h4><p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreview.fee_items }} 笔</p></div><strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong></div>
@@ -384,6 +395,9 @@ import ProcessingParcelShipment from '../components/ProcessingParcelShipment.vue
 import ProcessingCharges from '../components/ProcessingCharges.vue'
 import ProcessingHistory from '../components/ProcessingHistory.vue'
 import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
+import ProcessingBillEditor from '../components/ProcessingBillEditor.vue'
+import ProcessingIssuedBills from '../components/ProcessingIssuedBills.vue'
+import { processingWorks } from '../lib/processing-fee-groups.js'
 import BillingLineTable from '../components/BillingLineTable.vue'
 import { isSelectableBillingRow, moneyFromCents } from '../lib/customer-billing.js'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
@@ -474,7 +488,12 @@ const canConfigureWorkstations = computed(() => canInternal('bom.write') && !isC
   isViewAllowed('manufacturingWorkstations', props.actor?.allowed_views))
 const canCustomerSubmit = computed(() => Boolean(props.actor?.permissions?.includes('customer_processing.submit')))
 const showWorkOrders = computed(() => Boolean(workbenchSections.value.processing || overview.value.has_processing_history || overview.value.processing_orders?.length))
+const financeOnly = computed(()=> !props.customerAccountActor && Boolean(props.viewParams.finance_fees_only))
 const canSeeProcessingBills = computed(() => workbenchSections.value.settlement && (props.customerAccountActor || canInternal('finance.read')))
+const canViewIssuedWork = computed(()=> props.customerAccountActor
+  ? canSeeProcessingBills.value && (showWorkOrders.value || overview.value.has_purchase_processing)
+  : canInternal('finance.read'))
+const canBillProcessing = computed(()=> canSeeProcessingBills.value && canInternal('finance.write'))
 const canCreateProcessing = computed(() => workbenchSections.value.processing && (props.customerAccountActor ? canCustomerSubmit.value : canInternal('stock.write')))
 const moduleTabs = computed(() => fulfillmentModuleTabs(showWorkOrders.value || overview.value.has_purchase_processing, workbenchSections.value.processing))
 const processingProducts = ref([])
@@ -495,7 +514,7 @@ let productsLoadVersion = 0
 const processingPrefill = ref(null)
 const fromOrderRequest = ref(0)
 const processingParams = computed(() => fromOrderRequest.value ? {processing_request_id:fromOrderRequest.value} : props.viewParams)
-const activeTab = ref(workOrderTab(props.viewParams)), activeAction = ref(''), orderQueue = ref(''), orderSearch = ref('')
+const activeTab = ref(financeOnly.value ? 'fees' : workOrderTab(props.viewParams)), activeAction = ref(''), orderQueue = ref(''), orderSearch = ref('')
 const settingsDrawerOpen = ref(false), editingDefaults = ref(false), effectiveSettings = ref(null)
 const deliveryWarehouseLabel = computed(() => customerStockWarehouseLabel(
   effectiveSettings.value?.modes?.find(mode => mode.enabled && mode.mode === 'stock'),
@@ -571,7 +590,7 @@ async function openRelatedOrder(order) {
   changeTab('dispatch')
   await openFulfillmentOrderDetail({id:order.order_id,order_no:order.order_no,portal_service_code:'processing_ship'})
 }
-function changeTab(key) { processingPrefill.value=null; dispatchProduct.value=null; fromOrderRequest.value=0; activeTab.value=key; activeAction.value=''; if (['orders','dispatch'].includes(key)) {orderQueue.value=key === 'dispatch' ? 'dispatch' : ''; loadFulfillmentOrders(1)} if(key==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1); if (key === 'processingProducts') loadProcessingProducts() }
+function changeTab(key) { if(financeOnly.value && key!=='fees')return; processingPrefill.value=null; dispatchProduct.value=null; fromOrderRequest.value=0; activeTab.value=key; activeAction.value=''; if (['orders','dispatch'].includes(key)) {orderQueue.value=key === 'dispatch' ? 'dispatch' : ''; loadFulfillmentOrders(1)} if(key==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1); if (key === 'processingProducts') loadProcessingProducts() }
 function openTodo(item) { activeTab.value=item.tab; activeAction.value=''; orderQueue.value=item.queue || ''; if(['orders','dispatch'].includes(item.tab)) loadFulfillmentOrders(1); if(item.tab==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1) }
 function setOrderQueue(queue) { orderQueue.value=queue; loadFulfillmentOrders(1) }
 function handleSettingsChanged(data) { if (Number(data.customerId) !== normalizedCustomerId.value) return; effectiveSettings.value = {...effectiveSettings.value, modes: data.modes}; if(data.saved) loadAll() }
@@ -658,17 +677,43 @@ const processingCents = ref(0)
 const fulfillmentCents = ref(0)
 const showProcessingSubtotal = computed(() => canSeeProcessingBills.value &&
   billingFilterOptions.value.some(option => ['processing_work', 'purchase_processing'].includes(option.value)))
-const canOpenProcessingBilling = computed(() => canInternal('finance.read') && isViewAllowed('processingBilling', props.actor?.allowed_views))
-function openProcessingBilling() {
-  if (!canOpenProcessingBilling.value) return
-  const customerID = normalizedCustomerId.value
-  window.dispatchEvent(new CustomEvent('kferp:navigate-view', { detail: {
-    key: 'processingBilling',
-    viewContext: { type: 'customer', customerID, customerName: overview.value.customer_name || selectedCustomerLabel.value },
-    params: { customer_id: customerID },
-    returnNavigation: { key: 'customerFulfillment', label: '返回客户费用', params: { customer_id: customerID, tab: 'fees' } },
-  } }))
+const workEditor = ref(null)
+const selectedWorks = ref(new Map())
+const issuedGeneration = ref(0)
+function toggleProcessing(group,checked) {
+  const selected=new Map(selectedWorks.value)
+  for(const work of processingWorks(group)) {
+    if (checked) selected.set(work.id,work)
+    else selected.delete(work.id)
+  }
+  selectedWorks.value=selected
 }
+function openWorkPreview(works) {
+  if (!canBillProcessing.value || !works.length) return
+  workEditor.value={ works,editing:false }
+}
+function editWork(work) {
+  if (canBillProcessing.value) workEditor.value={works:[work],editing:true}
+}
+async function refreshWorkFees() {
+  workEditor.value=null
+  selectedWorks.value=new Map()
+  ok.value='已更新加工费，尚未出账'
+  await loadBillingWorkspace(billingPage.value)
+}
+function showIssuedWork(result) {
+  workEditor.value=null
+  ok.value='已生成加工账单 ' + (result?.settlement_no || '')
+  billingPage.value=1
+  switchBillingView('bills')
+}
+function refreshIssuedSummary() {
+  if (!financeOnly.value) loadBillingWorkspace(billPage.value)
+}
+watch(()=>[normalizedCustomerId.value,activeTab.value,billingView.value,billingFilter.fee_type,billingFilter.date_from,billingFilter.date_to,canBillProcessing.value],()=>{
+  workEditor.value=null
+  selectedWorks.value=new Map()
+})
 const billingPreviewCategories = computed(() => {
   const totals = new Map()
   for (const line of billingPreview.value?.lines || []) totals.set(line.charge_type, (totals.get(line.charge_type) || 0) + Number(line.amount_cents || 0))
@@ -694,7 +739,7 @@ onMounted(async () => {
     try { const bound = await apiGet('/api/customer-processing/portal/fulfillment/overview'); customerId.value = Number(bound.customer_id || 0) }
     catch (err) { error.value = err.message || '加载客户身份失败'; return }
   } else {
-    if (!props.customerContextId) await loadCustomerOptions()
+    if (!props.customerContextId && !financeOnly.value) await loadCustomerOptions()
     const params = new URL(window.location.href).searchParams
     customerId.value = Number(props.customerContextId || props.viewParams.customer_id || params.get('customer_id') || 0)
   }
@@ -726,7 +771,7 @@ async function applyWorkspaceCustomerContext() {
   customerId.value = nextCustomerID
   fulfillmentOrdersPage.value = 1
   resetCustomerWorkspace()
-  activeTab.value = workOrderTab(props.viewParams)
+  activeTab.value = financeOnly.value ? 'fees' : workOrderTab(props.viewParams)
   closeOrderDetailDrawer()
   await loadAll()
 }
@@ -759,6 +804,14 @@ async function loadAll() {
   if (!id) return
   loading.value = true; error.value = ''; ok.value = ''
   try {
+    issuedGeneration.value++
+    selectedWorks.value=new Map()
+    if (financeOnly.value) {
+      if(!canInternal('finance.read')) throw new Error('没有财务查看权限')
+      overview.value={customer_id:id,customer_name:props.customerContextLabel || props.viewParams.customer_name,capabilities:['settlement']}
+      await loadBillingWorkspace(billingPage.value)
+      return
+    }
     const [overviewData, settingsData] = await Promise.all([
       props.customerAccountActor ? apiGet('/api/customer-processing/portal/fulfillment/overview') : fetchCustomerFulfillmentOverview(id),
       apiGet(props.customerAccountActor ? '/api/customer-processing/portal/direct-ship/settings' : `/api/customer-fulfillment/${id}/settings`).catch(() => null),
@@ -789,12 +842,13 @@ async function loadBillingWorkspace(page = 1) {
   const customerID = normalizedCustomerId.value
   if (!customerID || (props.customerAccountActor && !workbenchSections.value.settlement)) return
   const sequence = ++billingLoadSequence
+  if (financeOnly.value && billingView.value==='bills') { billingLoading.value=false; return }
   billingLoading.value = true
   try {
     const [totals, listing] = await Promise.all([
-      fetchCustomerBillingSummary(customerID, props.customerAccountActor),
+      financeOnly.value ? null : fetchCustomerBillingSummary(customerID, props.customerAccountActor),
       billingView.value === 'unbilled'
-        ? fetchCustomerUnbilledCharges(customerID, { ...billingFilter, page, limit: billingLimit.value, customerPortal: props.customerAccountActor })
+        ? fetchCustomerUnbilledCharges(customerID, { ...billingFilter, groupProcessing:true,financeOnly:financeOnly.value,page, limit: billingLimit.value, customerPortal: props.customerAccountActor })
         : fetchCustomerIssuedBills(customerID, { status: billStatusFilter.value === 'all' ? '' : billStatusFilter.value, page, limit: billingLimit.value, customerPortal: props.customerAccountActor }),
     ])
     if (sequence !== billingLoadSequence || customerID !== normalizedCustomerId.value) return
@@ -1310,7 +1364,7 @@ function openManual() {
 async function refreshConfirmationOrder() { const id=activeOrderSummary.value?.id; await loadFulfillmentOrders(fulfillmentOrdersPage.value); if(id){ const row=fulfillmentOrders.value.find(row=>Number(row.id)===Number(id)); if(row) await openFulfillmentOrderDetail(row) } }
 let stopConfirmationRefresh
 onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(async () => {
- if(!normalizedCustomerId.value || loading.value || inlineDetail.id)return
+ if(financeOnly.value || !normalizedCustomerId.value || loading.value || inlineDetail.id)return
  if(['orders','dispatch'].includes(activeTab.value))return loadFulfillmentOrders(fulfillmentOrdersPage.value)
  const id=normalizedCustomerId.value,sequence=customerLoadSequence
  try {const data=await (props.customerAccountActor ? apiGet('/api/customer-processing/portal/fulfillment/overview') : fetchCustomerFulfillmentOverview(id));if(id===normalizedCustomerId.value && sequence===customerLoadSequence)overview.value=data || {}} catch { /* keep the last successful view; manual refresh exposes an error */ }

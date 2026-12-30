@@ -3,11 +3,11 @@
     <table class="billing-table" :class="{ 'unbilled-table': mode === 'unbilled' }" aria-label="账单费用明细">
       <thead>
         <tr>
-          <th v-if="$slots.select" class="selection"><label><slot name="select-all" /><span>全选当前页</span></label></th>
+          <th v-if="$slots.select" class="selection"><label v-if="$slots['select-all']"><slot name="select-all" /><span>全选本页履约费用</span></label></th>
           <th>订单日期</th><th>费用类型</th><th>单号</th><th v-if="mode !== 'unbilled'">费用名称</th>
           <th class="amount">应收</th>
           <template v-if="mode === 'unbilled'">
-            <th class="amount">已收</th><th class="amount">未收</th><th>确认状态</th><th class="disclosure">明细</th>
+            <th class="amount">已收</th><th class="amount">未收</th><th>{{ canBill ? '状态 / 操作' : '确认状态' }}</th><th class="disclosure">明细</th>
           </template>
           <template v-else>
             <th v-if="mode === 'issued'" class="amount">出账</th>
@@ -24,26 +24,35 @@
           <td v-if="$slots.select" class="selection"><slot name="select" :line="line" /></td>
           <td data-label="订单日期">{{ line.occurred_at }}</td>
           <td data-label="费用类型" class="charge">
-            {{ chargeTypeLabel(line.charge_type) }}
-            <small v-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ line.service_fee.per_package_fee_cents ? line.service_fee.package_qty + ' 份' : '每单固定费' }}</small>
-            <small v-else-if="mode === 'unbilled' && line.description && line.description !== chargeTypeLabel(line.charge_type)">
+            <template v-if="line.processing_items?.length">
+              {{ productLabel(line) }}
+              <small class="stage-trail">{{ stageTrail(line) }}</small>
+            </template>
+            <template v-else>{{ chargeTypeLabel(line.charge_type) }}</template>
+            <small v-if="line.processing_items?.length && line.processing_items.some(row=>row.processing.updated)">费用已更新</small>
+            <small v-else-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ line.service_fee.per_package_fee_cents ? line.service_fee.package_qty + ' 份' : '每单固定费' }}</small>
+            <small v-else-if="mode === 'unbilled' && !line.processing_items?.length && line.description && line.description !== chargeTypeLabel(line.charge_type)">
               <template v-if="line.processing?.operation_name && line.processing.operation_name !== line.description">{{ line.processing.operation_name }} · </template>{{ line.description }}
             </small>
           </td>
           <td data-label="单号" class="source">
-            <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing'" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
+            <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing' && !financeOnly" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
             <button v-else-if="linkedOrder(line)" type="button" @click="$emit('open-order', { id: linkedOrder(line) })">{{ sourceNumber(line) }}</button>
             <span v-else>{{ sourceNumber(line) }}</span>
-            <small v-if="mode === 'unbilled' && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
+            <small v-if="mode === 'unbilled' && !line.processing_items?.length && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
           </td>
           <td v-if="mode !== 'unbilled'" data-label="费用名称" class="description" :class="{ redundant: !line.description || line.description === chargeTypeLabel(line.charge_type) }">{{ line.description || chargeTypeLabel(line.charge_type) }}</td>
           <template v-if="mode === 'unbilled'">
-            <td data-label="应收" class="amount">{{ isProcessing(line) ? processingFeeAmount(line) : moneyFromCents(line.receivable_cents) }}</td>
+            <td data-label="应收" class="amount">{{ isProcessing(line) ? processingFeeAmount(line) : moneyFromCents(line.receivable_cents) }}
+              <small v-if="line.processing_items?.some(row=>row.outside_filter)">整单 ¥{{ moneyFromCents(line.processing_total_cents) }}</small>
+            </td>
             <td data-label="已收" class="amount">{{ isProcessing(line) ? '—' : moneyFromCents(line.received_cents) }}</td>
             <td data-label="未收" class="amount" :class="{ balance: !isProcessing(line) }">{{ isProcessing(line) ? '—' : moneyFromCents(line.due_cents) }}</td>
-            <td data-label="确认状态" class="status"><span :class="line.confirmation_status">{{ confirmationLabel(line.confirmation_status) }}</span></td>
+            <td :data-label="canBill ? '状态 / 操作' : '确认状态'" class="status">
+              <button class="preview-work" type="button" v-if="canBill && line.processing_items?.length" @click="$emit('preview-work',processingWorks(line))">{{ line.confirmation_status === 'needs_review' ? '核价出账' : '预览出账' }}</button>
+              <span v-else :class="line.confirmation_status">{{ confirmationLabel(line.confirmation_status) }}</span></td>
             <td class="disclosure">
-              <button v-if="line.detail?.order_id || line.processing || line.service_fee" type="button"
+              <button v-if="line.detail?.order_id || line.processing_items?.length || line.processing || line.service_fee" type="button"
                 :aria-expanded="expanded.has(line)" :aria-controls="expanded.has(line) ? `${detailId}-${index}` : undefined"
                 :aria-label="`${expanded.has(line) ? '收起' : '展开'}${sourceNumber(line)} ${line.description || chargeTypeLabel(line.charge_type)}明细`"
                 @click="toggleDetail(line)">{{ expanded.has(line) ? '收起' : '展开' }}</button>
@@ -62,7 +71,9 @@
         </tr>
         <tr v-if="mode !== 'unbilled' || expanded.has(line)" :id="`${detailId}-${index}`" class="line-detail">
           <td :colspan="mode === 'preview' ? 7 : mode === 'unbilled' && !$slots.select ? 8 : 9">
-            <div v-if="mode === 'unbilled' && line.processing" class="fee-basis">
+            <ProcessingStageList v-if="mode === 'unbilled' && line.processing_items?.length" :group="line" :can-write="canBill"
+              @edit="$emit('edit-work',$event)" @preview="$emit('preview-work',$event)" />
+            <div v-else-if="mode === 'unbilled' && line.processing" class="fee-basis">
               <strong>{{ line.processing.product_name || line.description }}</strong>
               <span>工单 {{ line.processing.work_order_no }}</span>
               <span v-if="line.processing.batch_no">批次 {{ line.processing.batch_no }}</span>
@@ -74,7 +85,6 @@
                 <span v-if="line.processing.basis === 'factory_material_actual_cost'">倍率 {{ line.processing.unit_price }}</span>
                 <span v-else>单价 ¥{{ line.processing.unit_price }}</span>
               </template>
-              <span>由代加工账单出账</span>
             </div>
             <div v-if="mode === 'unbilled' && line.service_fee" class="fee-basis">
               <strong>原单计价 · {{ businessLabel(line.service_fee.mode) }} · 履约设置 V{{ line.service_fee.settings_revision }}</strong>
@@ -126,6 +136,8 @@
 </template>
 
 <script setup>
+import ProcessingStageList from './ProcessingStageList.vue'
+import { processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
 import { reactive, useId, watch } from 'vue'
 import { basisLabel } from '../lib/processing-fee-basis.js'
 import { moneyFromCents } from '../lib/customer-billing.js'
@@ -136,8 +148,10 @@ const props = defineProps({
   lines: { type: Array, default: () => [] },
   chargeTypeLabel: { type: Function, required: true },
   loading: Boolean,
+  canBill: Boolean,
+  financeOnly: Boolean,
 })
-defineEmits(['open-order', 'open-processing'])
+defineEmits(['open-order', 'open-processing','preview-work','edit-work'])
 
 const detailId = useId()
 const expanded = reactive(new Set())
@@ -186,6 +200,9 @@ function confirmationLabel(value) {
 </script>
 
 <style scoped>
+.preview-work {font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;border:1px solid #bedccc;background:#f4faf7;color:#125a40;border-radius:6px;padding:5px 8px}
+.preview-work:hover {background:#dcefe6}
+.unbilled-table .charge .stage-trail {color:#2c7357;margin-top:3px}
 .billing-lines {
   container: bill / inline-size;
   min-width: 0;

@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -243,7 +243,7 @@ test('未出账分开显示工序费和待核价工单，服务费明细核对�
     for (const row of table.tBodies) row.querySelector('button[aria-expanded]').click()
     await nextTick()
     assert.equal(first.rows[1].cells[0].colSpan, table.tHead.rows[0].cells.length)
-    for (const part of ['WO-1', 'PJ-1-B1', '拼配咖啡', '研磨', 'V4', '实际产出', '12.5 kg', '3.12', '代加工账单']) {
+    for (const part of ['WO-1', 'PJ-1-B1', '拼配咖啡', '研磨', 'V4', '实际产出', '12.5 kg', '3.12']) {
       assert.ok(first.rows[1].textContent.includes(part), part)
     }
     assert.doesNotMatch(first.rows[1].textContent, /收货地址|发货时间/)
@@ -1922,7 +1922,7 @@ test('PR861 固定整批订单显示各项数量和预估费用，避免把各�
   } finally {app.unmount();document.body.innerHTML='<div id="app"></div>'}
 })
 
-test('未出账从完整账目取工序选项，按独立加工费筛选、清除勾选并可返回客户费用',async t=>{
+test('未出账从完整账目取工序选项，按独立加工费筛选、清除勾选且留在客户费用',async t=>{
   const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
   const goods={id:'goods',charge_type:'order_goods',source_no:'SO-1',source_type:'order',source_id:7,due_cents:80}
   const job={id:'wo1',source_type:'processing_work_order',source_id:99,source_no:'PJ-3',charge_type:'processing_work',description:'装盒组合',confirmation_status:'pending_billing',display_amount_cents:1300,processing:{work_order_no:'WO-99'}}
@@ -1957,7 +1957,7 @@ test('未出账从完整账目取工序选项，按独立加工费筛选、清�
     assert.deepEqual([...select.options].map(o=>o.textContent),['全部费用类型','订单款项','代加工','包装 · 装盒组合'])
     assert.match(document.querySelector('.billing-workspace').textContent,/待出账合计.*13\.80/)
     document.querySelector('.billing-table tbody input').click();await flush()
-    button('出账（1）').click();await flush()
+    button('履约出账（1）').click();await flush()
     select.value=filter;select.dispatchEvent(new Event('change'));await flush()
     assert.equal(calls.at(-1),filter)
     assert.equal(document.querySelector('.billing-table tbody input'),null)
@@ -1967,11 +1967,10 @@ test('未出账从完整账目取工序选项，按独立加工费筛选、清�
     assert.match(document.querySelector('.billing-table').textContent,/装盒组合/)
     assert.equal(select.options.length,4)
     assert.ok(document.querySelector('.billing-table thead input').disabled)
-    assert.ok(button('出账').disabled)
+    assert.ok(button('履约出账').disabled)
     assert.match(document.querySelector('.billing-workspace').textContent,/加工费.*13\.00/)
-    button('代加工账单').click()
-    assert.equal(events[0].key,'processingBilling')
-    assert.equal(events[0].returnNavigation.params.tab,'fees')
+    assert.equal(button('代加工账单'), undefined)
+    assert.equal(events.length,0)
     button('当月').click();await flush()
     assert.equal(select.value,'')
     assert.equal(calls.at(-1),null)
@@ -1980,4 +1979,122 @@ test('未出账从完整账目取工序选项，按独立加工费筛选、清�
     window.removeEventListener('kferp:navigate-view',onNavigate)
     app.unmount();document.body.innerHTML='<div id="app"></div>'
   }
+})
+
+test('费用页整单关联工序，调费前核对新旧金额，按完整工单确认后查看加工账单',async t=>{
+ const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+ const calls=[]
+ const p={work_order_no:'WO-273',product_name:'盒装挂耳咖啡',product_quantity:200,product_unit:'盒',template_version_id:12,version_no:10,batch_no:'PJ-4'}
+ const items=['烘焙费','制袋装盒'].map((description,i)=>({id:String(i),source_id:273,source_no:'PJ-3',description,display_amount_cents:i?210000:26637,processing:{...p,rule_id:i+1,operation_name:i?'包装':'烘焙',base_quantity:i?200:24.215,billing_unit:i?'盒':'kg',unit_price:i?10.5:11}}))
+ const group={...items[0],id:'p',charge_type:'processing_work',source_type:'processing_work_order',processing_items:items,processing_total_cents:236637,display_amount_cents:236637,confirmation_status:'pending_billing'}
+ const preview={customer_id:8,customer_name:'测试客户',template_id:8,template_version_id:12,template_version_no:10,template_name:'目标加工',preview_hash:'h1',total_amount:2366.37,work_orders:[{work_order_id:273,work_order_no:'WO-273'}],
+  lines:items.map(row=>({work_order_id:273,work_order_no:'WO-273',fee_name:row.description,amount:row.display_amount_cents/100,...row.processing}))}
+ t.mock.method(globalThis,'fetch',async(url,init={})=>{
+  const {pathname,searchParams}=new URL(url,window.location.origin)
+  calls.push([pathname,init.body?JSON.parse(init.body):undefined,searchParams])
+  if(pathname.endsWith('/overview'))return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement']})
+  if(pathname.endsWith('/billing/unbilled'))return response({fee_options:[{value:'processing_work'}],rows:[group],total:1,processing_cents:236637})
+  if(pathname.endsWith('/confirm'))return response({result:{settlement_no:'CPB-8-1'}})
+  if(pathname.endsWith('/runs'))return response({rows:[{id:5,customer_id:8,settlement_batch_id:4,settlement_no:'CPB-8-1',status:'confirmed',total_amount:2366.37}]})
+  if(pathname.endsWith('/reprice/preview')&&JSON.parse(init.body).mode==='latest')return response({preview:{...preview,total_amount:2400,template_version_no:11,preview_hash:'h2'}})
+  return response({rows:[],preview})
+ })
+ const app=createApp(component,{actor:{basic_auth_admin:true},customerContextId:8,viewParams:{tab:'fees'}})
+ app.config.warnHandler=()=>{}
+ try{
+  app.mount('#app');await flush()
+  assert.equal(calls.find(([p])=>p.endsWith('/billing/unbilled'))[2].get('group_processing'),'1')
+  assert.match(document.querySelector('.billing-table').textContent,/200\s*盒/)
+  assert.match(document.querySelector('.billing-table').textContent,/烘焙.*包装/)
+  assert.equal(document.querySelectorAll('.billing-table tbody').length,1)
+  button('展开').click();await flush()
+  assert.match(document.querySelector('.line-detail').textContent,/266\.37.*2100\.00/)
+  button('修改费用').click();await flush()
+  const dialog=()=>document.querySelector('[role=dialog].processing-editor')
+  button('按最新模板更新').click();await flush()
+  assert.match(dialog().textContent,/V11/)
+  assert.match(dialog().textContent,/2400\.00/)
+  assert.ok(button('保存费用').disabled)
+  const enter=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))}
+  enter(dialog().querySelector('textarea'),'客户确认调整');await flush();button('保存费用').click();await flush()
+  const save=calls.find(([p])=>p.endsWith('/reprice'))[1]
+  assert.equal(save.preview_hash,'h2')
+  assert.equal(save.mode,'latest')
+  assert.equal(save.work_order_id,273)
+  assert.equal(dialog(),null)
+  button('展开').click();await flush()
+  button('修改费用').click();await flush()
+  enter(dialog().querySelector('input[type=number]'),'201.23')
+  enter(dialog().querySelector('textarea'),'费用协商');await flush()
+  button('保存费用').click();await flush()
+  assert.deepEqual(calls.filter(([p])=>p.endsWith('/reprice')).at(-1)[1].lines,[{rule_id:1,amount_cents:20123}])
+  button('预览出账').click();await flush()
+  assert.ok(dialog())
+  assert.deepEqual(calls.find(([p])=>p.endsWith('billing/preview'))[1].work_order_ids,[273])
+  assert.match(dialog().textContent,/2366\.37/)
+  button('确认加工出账').click();await flush()
+  const confirm=calls.find(([p])=>p.endsWith('/confirm'))[1]
+  assert.equal(confirm.preview_hash,'h1')
+  assert.equal(confirm.template_version_id,12)
+  assert.deepEqual(confirm.work_order_ids,[273])
+  assert.match(document.querySelector('.processing-issued').textContent,/CPB-8-1/)
+  assert.ok(!calls.some(([p])=>p.includes('/candidates')||p.includes('/settlements/')))
+ }finally{app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('财务受限入口只查加工费，不请求库存和普通履约账目，读权限不显示改费',async t=>{
+ const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
+ const calls=[]
+ t.mock.method(globalThis,'fetch',async url=>{
+  calls.push(new URL(url,window.location.origin).pathname)
+  return response({total:0,rows:[]})
+ })
+ const app=createApp(component,{actor:{permissions:['finance.read']},viewParams:{customer_id:8,customer_name:'财务客户',finance_fees_only:true,tab:'fees'}})
+ app.config.warnHandler=()=>{}
+ try{
+  app.mount('#app');await flush()
+  assert.deepEqual(calls,['/api/finance/customer-processing-billing/unbilled/8'])
+  assert.equal(button('修改费用'),undefined)
+  assert.equal(button('库存'),undefined)
+  assert.match(document.body.textContent,/财务客户/)
+ }finally{app.unmount();document.body.innerHTML='<div id="app"></div>'}
+})
+
+test('待核价的旧工单先选模板，用试算金额核对差额后允许手动改费', async t => {
+  const {component} = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const group = {
+    id:'legacy', source_no:'WO-8', charge_type:'processing_work', confirmation_status:'needs_review',
+    processing_items:[{ id:'l1', source_id:8, processing:{work_order_no:'WO-8',product_name:'加工豆'} }],
+  }
+  const calls = []
+  t.mock.method(globalThis,'fetch',async (url,init={}) => {
+    const {pathname} = new URL(url,window.location.origin)
+    if (pathname.endsWith('/overview')) return response({customer_id:8,customer_name:'测试客户',capabilities:['settlement']})
+    if (pathname.endsWith('/billing/unbilled')) return response({fee_options:[{value:'processing_work'}],rows:[group],total:1})
+    if (pathname.endsWith('/options')) return response({options:{templates:[{id:6,name:'加工模板',current_version_no:10}]}})
+    if (init.body) calls.push(JSON.parse(init.body))
+    return response({preview:{customer_id:8,template_version_no:10,template_version_id:11,template_name:'加工模板',
+      preview_hash:'p1',total_amount:9,lines:[{work_order_id:8,rule_id:21,fee_name:'研磨',amount:9}]}})
+  })
+  const app = createApp(component,{actor:{basic_auth_admin:true},customerContextId:8,viewParams:{tab:'fees'}})
+  app.config.warnHandler=()=>{}
+  try {
+    app.mount('#app'); await flush()
+    button('展开').click(); await flush()
+    button('选模板改费').click(); await flush()
+    const dialog = document.querySelector('.processing-editor')
+    assert.equal(calls.length,0)
+    const select = dialog.querySelector('select')
+    select.value='6'; select.dispatchEvent(new Event('change',{bubbles:true})); await flush()
+    assert.deepEqual(calls[0],{customer_id:8,work_order_id:8,mode:'manual',template_id:6})
+    for (const [selector,value] of [['input','5.25'],['textarea','协商后调整']]) {
+      const input=dialog.querySelector(selector)
+      input.value=value; input.dispatchEvent(new Event('input',{bubbles:true}))
+    }
+    await flush()
+    assert.match(dialog.textContent,/试算.*9\.00.*差额 -3\.75/)
+    button('保存费用').click(); await flush()
+    assert.equal(calls[1].template_id,6)
+    assert.deepEqual(calls[1].lines,[{rule_id:21,amount_cents:525}])
+  } finally { app.unmount(); document.body.innerHTML='<div id="app"></div>' }
 })

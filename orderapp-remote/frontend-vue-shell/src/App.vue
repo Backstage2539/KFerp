@@ -532,6 +532,7 @@ const internalViews = {
 }
 
 function resolveInternalView(key) {
+  if (key === 'processingBilling' && currentViewParams.value?.finance_fees_only && !isCustomerActor.value) return markRaw(CustomerFulfillmentView)
   if (isCustomerActor.value && key === 'customerProcessingPortal') return markRaw(CustomerFulfillmentView)
   return markRaw(internalViews[key] || UnknownView)
 }

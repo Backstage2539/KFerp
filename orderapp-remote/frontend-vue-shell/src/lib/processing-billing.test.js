@@ -24,21 +24,12 @@ test('outsource settings edits immutable processing billing rules for all suppor
   }
 })
 
-test('outsource settings previews and confirms completed customer work order bills', () => {
-  for (const marker of [
-    '/api/finance/customer-processing-billing/candidates',
-    '/api/finance/customer-processing-billing/preview',
-    '/api/finance/customer-processing-billing/confirm',
-    '选择客户',
-    '选择已完工工单',
-    '预览账单',
-    '确认生成并推送账单',
-  ]) {
-    assert.match(billing, new RegExp(marker))
-  }
+test('全局账单仅列客户汇总，出账入口迁移至客户费用工作区', () => {
+  assert.match(billing, /customer-processing-billing\/overview/)
+  assert.doesNotMatch(billing, /apiSend|\/(preview|confirm|runs|candidates)|确认生成|冲销账单|登记付款/)
   assert.match(view, /async function loadTemplates\(\)[\s\S]*apiGet\('\/api\/outsource\/templates'\)/)
-  assert.match(billing, /async function loadBillingOptions\(\)[\s\S]*apiGet\('\/api\/finance\/customer-processing-billing\/options'\)/)
-  assert.doesNotMatch(billing, /\/api\/customer-fulfillment\/customers/)
+  const editor = fs.readFileSync(path.resolve('src/components/ProcessingBillEditor.vue'), 'utf8')
+  for (const marker of ['/preview', '/confirm', '/options']) assert.ok(editor.includes(marker), marker)
 })
 
 test('template maintenance and finance billing permissions fail independently', () => {
@@ -52,25 +43,6 @@ test('template maintenance and finance billing permissions fail independently', 
 test('finance users can reach processing billing without the settings-only view gate', () => {
   assert.match(app, /processingBilling:\s*ProcessingBillingView/)
   assert.match(menu, /key:\s*'processingBilling',\s*label:\s*'代加工账单'/)
-})
-
-test('outsource settings manages confirmed processing bill payment reversal and immutable adjustments', () => {
-  for (const marker of [
-    '/api/finance/customer-processing-billing/runs?',
-    '/pay',
-    '/reverse',
-    '/adjustments',
-    '账单生命周期',
-    '登记付款',
-    '冲销账单',
-    '新增调整单',
-    '原账单计算快照不会被修改',
-    'roasting',
-    'labor',
-    'material',
-  ]) {
-    assert.match(billing, new RegExp(marker))
-  }
 })
 
 test('新模板出账按工单分别对比本批预计和实际金额，历史工单不显示分批信息', async () => {
@@ -88,5 +60,6 @@ test('新模板出账按工单分别对比本批预计和实际金额，历史�
   assert.equal(rows[0].actual, 81.75)
   assert.equal(rows[0].difference, -5.29)
   assert.equal(rows[1].difference, 0)
-  for (const word of ['原下单', '本批计划', '实际入库', '现货', '新制', '预估', '差额', '锁价']) assert.ok(billing.includes(word), word)
+  const editor = fs.readFileSync(path.resolve('src/components/ProcessingBillEditor.vue'), 'utf8')
+  for (const word of ['原下单', '本批计划', '实际入库', '现货', '新制', '预估', '差额', '锁价']) assert.ok(editor.includes(word), word)
 })
