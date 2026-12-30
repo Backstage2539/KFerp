@@ -117,3 +117,68 @@ func TestCustomerMaterialNameFallbackOnlyWithoutExplicitGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerPackagingAfterWarehouseTransfer(t *testing.T) {
+	pool, schema, repo := inventoryScopeFixture(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.warehouses(code,name,kind,customer_id,is_virtual) VALUES
+		 ('cust-raw','客户原料仓','raw',501,true),('cust-pack','客户包材仓','packaging',501,true),
+		 ('other-pack','其他客户仓','packaging',501,true),('factory-pack','工厂仓','packaging',0,false);
+		INSERT INTO %[1]s.materials(id,code,name,kind,unit,cost_unit,owner_customer_id) VALUES
+		 (7821,'B1','227g印刷耗材','other','pic','pic',501),(7822,'R1','糖块','other','pic','pic',501);
+		INSERT INTO %[1]s.business_groups(id,name) VALUES (8871,'客户供料');
+		INSERT INTO %[1]s.business_group_items(id,group_id,name) VALUES (8872,8871,'通用物料');
+		INSERT INTO %[1]s.customer_product_catalog_nodes(customer_id,source_group_id,source_item_id,name)
+		 VALUES (501,8871,8872,'咖啡豆包材');
+		INSERT INTO %[1]s.business_group_assignments(group_id,group_item_id,usage_key,object_key,object_id)
+		 VALUES (8871,8872,'material_catalog','material',7821);
+		INSERT INTO %[1]s.material_batches(id,batch_code,material_id,owner_customer_id,quality_status) VALUES
+		 (7821,'B',7821,501,'unchecked'),(7822,'R',7822,501,'passed'),(7823,'X',7821,502,'passed');
+		INSERT INTO %[1]s.material_batch_locations(material_batch_id,batch_code,material_id,warehouse,qty_units) VALUES
+		 (7821,'B',7821,'cust-raw',100),(7821,'B',7821,'cust-pack',400),
+		 (7821,'B',7821,'other-pack',10),(7821,'B',7821,'factory-pack',20),
+		 (7822,'R',7822,'cust-pack',30),(7823,'X',7821,'cust-pack',40);
+		INSERT INTO %[1]s.stock_ledger_entries(item_type,item_id,warehouse,owner_customer_id,qty_change_units)
+		 VALUES('material',7821,'cust-raw',501,-400),('material',7821,'cust-pack',501,400);
+		-- Simulate a historical warehouse rebind after the balance was recorded.
+		UPDATE %[1]s.warehouses SET customer_id=502 WHERE code='other-pack';
+	`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(filter string, locations int) {
+		t.Helper()
+		rows, err := repo.ListCustomerAssetInventory(ctx, app.CustomerAssetInventoryQuery{CustomerID: 501, InventoryType: filter, PhysicalOnly: true})
+		if err != nil || len(rows) != 1 {
+			t.Errorf("filter=%q rows=%+v err=%v", filter, rows, err)
+			return
+		}
+		row := rows[0]
+		if row.ItemID != 7821 || row.InventoryType != "packaging" || row.TotalQty != 500 || row.PhysicalAvailableQty != 500 ||
+			len(row.Warehouses) != locations || len(row.Batches) != locations {
+			t.Errorf("expected 500 packages across %d locations, got %+v", locations, row)
+			return
+		}
+		if locations == 1 && (row.Warehouses[0].WarehouseCode != "cust-pack" || row.Batches[0].WarehouseCode != "cust-pack" || row.Batches[0].BatchID != 7821) {
+			t.Fatalf("transferred batch missing from packaging warehouse: %+v", row)
+		}
+	}
+	check("", 2)
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		UPDATE %[1]s.material_batch_locations SET qty_units=CASE warehouse WHEN 'cust-pack' THEN 500 ELSE 0 END
+		WHERE material_batch_id=7821 AND warehouse IN ('cust-raw','cust-pack')
+	`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	check("", 1)
+	check("packaging", 1)
+	if _, err := pool.Exec(ctx, fmt.Sprintf("UPDATE %s.warehouses SET active=false WHERE code='cust-raw'", schema)); err != nil {
+		t.Fatal(err)
+	}
+	check("packaging", 1)
+	ledger, err := repo.ListCustomerAssetInventoryLedger(ctx, app.CustomerAssetInventoryLedgerQuery{CustomerID: 501, InventoryType: "packaging", ItemID: 7821, Limit: 5})
+	if err != nil || len(ledger) != 1 || ledger[0].WarehouseCode != "cust-pack" || ledger[0].QuantityDelta != 400 {
+		t.Fatalf("packaging warehouse ledger=%+v err=%v", ledger, err)
+	}
+}

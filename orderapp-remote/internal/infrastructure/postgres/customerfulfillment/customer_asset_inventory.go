@@ -437,14 +437,14 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 		       %s,
 		       b.id,b.batch_code,COALESCE(NULLIF(b.quality_status,''),'unchecked'),
 		       to_char(b.received_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),
-		       l.warehouse,COALESCE(NULLIF(w.name,''),l.warehouse),GREATEST(l.qty_g,0),GREATEST(l.qty_units,0)
+		       l.warehouse,COALESCE(NULLIF(w.name,''),l.warehouse),w.kind,GREATEST(l.qty_g,0),GREATEST(l.qty_units,0)
 		FROM %s.material_batches b
 		JOIN %s.materials m ON m.id=b.material_id AND m.deprecated_at IS NULL
 		%s
 		JOIN %s.material_batch_locations l ON l.material_batch_id=b.id AND (l.qty_g>0 OR l.qty_units>0)
 		JOIN %s.warehouses w ON w.code=l.warehouse AND w.customer_id=$1 AND w.is_virtual AND w.active AND w.code=ANY($2::text[])
 		WHERE COALESCE(NULLIF(b.owner_customer_id,0),m.owner_customer_id)=$1
-		  AND (m.kind<>'other' OR m.is_semi_finished OR w.kind IN ('raw','raw_materials'))
+		  AND (m.kind<>'other' OR m.is_semi_finished OR w.kind IN ('raw','raw_materials','packaging'))
 		ORDER BY m.name,b.received_at DESC,b.id DESC,l.warehouse
 	`, customerMaterialClassificationSQL, r.schema, r.schema, fmt.Sprintf(customerMaterialGroupsSQL, r.schema), r.schema, r.schema), customerID, codes, catalogOwner)
 	if err != nil {
@@ -455,13 +455,14 @@ func (r *Repository) customerMaterialAssetInventory(ctx context.Context, custome
 	states := make([]*customerAssetState, 0)
 	for rows.Next() {
 		var materialID, batchID, qtyG, qtyUnits int64
-		var code, name, unit, kind, classification, batchNo, quality, inbound, warehouse, warehouseName string
+		var code, name, unit, kind, classification, batchNo, quality, inbound, warehouse, warehouseName, warehouseKind string
 		var semi bool
-		if err := rows.Scan(&materialID, &code, &name, &unit, &kind, &semi, &classification, &batchID, &batchNo, &quality, &inbound, &warehouse, &warehouseName, &qtyG, &qtyUnits); err != nil {
+		if err := rows.Scan(&materialID, &code, &name, &unit, &kind, &semi, &classification, &batchID, &batchNo, &quality, &inbound, &warehouse, &warehouseName, &warehouseKind, &qtyG, &qtyUnits); err != nil {
 			return nil, err
 		}
 		typeKey := customerMaterialGroup(scope, kind, semi, unit, name, classification)
-		if typeKey == "" {
+		// Only legacy "other" items classified as packaging may follow a transfer into a packaging warehouse.
+		if typeKey == "" || (warehouseKind == "packaging" && typeKey == "raw_material") {
 			continue
 		}
 		if inventoryType != "" && inventoryType != typeKey && !(inventoryType == "green_bean" && typeKey == "raw_material") {
@@ -792,7 +793,7 @@ func ledgerQuantity(unit string, specG, grams, units int64) float64 {
 }
 
 func (r *Repository) customerMaterialCatalogOwner(ctx context.Context, customerID int64, scope app.CustomerInventoryScope) (int64, error) {
-	if !customerInventoryScopeAllowsType(scope, "raw_material") || !customerInventoryScopeAllowsType(scope, "packaging") {
+	if !customerInventoryScopeAllowsType(scope, "packaging") {
 		return 0, nil
 	}
 	mode, _, err := materials.NewRepository(r.pool, r.schema).CustomerClassificationMode(ctx, customerID)
@@ -815,11 +816,11 @@ const customerMaterialGroupsSQL = `
 	LEFT JOIN %[1]s.material_classification_groups mg ON mg.id=ma.group_id
 	LEFT JOIN %[1]s.material_classification_group_categories mc ON mc.id=ma.category_id AND mc.group_id=ma.group_id`
 
-// Legacy customer-supplied bags can be stored as "other" in a raw warehouse.
+// Legacy "other" packaging keeps its classification even when only a packaging warehouse is bound.
 // Keep warehouse authorization, balances and batch identity independent of the display grouping.
 func customerMaterialGroup(scope app.CustomerInventoryScope, kind string, semi bool, unit, name, classification string) string {
 	base := customerMaterialAssetType(kind, semi)
-	if base != "raw_material" || !customerInventoryScopeAllowsType(scope, base) || !customerInventoryScopeAllowsType(scope, "packaging") {
+	if base != "raw_material" || !customerInventoryScopeAllowsType(scope, "packaging") {
 		return base
 	}
 	if strings.Contains(classification, "包材") || strings.Contains(classification, "包装材料") {
