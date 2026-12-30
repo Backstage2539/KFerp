@@ -199,7 +199,13 @@
         <div v-if="!financeOnly && billingView === 'bills'" class="billing-pagination"><span>第 {{ billPage }} 页 / {{ Math.max(1, Math.ceil(billTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billPage <= 1" @click="loadBillingWorkspace(billPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billPage * billingLimit >= billTotal" @click="loadBillingWorkspace(billPage + 1)">下一页</button></div>
 
         <div v-if="billingPreview" ref="billingPreviewPanel" class="billing-preview" tabindex="-1">
-          <div class="panel-head"><div><h4>确认出账</h4><p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreview.fee_items }} 笔</p></div><strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong></div>
+          <div class="panel-head">
+            <div>
+              <h4>确认出账</h4>
+              <p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreviewOrders }} 笔订单 · {{ billingPreview.lines?.length ?? billingPreview.fee_items }} 项费用</p>
+            </div>
+            <strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong>
+          </div>
           <div class="billing-category-totals"><span v-for="item in billingPreviewCategories" :key="item.type">{{ chargeTypeLabel(item.type) }}：¥{{ moneyFromCents(item.amount_cents) }}</span></div>
           <BillingLineTable mode="preview" :lines="billingPreview.lines" :charge-type-label="chargeTypeLabel" />
           <div class="head-actions"><button class="secondary" type="button" :disabled="billingExportLoading" @click="exportBillingPreview">{{ billingExportLoading ? '导出中…' : '导出预览 Excel' }}</button><button class="secondary" type="button" :disabled="billingIssueLoading" @click="billingPreview = null">取消</button><button class="primary" type="button" :disabled="billingIssueLoading" @click="confirmBillingIssue">{{ billingIssueLoading ? '出账中…' : '确认出账' }}</button></div>
@@ -815,6 +821,7 @@ watch(()=>[normalizedCustomerId.value,activeTab.value,billingView.value,billingF
   workEditor.value=null
   selectedWorks.value=new Map()
 })
+const billingPreviewOrders = computed(() => billingSelectionTotals(billingPreview.value?.lines || []).orders)
 const billingPreviewCategories = computed(() => {
   const totals = new Map()
   for (const line of billingPreview.value?.lines || []) totals.set(line.charge_type, (totals.get(line.charge_type) || 0) + Number(line.amount_cents || 0))

@@ -2488,6 +2488,7 @@ test('履约费用按订单分页和勾选，全选与展开独立，只提交�
   ])
   const preview = workspace.querySelector('.billing-preview')
   assert.equal(document.activeElement, preview)
+  assert.match(preview.querySelector('.panel-head').textContent, /1 笔订单 · 2 项费用/)
   assert.equal(preview.querySelectorAll('tbody').length, 1)
   assert.match(preview.querySelector('tbody').textContent, /SO-5.*52.50.*订单款项.*52.00.*代发服务费.*0.50/)
   assert.doesNotMatch(preview.textContent, /SO-4/)
