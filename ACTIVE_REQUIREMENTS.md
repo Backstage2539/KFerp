@@ -1,3 +1,9 @@
+### PR-875-PROCESSING-OUTPUTS
+
+- 分支 codex/fulfillment-package-outputs-1231，Van 验收。客户费用未出账的加工申请要列出包装成品、规格和实际数量，包装未单独收费也能核对。
+- DEV-PR875-OUTPUT 按原加工申请和已完工工单核对产出，保持原费用、筛选及出账对象。DEV-PR875-VIEW 在主行和明细区分成品与计费依据。
+- 开发中。验证加工查询、分组与出账预览，目标为开发环境 ERP。
+
 ### PR-874-ISSUED-BILL-MERGE
 
 - 分支 codex/issued-bill-merge-1231，Van 验收。在客户履约的已出账列表勾选多张同客户履约结算单，合并为新正式账单并导出，保留每张账单的收款及冲减。

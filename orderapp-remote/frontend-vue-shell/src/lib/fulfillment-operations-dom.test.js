@@ -2342,6 +2342,65 @@ test('出账预览展示代发订单货物，商品名已含完整规格时不�
   assert.doesNotMatch(detail, /单价|金额|订单优惠/)
 })
 
+test('包装不单独收费仍可核对成品和实产，改费与预览仅处理原计费工单', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const roast = {
+    id: 'roast', source_id: 192, description: '烘焙费', display_amount_cents: 15620,
+    processing: { work_order_no: 'WO-272', template_version_id: 2, product_name: '咖啡豆半成品', product_quantity: 11.644,
+      product_unit: 'kg', operation_name: '咖啡烘焙+除石', basis: 'actual_input_kg', base_quantity: 14.2, billing_unit: 'kg', unit_price: 11 }
+  }
+  const group = {
+    ...roast, source_no: 'PJ-1', charge_type: 'processing_work', confirmation_status: 'pending_billing',
+    processing_items: [roast], processing_total_cents: 15620,
+    processing_outputs: [
+      { work_order_id: 188, work_order_no: 'WO-267', product_name: '卡蒂姆中深烘', spec_name: '227g袋装',
+        operation_name: '包装', quantity: 50, unit: '袋', uncharged: true },
+      { work_order_id: 189, work_order_no: 'WO-268', product_name: '拼配', spec_name: '10袋装',
+        operation_name: '装盒', quantity: 3, unit: '盒', batch_no: 'PJ-2', uncharged: true },
+    ]
+  }
+  let preview, edit
+  const app = createApp(component, { lines: [group], mode: 'unbilled', canBill: true, chargeTypeLabel: () => '代加工',
+    onPreviewWork: works => { preview = works }, onEditWork: work => { edit = work } })
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  const summary = document.querySelector('.line-summary').textContent
+  assert.match(summary, /卡蒂姆中深烘.*227g袋装.*50\s*袋.*拼配.*10袋装.*3\s*盒/)
+  assert.match(summary, /咖啡烘焙\+除石.*包装.*装盒.*¥156\.20/)
+  button('展开').click(); await flush()
+  const detail = document.querySelector('.line-detail')
+  assert.match(detail.textContent, /咖啡豆半成品.*11\.644 kg.*WO-272.*14\.2 kg × ¥11.*¥156\.20/)
+  assert.match(detail.textContent, /包装.*卡蒂姆中深烘.*227g袋装.*50\s*袋.*WO-267.*不单独收费/)
+  assert.match(detail.textContent, /装盒.*拼配.*10袋装.*3\s*盒.*WO-268.*PJ-2.*不单独收费/)
+  assert.equal(detail.querySelectorAll('button').length, 1)
+  button('修改费用').click()
+  assert.equal(edit.id, 192)
+  button('预览出账').click()
+  assert.deepEqual(preview.map(work => [work.id, work.total]), [[192, 15620]])
+})
+
+test('包装收费时仅补工单规格，缺失实产和规格时不推算', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const item = { id: 'box', source_id: 17, description: '装盒费', display_amount_cents: 1200, outside_filter: true,
+    processing: { work_order_no: 'WO-17', product_name: '挂耳咖啡', product_quantity: 3, product_unit: '盒', operation_name: '装盒' } }
+  const group = {
+    ...item, source_no: 'PJ-9', charge_type: 'processing_work', processing_items: [item], processing_total_cents: 1200,
+    processing_outputs: [
+      { work_order_id: 17, work_order_no: 'WO-17', product_name: '挂耳咖啡', spec_name: '10袋装', quantity: 3, unit: '盒' },
+      { work_order_id: 18, work_order_no: 'WO-18', product_name: '咖啡豆', uncharged: true },
+    ]
+  }
+  const app = createApp(component, { lines: [group], mode: 'unbilled', chargeTypeLabel: () => '代加工' })
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  button('展开').click(); await flush()
+  const detail = document.querySelector('.line-detail').textContent
+  assert.match(detail, /整单 ¥12\.00.*挂耳咖啡.*10袋装.*3\s*盒.*WO-17.*装盒费/)
+  assert.equal(detail.match(/挂耳咖啡/g).length, 1)
+  assert.match(detail, /咖啡豆.*规格未记录.*数量未记录.*WO-18/)
+  assert.equal(detail.match(/不单独收费/g).length, 1)
+})
+
 test('费用页整单关联工序，调费前核对新旧金额，按完整工单确认后查看加工账单',async t=>{
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
  const calls=[]

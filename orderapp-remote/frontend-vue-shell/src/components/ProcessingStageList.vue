@@ -5,7 +5,8 @@
     </div>
     <section v-for="work in works" :key="work.id" class="work-stage">
       <header>
-        <strong>{{ work.product_name }} <template v-if="work.product_quantity">{{ work.product_quantity }} {{ work.product_unit }}</template></strong>
+        <strong v-if="outputLabels.has(work.id)">{{ outputLabels.get(work.id) }}</strong>
+        <strong v-else>{{ work.product_name }} <template v-if="work.product_quantity">{{ work.product_quantity }} {{ work.product_unit }}</template></strong>
         <span>{{ work.work_order_no }}</span>
         <span v-if="work.batch_no">批次 {{ work.batch_no }}</span>
         <span v-if="work.version_no">模板 V{{ work.version_no }}</span>
@@ -35,16 +36,28 @@
       </ol>
       <footer v-if="works.length > 1 && group.confirmation_status !== 'needs_review'">本工单 ¥{{ moneyFromCents(work.total) }}</footer>
     </section>
+    <section v-for="output in unchargedOutputs" :key="output.work_order_id" class="work-stage">
+      <header class="output">
+        <span class="operation">{{ output.operation_name || '成品' }}</span>
+        <strong>{{ processingOutputLabel(output) }}</strong>
+        <span>{{ output.work_order_no }}</span>
+        <span v-if="output.batch_no">批次 {{ output.batch_no }}</span>
+        <span class="no-charge">不单独收费</span>
+      </header>
+    </section>
   </div>
 </template>
 <script setup>
 import { computed } from 'vue'
 import { basisLabel } from '../lib/processing-fee-basis.js'
 import { moneyFromCents } from '../lib/customer-billing.js'
-import { processingWorks } from '../lib/processing-fee-groups.js'
+import { processingOutputLabel, processingWorks } from '../lib/processing-fee-groups.js'
 const props = defineProps({ group: { type:Object, required:true }, canWrite:Boolean })
 defineEmits(['edit','preview'])
 const works = computed(() => processingWorks(props.group))
+const outputLabels = computed(() => new Map((props.group.processing_outputs || [])
+  .filter(output => !output.uncharged).map(output => [Number(output.work_order_id), processingOutputLabel(output)])))
+const unchargedOutputs = computed(() => (props.group.processing_outputs || []).filter(output => output.uncharged))
 const filtered = computed(() => props.group.processing_items.some(item => item.outside_filter))
 function operations(items) {
   const stages = new Map()
@@ -63,6 +76,9 @@ function operations(items) {
 header,.actions,.operation {display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap}
 header { color:#576a6d; border-bottom:1px solid #e2ebe6; padding-bottom:10px }
 header strong {color:#173c30;font-size:14px}
+.output {border-bottom:0;padding-bottom:0}
+.output .operation {color:#116442}
+.no-charge {margin-left:auto;color:#47685c;white-space:nowrap}
 .flag,em {background:#fff3da;color:#854d00;font-style:normal;padding:1px 5px;border-radius:4px}
 .actions {margin-left:auto;gap:8px}
 button {background:#fff;color:#116442;border:1px solid #8ab9a9;border-radius:6px;font:inherit;cursor:pointer;padding:4px 11px}

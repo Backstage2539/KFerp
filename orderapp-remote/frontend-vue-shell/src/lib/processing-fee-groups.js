@@ -13,8 +13,20 @@ export function processingWorks(group) {
 }
 
 export function stageTrail(group) {
-  return [...new Set((group.processing_items || []).map(line =>
-    line.processing?.operation_name || line.description).filter(Boolean))].join(' → ')
+  const operations = (group.processing_items || []).map(line => line.processing?.operation_name || line.description)
+  for (const output of group.processing_outputs || []) {
+    if (output.uncharged) operations.push(output.operation_name)
+  }
+  return [...new Set(operations.filter(Boolean))].join(' → ')
+}
+
+export function processingOutputLabel(output) {
+  const name = output.product_name || '成品'
+  const spec = output.spec_name || '规格未记录'
+  const product = output.spec_name && name.includes(spec) ? name : name + ' · ' + spec
+  return output.quantity > 0
+    ? product + ' × ' + output.quantity + (output.unit || '（单位未记录）')
+    : product + ' · 数量未记录'
 }
 
 export function productLabel(group) {
