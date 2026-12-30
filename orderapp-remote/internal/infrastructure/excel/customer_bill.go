@@ -3,6 +3,7 @@ package excel
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,7 +15,24 @@ import (
 func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
-	if err := f.SetSheetName("Sheet1", "费用明细"); err != nil {
+	// Preview rows carry the same advance payment in both receipt fields.
+	// A receipt cannot be post-issue until a bill has actually been issued.
+	if bill.Status == "preview" {
+		bill.Lines = slices.Clone(bill.Lines)
+		bill.ReceivedCents = 0
+		bill.DueAmountCents = bill.TotalAmountCents
+		bill.ReceivableCents = 0
+		for i := range bill.Lines {
+			line := &bill.Lines[i]
+			bill.ReceivableCents += line.ReceivableCents
+			line.ReceivedCents = 0
+			line.DueCents = line.AmountCents
+		}
+	}
+	if err := f.SetSheetName("Sheet1", billOrderSheet); err != nil {
+		return nil, err
+	}
+	if _, err := f.NewSheet("费用明细"); err != nil {
 		return nil, err
 	}
 	money := func(v int64) float64 { return float64(v) / 100 }
@@ -165,6 +183,10 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 	if err := f.SetColWidth("费用明细", "A", "I", 20); err != nil {
 		return nil, err
 	}
+	if err := writeBillOrders(f, bill, issuedReceived); err != nil {
+		return nil, err
+	}
+	f.SetActiveSheet(0)
 	var out bytes.Buffer
 	if err := f.Write(&out); err != nil {
 		return nil, err

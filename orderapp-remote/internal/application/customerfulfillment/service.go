@@ -90,6 +90,7 @@ type CreateSettlementCommand struct {
 }
 
 type BillingQuery struct {
+	GroupOrders               bool
 	OrderDateSort             string
 	GroupProcessing           bool
 	ProcessingOnly            bool `json:"-"`
@@ -200,6 +201,8 @@ type BillingFeeOption struct {
 }
 
 type BillingPage struct {
+	OrderTotal       int                `json:"order_total"`
+	FeeTotal         int                `json:"fee_total"`
 	FulfillmentCents int64              `json:"fulfillment_cents"`
 	FeeOptions       []BillingFeeOption `json:"fee_options"`
 	ProcessingCents  int64              `json:"processing_cents"`

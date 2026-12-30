@@ -13,10 +13,11 @@ import (
 const (
 	billLeft         = 10.
 	billWidth        = 190.
-	billTop          = 47.
-	billHeaderHeight = 10.
+	billTop          = 44.
+	billHeaderHeight = 9.
 	billBottom       = 285.
 	billTotalHeight  = 12.
+	billLabelWidth   = 55.
 )
 
 type billSizing struct {
@@ -30,224 +31,391 @@ type billField struct {
 }
 type billDetailRow []billField
 
-func billOrderNumber(line app.SettlementLineSummary) string {
-	if line.Detail != nil && strings.TrimSpace(line.Detail.OrderNo) != "" {
-		return strings.TrimSpace(line.Detail.OrderNo)
-	}
-	return strings.TrimSpace(line.SourceNo)
+// Each order gets a shared header and one or more individually priced fees.
+// Keep the shared details and fee-specific shipments separate during layout.
+type billBlock struct {
+	fee  *app.SettlementLineSummary
+	note string
+	rows []billDetailRow
 }
 
-func billDetailRows(p *gofpdf.Fpdf, line app.SettlementLineSummary, size float64) []billDetailRow {
-	p.SetFont("bill", "", size)
-	var rows []billDetailRow
+type billSection struct {
+	title, date, subtotal string
+	blocks                []billBlock
+}
+
+func (s billSizing) blockHeight(block billBlock) float64 {
+	var height float64
+	if block.fee != nil {
+		height = s.amountHeight
+		if block.note != "" {
+			height += s.lineHeight
+		}
+	}
+	if len(block.rows) > 0 {
+		height += float64(len(block.rows))*s.lineHeight + s.padding
+	}
+	return height
+}
+
+func (s billSizing) sectionHeight(section billSection) float64 {
+	h := s.amountHeight
+	for _, block := range section.blocks {
+		h += s.blockHeight(block)
+	}
+	return h
+}
+
+func (block *billBlock) add(p *gofpdf.Fpdf, pairs ...string) {
 	// SplitText can consume the Chinese character it uses for a line break.
 	// Wrap at measured glyph widths with the exact font used below.
-	add := func(pairs ...string) {
-		start := len(rows)
-		w := (billWidth - 4) / float64(len(pairs)/2)
-		for i := 0; i < len(pairs); i += 2 {
-			label, value := pairs[i], strings.TrimSpace(pairs[i+1])
-			if value == "" {
-				value = "未记录"
+	start := len(block.rows)
+	w := (billWidth - 4) / float64(len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		label, value := pairs[i], strings.TrimSpace(pairs[i+1])
+		if value == "" {
+			value = "未记录"
+		}
+		x := billLeft + 2 + float64(i/2)*w
+		labelW := 0.
+		if label != "" {
+			labelW = max(p.GetStringWidth(label), p.GetStringWidth("收货地址")) + 2
+		}
+		// A small type adjustment keeps a trailing glyph with its address.
+		width := w - labelW
+		if !strings.ContainsAny(value, "\r\n") && p.GetStringWidth(value)+2*p.GetCellMargin() <= width*1.025 {
+			width *= 1.025
+		}
+		for j, part := range salesOrderWrapCellText(p, value, width) {
+			if start+j == len(block.rows) {
+				block.rows = append(block.rows, nil)
 			}
-			x := billLeft + 2 + float64(i/2)*w
-			labelW := 0.
-			if label != "" {
-				labelW = max(p.GetStringWidth(label), p.GetStringWidth("收货地址")) + 2
+			row := block.rows[start+j]
+			if j == 0 && label != "" {
+				row = append(row, billField{x, labelW, true, label})
 			}
-			// A small type adjustment in billText keeps a trailing glyph
-			// together with its address. Longer text wraps without truncation.
-			width := w - labelW
-			if !strings.ContainsAny(value, "\r\n") && p.GetStringWidth(value)+2*p.GetCellMargin() <= width*1.025 {
-				width *= 1.025
-			}
-			for j, part := range salesOrderWrapCellText(p, value, width) {
-				if start+j == len(rows) {
-					rows = append(rows, nil)
-				}
-				row := rows[start+j]
-				if j == 0 && label != "" {
-					row = append(row, billField{x, labelW, true, label})
-				}
-				rows[start+j] = append(row, billField{x + labelW, w - labelW, false, part})
-			}
+			block.rows[start+j] = append(row, billField{x + labelW, w - labelW, false, part})
 		}
 	}
-	d := line.Detail
-	source := strings.TrimSpace(line.SourceNo)
-	if source == billOrderNumber(line) {
-		source = ""
+}
+
+func billMoney(cents int64) string { return fmt.Sprintf("%.2f", float64(cents)/100) }
+
+func (block *billBlock) shipment(p *gofpdf.Fpdf, ship app.AccountShipment) {
+	kg := strings.TrimSpace(ship.SettlementWeightKG)
+	if kg != "" {
+		kg += " kg"
 	}
-	if d != nil {
-		for _, ship := range d.Shipments {
-			kg := strings.TrimSpace(ship.SettlementWeightKG)
-			if kg != "" {
-				kg += " kg"
-			}
-			add("运单号", ship.TrackingNo, "发货时间", ship.ShippedAt, "寄件重量", kg)
-			if source == ship.TrackingNo {
-				source = ""
+	block.add(p, "运单号", ship.TrackingNo, "发货时间", ship.ShippedAt, "寄件重量", kg)
+}
+
+func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) billSection {
+	p.SetFont("bill", "", size)
+	section := billSection{title: group.OrderNo, date: group.OccurredAt}
+	if group.OrderID != 0 || group.OrderNo != "" {
+		if section.title == "" {
+			section.title = "订单号未记录"
+		}
+		section.subtotal = "本单未收小计  ¥" + billMoney(group.Totals.DueCents)
+	} else {
+		section.title = "独立费用"
+	}
+	// A cargo list is an order-level reference, never another billable row.
+	if d := group.Detail; d != nil {
+		var shared billBlock
+		shipped := false
+		for _, line := range group.Lines {
+			if line.Detail != nil && len(line.Detail.Shipments) != 0 {
+				shipped = true
+				break
 			}
 		}
-		if d.DeliveryMode == "customer_stock" && len(d.Shipments) == 0 {
-			add("收货地址", d.ReceiverAddress, "发货时间", "—")
+		if !shipped && d.DeliveryMode == "customer_stock" {
+			shared.add(p, "收货地址", d.ReceiverAddress, "发货时间", "—")
 		} else {
-			if len(d.Shipments) == 0 {
-				add("发货时间", "")
+			shared.add(p, "收货地址", d.ReceiverAddress)
+			if !shipped {
+				shared.add(p, "发货时间", "")
 			}
-			add("收货地址", d.ReceiverAddress)
 		}
-	}
-	if source != "" {
-		add("来源单号", source)
-	}
-	if name := strings.TrimSpace(line.Description); name != "" && name != app.AccountFeeLabel(line.ChargeType) {
-		add("费用名称", name)
-	}
-	if d != nil {
+		for _, ship := range group.ReferenceShipments() {
+			shared.shipment(p, ship)
+		}
 		for _, item := range app.BillingItemDetailText(*d) {
 			if label, value, ok := strings.Cut(item, "："); ok {
-				add(label, value)
+				shared.add(p, label, value)
 			} else {
-				add("", item)
+				shared.add(p, "", item)
 			}
 		}
 		if d.InformationSource == "原单当前信息" || (d.ReceiverAddressSource == "订单当前收货地址" && d.DeliveryMode != "customer_stock") {
-			add("信息来源", "原单当前信息")
+			shared.add(p, "信息来源", "原单当前信息")
 		}
+		section.blocks = append(section.blocks, shared)
 	}
-	return rows
+	for i := range group.Lines {
+		line := &group.Lines[i]
+		block := billBlock{fee: line}
+		if d := line.Detail; d != nil && line.ChargeType == "shipping" {
+			for _, ship := range d.Shipments {
+				block.shipment(p, ship)
+			}
+		}
+		if source := line.OtherSourceNumbers(group.OrderNo); source != "" {
+			block.add(p, "来源单号", source)
+		}
+		if name := strings.TrimSpace(line.Description); name != "" && name != app.AccountFeeLabel(line.ChargeType) {
+			if !strings.ContainsAny(name, "\r\n") && p.GetStringWidth(name) < billLabelWidth-6 {
+				block.note = name
+			} else {
+				block.add(p, "费用名称", name)
+			}
+		}
+		section.blocks = append(section.blocks, block)
+	}
+	return section
 }
 
-// Prefer generous type and spacing for shorter bills. Only compact the
-// entire statement if the measured content then fits one sheet.
-func billLayout(p *gofpdf.Fpdf, lines []app.SettlementLineSummary) billSizing {
+// Prefer generous type on short bills. Only compact the statement when the
+// measured content fits one sheet. Longer bills keep a readable normal size.
+func billLayout(p *gofpdf.Fpdf, groups []app.BillingOrderGroup, reserve float64) (billSizing, []billSection) {
 	normal := billSizing{11.5, 5.6, 9.5, 1.4}
-	for _, s := range []billSizing{{13, 6.8, 11, 2}, normal, {11.5, 5.5, 8.8, 1}, {10.5, 5, 8.2, 1}} {
-		y := billTop + billHeaderHeight + billTotalHeight
-		for _, line := range lines {
-			y += s.amountHeight + s.detailHeight(len(billDetailRows(p, line, s.size)))
-			if y > billBottom {
+	var fallback []billSection
+	for _, s := range []billSizing{{13, 6.8, 11, 2}, normal, {11, 5, 7.8, 1}, {10.5, 4.7, 6.8, .7}} {
+		y := billTop + billHeaderHeight + reserve
+		sections := make([]billSection, 0, len(groups))
+		for _, group := range groups {
+			section := makeBillSection(p, group, s.size)
+			y += s.sectionHeight(section)
+			sections = append(sections, section)
+			if y > billBottom && s != normal {
 				break
 			}
 		}
 		if y <= billBottom {
-			return s
+			return s, sections
+		}
+		if s == normal {
+			fallback = sections
 		}
 	}
-	return normal
-}
-
-func (s billSizing) detailHeight(count int) float64 {
-	if count == 0 {
-		return 0
-	}
-	return float64(count)*s.lineHeight + 2*s.padding
+	return normal, fallback
 }
 
 // The embedded variable font defaults to a thin weight. A matching stroke
 // improves legibility at the original size and in the phone preview.
-func billText(p *gofpdf.Fpdf, x, y, w, h, size float64, value, align string, bold bool) {
+func billText(p *gofpdf.Fpdf, x, y, w, h, size float64, value, align string, style billTextStyle) {
 	p.SetFont("bill", "", size)
 	if tw := p.GetStringWidth(value); tw > w-2*p.GetCellMargin() {
 		p.SetFont("bill", "", size*(w-2*p.GetCellMargin())/tw)
 	}
-	p.SetTextColor(55, 70, 85)
-	p.SetDrawColor(55, 70, 85)
+	r, g, b := 67, 85, 93
 	p.SetLineWidth(.09)
-	if bold {
-		p.SetTextColor(24, 42, 60)
-		p.SetDrawColor(24, 42, 60)
+	if style != billRegular {
+		r, g, b = 23, 44, 54
 		p.SetLineWidth(.16)
 	}
+	if style == billGreen {
+		r, g, b = 16, 107, 67
+	}
+	p.SetTextColor(r, g, b)
+	p.SetDrawColor(r, g, b)
 	p.SetTextRenderingMode(2)
 	p.SetXY(x, y)
 	p.CellFormat(w, h, value, "", 0, align, false, 0, "")
 	p.SetTextRenderingMode(0)
 }
 
-func billAmountRow(p *gofpdf.Fpdf, y, h, size float64, values [8]string, header, total bool) {
+type billTextStyle int
+
+const (
+	billRegular billTextStyle = iota
+	billBold
+	billGreen
+)
+
+func billRule(p *gofpdf.Fpdf, y float64, strong bool) {
+	p.SetDrawColor(211, 225, 217)
+	p.SetLineWidth(.22)
+	if strong {
+		p.SetDrawColor(16, 107, 67)
+		p.SetLineWidth(.4)
+	}
+	p.Line(billLeft, y, billLeft+billWidth, y)
+}
+
+func billAmountRow(p *gofpdf.Fpdf, y, h, size float64, values [6]string, note string, header, total bool) {
 	if header || total {
-		p.SetFillColor(230, 237, 244)
+		p.SetFillColor(244, 247, 246)
 		p.Rect(billLeft, y, billWidth, h, "F")
 	}
 	x := billLeft
-	for i, w := range [...]float64{25, 23, 43, 18, 19, 21.5, 21.5, 19} {
-		align := "R"
-		if i < 3 {
-			align = "L"
+	for i, w := range [...]float64{billLabelWidth, 26, 26, 28, 28, 27} {
+		style := billRegular
+		if header || total || i == 0 || i == 5 {
+			style = billBold
 		}
-		billText(p, x, y, w, h, size, values[i], align, header || total || i == 1 || i == 4 || i == 7)
+		if total && i == 5 {
+			style = billGreen
+		}
+		if i == 0 {
+			if note != "" {
+				billText(p, x+2, y+.4, w-2, h*.55, size, values[i], "L", style)
+				billText(p, x+2, y+h*.5, w-2, h*.42, size-1, note, "L", billRegular)
+			} else {
+				billText(p, x+2, y, w-2, h, size, values[i], "L", style)
+			}
+		} else {
+			billText(p, x, y, w-1, h, size, values[i], "R", style)
+		}
 		x += w
 	}
+}
+
+// Keep category figures distinct from payments and internal adjustments.
+func billCategories(p *gofpdf.Fpdf, lines []app.SettlementLineSummary) []string {
+	p.SetFont("bill", "", 10)
+	var order []string
+	totals := make(map[string]int64)
+	counts := make(map[string]int)
+	for _, line := range lines {
+		if counts[line.ChargeType] == 0 {
+			order = append(order, line.ChargeType)
+		}
+		totals[line.ChargeType] += line.AmountCents
+		counts[line.ChargeType]++
+	}
+	if len(order) < 2 {
+		return nil
+	}
+	for _, line := range lines {
+		if line.AdjustmentCents != 0 && counts[line.ChargeType] == 1 {
+			return nil
+		}
+	}
+	var rows []string
+	row := "原出账分类"
+	for _, charge := range order {
+		value := app.AccountFeeLabel(charge) + " ¥" + billMoney(totals[charge])
+		if p.GetStringWidth(row+"　"+value) > billWidth-37 {
+			rows = append(rows, row)
+			row = value
+		} else {
+			row += "　" + value
+		}
+	}
+	return append(rows, row)
 }
 
 func drawBillTable(p *gofpdf.Fpdf, bill app.BillingBill) {
 	p.SetMargins(billLeft, 6, billLeft)
 	p.SetAutoPageBreak(false, 0)
+	p.AliasNbPages("")
 	p.SetFooterFunc(func() {
-		billText(p, billLeft, 286, billWidth, 8, 10, fmt.Sprintf("第 %d 页", p.PageNo()), "C", false)
+		billText(p, billLeft+billWidth-34, 286, 34, 8, 10, fmt.Sprintf("第 %d / {nb} 页", p.PageNo()), "R", billRegular)
 	})
-	money := func(cents int64) string { return fmt.Sprintf("%.2f", float64(cents)/100) }
 	page := func() float64 {
 		p.AddPage()
-		billText(p, billLeft, 7, 68, 13, 24, "客户对账单", "L", true)
-		billText(p, billLeft+68, 7, 77, 13, 17, "当前未收  ¥"+money(bill.DueAmountCents), "L", true)
-		billText(p, billLeft, 22, 68, 9, 15, bill.CustomerName, "L", true)
-		billText(p, billLeft+68, 22, 77, 9, 12, "账单号  "+bill.SettlementNo, "L", false)
-		billText(p, billLeft, 32, 68, 8, 12, "出账日期  "+bill.IssuedAt, "L", false)
-		billText(p, billLeft+68, 32, 77, 8, 12, "费用期间  "+bill.PeriodFrom+" 至 "+bill.PeriodTo, "L", false)
-		billAmountRow(p, billTop, billHeaderHeight, 10.5, [8]string{
-			"订单日期", "费用类型", "关联单号", "当前应收", "原出账", "出账前已收", "出账后已收", "当前未收",
-		}, true, false)
+		billText(p, billLeft, 6, 80, 12, 23, "客户对账单", "L", billBold)
+		billText(p, billLeft, 18, 80, 7, 11, "账单号  "+bill.SettlementNo, "L", billRegular)
+		billText(p, billLeft+80, 6, 65, 7, 11, "当前未收（元）", "R", billRegular)
+		billText(p, billLeft+80, 13, 65, 12, 22, "¥"+billMoney(bill.DueAmountCents), "R", billGreen)
+		p.SetDrawColor(16, 107, 67)
+		p.SetLineWidth(.5)
+		p.Line(billLeft, 26, billLeft+145, 26)
+		billText(p, billLeft, 27, 72, 8, 12, "客户  "+bill.CustomerName, "L", billBold)
+		billText(p, billLeft+72, 27, 73, 8, 11, "出账日期  "+bill.IssuedAt, "R", billRegular)
+		period := bill.PeriodFrom
+		if period != bill.PeriodTo {
+			period += " 至 " + bill.PeriodTo
+		}
+		billText(p, billLeft, 35, 145, 7, 11, "费用期间  "+period, "L", billRegular)
+		billAmountRow(p, billTop, billHeaderHeight, 11, [6]string{"费用项目 / 订单日期", "当前应收", "原出账", "出账前已收", "出账后已收", "当前未收"}, "", true, false)
 		return billTop + billHeaderHeight
 	}
 	top := page()
-	s := billLayout(p, bill.Lines)
+	categories := billCategories(p, bill.Lines)
+	lastReserve := billTotalHeight + float64(max(0, len(categories)-1))*6
+	s, sections := billLayout(p, app.BillingOrderGroups(bill.Lines), lastReserve)
 	y := top
-	for i, line := range bill.Lines {
-		rows := billDetailRows(p, line, s.size)
+	for i, section := range sections {
 		reserve := 0.
-		if i == len(bill.Lines)-1 {
-			reserve = billTotalHeight
+		if i == len(sections)-1 {
+			reserve = lastReserve
 		}
-		if y > top && y+s.amountHeight+s.detailHeight(len(rows))+reserve > billBottom {
+		// Keep ordinary orders intact. An oversized order continues on a new
+		// page with its identity but never repeats its subtotal or charges.
+		if y > top && y+s.sectionHeight(section)+reserve > billBottom {
 			y = page()
 		}
-		no := billOrderNumber(line)
-		billAmountRow(p, y, s.amountHeight, s.size+1, [8]string{
-			line.OccurredAt, app.AccountFeeLabel(line.ChargeType), no, money(line.ReceivableCents),
-			money(line.AmountCents), money(line.IssuedReceivedCents), money(line.ReceivedCents), money(line.DueCents),
-		}, false, false)
-		y += s.amountHeight
-		// A single oversized entry may continue, but never duplicate a charge
-		// or leave the total alone on a page.
-		for len(rows) > 0 {
-			n := min(len(rows), int((billBottom-y-2*s.padding)/s.lineHeight))
-			if n == len(rows) && y+s.detailHeight(n)+reserve > billBottom {
-				n--
+		heading := func(continued bool) {
+			title := section.title
+			if continued {
+				y = page()
+				title = "续页  " + title
 			}
-			y += s.padding
-			for _, row := range rows[:n] {
+			p.SetFillColor(238, 248, 243)
+			p.Rect(billLeft, y, billWidth, s.amountHeight, "F")
+			billText(p, billLeft+2, y, 63, s.amountHeight, s.size+1, title, "L", billGreen)
+			billText(p, billLeft+65, y, 51, s.amountHeight, s.size, section.date, "L", billRegular)
+			if !continued {
+				billText(p, billLeft+116, y, 72, s.amountHeight, s.size, section.subtotal, "R", billGreen)
+			}
+			y += s.amountHeight
+		}
+		heading(false)
+		for j, block := range section.blocks {
+			tail := 0.
+			if j == len(section.blocks)-1 {
+				tail = reserve
+			}
+			if line := block.fee; line != nil {
+				// Start a fresh sheet only if the fee then fits. Very long
+				// notes can start here and flow onto continuation pages.
+				height := s.blockHeight(block) + tail
+				if y+height > billBottom && (top+s.amountHeight+height <= billBottom || y+s.amountHeight+s.lineHeight > billBottom) {
+					heading(true)
+				}
+				h := s.amountHeight
+				if block.note != "" {
+					h += s.lineHeight
+				}
+				billAmountRow(p, y, h, s.size+1, [6]string{app.AccountFeeLabel(line.ChargeType), billMoney(line.ReceivableCents), billMoney(line.AmountCents), billMoney(line.IssuedReceivedCents), billMoney(line.ReceivedCents), billMoney(line.DueCents)}, block.note, false, false)
+				y += h
+			}
+			for k, row := range block.rows {
+				next := s.lineHeight
+				if k == len(block.rows)-1 {
+					next += s.padding + tail
+				}
+				if y+next > billBottom {
+					heading(true)
+				}
+				if block.fee == nil {
+					p.SetFillColor(238, 248, 243)
+					p.Rect(billLeft, y, billWidth, next, "F")
+				}
 				for _, f := range row {
-					billText(p, f.x, y, f.width, s.lineHeight, s.size, f.value, "L", f.label)
+					style := billRegular
+					if f.label {
+						style = billBold
+					}
+					billText(p, f.x, y, f.width, s.lineHeight, s.size, f.value, "L", style)
 				}
 				y += s.lineHeight
 			}
-			y += s.padding
-			rows = rows[n:]
-			if len(rows) > 0 {
-				y = page()
-				billText(p, billLeft, y, billWidth, s.amountHeight, s.size, "续页  "+no, "L", true)
-				y += s.amountHeight
+			if len(block.rows) > 0 {
+				y += s.padding
 			}
+			billRule(p, y, false)
 		}
-		p.SetDrawColor(181, 196, 211)
-		p.SetLineWidth(.24)
-		p.Line(billLeft, y, billLeft+billWidth, y)
 	}
-	billAmountRow(p, y, billTotalHeight, 13, [8]string{
-		"合计（元）", "", "", money(bill.ReceivableCents), money(bill.TotalAmountCents),
-		money(sumIssuedReceived(bill.Lines)), money(bill.ReceivedCents), money(bill.DueAmountCents),
-	}, false, true)
+	billAmountRow(p, y, billTotalHeight, 13, [6]string{"账单合计", billMoney(bill.ReceivableCents), billMoney(bill.TotalAmountCents), billMoney(sumIssuedReceived(bill.Lines)), billMoney(bill.ReceivedCents), billMoney(bill.DueAmountCents)}, "", false, true)
+	billRule(p, y, true)
+	y += billTotalHeight
+	billRule(p, y, true)
+	for _, text := range categories {
+		billText(p, billLeft+1, y+1, billWidth-35, 7, 10, text, "L", billRegular)
+		y += 6
+	}
 }

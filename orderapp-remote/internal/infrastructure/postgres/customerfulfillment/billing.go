@@ -168,13 +168,13 @@ func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, q
 		if line.ChargeType != "order_goods" || line.DueCents <= 0 || billedOrders[line.SourceID] || query.FeeType != "" && query.FeeType != line.ChargeType {
 			continue
 		}
-		out = append(out, app.BillingCharge{ID: billingSourceID(line.ChargeType, line.SourceType, line.SourceID), BillingSource: app.BillingSource{ChargeType: line.ChargeType, SourceType: line.SourceType, SourceID: line.SourceID}, SourceNo: line.SourceNo, Description: line.Description, OccurredAt: line.OccurredAt, ReceivableCents: line.ReceivableCents, ReceivedCents: line.ReceivedCents, DueCents: line.DueCents, ConfirmationStatus: line.ConfirmationStatus, SettlementStatus: "unsettled"})
+		out = append(out, app.BillingCharge{OrderID: line.SourceID, ID: billingSourceID(line.ChargeType, line.SourceType, line.SourceID), BillingSource: app.BillingSource{ChargeType: line.ChargeType, SourceType: line.SourceType, SourceID: line.SourceID}, SourceNo: line.SourceNo, Description: line.Description, OccurredAt: line.OccurredAt, ReceivableCents: line.ReceivableCents, ReceivedCents: line.ReceivedCents, DueCents: line.DueCents, ConfirmationStatus: line.ConfirmationStatus, SettlementStatus: "unsettled"})
 	}
 	fees, err := q.Query(ctx, fmt.Sprintf(`
 		WITH fees AS (%s)
 		SELECT f.id,coalesce(f.source_type,''),coalesce(f.source_id,0),f.fee_type,coalesce(f.note,''),
 		       f.net_cents,to_char(f.billing_date,'YYYY-MM-DD'),
-		       f.billing_source_no,CASE WHEN f.fee_type='shipping' AND f.source_type<>'freight_actual' THEN 'pending_billing' ELSE 'confirmed' END,
+		       COALESCE(f.billing_order_id,0),f.billing_source_no,CASE WHEN f.fee_type='shipping' AND f.source_type<>'freight_actual' THEN 'pending_billing' ELSE 'confirmed' END,
 		       CASE WHEN b.status='draft' THEN 'draft' ELSE 'unsettled' END
 		FROM fees f
 		LEFT JOIN %s.customer_settlement_batches b ON b.id=f.settlement_batch_id AND b.customer_id=f.customer_id
@@ -197,7 +197,7 @@ func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, q
 	for fees.Next() {
 		var row app.BillingCharge
 		var feeID int64
-		if err := fees.Scan(&feeID, &row.SourceType, &row.SourceID, &row.ChargeType, &row.Description, &row.DueCents, &row.OccurredAt, &row.SourceNo, &row.ConfirmationStatus, &row.SettlementStatus); err != nil {
+		if err := fees.Scan(&feeID, &row.SourceType, &row.SourceID, &row.ChargeType, &row.Description, &row.DueCents, &row.OccurredAt, &row.OrderID, &row.SourceNo, &row.ConfirmationStatus, &row.SettlementStatus); err != nil {
 			fees.Close()
 			return nil, err
 		}

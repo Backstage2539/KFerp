@@ -154,7 +154,12 @@ func filterBillingCharges(rows []app.BillingCharge, query app.BillingQuery) app.
 			selectable++
 		}
 	}
-	page := pageBillingCharges(selected, query.Page, query.Limit)
+	var page app.BillingPage
+	if query.GroupOrders {
+		page = pageOrderCharges(selected, query.Page, query.Limit)
+	} else {
+		page = pageBillingCharges(selected, query.Page, query.Limit)
+	}
 	page.FeeOptions = options
 	page.ProcessingCents = amount
 	page.FulfillmentCents = fulfillment
@@ -182,4 +187,44 @@ func (r *Repository) attachBillingServiceFees(ctx context.Context, tx pgx.Tx, cu
 		}
 	}
 	return nil
+}
+
+// Keep the wire representation flat so preview and issue still use individual
+// fee sources. Count orders before paging, after filtering. Processing parents
+// and unrelated fees each consume one slot even if their source numbers match.
+func pageOrderCharges(rows []app.BillingCharge, page, limit int) app.BillingPage {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = 50
+	}
+	result := app.BillingPage{Rows: []app.BillingCharge{}, Page: page, Limit: limit}
+	positions := make(map[int64]int)
+	groups := make([][]int, 0)
+	for i, l := range rows {
+		processing := l.ChargeType == purchaseProcessingCharge || l.ChargeType == processingWorkCharge
+		if !processing {
+			result.FeeTotal++
+		}
+		if !processing && l.OrderID > 0 {
+			if index, ok := positions[l.OrderID]; ok {
+				groups[index] = append(groups[index], i)
+				continue
+			}
+			positions[l.OrderID] = len(groups)
+		}
+		groups = append(groups, []int{i})
+	}
+	result.Total, result.OrderTotal = len(groups), len(positions)
+	if page-1 > len(groups)/limit {
+		return result
+	}
+	start := (page - 1) * limit
+	for _, group := range groups[start:min(start+limit, len(groups))] {
+		for _, i := range group {
+			result.Rows = append(result.Rows, rows[i])
+		}
+	}
+	return result
 }
