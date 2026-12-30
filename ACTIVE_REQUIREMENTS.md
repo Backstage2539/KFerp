@@ -3,6 +3,8 @@
 - 分支 codex/issued-bill-a4-1230，Van 验收。已出账账单按订单日期核对，代发可查货物，导出大字 A4 账单。
 - DEV-PR868-VIEW 账单列表和明细正倒序、主行和展开明细。DEV-PR868-GOODS 代发货物来源和货款核对。DEV-PR868-EXPORT 竖版账单、保存的公章与导出顺序。
 - 58 项定向测试含隔离 PostgreSQL，103 个 Go 测试包、2,456 项前端测试和 Vite 构建通过。已在桌面及窄屏验证正倒序和展开明细。目标为 develop 和开发环境 ERP，Van 业务验收待确认。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
+- 2026-12-30 已推送功能分支并快进远端 develop 到 `ebebdf3e8d1b607f3f115efe6586d49537ed20ba`。执行 `KFERP_ERP_ONLY=1 ./deploy_orderapp.sh development`，保留原小程序包。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261230111451-ebebdf3e8d1b`，镜像 `kferp-orderapp-rollback:development-20261230111451-ebebdf3e8d1b`。
+- 服务器构建期间本地 SSH 超时，12:20 独立核对开发服务持续运行，源码 33 个变更文件及容器中履约页面构建产物均与发布版本一致。重跑登录页外部探测 200，匿名首页 303、受保护需求接口 401、已认证履约页 200。PR-868 为 review，三个 DEV 为 done。回滚源码和镜像均已核实。
 
 ### PR-867-FULFILLMENT-PROCESSING-BILLING
 
