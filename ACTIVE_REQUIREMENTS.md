@@ -1,3 +1,8 @@
+### PR-871-SERVICE-FEE-AT-BILLING
+
+- 分支 codex/service-fee-at-billing，Van 验收。现做现发及库存代发自动服务费随有效设置，确认出账时冻结。保护人工调整、已出账、财务处置和订单运费。
+- DEV-PR871-RATE 同步暂估及旧单，DEV-PR871-ISSUE 预览校验与出账依据，DEV-PR871-VIEW 页面与手册。已在 8847c599f 上合并验证，29 项定向测试、104 个 Go 测试包、2466 项 Vue 测试与 Vite 构建通过。目标为 ERP 开发环境，保留小程序。见 orderapp-remote/docs/acceptance/2026-12-30-service-fee-at-billing.md。
+
 ### PR-870-CUSTOMER-BILL-EXPORT
 
 - 分支 codex/customer-bill-external-1230，Van 验收。客户对账单导出省略内部手工冲减标记与金额，保留实际账务及原出账依据。

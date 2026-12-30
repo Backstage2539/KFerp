@@ -28,7 +28,7 @@
             </template>
             <template v-else>{{ chargeTypeLabel(line.charge_type) }}</template>
             <small v-if="line.processing_items?.length && line.processing_items.some(row=>row.processing.updated)">费用已更新</small>
-            <small v-else-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ line.service_fee.per_package_fee_cents ? line.service_fee.package_qty + ' 份' : '每单固定费' }}</small>
+            <small v-else-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ serviceFeeSummary(line.service_fee) }}</small>
             <small v-else-if="mode !== 'preview' && !line.processing_items?.length && line.description && line.description !== chargeTypeLabel(line.charge_type)">
               <template v-if="line.processing?.operation_name && line.processing.operation_name !== line.description">{{ line.processing.operation_name }} · </template>{{ line.description }}
             </small>
@@ -93,15 +93,10 @@
                 <span v-else>单价 ¥{{ line.processing.unit_price }}</span>
               </template>
             </div>
-            <div v-if="mode === 'unbilled' && line.service_fee" class="fee-basis">
-              <strong>原单计价 · {{ businessLabel(line.service_fee.mode) }} · 履约设置 V{{ line.service_fee.settings_revision }}</strong>
-              <span v-if="!line.service_fee.per_package_fee_cents">每单固定费 ¥{{ moneyFromCents(line.service_fee.fixed_fee_cents) }}</span>
-              <span v-else>固定费 ¥{{ moneyFromCents(line.service_fee.fixed_fee_cents) }} + 商品数量 {{ line.service_fee.package_qty }} 份 × ¥{{ moneyFromCents(line.service_fee.per_package_fee_cents) }}/份 = ¥{{ moneyFromCents(line.service_fee.calculated_service_fee_cents) }}</span>
-              <strong v-if="line.service_fee.calculated_service_fee_cents !== line.service_fee.service_fee_cents">调整后 ¥{{ moneyFromCents(line.service_fee.service_fee_cents) }}</strong>
-              <strong v-if="line.receivable_cents != null && line.receivable_cents !== line.service_fee.service_fee_cents">当前应收 ¥{{ moneyFromCents(line.receivable_cents) }}</strong>
-              <span v-if="line.description && line.description !== chargeTypeLabel(line.charge_type)">{{ line.description }}</span>
-            </div>
-            <div v-else-if="mode === 'unbilled' && line.charge_type === 'direct_ship_service'" class="fee-basis">原单未记录计费依据</div>
+            <BillingServiceFeeBasis v-if="serviceFee(line)" :mode="mode" :line="line" :fee="serviceFee(line)">
+              <span v-if="mode === 'unbilled' && line.description && line.description !== chargeTypeLabel(line.charge_type)">{{ line.description }}</span>
+            </BillingServiceFeeBasis>
+            <div v-else-if="mode === 'unbilled' && line.charge_type === 'direct_ship_service'" class="fee-basis">原单未记录计费依据，请核对</div>
             <div v-if="mode === 'preview' || line.detail?.order_id || (mode === 'issued' && (line.source_type === 'order' || line.detail?.order_no || line.detail?.shipments?.length))" class="order-info">
               <div><span>订单：</span>{{ line.detail?.order_no || (line.source_type === 'order' && line.source_no) || '未记录' }}</div>
               <div><span>收货地址：</span>{{ line.detail?.receiver_address || '未记录' }}</div>
@@ -153,6 +148,7 @@
 </template>
 
 <script setup>
+import BillingServiceFeeBasis from './BillingServiceFeeBasis.vue'
 import ProcessingStageList from './ProcessingStageList.vue'
 import { processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
 import { reactive, useId, watch } from 'vue'
@@ -182,6 +178,17 @@ watch(() => props.lines, lines => {
 function toggleDetail(line) {
   if (expanded.has(line)) expanded.delete(line)
   else expanded.add(line)
+}
+
+function serviceFee(line) {
+  if (line.charge_type !== 'direct_ship_service') return null
+  return props.mode === 'unbilled' ? line.service_fee : line.detail?.service_fee
+}
+
+function serviceFeeSummary(fee) {
+  if (fee.pricing_source === 'manual') return '人工调整'
+  if (fee.pricing_source === 'current') return '每单固定费'
+  return fee.per_package_fee_cents ? fee.package_qty + ' 份 · 待核对' : '待核对'
 }
 
 function isProcessing(row) {

@@ -180,11 +180,17 @@ func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, q
 		LEFT JOIN %s.customer_settlement_batches b ON b.id=f.settlement_batch_id AND b.customer_id=f.customer_id
 		WHERE f.fee_type<>'order_goods'
 		  AND (f.status='unsettled' OR (f.status='settled' AND b.status='draft' AND COALESCE(b.processing_billing_run_id,0)=0))
+		  AND (f.fee_type<>'direct_ship_service' OR (%[3]s AND NOT EXISTS(
+			  SELECT 1 FROM %[2]s.customer_settlement_lines l
+			  JOIN %[2]s.customer_settlement_batches issued ON issued.id=l.settlement_batch_id AND issued.customer_id=l.customer_id
+			  WHERE l.customer_id=f.customer_id AND l.source_type='customer_fee_item' AND l.source_id=f.id
+			    AND l.charge_type=f.fee_type AND l.reversed_at IS NULL AND issued.status IN('confirmed','paid','settled')
+		  )))
 		  AND f.billing_date BETWEEN $2::date AND $3::date
 		  AND ($4='' OR f.fee_type=$4)
 		  AND NOT (f.fee_type='shipping' AND f.source_type<>'freight_actual')
 		ORDER BY f.billing_date DESC,f.id DESC
-	`, r.billingFeeSourcesSQL(ctx, q), r.schema), query.CustomerID, from, to, query.FeeType)
+	`, r.billingFeeSourcesSQL(ctx, q), r.schema, pendingServiceFee), query.CustomerID, from, to, query.FeeType)
 	if err != nil {
 		return nil, err
 	}
@@ -669,39 +675,13 @@ func appendChargeType(values []string, value string) []string {
 }
 
 func (r *Repository) PreviewBilling(ctx context.Context, cmd app.BillingPreviewCommand) (app.BillingPreview, error) {
-	charges, err := r.loadUnbilledCharges(ctx, r.pool, app.BillingQuery{CustomerID: cmd.CustomerID, Page: 1, Limit: 200})
+	// Load the fee ledger and its live settings in a single consistent read.
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return app.BillingPreview{}, err
 	}
-	byKey := make(map[string]app.BillingCharge, len(charges))
-	for _, v := range charges {
-		byKey[v.ID] = v
-	}
-	preview := app.BillingPreview{CustomerID: cmd.CustomerID, Lines: make([]app.SettlementLineSummary, 0, len(cmd.Sources))}
-	for _, source := range cmd.Sources {
-		id := billingSourceID(source.ChargeType, source.SourceType, source.SourceID)
-		row, ok := byKey[id]
-		if !ok {
-			return app.BillingPreview{}, fmt.Errorf("billing source changed or unavailable: %s", id)
-		}
-		preview.Lines = append(preview.Lines, app.SettlementLineSummary{ChargeType: row.ChargeType, SourceType: row.SourceType, SourceID: row.SourceID, SourceNo: row.SourceNo, Description: row.Description, OccurredAt: row.OccurredAt, ReceivableCents: row.ReceivableCents, AmountCents: row.DueCents, ReceivedCents: row.ReceivedCents, IssuedReceivedCents: row.ReceivedCents, DueCents: row.DueCents, ConfirmationStatus: row.ConfirmationStatus, SettlementStatus: row.SettlementStatus})
-		preview.TotalAmountCents += row.DueCents
-		if preview.PeriodFrom == "" || row.OccurredAt < preview.PeriodFrom {
-			preview.PeriodFrom = row.OccurredAt
-		}
-		if preview.PeriodTo == "" || row.OccurredAt > preview.PeriodTo {
-			preview.PeriodTo = row.OccurredAt
-		}
-	}
-	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT name FROM %s.customers WHERE id=$1`, r.schema), cmd.CustomerID).Scan(&preview.CustomerName); err != nil {
-		return app.BillingPreview{}, err
-	}
-	if err := r.fillBillingPreviewDetails(ctx, r.pool, cmd.CustomerID, preview.Lines); err != nil {
-		return app.BillingPreview{}, err
-	}
-	preview.FeeItems = len(preview.Lines)
-	preview.PreviewVersion = billingPreviewVersion(preview)
-	return preview, nil
+	defer tx.Rollback(ctx)
+	return r.previewBillingTx(ctx, tx, cmd)
 }
 
 func billingPreviewVersion(p app.BillingPreview) string {
@@ -729,7 +709,8 @@ func billingPreviewDetailVersion(detail *app.BillingLineDetail) string {
 		Address      string
 		Shipments    []shipmentVersion
 		Cargo        []app.BillingCargoItem `json:",omitempty"`
-	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress, Cargo: detail.Cargo}
+		ServiceFee   *app.BillingServiceFee `json:",omitempty"`
+	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress, Cargo: detail.Cargo, ServiceFee: detail.ServiceFee}
 	for _, s := range detail.Shipments {
 		v.Shipments = append(v.Shipments, shipmentVersion{TrackingNo: s.TrackingNo, Weight: s.SettlementWeightKG, ShippedAt: s.ShippedAt})
 	}
@@ -795,21 +776,30 @@ func (r *Repository) IssueBilling(ctx context.Context, cmd app.IssueBillingComma
 		return app.BillingBill{}, err
 	}
 	for _, line := range current.Lines {
+		// Legacy drafts can reserve a fee before it is issued. Only release
+		// draft reservations, even if the fee row has lost its batch link.
+		if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_settlement_lines
+			SET reversed_at=now(),settlement_status='draft_archived'
+			WHERE customer_id=$1 AND charge_type=$2 AND source_type=$3 AND source_id=$4 AND reversed_at IS NULL
+			AND settlement_batch_id IN(SELECT id FROM %[1]s.customer_settlement_batches
+				WHERE customer_id=$1 AND status='draft' AND COALESCE(processing_billing_run_id,0)=0)`, r.schema), cmd.CustomerID, line.ChargeType, line.SourceType, line.SourceID); err != nil {
+			return app.BillingBill{}, err
+		}
 		if line.SourceType == "customer_fee_item" {
-			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_settlement_lines SET reversed_at=now(),settlement_status='draft_archived' WHERE customer_id=$1 AND charge_type=$2 AND source_type='customer_fee_item' AND source_id=$3 AND reversed_at IS NULL`, r.schema), cmd.CustomerID, line.ChargeType, line.SourceID); err != nil {
-				return app.BillingBill{}, err
-			}
-			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_fee_items SET settlement_batch_id=0,status='unsettled' WHERE id=$1 AND customer_id=$2 AND settlement_batch_id IN(SELECT id FROM %s.customer_settlement_batches WHERE status='draft' AND COALESCE(processing_billing_run_id,0)=0)`, r.schema, r.schema), line.SourceID, cmd.CustomerID); err != nil {
-				return app.BillingBill{}, err
-			}
-		} else {
-			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_settlement_lines SET reversed_at=now(),settlement_status='draft_archived' WHERE customer_id=$1 AND charge_type=$2 AND source_type=$3 AND source_id=$4 AND reversed_at IS NULL AND settlement_batch_id IN(SELECT id FROM %s.customer_settlement_batches WHERE status='draft' AND COALESCE(processing_billing_run_id,0)=0)`, r.schema, r.schema), cmd.CustomerID, line.ChargeType, line.SourceType, line.SourceID); err != nil {
+			if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %[1]s.customer_fee_items SET settlement_batch_id=0,status='unsettled'
+				WHERE id=$1 AND customer_id=$2 AND settlement_batch_id IN(SELECT id FROM %[1]s.customer_settlement_batches
+					WHERE customer_id=$2 AND status='draft' AND COALESCE(processing_billing_run_id,0)=0)`, r.schema), line.SourceID, cmd.CustomerID); err != nil {
 				return app.BillingBill{}, err
 			}
 		}
 		detail, detailErr := r.billingLineDetail(ctx, tx, cmd.CustomerID, line, "出账快照")
 		if detailErr != nil {
 			return app.BillingBill{}, detailErr
+		}
+		// The second preview ran after locking both the finance period and
+		// fee sources. Freeze that exact pricing basis only on this bill line.
+		if detail != nil && line.Detail != nil && line.ChargeType == "direct_ship_service" && detail.OrderID == line.Detail.OrderID {
+			detail.ServiceFee = line.Detail.ServiceFee
 		}
 		if billingPreviewDetailVersion(line.Detail) != billingPreviewDetailVersion(detail) {
 			return app.BillingBill{}, fmt.Errorf("billing preview changed; review again")
@@ -908,6 +898,7 @@ func (r *Repository) previewBillingTx(ctx context.Context, tx pgx.Tx, cmd app.Bi
 }
 
 func (r *Repository) fillBillingPreviewDetails(ctx context.Context, q billingReader, customerID int64, lines []app.SettlementLineSummary) error {
+	var orders []int64
 	for i := range lines {
 		detail, err := r.billingLineDetail(ctx, q, customerID, lines[i], "原单当前信息")
 		if err != nil {
@@ -915,6 +906,23 @@ func (r *Repository) fillBillingPreviewDetails(ctx context.Context, q billingRea
 		}
 		if detail != nil && detail.OrderID > 0 {
 			lines[i].Detail = detail
+			if lines[i].ChargeType == "direct_ship_service" {
+				orders = append(orders, detail.OrderID)
+			}
+		}
+	}
+	// Legacy issued bills also use billingLineDetail for missing shipment
+	// data. They must never pick up the current service fee through that path.
+	if len(orders) == 0 {
+		return nil
+	}
+	fees, err := r.billingServiceFees(ctx, q, customerID, orders)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if line.ChargeType == "direct_ship_service" && line.Detail != nil {
+			line.Detail.ServiceFee = fees[line.Detail.OrderID]
 		}
 	}
 	return nil
