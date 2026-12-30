@@ -146,15 +146,30 @@ type BillingProcessingDetail struct {
 	UnitPrice       float64 `json:"unit_price"`
 }
 
+// BillingProcessingOutput describes the finished product, independently of
+// the measurements used to price each operation.
+type BillingProcessingOutput struct {
+	WorkOrderID   int64    `json:"work_order_id"`
+	WorkOrderNo   string   `json:"work_order_no"`
+	ProductName   string   `json:"product_name"`
+	SpecName      string   `json:"spec_name"`
+	Quantity      *float64 `json:"quantity,omitempty"`
+	Unit          string   `json:"unit,omitempty"`
+	OperationName string   `json:"operation_name,omitempty"`
+	BatchNo       string   `json:"batch_no,omitempty"`
+	Uncharged     bool     `json:"uncharged,omitempty"`
+}
+
 type BillingCharge struct {
-	ProcessingItems      []BillingCharge          `json:"processing_items,omitempty"`
-	ProcessingTotalCents int64                    `json:"processing_total_cents,omitempty"`
-	OutsideFilter        bool                     `json:"outside_filter,omitempty"`
-	Processing           *BillingProcessingDetail `json:"processing,omitempty"`
-	ServiceFee           *BillingServiceFee       `json:"service_fee,omitempty"`
-	OrderID              int64                    `json:"order_id,omitempty"`
-	DisplayAmountCents   int64                    `json:"display_amount_cents,omitempty"`
-	ID                   string                   `json:"id"`
+	ProcessingOutputs    []BillingProcessingOutput `json:"processing_outputs,omitempty"`
+	ProcessingItems      []BillingCharge           `json:"processing_items,omitempty"`
+	ProcessingTotalCents int64                     `json:"processing_total_cents,omitempty"`
+	OutsideFilter        bool                      `json:"outside_filter,omitempty"`
+	Processing           *BillingProcessingDetail  `json:"processing,omitempty"`
+	ServiceFee           *BillingServiceFee        `json:"service_fee,omitempty"`
+	OrderID              int64                     `json:"order_id,omitempty"`
+	DisplayAmountCents   int64                     `json:"display_amount_cents,omitempty"`
+	ID                   string                    `json:"id"`
 	BillingSource
 	Detail             *BillingLineDetail `json:"detail,omitempty"`
 	SourceNo           string             `json:"source_no,omitempty"`

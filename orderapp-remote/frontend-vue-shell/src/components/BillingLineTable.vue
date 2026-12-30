@@ -52,7 +52,7 @@
           <td v-if="!line.orderItems" data-label="费用类型" class="charge">
             <template v-if="line.processing_items?.length">
               <template v-if="line.processing_outputs?.length">
-                <div v-for="output in line.processing_outputs" :key="output.work_order_id">{{ processingOutputLabel(output) }}</div>
+                <div class="finished-output" v-for="output in line.processing_outputs" :key="output.work_order_id">{{ processingOutputLabel(output) }}</div>
               </template>
               <template v-else>{{ productLabel(line) }}</template>
               <small class="stage-trail">{{ stageTrail(line) }}</small>
@@ -426,6 +426,7 @@ th {
 .fee-table .line-summary:hover { background: #f6f9f8; }
 .fee-table .line-summary:not(:last-child) { background: #edf6f0; }
 .fee-table .charge { font-weight: 600; }
+.finished-output { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
 .issued-table .credit { color: #95501b; font-size: 12px; }
 .fee-table small {
   display: block;

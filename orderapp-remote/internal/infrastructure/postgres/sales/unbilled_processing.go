@@ -15,6 +15,8 @@ import (
 // UnbilledProcessingItem is a read-only projection. Only processing billing
 // can issue a charge for this work order.
 type UnbilledProcessingItem struct {
+	RequestID       int64
+	OutputDemandID  int64
 	TemplateID      int64
 	VersionID       int64
 	ProductQuantity float64
@@ -32,6 +34,15 @@ type UnbilledProcessingItem struct {
 }
 
 func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, customerID int64, from, to string) ([]UnbilledProcessingItem, error) {
+	items, err := r.UnbilledProcessingDetails(ctx, tx, customerID, from, to)
+	return slices.DeleteFunc(items, func(item UnbilledProcessingItem) bool {
+		return !item.NeedsReview && len(item.Lines) == 0
+	}), err
+}
+
+// UnbilledProcessingDetails also keeps final outputs that carry no charge.
+// They give context to a sibling fee, never a separate billing candidate.
+func (r Repository) UnbilledProcessingDetails(ctx context.Context, tx pgx.Tx, customerID int64, from, to string) ([]UnbilledProcessingItem, error) {
 	// Purchased work already has a separate projection under its sales order.
 	excludePurchase := ""
 	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing_jobs") {
@@ -39,11 +50,17 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
 	}
 	// A dynamic batch belongs on its parent's application date. Only the
 	// final work has a receipt, including any charges for recursive inputs.
-	rows, err := tx.Query(ctx, fmt.Sprintf(`WITH work(id,work_no,product_name,request_no,batch_no,request_date) AS (
+	rows, err := tx.Query(ctx, fmt.Sprintf(`WITH work(id,work_no,product_name,request_no,batch_no,request_date,request_id,output_demand_id) AS (
  SELECT DISTINCT ON (wo.id) wo.id,COALESCE(wo.work_order_no,''),COALESCE(wo.product_name,''),
         COALESCE(NULLIF(parent.request_no,''),NULLIF(p.request_no,''),d.request_no,''),
         CASE WHEN parent.id IS NOT NULL THEN COALESCE(NULLIF(p.request_no,''),d.request_no,'') ELSE '' END,
-        (COALESCE(parent.created_at,p.created_at,wo.completed_at) AT TIME ZONE 'Asia/Shanghai')::date AS request_date
+        (COALESCE(parent.created_at,p.created_at,wo.completed_at) AT TIME ZONE 'Asia/Shanghai')::date AS request_date,
+        COALESCE(p.id,0),
+        CASE WHEN p.id IS NOT NULL AND d.request_item_id>0 AND (
+          wo.processing_request_item_id=d.request_item_id OR
+          wo.sales_spec_snapshot_json->>'processing_request_item_id'=d.request_item_id::text OR
+          (wo.id=d.linked_work_order_id AND `+processingWorkRequestItem+` IS NULL)
+        ) THEN d.id ELSE 0 END
  FROM %[1]s.customer_processing_production_demands d
  JOIN %[1]s.work_orders wo ON `+processingWorkDemandJoin+`
  LEFT JOIN %[1]s.processing_job_requests p ON p.id=d.request_id AND p.customer_id=d.customer_id
@@ -61,7 +78,7 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
  AND NOT EXISTS (SELECT 1 FROM %[1]s.processing_billing_work_orders b WHERE b.work_order_id=wo.id AND b.run_kind='standard')
  %[2]s ORDER BY wo.id,d.id
  )
- SELECT id,work_no,product_name,request_no,batch_no,to_char(request_date,'YYYY-MM-DD')
+ SELECT id,work_no,product_name,request_no,batch_no,to_char(request_date,'YYYY-MM-DD'),request_id,output_demand_id
  FROM work WHERE (NULLIF($2,'')::date IS NULL OR request_date>=NULLIF($2,'')::date)
  AND (NULLIF($3,'')::date IS NULL OR request_date<=NULLIF($3,'')::date)`, r.schema, excludePurchase), customerID, from, to)
 	if err != nil {
@@ -69,7 +86,7 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnbilledProcessingItem, error) {
 		var item UnbilledProcessingItem
-		err := row.Scan(&item.WorkOrderID, &item.WorkOrderNo, &item.ProductName, &item.RequestNo, &item.BatchNo, &item.Date)
+		err := row.Scan(&item.WorkOrderID, &item.WorkOrderNo, &item.ProductName, &item.RequestNo, &item.BatchNo, &item.Date, &item.RequestID, &item.OutputDemandID)
 		return item, err
 	})
 	if err != nil {
@@ -87,7 +104,7 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
 				return nil, err
 			}
 			if reported {
-				continue
+				err = nil
 			}
 		}
 		if err != nil {
@@ -102,7 +119,7 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
 			}
 			item.NeedsReview = true
 		}
-		if item.NeedsReview || len(item.Lines) > 0 {
+		if item.NeedsReview || len(item.Lines) > 0 || item.OutputDemandID > 0 {
 			out = append(out, item)
 		}
 	}

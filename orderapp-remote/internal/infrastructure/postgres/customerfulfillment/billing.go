@@ -54,10 +54,11 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		}
 	}
 	sales := salespg.NewRepository(r.pool, r.schema)
+	var work []salespg.UnbilledProcessingItem
 	if includeProcessing && relationExists(ctx, tx, r.schema+".processing_job_requests") &&
 		relationExists(ctx, tx, r.schema+".customer_processing_production_demands") &&
 		relationExists(ctx, tx, r.schema+".processing_billing_work_orders") && relationExists(ctx, tx, r.schema+".work_orders") {
-		work, err := sales.UnbilledProcessingWork(ctx, tx, query.CustomerID, query.DateFrom, query.DateTo)
+		work, err = sales.UnbilledProcessingDetails(ctx, tx, query.CustomerID, query.DateFrom, query.DateTo)
 		if err != nil {
 			return app.BillingPage{}, err
 		}
@@ -101,6 +102,11 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 	}
 	sortBillingCharges(rows)
 	page := filterBillingCharges(rows, query)
+	if query.GroupProcessing && len(work) > 0 {
+		if err := r.attachProcessingOutputs(ctx, tx, query.CustomerID, page.Rows, work); err != nil {
+			return app.BillingPage{}, err
+		}
+	}
 	for i := range page.Rows {
 		row := &page.Rows[i]
 		if row.Processing != nil || row.SourceType == "purchase_processing_item" {

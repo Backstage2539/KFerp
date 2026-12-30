@@ -2388,6 +2388,7 @@ test('包装收费时仅补工单规格，缺失实产和规格时不推算', as
     processing_outputs: [
       { work_order_id: 17, work_order_no: 'WO-17', product_name: '挂耳咖啡', spec_name: '10袋装', quantity: 3, unit: '盒' },
       { work_order_id: 18, work_order_no: 'WO-18', product_name: '咖啡豆', uncharged: true },
+      { work_order_id: 19, work_order_no: 'WO-19', product_name: '拼配1250g', spec_name: '250g', quantity: 0, unit: '袋', uncharged: true },
     ]
   }
   const app = createApp(component, { lines: [group], mode: 'unbilled', chargeTypeLabel: () => '代加工' })
@@ -2398,7 +2399,8 @@ test('包装收费时仅补工单规格，缺失实产和规格时不推算', as
   assert.match(detail, /整单 ¥12\.00.*挂耳咖啡.*10袋装.*3\s*盒.*WO-17.*装盒费/)
   assert.equal(detail.match(/挂耳咖啡/g).length, 1)
   assert.match(detail, /咖啡豆.*规格未记录.*数量未记录.*WO-18/)
-  assert.equal(detail.match(/不单独收费/g).length, 1)
+  assert.match(detail, /拼配1250g · 250g × 0袋/)
+  assert.equal(detail.match(/不单独收费/g).length, 2)
 })
 
 test('费用页整单关联工序，调费前核对新旧金额，按完整工单确认后查看加工账单',async t=>{

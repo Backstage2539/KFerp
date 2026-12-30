@@ -195,3 +195,6 @@ func TestDynamicProcessingPublishedSpecsAndSingleProduct(t *testing.T) {
 		t.Fatal("ambiguous product scope")
 	}
 }
+
+// Expose the isolated billing graph to the external, cross-package HTTP test.
+var ProcessingBillingFixtureForHTTP = dynamicProcessingBillingFixture

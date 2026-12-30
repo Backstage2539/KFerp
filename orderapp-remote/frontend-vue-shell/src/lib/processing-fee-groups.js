@@ -23,8 +23,9 @@ export function stageTrail(group) {
 export function processingOutputLabel(output) {
   const name = output.product_name || '成品'
   const spec = output.spec_name || '规格未记录'
-  const product = output.spec_name && name.includes(spec) ? name : name + ' · ' + spec
-  return output.quantity > 0
+  const includesSpec = name === spec || name.endsWith('（' + spec + '）') || name.endsWith(' ' + spec)
+  const product = includesSpec ? name : name + ' · ' + spec
+  return output.quantity != null
     ? product + ' × ' + output.quantity + (output.unit || '（单位未记录）')
     : product + ' · 数量未记录'
 }
