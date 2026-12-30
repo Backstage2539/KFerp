@@ -74,10 +74,15 @@ func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfi
 		if err != nil || id <= 0 {
 			return c.JSON(400, map[string]string{"error": "账单编号无效"})
 		}
+		order, err := fulfillment.ParseBillOrderSort(c.QueryParam("order_date_sort"))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
 		bill, err := reader.GetIssuedBill(c.Request().Context(), current.CurrentCustomerID, id)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "账单不存在"})
 		}
+		bill = bill.OrderedLines(order)
 		if kind == "" {
 			return c.JSON(200, bill)
 		}

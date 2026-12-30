@@ -2,7 +2,7 @@
 
 - 分支 codex/issued-bill-a4-1230，Van 验收。已出账账单按订单日期核对，代发可查货物，导出大字 A4 账单。
 - DEV-PR868-VIEW 账单列表和明细正倒序、主行和展开明细。DEV-PR868-GOODS 代发货物来源和货款核对。DEV-PR868-EXPORT 竖版账单、保存的公章与导出顺序。
-- 开发中，目标为 develop 和开发环境 ERP。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
+- 58 项定向测试含隔离 PostgreSQL，103 个 Go 测试包、2,456 项前端测试和 Vite 构建通过。已在桌面及窄屏验证正倒序和展开明细。目标为 develop 和开发环境 ERP，Van 业务验收待确认。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
 
 ### PR-867-FULFILLMENT-PROCESSING-BILLING
 

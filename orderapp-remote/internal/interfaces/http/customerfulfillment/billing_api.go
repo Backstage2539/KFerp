@@ -3,7 +3,7 @@ package customerfulfillment
 import (
 	"fmt"
 	"net/http"
-	"orderapp/internal/interfaces/http/support"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +11,7 @@ import (
 	app "orderapp/internal/application/customerfulfillment"
 	excelinfra "orderapp/internal/infrastructure/excel"
 	pdfinfra "orderapp/internal/infrastructure/pdf"
+	"orderapp/internal/interfaces/http/support"
 
 	"github.com/labstack/echo/v4"
 )
@@ -230,18 +231,12 @@ func (a api) billingPDFSettings(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusNotFound, err)
 	}
-	if settings.SealAssetID > 0 && len(settings.Placements) > 0 {
-		for _, placement := range settings.Placements {
-			if placement.PageNumber <= 1 {
-				continue
-			}
-			n, e := a.billingPageCount(c, customerID, billID, order)
-			if e != nil {
-				return customerFulfillmentError(c, http.StatusInternalServerError, e)
-			}
-			settings = settings.ForBillPages(n)
-			break
+	if settings.SealAssetID > 0 && slices.ContainsFunc(settings.Placements, func(p app.BillingPDFPlacement) bool { return p.PageNumber > 1 }) {
+		n, e := a.billingPageCount(c, customerID, billID, order)
+		if e != nil {
+			return customerFulfillmentError(c, http.StatusInternalServerError, e)
 		}
+		settings = settings.ForBillPages(n)
 	}
 	return c.JSON(http.StatusOK, settings)
 }
