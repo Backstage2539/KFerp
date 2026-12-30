@@ -25,7 +25,7 @@ const voucherTempPath = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const locked = computed(() => employeeOrderFinance(props.order.finance_review).locked)
+const locked = computed(() => props.order.customer_history_only || employeeOrderFinance(props.order.finance_review).locked)
 const options = computed(() => {
   if (field.value === 'ship') return detail.value?.status_options?.ship_statuses || []
   const pay = detail.value?.status_options?.pay_statuses || []
@@ -52,6 +52,10 @@ async function open(target: 'pay' | 'ship') {
   error.value = ''
   try {
     const result = await fetchEmployeeOrderDetail(session.token, props.order.id)
+    if (result.order.customer_history_only) {
+      emit('changed', props.order.id)
+      return
+    }
     if (employeeOrderFinance(result.order.finance_review).locked) {
       emit('changed', props.order.id)
       throw new Error('订单已对账，请在详情中申请财务更正')
@@ -145,7 +149,7 @@ async function save() {
     <view v-else-if="locked || order.confirmation_required" class="status">发货 {{ order.ship_status || '-' }}</view>
     <view v-else class="status" @tap.stop="open('ship')">发货 {{ order.ship_status || '-' }} <text>⌄</text></view>
   </view>
-  <view v-if="field" class="overlay" @tap.stop="close">
+  <view v-if="field && !locked" class="overlay" @tap.stop="close">
     <view class="sheet" @tap.stop>
       <text class="title">{{ field === 'pay' ? '修改付款状态' : '修改发货状态' }}</text>
       <picker :range="options" range-key="name" :value="Math.max(0, options.findIndex(item => item.id === selected))" @change="selected = options[Number($event.detail.value)]?.id || 0">

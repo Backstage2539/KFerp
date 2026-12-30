@@ -585,6 +585,16 @@ const editableOrder = {
   },
 }
 
+it.each(['edit_id', 'copy_id'])('blocks direct %s links to customer history before hydrating the form', async key => {
+  api.detail.mockResolvedValueOnce({ ...editableOrder, order: { ...editableOrder.order, customer_history_only: true } })
+  const { page, load } = setup()
+  load({ [key]: '19' })
+  await settle()
+  expect(page.loadError.value).toContain('仅可查看')
+  expect(page.formData.value).toBeUndefined()
+  expect(api.catalog).not.toHaveBeenCalled()
+})
+
 it('opens the customer catalog on the first edit, without repricing saved items on a freight-only update', async () => {
   const pending = deferred<Partial<EmployeeOrderForm>>()
   api.catalog.mockReturnValueOnce(pending.promise)

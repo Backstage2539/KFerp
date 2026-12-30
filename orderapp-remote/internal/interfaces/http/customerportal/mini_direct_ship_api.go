@@ -123,7 +123,7 @@ func registerMiniCustomerFulfillmentAPI(e *echo.Echo, portal Service, fulfillmen
 			if !ok {
 				return miniInternalError(c)
 			}
-			access, allowed, err := miniEmployeeScopedOrder(c, svc, employee, req.OrderID)
+			access, allowed, err := miniEmployeeScopedOrder(c, svc, employee, req.OrderID, false)
 			if !allowed {
 				return err
 			}

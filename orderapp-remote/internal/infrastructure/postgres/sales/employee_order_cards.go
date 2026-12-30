@@ -16,7 +16,11 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 	if q.Limit < 1 || q.Limit > 50 || (q.Scope != "" && q.Scope != "mine") {
 		return salesapp.EmployeeOrderCardsPage{}, fmt.Errorf("invalid employee order page")
 	}
-	where, args, next := orderListWhere(r.schema, salesapp.OrderListQuery{Scope: q.Scope, EmployeeID: q.EmployeeID, Q: q.Q, Void: "normal"})
+	scope := salesapp.OrderListQuery{
+		Scope: q.Scope, EmployeeID: q.EmployeeID, IncludeCustomerOrders: q.IncludeCustomerOrders,
+		Q: q.Q, Void: "normal",
+	}
+	where, args, next := orderListWhere(r.schema, scope)
 	// Apply the displayed labels before pagination. A free sample and a retained
 	// order can have ordinary payment/shipping IDs in storage.
 	filter := func(expr, value string) {
@@ -76,7 +80,8 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 			COALESCE(to_jsonb(o)->>'settlement_reason',''), COALESCE((to_jsonb(o)->>'prepayment_amount')::numeric,0)::text,
 			COALESCE(to_jsonb(o)->>'confirmation_status','accepted'), COALESCE((to_jsonb(o)->>'confirmation_required')::boolean,false),
 			(%[6]s)::float8,
-			COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0
+			COALESCE((to_jsonb(o)->>'payment_voucher_asset_id')::bigint,0)>0,
+			COALESCE(o.responsible_party_type,''), COALESCE(o.responsible_party_id,0), COALESCE(o.responsible_party_name,'')
 		FROM page p CROSS JOIN LATERAL (SELECT (p.content).*) o
 		LEFT JOIN %[1]s.pay_statuses ps ON ps.id=o.pay_status_id
 		LEFT JOIN %[1]s.ship_statuses ss ON ss.id=o.ship_status_id
@@ -98,8 +103,14 @@ func (r Repository) ListEmployeeOrderCards(ctx context.Context, q salesapp.Emplo
 		}
 		var card salesapp.EmployeeOrderCard
 		var settled float64
-		if err := rows.Scan(&card.ID, &tail.Date, &card.OrderNo, &card.OrderDate, &card.Customer, &card.GrandTotal, &card.PayStatusID, &card.PayStatus, &card.ShipStatusID, &card.ShipStatus, &card.ProcessStatus, &card.DeliveryMode, &card.DeliveryStatus, &card.SettlementReason, &card.PrepaymentAmount, &card.ConfirmationStatus, &card.ConfirmationRequired, &settled, &card.HasPaymentVoucher); err != nil {
+		var responsibleType, responsibleName string
+		var responsibleID int64
+		if err := rows.Scan(&card.ID, &tail.Date, &card.OrderNo, &card.OrderDate, &card.Customer, &card.GrandTotal, &card.PayStatusID, &card.PayStatus, &card.ShipStatusID, &card.ShipStatus, &card.ProcessStatus, &card.DeliveryMode, &card.DeliveryStatus, &card.SettlementReason, &card.PrepaymentAmount, &card.ConfirmationStatus, &card.ConfirmationRequired, &settled, &card.HasPaymentVoucher, &responsibleType, &responsibleID, &responsibleName); err != nil {
 			return salesapp.EmployeeOrderCardsPage{}, err
+		}
+		card.CustomerHistoryOnly = customerHistoryOnly(scope, responsibleType, responsibleID)
+		if card.CustomerHistoryOnly {
+			card.ResponsibleName = responsibleName
 		}
 		total, _ := strconv.ParseFloat(card.GrandTotal, 64)
 		card.PaidAmount, card.UnpaidAmount = salesdomain.OrderPaymentAmounts("", settled, total)

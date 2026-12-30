@@ -10,6 +10,7 @@ import EmployeePaymentSummary from '../../components/EmployeePaymentSummary.vue'
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
 import {
+  applyMiniappShareMenu,
   defaultMiniappShare,
   defaultMiniappTimelineShare,
   refreshMiniappShareMenu,
@@ -172,19 +173,28 @@ async function choosePaymentVoucher() {
 }
 
 function applyDetail(response: EmployeeOrderDetailResponse) {
-  lastRead = { response, token: session.token, at: Date.now() }
+  const historyOnly = response.order.customer_history_only === true
+  lastRead = historyOnly ? undefined : { response, token: session.token, at: Date.now() }
   order.value = response.order
-  canCancel.value = Boolean(response.can_cancel) && !response.order.is_void && !finance.value.locked
+  if (historyOnly) {
+    cancelStatusEdit()
+    cancelError.value = ''
+    voucherTempPath.value = ''
+    applyMiniappShareMenu(false)
+  }
+  canCancel.value = !historyOnly && Boolean(response.can_cancel) && !response.order.is_void && !finance.value.locked
   if (!canCancel.value) choosingCancelReason.value = false
   documentsLoaded.value = false
   documents.value = {}
-  canEdit.value = Boolean(response.can_edit ?? response.order.can_edit) && !finance.value.blocked
-  editBlockReason.value = String(response.edit_block_reason || response.order.edit_block_reason || '')
-  canUpdateStatus.value = Boolean(response.can_update_status) && !response.order.is_void && !finance.value.locked
-  statusBlockReason.value = response.status_update_block_reason || ''
-  canUpdateShipStatus.value = Boolean(response.can_update_ship_status) && !finance.value.locked
+  canEdit.value = !historyOnly && Boolean(response.can_edit ?? response.order.can_edit) && !finance.value.blocked
+  editBlockReason.value = historyOnly ? '' : String(response.edit_block_reason || response.order.edit_block_reason || '')
+  canUpdateStatus.value = !historyOnly && Boolean(response.can_update_status) && !response.order.is_void && !finance.value.locked
+  statusBlockReason.value = historyOnly ? '' : response.status_update_block_reason || ''
+  canUpdateShipStatus.value = !historyOnly && Boolean(response.can_update_ship_status) && !finance.value.locked
   shipStatusBlockReason.value = response.ship_status_update_block_reason || ''
-  const options = response.status_options || { pay_statuses: [], ship_statuses: [] }
+  const options = historyOnly || !response.status_options
+    ? { pay_statuses: [], ship_statuses: [] }
+    : response.status_options
   statusOptions.value = response.order.finance_review
     ? { ...options, pay_statuses: employeePaymentOptions(options.pay_statuses, response.order.pay_status_id) } : options
 }
@@ -237,13 +247,14 @@ async function loadDetail() {
   }
   const request = ++detailRequest
   const token = session.token
-  loading.value = !order.value
+  loading.value = !order.value || !!order.value.customer_history_only
   errorMessage.value = ''
   authExpired.value = false
   try {
     const response = await fetchEmployeeOrderDetail(token, orderID.value)
     if (request !== detailRequest || token !== session.token) return
     applyDetail(response)
+    if (!response.order.customer_history_only) void refreshMiniappShareMenu()
     if (!statusEditing.value) statusError.value = ''
     if (order.value?.order_no) uni.setNavigationBarTitle({ title: order.value.order_no })
   } catch (cause) {
@@ -275,7 +286,7 @@ function openEditor() {
 }
 
 function openCopy() {
-  if (orderID.value <= 0) return
+  if (!order.value || order.value.customer_history_only || orderID.value <= 0) return
   uni.navigateTo({
     url: `/pages/employee-order-entry/employee-order-entry?copy_id=${orderID.value}`,
   })
@@ -293,12 +304,16 @@ function showShareSettingsFallbackNotice(): Promise<void> {
 }
 
 async function shareDocument(kind: EmployeeOrderDocumentKind, format: EmployeeOrderDocumentFormat) {
-  if (!order.value || sharingKey.value) return
+  if (!order.value || order.value.customer_history_only || sharingKey.value) return
   const key = `${kind}.${format}`
   sharingKey.value = key
   try {
     if (!documentsLoaded.value) {
       const metadata = await fetchEmployeeOrderDetail(session.token, orderID.value, true)
+      if (metadata.order.customer_history_only) {
+        applyDetail(metadata)
+        return
+      }
       documents.value = metadata.documents || {}
       documentsLoaded.value = true
     }
@@ -387,7 +402,6 @@ onShow(() => void loadDetail())
 
 onShareAppMessage(defaultMiniappShare)
 onShareTimeline(defaultMiniappTimelineShare)
-onShow(() => { void refreshMiniappShareMenu() })
 </script>
 
 <template>
@@ -413,15 +427,16 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text class="section-title">订单状态</text>
           <button v-if="canUpdateStatus && !statusEditing" :disabled="choosingCancelReason || cancelling" class="status-edit-button" @tap="startStatusEdit">{{ order.delivery_mode === 'customer_stock' ? '编辑付款状态' : '编辑付款与发货状态' }}</button>
         </view>
+        <text v-if="order.customer_history_only" class="section-hint">仅可查看 · 订单负责人 {{ order.responsible_name || '未设置' }}</text>
         <text v-if="order.is_void" class="void-status">已作废</text>
         <view class="payment-row">
           <EmployeePaymentSummary :order="order" />
           <EmployeeVoucherPreview class="voucher-link"
-            v-if="(statusEditing && voucherTempPath) || order.payment_voucher_asset_id || order.payment_voucher"
+            v-if="!order.customer_history_only && ((statusEditing && voucherTempPath) || order.payment_voucher_asset_id || order.payment_voucher)"
             :order-id="order.id" :temp-path="statusEditing ? voucherTempPath : ''"
           />
         </view>
-        <view v-if="!statusEditing" class="status-grid">
+        <view v-if="order.customer_history_only || !statusEditing" class="status-grid">
           <view><text>付款登记</text><text class="status-value">{{ order.pay_status || '-' }}{{ order.payment_method ? ` / ${order.payment_method}` : '' }}</text></view>
           <view v-if="order.delivery_mode !== 'customer_stock'"><text>发货</text><text class="status-value">{{ order.ship_status || '-' }}</text></view>
           <view><text>履约</text><text class="status-value">{{ orderProgressLabel(order) }}</text></view>
@@ -472,7 +487,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <button v-if="statusError && !statusEditing" class="status-refresh-button" @tap="loadDetail">刷新详情</button>
       </view>
 
-      <view class="section document-section">
+      <view v-if="!order.customer_history_only" class="section document-section">
         <text class="section-title">导出并微信分享</text>
         <text class="section-hint">没有历史版本时会先按网页同一模板生成，再打开微信分享；低版本微信会回退到预览菜单。</text>
         <view class="document-grid">
@@ -495,7 +510,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text>单据日期：{{ order.document_date || order.order_date || '-' }}</text>
           <text>订单日期：{{ order.order_date || '-' }}</text>
         </view>
-        <view class="hero-actions">
+        <view v-if="!order.customer_history_only" class="hero-actions">
           <OrderDetailsCopyButton :order-id="order.id" employee in-grid />
           <button v-if="canEdit" :disabled="choosingCancelReason || cancelling" class="edit-order-button" @tap="openEditor">{{ finance.locked ? '申请更正' : '编辑订单' }}</button>
           <button class="copy-order-button" @tap="openCopy">复制订单</button>
@@ -588,7 +603,7 @@ onShow(() => { void refreshMiniappShareMenu() })
         <view class="info-grid">
           <view><text class="label">订单类型</text><text>{{ order.order_type || '-' }}</text></view>
           <view><text class="label">订单来源</text><text>{{ order.source || order.portal_service_code || '-' }}</text></view>
-          <view><text class="label">负责人</text><text>{{ order.responsible_name || '-' }}</text></view>
+          <view v-if="!order.customer_history_only"><text class="label">负责人</text><text>{{ order.responsible_name || '-' }}</text></view>
           <view><text class="label">录入人</text><text>{{ order.created_by_employee || '-' }}</text></view>
           <view class="wide"><text class="label">备注</text><text selectable>{{ order.notes || '-' }}</text></view>
         </view>

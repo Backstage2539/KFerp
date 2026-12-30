@@ -14,17 +14,20 @@ type EmployeeOrderCursor struct {
 }
 
 type EmployeeOrderCardsQuery struct {
-	PayStatus     string
-	ShipStatus    string
-	ProcessStatus string
-	Scope         string
-	EmployeeID    int64
-	Q             string
-	Limit         int
-	After         *EmployeeOrderCursor
+	IncludeCustomerOrders bool // Extend employee list and detail reads only. Never use for order mutations.
+	PayStatus             string
+	ShipStatus            string
+	ProcessStatus         string
+	Scope                 string
+	EmployeeID            int64
+	Q                     string
+	Limit                 int
+	After                 *EmployeeOrderCursor
 }
 
 type EmployeeOrderCard struct {
+	CustomerHistoryOnly  bool                     `json:"customer_history_only,omitempty"`
+	ResponsibleName      string                   `json:"responsible_name,omitempty"`
 	HasPaymentVoucher    bool                     `json:"has_payment_voucher,omitempty"`
 	FinanceReview        *OrderFinanceState       `json:"finance_review,omitempty"`
 	ID                   int64                    `json:"id"`

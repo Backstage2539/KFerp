@@ -291,6 +291,7 @@ type InlineUpdateCommand struct {
 }
 
 type OrderListQuery struct {
+	IncludeCustomerOrders bool    // Extend employee list and detail reads only. Never use for order mutations.
 	CustomerView          bool    // Customer-facing searches must not match internal payment records.
 	MatchedOrderIDs       []int64 // nil disables the batch filter; an empty match set returns no orders.
 	FulfillmentQueue      string
@@ -640,6 +641,7 @@ type OrdersSummary struct {
 }
 
 type OrderRow struct {
+	CustomerHistoryOnly   bool                     `json:"customer_history_only,omitempty"`
 	FulfillmentBillStatus string                   `json:"fulfillment_bill_status,omitempty"`
 	HasPaymentVoucher     bool                     `json:"has_payment_voucher,omitempty"`
 	FinanceReview         *OrderFinanceState       `json:"finance_review,omitempty"`

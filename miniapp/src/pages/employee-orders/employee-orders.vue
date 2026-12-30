@@ -79,7 +79,6 @@ const error = ref('')
 
 const nextCursor = ref('')
 const hasNext = ref(false)
-let loaded = false
 let activeQuery = ''
 let retryAppend = false
 let sequence = 0
@@ -110,7 +109,6 @@ async function load(append = false) {
     hasNext.value = response.has_next
     activeQuery = query
     loadedToken = session.token
-    loaded = true
   } catch (cause) {
     if (requestSequence === sequence && token === session.token) {
       retryAppend = append
@@ -142,6 +140,7 @@ async function refreshRow(id: number) {
       order_date: order.order_date,
       grand_total: order.grand_total,
       responsible_name: order.responsible_name,
+      customer_history_only: order.customer_history_only,
       pay_status: order.pay_status,
       ship_status: order.ship_status,
       process_status: order.process_status,
@@ -172,16 +171,14 @@ onShow(() => {
     filters.value = {}
     options.value = undefined
     rows.value = []
-    loaded = false
     hasNext.value = false
     returningOrderID = 0
   }
-  if (!loaded) void load()
-  else if (returningOrderID) {
-    const id = returningOrderID
-    returningOrderID = 0
-    void refreshRow(id)
-  }
+  const id = returningOrderID
+  returningOrderID = 0
+  // Assignment may change while the app is hidden, including for an empty search.
+  if (id && !rows.value.some(row => row.customer_history_only)) void refreshRow(id)
+  else void load()
 })
 onReachBottom(() => void load(true))
 
@@ -221,15 +218,16 @@ onShow(() => { void refreshMiniappShareMenu() })
         <navigator hover-class="card-active" :url="row.detail_url" @tap="rememberListQuery(row.id)">
           <view class="line"><text class="no">{{ row.order_no }}</text><text>¥{{ row.grand_total || '0.00' }}</text></view>
           <text class="customer">{{ row.customer }}</text>
+          <text v-if="row.customer_history_only" class="meta">仅可查看 · 订单负责人 {{ row.responsible_name || '未设置' }}</text>
           <text class="meta">{{ row.order_date }} · {{ employeeOrderProgressLabel(row) }}</text>
           <text class="open-hint">查看完整订单 ›</text>
         </navigator>
         <EmployeeOrderListStatus :order="row" @changed="refreshRow" />
         <view class="payment-row">
           <EmployeePaymentSummary :order="row" />
-          <EmployeeVoucherPreview class="voucher-link" v-if="row.has_payment_voucher" :order-id="row.id" />
+          <EmployeeVoucherPreview class="voucher-link" v-if="!row.customer_history_only && row.has_payment_voucher" :order-id="row.id" />
         </view>
-        <view class="card-actions">
+        <view v-if="!row.customer_history_only" class="card-actions">
           <OrderDetailsCopyButton :order-id="row.id" employee in-grid />
           <button class="copy-order" @tap.stop="copyOrder(row.id)">复制订单</button>
         </view>

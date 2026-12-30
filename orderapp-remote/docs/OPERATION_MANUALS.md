@@ -1,3 +1,5 @@
+客户交接后，在员工小程序[查看历史订单](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md#客户改派后查看历史订单)，核对原订单负责人和只读范围。
+
 [商品创建器从客户送料开始加工](OP_MANUAL_PRODUCT_CREATOR.md#从客户送料开始加工)说明如何直接使用客户提供的熟豆做挂耳。
 
 客户来料入库和客户托管账调整由工厂库存单据办理，见[库存作业手册](OP_MANUAL_STOCK.md#客户生豆寄存与加工库存)。库存明细及已购待入库预订见[客户履约手册](OP_MANUAL_CUSTOMER_FULFILLMENT.md#实物库存和已购待入库)。

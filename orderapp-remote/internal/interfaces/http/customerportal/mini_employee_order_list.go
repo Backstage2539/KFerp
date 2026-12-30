@@ -42,6 +42,7 @@ func miniEmployeeOrderCards(c echo.Context, employee customerapp.CurrentContext,
 	if !containsMiniRole(employee.Roles, "admin") {
 		query.Scope = "mine"
 		query.EmployeeID = employee.EmployeeID
+		query.IncludeCustomerOrders = true
 	}
 	reader, ok := sales.(salesapp.EmployeeOrderCardReader)
 	if !ok {
@@ -53,6 +54,9 @@ func miniEmployeeOrderCards(c echo.Context, employee customerapp.CurrentContext,
 	}
 	for i := range page.Rows {
 		page.Rows[i].FinanceReview = miniEmployeeFinanceReview(page.Rows[i].FinanceReview)
+		if page.Rows[i].CustomerHistoryOnly {
+			page.Rows[i].HasPaymentVoucher = false
+		}
 	}
 	next := ""
 	if page.Next != nil {

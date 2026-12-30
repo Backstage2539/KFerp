@@ -289,6 +289,7 @@ func fetchOrderPage(ctx context.Context, pool *pgxpool.Pool, schema string, quer
 			return nil, false, err
 		}
 		grand, _ := strconv.ParseFloat(r.GrandTotal, 64)
+		r.CustomerHistoryOnly = customerHistoryOnly(query, r.ResponsibleType, r.ResponsibleID)
 		r.PaidAmount, r.UnpaidAmount = salesdomain.OrderPaymentAmounts("", settled, grand)
 		r.InvoiceFileURL = salesOrderAssetURL(invoiceObjectKey)
 		out = append(out, r)
@@ -424,6 +425,13 @@ func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, 
 		%s
 	`, attrs(orderReceivableSQL("o")), attrs(resolutionpg.CashAmountSQL("o", "ps.name")), attrs(resolutionpg.DueAmountSQL("o", "ps.name")), schema, schema, schema, attrs(wsql))
 
+	if includeCustomerOrderHistory(query) {
+		// A pending edit can point to a different customer. Count accepted
+		// money only when both the accepted and displayed rows are in scope.
+		sql = versions + sql + fmt.Sprintf(` AND o.id IN (
+			SELECT o.id FROM versions o LEFT JOIN %s.customers c ON c.id=o.customer_id %s
+		)`, schema, orderconfirmation.CurrentRead(wsql, schema))
+	}
 	var s salesapp.OrdersSummary
 	if err := pool.QueryRow(ctx, sql, args...).Scan(&s.TotalAmount, &s.PaidAmount, &s.PendingSettlementAmount); err != nil {
 		return salesapp.OrdersSummary{}, err
@@ -498,6 +506,16 @@ func orderListWhere(schema string, query salesapp.OrderListQuery) ([]string, []a
 	return orderListWhereWithCredit(schema, query, nil)
 }
 
+func includeCustomerOrderHistory(query salesapp.OrderListQuery) bool {
+	return query.IncludeCustomerOrders && query.EmployeeID > 0 && strings.TrimSpace(query.Scope) == "mine"
+}
+
+// Only use on rows already filtered by orderListWhere. The original employee
+// retains their existing access even when they also manage this customer.
+func customerHistoryOnly(query salesapp.OrderListQuery, responsibleType string, responsibleID int64) bool {
+	return includeCustomerOrderHistory(query) && (responsibleType != "employee" || responsibleID != query.EmployeeID)
+}
+
 func orderListWhereWithCredit(schema string, query salesapp.OrderListQuery, recovered []int64) ([]string, []any, int) {
 	where := make([]string, 0)
 	if query.UnproducedOnly || query.ShipReadyOnly {
@@ -534,7 +552,11 @@ func orderListWhereWithCredit(schema string, query salesapp.OrderListQuery, reco
 	switch strings.TrimSpace(query.Scope) {
 	case "mine":
 		if query.EmployeeID > 0 {
-			where = append(where, fmt.Sprintf("o.responsible_party_type='employee' AND o.responsible_party_id=$%d", argn))
+			mine := fmt.Sprintf("o.responsible_party_type='employee' AND o.responsible_party_id=$%d", argn)
+			if includeCustomerOrderHistory(query) {
+				mine = fmt.Sprintf("((%s) OR (c.active=true AND c.responsible_employee_id=$%d AND o.is_void=false))", mine, argn)
+			}
+			where = append(where, mine)
 			args = append(args, query.EmployeeID)
 			argn++
 		} else {

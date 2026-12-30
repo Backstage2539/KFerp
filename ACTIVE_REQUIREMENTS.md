@@ -1,3 +1,9 @@
+### PR-866-CUSTOMER-ORDER-HISTORY
+
+- 分支 codex/customer-order-history-read，Van 验收。销售可查看现负责客户的历史订单，保留订单归属及原操作权限。
+- DEV-PR866-SCOPE 按原订单负责人或当前客户负责人筛选列表、统计和详情。DEV-PR866-ACCESS 保护写入、文件及凭证权限。DEV-PR866-VIEW 标明客户历史订单只读并更新手册。
+- 隔离 PostgreSQL 及接口 58 项通过。scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build 通过，103 个 Go 测试包和 2,442 项 Vue 测试通过。小程序类型检查、899 项测试和开发构建通过。交付目标为 develop 和开发环境，Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-customer-order-history.md。
+
 ### PR-865-PUBLIC-PRICE-LIST
 
 - 分支 codex/public-price-list-publish，Van 验收。公共价格表按当前表发布与固定价输入优化。

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createSSRApp, effectScope, ssrContextKey, type Ref } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
+import { onLoad, onShow } from '@dcloudio/uni-app'
 import Page from '../pages/employee-orders/employee-orders.vue'
+import Detail from '../pages/employee-order-detail/employee-order-detail.vue'
 import { rememberEmployeeOrderListQuery } from './employeeOrderDetail'
 import type { EmployeeOrder } from '../api/customerPortal'
 
@@ -9,7 +10,7 @@ const api = vi.hoisted(() => ({ request: vi.fn(), session: { token: 'staff', emp
 vi.mock('../api/client', async original => ({ ...await original<typeof import('../api/client')>(), miniRequest: api.request }))
 vi.mock('../stores/session', () => ({ useSessionStore: () => api.session }))
 vi.mock('@dcloudio/uni-app', () => ({
-  onShow: vi.fn(), onHide: vi.fn(), onReachBottom: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
+  onLoad: vi.fn(), onShow: vi.fn(), onHide: vi.fn(), onReachBottom: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
 }))
 
 const options = { pay_statuses: ['已付款', '无需收款'], ship_statuses: ['未发货', '无需发货'], process_statuses: ['生产中'] }
@@ -22,6 +23,7 @@ function setup() {
   type OrderPage = {
     rows: Ref<EmployeeOrder[]>, q: Ref<string>, nextCursor: Ref<string>, error: Ref<string>,
     pickers: Ref<Array<{ key: string; label: string; values: string[]; index: number }>>,
+    rememberListQuery(id?: number): void,
     selectFilter(key: string, value: string | number): Promise<void>,
     load(append?: boolean): Promise<void>, resetSearch(): Promise<void>, refreshRow(id: number): Promise<void>,
   }
@@ -39,7 +41,7 @@ beforeEach(() => {
   api.session.token = 'staff'
   api.session.employeeID = 11
   api.request.mockResolvedValue(result)
-  vi.stubGlobal('uni', { showToast: vi.fn() })
+  vi.stubGlobal('uni', { showToast: vi.fn(), hideShareMenu: vi.fn(), navigateTo: vi.fn() })
   rememberEmployeeOrderListQuery('')
 })
 afterEach(() => { scope.stop(); vi.unstubAllGlobals() })
@@ -97,6 +99,73 @@ it('refreshes a changed voucher in place and reapplies server filters after a st
   await page.refreshRow(9)
   expect(params().pay_status).toBe('无需收款')
   expect(page.rows.value).toEqual([])
+})
+
+it('reloads an empty search on resume after assignment and removes all revoked history on detail return', async () => {
+  const page = setup()
+  page.q.value = '测试客户'
+  api.request.mockResolvedValueOnce({ rows: [], has_next: false, filter_options: options })
+  await page.load()
+  const show = vi.mocked(onShow).mock.calls[0][0]
+  const history = [9, 10].map(id => ({ id, customer_history_only: true }))
+  api.request.mockResolvedValueOnce({ rows: history, has_next: false, filter_options: options })
+  show()
+  await vi.waitFor(() => expect(page.rows.value.map(row => row.id)).toEqual([9, 10]))
+  expect(params().q).toBe('测试客户')
+  api.request.mockResolvedValueOnce({ rows: history, has_next: false, filter_options: options })
+  await page.resetSearch()
+  page.rememberListQuery(9)
+  api.request.mockResolvedValueOnce({ rows: [], has_next: false, filter_options: options })
+  show()
+  await vi.waitFor(() => expect(page.rows.value).toEqual([]))
+  expect(params()).toEqual({ lightweight: '1', limit: '4' })
+})
+
+it('updates history access and the original owner when returning from a detail page', async () => {
+  const page = setup()
+  await page.load()
+  api.request.mockResolvedValueOnce({ order: { id: 9, customer_history_only: true, responsible_name: '原销售' } })
+  await page.refreshRow(9)
+  expect(page.rows.value[0]).toMatchObject({ customer_history_only: true, responsible_name: '原销售' })
+  api.request.mockResolvedValueOnce({ order: { id: 9, responsible_name: '本人' } })
+  await page.refreshRow(9)
+  expect(page.rows.value[0].customer_history_only).toBeFalsy()
+})
+
+it('clears active edits and closes document and copy access on a history-only detail refresh', async () => {
+  const app = createSSRApp({})
+  app.provide(ssrContextKey, { modules: new Set() })
+  scope = effectScope()
+  type DetailPage = {
+    order: Ref<EmployeeOrder | undefined>,
+    loadDetail(): Promise<void>, startStatusEdit(): void, openCopy(): void, openEditor(): void,
+    canEdit: Ref<boolean>, canCancel: Ref<boolean>, canUpdateStatus: Ref<boolean>, statusEditing: Ref<boolean>,
+    shareDocument(kind: string, format: string): Promise<void>,
+  }
+  const component = Detail as unknown as { setup: (props: object, context: object) => DetailPage }
+  const page = app.runWithContext(() => scope.run(() => component.setup({}, { expose: vi.fn() })))!
+  vi.mocked(onLoad).mock.calls[0][0]({ id: '9' })
+  const permission = { can_edit: true, can_cancel: true, can_update_status: true }
+  api.request.mockResolvedValueOnce({ ...permission, order: { id: 9 } })
+  await page.loadDetail()
+  page.startStatusEdit()
+  expect(page.statusEditing.value).toBe(true)
+  api.request.mockResolvedValueOnce({
+    ...permission,
+    order: { id: 9, customer_history_only: true, finance_review: { status: 'confirmed' } },
+    status_options: { pay_statuses: null, ship_statuses: null },
+  })
+  await page.loadDetail()
+  expect(page.order.value?.id).toBe(9)
+  expect(page.statusEditing.value).toBe(false)
+  expect(page.canEdit.value || page.canCancel.value || page.canUpdateStatus.value).toBe(false)
+  expect(uni.hideShareMenu).toHaveBeenCalled()
+  api.request.mockClear()
+  page.openCopy()
+  page.openEditor()
+  await page.shareDocument('sales-order', 'pdf')
+  expect(uni.navigateTo).not.toHaveBeenCalled()
+  expect(api.request).not.toHaveBeenCalled()
 })
 
 it('discards previous employee results, filters and recipient searches on account changes', async () => {

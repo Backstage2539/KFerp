@@ -43,6 +43,7 @@ type miniEmployeeOrderDetailResponse struct {
 }
 
 type miniEmployeeOrderDetailDTO struct {
+	CustomerHistoryOnly             bool                              `json:"customer_history_only,omitempty"`
 	FinanceReview                   *salesapp.OrderFinanceState       `json:"finance_review,omitempty"`
 	DeliveryWarehouseCode           string                            `json:"delivery_warehouse_code,omitempty"`
 	DeliveryMode                    string                            `json:"delivery_mode,omitempty"`
@@ -573,6 +574,7 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 	})
 
 	e.GET("/api/mini/employee/orders", func(c echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
 		employee, err := requireMiniEmployee(c.Request().Context(), c.Request().Header.Get(echo.HeaderAuthorization), portal, "orders.read")
 		if err != nil {
 			return miniEmployeeAuthError(c, err)
@@ -591,13 +593,19 @@ func registerMiniEmployeeAPI(e *echo.Echo, portal Service, sales EmployeeSales, 
 		if !containsMiniRole(employee.Roles, "admin") {
 			query.Scope = "mine"
 			query.EmployeeID = employee.EmployeeID
+			query.IncludeCustomerOrders = true
 		}
 		result, err := sales.ListOrders(c.Request().Context(), query)
 		if err != nil {
 			return miniInternalError(c)
 		}
 		for i := range result.Rows {
-			result.Rows[i].FinanceReview = miniEmployeeFinanceReview(result.Rows[i].FinanceReview)
+			row := &result.Rows[i]
+			row.FinanceReview = miniEmployeeFinanceReview(row.FinanceReview)
+			if row.CustomerHistoryOnly {
+				row.HasPaymentVoucher = false
+				row.InvoiceFilename, row.InvoiceFileURL = "", ""
+			}
 		}
 		return c.JSON(http.StatusOK, map[string]any{"rows": result.Rows, "summary": result.Summary, "has_next": result.HasNext})
 	})
@@ -1428,7 +1436,8 @@ func miniEmployeeOrderUpdateInternalError(c echo.Context, stage string, err erro
 }
 
 func (h miniEmployeeOrderHandler) detail(c echo.Context) error {
-	access, ok, err := h.ensureMiniEmployeeOrderAccess(c, "orders.read")
+	c.Response().Header().Set("Cache-Control", "no-store")
+	access, ok, err := h.lookupMiniEmployeeOrder(c, "orders.read", true)
 	if !ok {
 		return err
 	}
@@ -1438,6 +1447,23 @@ func (h miniEmployeeOrderHandler) detail(c echo.Context) error {
 	}
 	if form.EditData == nil || form.EditData.ID != access.orderID {
 		return miniEmployeeOrderNotFound(c)
+	}
+	if access.row.CustomerHistoryOnly {
+		// An order may have changed customer between the scope and form reads.
+		if access.row.CustomerID <= 0 || form.EditData.CustomerID != access.row.CustomerID || form.EditData.IsVoid {
+			return miniEmployeeOrderNotFound(c)
+		}
+		detail := miniEmployeeOrderDetail(access.row, form)
+		detail.CustomerHistoryOnly = true
+		detail.EditRevision = ""
+		detail.PaymentVoucherAssetID, detail.PaymentVoucher = 0, nil
+		detail.InvoiceFilename, detail.InvoiceFileURL = "", ""
+		const reason = "客户历史订单只读，订单负责人未变更"
+		return c.JSON(http.StatusOK, miniEmployeeOrderDetailResponse{
+			Order: detail, EditBlockReason: reason,
+			StatusOptions:           miniEmployeeOrderStatusOptions{PayStatuses: []salesapp.Option{}, ShipStatuses: []salesapp.Option{}},
+			StatusUpdateBlockReason: reason, ShipStatusUpdateBlockReason: reason,
+		})
 	}
 	editability := salesapp.OrderEditability{BlockReason: "当前账号没有编辑订单权限"}
 	if containsMiniRole(access.employee.Permissions, "orders.write") {
@@ -1511,6 +1537,11 @@ func (h miniEmployeeOrderHandler) generateDeliveryNotePNG(c echo.Context) error 
 }
 
 func (h miniEmployeeOrderHandler) ensureMiniEmployeeOrderAccess(c echo.Context, permission string) (miniEmployeeOrderAccess, bool, error) {
+	// Files, copy, and mutations require the original order scope even with orders.read.
+	return h.lookupMiniEmployeeOrder(c, permission, false)
+}
+
+func (h miniEmployeeOrderHandler) lookupMiniEmployeeOrder(c echo.Context, permission string, includeCustomerOrders bool) (miniEmployeeOrderAccess, bool, error) {
 	employee, err := requireMiniEmployee(c.Request().Context(), c.Request().Header.Get(echo.HeaderAuthorization), h.portal, permission)
 	if err != nil {
 		return miniEmployeeOrderAccess{}, false, miniEmployeeAuthError(c, err)
@@ -1522,20 +1553,21 @@ func (h miniEmployeeOrderHandler) ensureMiniEmployeeOrderAccess(c echo.Context, 
 	if err != nil || orderID <= 0 {
 		return miniEmployeeOrderAccess{}, false, c.JSON(http.StatusBadRequest, map[string]string{"error": "订单编号不正确"})
 	}
-	return miniEmployeeScopedOrder(c, h.sales, employee, orderID)
+	return miniEmployeeScopedOrder(c, h.sales, employee, orderID, includeCustomerOrders)
 }
 
-func miniEmployeeScopedOrder(c echo.Context, sales EmployeeSales, employee customerportalapp.CurrentContext, orderID int64) (miniEmployeeOrderAccess, bool, error) {
+func miniEmployeeScopedOrder(c echo.Context, sales EmployeeSales, employee customerportalapp.CurrentContext, orderID int64, includeCustomerOrders bool) (miniEmployeeOrderAccess, bool, error) {
 	query := salesapp.OrderListQuery{OrderID: orderID, Void: "all", Limit: 1}
 	if !containsMiniRole(employee.Roles, "admin") {
 		query.Scope = "mine"
 		query.EmployeeID = employee.EmployeeID
+		query.IncludeCustomerOrders = includeCustomerOrders
 	}
 	row, err := sales.EmployeeOrderRow(c.Request().Context(), query)
 	if err != nil {
 		return miniEmployeeOrderAccess{}, false, miniInternalError(c)
 	}
-	if row != nil && row.ID == orderID {
+	if row != nil && row.ID == orderID && (!row.CustomerHistoryOnly || query.IncludeCustomerOrders) {
 		return miniEmployeeOrderAccess{employee: employee, orderID: orderID, row: *row}, true, nil
 	}
 	return miniEmployeeOrderAccess{}, false, miniEmployeeOrderNotFound(c)

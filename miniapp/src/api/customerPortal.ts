@@ -1656,6 +1656,7 @@ export type EmployeeOrderFinanceReview = {
 }
 
 export type EmployeeOrder = {
+  customer_history_only?: boolean
   has_payment_voucher?: boolean
   finance_review?: EmployeeOrderFinanceReview
   confirmation_required?: boolean

@@ -180,6 +180,21 @@ it('renders free-sample payment, fulfillment shipping and retained-order shippin
   expect(api.detail).not.toHaveBeenCalled()
 })
 
+it('keeps both status labels read-only for customer history, even before opening the detail', async () => {
+  const ui = mount({ customer_history_only: true })
+  expect(ui.status('未付款').props.onTap).toBeUndefined()
+  expect(ui.status('未发货').props.onTap).toBeUndefined()
+  expect(api.detail).not.toHaveBeenCalled()
+})
+
+it('refreshes a stale card instead of opening the editor if the detail is now read-only', async () => {
+  const ui = mount()
+  api.detail.mockResolvedValueOnce({ order: { id: 42, customer_history_only: true } })
+  await ui.tap(ui.status('付款'))
+  expect(ui.changed).toHaveBeenCalledWith(42)
+  expect(text(ui.root)).not.toContain('修改付款状态')
+})
+
 it.each([{ status: 'confirmed' }, { status: 'closed' }, { status: 'pending', correction_id: 71 }])(
   'keeps registered statuses visible without a quick-edit bypass for %o', async finance_review => {
     const ui = mount({ finance_review })

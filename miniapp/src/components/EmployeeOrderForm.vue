@@ -1023,6 +1023,7 @@ async function loadForm() {
     const detailResponse = handoff ?? (isEditMode.value || isCopyMode.value
       ? await fetchEmployeeOrderDetail(session.token, isEditMode.value ? editOrderID.value : copyOrderID.value)
       : undefined)
+    if (detailResponse?.order.customer_history_only) throw new Error('该历史订单仅可查看，无法编辑或复制')
     if (detailResponse && isEditMode.value) {
       const allowed = detailResponse.can_edit ?? detailResponse.order.can_edit
       const state = employeeOrderFinance(detailResponse.order.finance_review)

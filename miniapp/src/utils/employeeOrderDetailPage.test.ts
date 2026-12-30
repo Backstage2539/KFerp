@@ -52,7 +52,7 @@ describe('employee order detail miniapp page contract', () => {
   })
 
   it('places export and WeChat sharing before the order summary and detail sections', () => {
-    const documentSection = detailSource.indexOf('<view class="section document-section">')
+    const documentSection = detailSource.indexOf('class="section document-section"')
     const heroSection = detailSource.indexOf('<view class="hero-card">')
     expect(documentSection).toBeGreaterThan(-1)
     expect(heroSection).toBeGreaterThan(-1)
@@ -62,7 +62,7 @@ describe('employee order detail miniapp page contract', () => {
 
   it('places editable order status first and keeps status permission independent of whole-order editing', () => {
     const statusSection = detailSource.indexOf('<view class="section status-section">')
-    const documentSection = detailSource.indexOf('<view class="section document-section">')
+    const documentSection = detailSource.indexOf('class="section document-section"')
     expect(statusSection).toBeGreaterThan(-1)
     expect(statusSection).toBeLessThan(documentSection)
     expect(detailSource.match(/>订单状态<\/text>/g)).toHaveLength(1)
@@ -85,7 +85,17 @@ describe('employee order detail miniapp page contract', () => {
     expect(detailSource).not.toMatch(/<navigator[^>]*edit_id/)
   })
 
-  it('offers copying any readable order into a new entry form', () => {
+  it('labels customer history with the original owner and omits voucher, copy and document actions', () => {
+    expect(listSource).toMatch(/v-if="row\.customer_history_only"[^>]*>[^<]*仅可查看[^<]*row\.responsible_name/)
+    expect(listSource).toContain('v-if="!row.customer_history_only && row.has_payment_voucher"')
+    expect(listSource).toContain('v-if="!row.customer_history_only" class="card-actions"')
+    expect(detailSource).toMatch(/v-if="order\.customer_history_only"[^>]*>[^<]*仅可查看[^<]*order\.responsible_name/)
+    expect(detailSource).toContain('v-if="!order.customer_history_only" class="section document-section"')
+    expect(detailSource).toContain('v-if="!order.customer_history_only" class="hero-actions"')
+    expect(detailSource).toMatch(/<EmployeeVoucherPreview[^>]*v-if="!order\.customer_history_only &&/)
+  })
+
+  it('offers copying regular orders into a new entry form', () => {
     expect(detailSource).toContain('function openCopy()')
     expect(detailSource).toContain('copy_id=${orderID.value}')
     expect(detailSource).toContain('复制订单')
