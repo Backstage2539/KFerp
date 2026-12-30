@@ -2061,6 +2061,13 @@ func (r Repository) SaveOrder(ctx context.Context, cmd salesapp.SaveOrderCommand
 		if stored.priceOverride {
 			price := stored.unitPrice
 			it.manualPrice = &price
+			// Preserved rows skip the pricing loop below. Keep the verified
+			// sample identity here too, so an address edit cannot attach the
+			// customer's current price table to a manually priced sample.
+			if sampleEdit && !customerChanged && it.canonicalBOMSpec {
+				it.sampleSnapshot = true
+				usedSampleItemIDs[it.itemID] = true
+			}
 		}
 		if stored.bomSpecID > 0 {
 			it.specG = 0

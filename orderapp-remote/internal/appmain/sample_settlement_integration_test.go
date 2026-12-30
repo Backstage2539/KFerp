@@ -54,6 +54,8 @@ func TestSampleFreeSettlementAPI(t *testing.T) {
 		f.exec("UPDATE %s.orders SET payment_goods_amount=5 WHERE id=$1", v.OrderID)
 		payload := sampleERPBody(f, v.OrderID)
 		payload["payment_goods_amount"] = "0"
+		variant := f.id("SELECT bom_variant_id FROM %s.order_items WHERE order_id=$1", v.OrderID)
+		f.quoteOrderFreight(payload, v.CustomerID, v.OrderID, f.productIDs[0], spec, variant, 1, 850)
 		payload["shipping_amount"] = "8.50"
 		f.call("POST", "/api/order", payload, "basic-admin", 400)
 		if n := f.id("SELECT count(*) FROM %s.orders WHERE id=$1 AND payment_goods_amount=5 AND settlement_reason='free_sample' AND shipping_amount=0", v.OrderID); n != 1 {
@@ -100,6 +102,8 @@ func TestSampleFreeSettlementAPI(t *testing.T) {
 	t.Run("zero goods with charged freight reopens settlement then requires real receipt", func(t *testing.T) {
 		f.t = t
 		payload := sampleERPBody(f, v.OrderID)
+		variant := f.id("SELECT bom_variant_id FROM %s.order_items WHERE order_id=$1", v.OrderID)
+		f.quoteOrderFreight(payload, v.CustomerID, v.OrderID, f.productIDs[0], spec, variant, 1, 850)
 		payload["shipping_amount"] = "8.50"
 		f.call("POST", "/api/order", payload, "basic-admin", 200)
 		if n := f.id("SELECT count(*) FROM %[1]s.orders o JOIN %[1]s.pay_statuses p ON p.id=o.pay_status_id WHERE o.id=$1 AND settlement_reason='' AND p.name IN ('未付款','未收款') AND grand_total=8.50", v.OrderID); n != 1 {
@@ -113,10 +117,17 @@ func TestSampleFreeSettlementAPI(t *testing.T) {
 		payload["payment_goods_amount"] = "0"
 		payload["payment_shipping_amount"] = "8.50"
 		f.call("POST", "/api/order", payload, "basic-admin", 400)
-		voucher := f.id("INSERT INTO %s.sales_order_assets(kind,filename,content_type,bytes,sha256,object_key,created_by) VALUES('payment_voucher','test.png','image/png',1,'test','test.png','test') RETURNING id")
+		foreign := f.id("INSERT INTO %s.sales_order_assets(kind,filename,content_type,bytes,sha256,object_key,created_by) VALUES('payment_voucher','other.png','image/png',1,'other','other.png','其他操作人') RETURNING id")
+		payload["payment_voucher_asset_id"] = foreign
+		rejected := f.call("POST", "/api/order", payload, "basic-admin", 400)
+		if !strings.Contains(string(rejected["error"]), "payment_voucher_asset_id") {
+			t.Fatalf("unexpected reason for rejecting another operator's voucher: %s", rejected["error"])
+		}
+		voucher := f.id("INSERT INTO %s.sales_order_assets(kind,filename,content_type,bytes,sha256,object_key,created_by) VALUES('payment_voucher','test.png','image/png',1,'test','test.png','样品管理员') RETURNING id")
 		payload["payment_voucher_asset_id"] = voucher
 		f.call("POST", "/api/order", payload, "basic-admin", 200)
 		payload = sampleERPBody(f, v.OrderID)
+		f.quoteOrderFreight(payload, v.CustomerID, v.OrderID, f.productIDs[0], spec, variant, 1, 0)
 		payload["shipping_amount"] = "0"
 		payload["payment_goods_amount"] = "0"
 		payload["payment_shipping_amount"] = "0"

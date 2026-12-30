@@ -6785,6 +6785,7 @@ This is not long-term memory. Move durable product/deployment decisions to `MEMO
 - Notes: reserve_req_id.sh reported PR-694 but macOS awk rejected multiline claim; recorded manually.
 
 ### PR-698-SAMPLE-ORDER-FIXES
+- 2026-12-30 回归修复见 `codex/pr868-guarded-fixtures`、DEV-PR698-FREIGHT。寄样按已发布规格保存员工确认的运费和计重依据，保留手价样品行的原报价归属。隔离库覆盖寄样、价格、负责人和履约结算共 17 项，三批均通过。本轮仅合并代码，未部署。详见 `orderapp-remote/docs/acceptance/2026-12-30-sample-freight.md`。
 - Branch: codex/sample-order-fixes-20261018
 - Status: implemented, tested, integrated and deployed to development; named order repaired and read back; human shipping acceptance pending.
 - Scope: 收件快照保存、订单详情顶部状态操作、免费样品自动结清，开发订单 SO-20261016-0001 修复。

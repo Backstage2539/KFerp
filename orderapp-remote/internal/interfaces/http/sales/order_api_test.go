@@ -18,6 +18,8 @@ import (
 	authzapp "orderapp/internal/application/authz"
 	messagecenterapp "orderapp/internal/application/messagecenter"
 	salesapp "orderapp/internal/application/sales"
+	freightdomain "orderapp/internal/domain/freight"
+	freightpg "orderapp/internal/infrastructure/postgres/freight"
 	postgressales "orderapp/internal/infrastructure/postgres/sales"
 	support "orderapp/internal/interfaces/http/support"
 
@@ -795,7 +797,9 @@ func TestOrderAPIFormReturnsResponsiblePersonOptions(t *testing.T) {
 	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
 	seedOrderAPITestData(t, ctx, pool, schema)
+	seedOrderAPIBOMSpecIdentity(t, ctx, pool, schema)
 	seedOrderAPIResponsibleData(t, ctx, pool, schema)
+	seedResponsibleOrderFreight(t, ctx, pool, schema)
 
 	e := newOrderAPITestEcho(pool, schema)
 	req := httptest.NewRequest(http.MethodGet, "/api/order/form", nil)
@@ -2214,24 +2218,34 @@ func TestOrderAPISavesAndListsEmployeeResponsiblePerson(t *testing.T) {
 	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
 	seedOrderAPITestData(t, ctx, pool, schema)
+	seedOrderAPIBOMSpecIdentity(t, ctx, pool, schema)
+	seedConfirmationExecutionFixtures(t, ctx, pool, schema)
+	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	fr := seedResponsibleOrderFreight(t, ctx, pool, schema)
 
 	e := newOrderAPITestEcho(pool, schema)
 	payload := map[string]any{
-		"order_date":     "2026-05-06",
-		"customer_id":    3,
-		"source_id":      1,
-		"order_type_id":  1,
-		"pay_status_id":  2,
-		"payment_method": "微信支付",
-		"ship_status_id": 1,
-		"product_id":     []string{"7"},
-		"tier_id":        []string{"manual"},
-		"unit_price":     []string{"88"},
-		"item_name":      []string{"橘皮乌龙"},
-		"qty":            []string{"1"},
-		"unit":           []string{"件"},
-		"spec":           []string{"454"},
+		"order_date":        "2026-05-06",
+		"customer_id":       3,
+		"source_id":         1,
+		"order_type_id":     1,
+		"pay_status_id":     2,
+		"payment_method":    "微信支付",
+		"ship_status_id":    1,
+		"product_id":        []string{"7"},
+		"parent_product_id": []string{"7"},
+		"bom_spec_id":       []string{"9002"},
+		"bom_variant_id":    []string{"9102"},
+		"tier_id":           []string{"manual"},
+		"unit_price":        []string{"88"},
+		"item_name":         []string{"橘皮乌龙"},
+		"qty":               []string{"1"},
+		"unit":              []string{"袋"},
+		"spec":              []string{"454g 袋装"},
 	}
+	token := quoteResponsibleOrderFreight(t, ctx, pool, fr, payload)
 	body, _ := json.Marshal(payload)
 	req := httptest.NewRequest(http.MethodPost, "/api/order", bytes.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -2241,6 +2255,7 @@ func TestOrderAPISavesAndListsEmployeeResponsiblePerson(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/order status = %d, want 200, body=%s", rec.Code, rec.Body.String())
 	}
+	assertResponsibleOrderFreight(t, ctx, pool, fr, rec, token)
 
 	var orderID int64
 	var responsibleType, responsibleName string
@@ -2342,27 +2357,37 @@ func TestOrderAPIIgnoresOrderResponsiblePayloadAndUsesCustomerProfile(t *testing
 	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
 	seedOrderAPITestData(t, ctx, pool, schema)
+	seedOrderAPIBOMSpecIdentity(t, ctx, pool, schema)
+	seedConfirmationExecutionFixtures(t, ctx, pool, schema)
+	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
 	seedOrderAPIResponsibleData(t, ctx, pool, schema)
+	fr := seedResponsibleOrderFreight(t, ctx, pool, schema)
 
 	e := newOrderAPITestEcho(pool, schema)
 	payload := map[string]any{
-		"order_date":       "2026-05-06",
-		"customer_id":      3,
-		"source_id":        1,
-		"order_type_id":    1,
-		"pay_status_id":    2,
-		"payment_method":   "微信支付",
-		"ship_status_id":   1,
-		"responsible_type": "customer",
-		"responsible_id":   4,
-		"product_id":       []string{"7"},
-		"tier_id":          []string{"manual"},
-		"unit_price":       []string{"88"},
-		"item_name":        []string{"橘皮乌龙"},
-		"qty":              []string{"1"},
-		"unit":             []string{"件"},
-		"spec":             []string{"454"},
+		"order_date":        "2026-05-06",
+		"customer_id":       3,
+		"source_id":         1,
+		"order_type_id":     1,
+		"pay_status_id":     2,
+		"payment_method":    "微信支付",
+		"ship_status_id":    1,
+		"responsible_type":  "customer",
+		"responsible_id":    4,
+		"product_id":        []string{"7"},
+		"parent_product_id": []string{"7"},
+		"bom_spec_id":       []string{"9002"},
+		"bom_variant_id":    []string{"9102"},
+		"tier_id":           []string{"manual"},
+		"unit_price":        []string{"88"},
+		"item_name":         []string{"橘皮乌龙"},
+		"qty":               []string{"1"},
+		"unit":              []string{"袋"},
+		"spec":              []string{"454g 袋装"},
 	}
+	token := quoteResponsibleOrderFreight(t, ctx, pool, fr, payload)
 	body, _ := json.Marshal(payload)
 	req := httptest.NewRequest(http.MethodPost, "/api/order", bytes.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -2372,6 +2397,7 @@ func TestOrderAPIIgnoresOrderResponsiblePayloadAndUsesCustomerProfile(t *testing
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/order status = %d, want 200, body=%s", rec.Code, rec.Body.String())
 	}
+	assertResponsibleOrderFreight(t, ctx, pool, fr, rec, token)
 
 	var responsibleType, responsibleName string
 	var responsibleID int64
@@ -5683,6 +5709,70 @@ func seedOrderAPITestConcreteUnitConversion(t *testing.T, ctx context.Context, p
 		)
 		WHERE id=7;
 	`, schema))
+}
+
+func seedResponsibleOrderFreight(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) *freightpg.Repository {
+	t.Helper()
+	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
+		CREATE TABLE %[1]s.shipping_fee_templates(id bigint,name text,active boolean,revision bigint,packaging_weight_g bigint,rules_json jsonb);
+		CREATE TABLE %[1]s.customer_fulfillment_settings(customer_id bigint,modes_json jsonb);
+		CREATE TABLE %[1]s.customer_fee_items(
+			id bigserial PRIMARY KEY, customer_id bigint NOT NULL REFERENCES %[1]s.customers(id),
+			source_type text NOT NULL, source_id bigint NOT NULL, fee_type text NOT NULL,
+			amount numeric(12,2) NOT NULL DEFAULT 0, settlement_batch_id bigint NOT NULL DEFAULT 0,
+			status text NOT NULL DEFAULT 'unsettled');
+		CREATE TABLE %[1]s.customer_settlement_batches(
+			id bigserial PRIMARY KEY, customer_id bigint NOT NULL REFERENCES %[1]s.customers(id),
+			status text NOT NULL DEFAULT 'draft', paid_at timestamptz);
+	`, schema))
+	fr := freightpg.NewRepository(pool, schema)
+	if err := fr.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return fr
+}
+
+func quoteResponsibleOrderFreight(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fr *freightpg.Repository, payload map[string]any) string {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	free := true
+	override := &freightdomain.Override{FreeShipping: &free}
+	items := []freightpg.WeightItem{{ProductID: 7, BomSpecID: 9002, BomVariantID: 9102, Qty: 1}}
+	q, err := fr.QuoteOrderTx(ctx, tx, 3, 0, "", freightdomain.Destination{}, items, override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload["freight_protocol"] = freightdomain.OrderProtocol
+	payload["freight_quote_token"] = q.Token
+	payload["freight_override"] = override
+	payload["shipping_amount"] = "0"
+	return q.Token
+}
+
+func assertResponsibleOrderFreight(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fr *freightpg.Repository, rec *httptest.ResponseRecorder, token string) {
+	t.Helper()
+	var result struct {
+		ID int64 `json:"order_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.ID <= 0 {
+		t.Fatalf("missing created order id: %s, err=%v", rec.Body.String(), err)
+	}
+	snapshot, err := fr.SnapshotTx(ctx, pool, result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot == nil || snapshot.Protocol != freightdomain.OrderProtocol || token == "" || snapshot.Token != token ||
+		snapshot.Policy.CustomerID != 3 || !snapshot.Policy.FreeShipping || snapshot.ChargeMode != "free" || snapshot.CurrentReceivableCents != 0 {
+		t.Fatalf("order %d: expected matching free shipping snapshot for customer 3, got %+v", result.ID, snapshot)
+	}
+	if len(snapshot.ItemWeights) != 1 || snapshot.ItemWeights[0].ProductID != 7 || snapshot.ItemWeights[0].BomSpecID != 9002 ||
+		snapshot.ItemWeights[0].BomVariantID != 9102 || snapshot.ItemWeights[0].Qty != 1 {
+		t.Fatalf("order %d: unexpected freight weight basis %+v", result.ID, snapshot.ItemWeights)
+	}
 }
 
 func seedOrderAPIResponsibleData(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) {

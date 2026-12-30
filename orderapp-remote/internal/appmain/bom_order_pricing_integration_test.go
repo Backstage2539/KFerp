@@ -7,14 +7,50 @@ import (
 	bomapp "orderapp/internal/application/bom"
 	costingapp "orderapp/internal/application/costing"
 	salesapp "orderapp/internal/application/sales"
+	freightdomain "orderapp/internal/domain/freight"
 	bompg "orderapp/internal/infrastructure/postgres/bom"
 	costingpg "orderapp/internal/infrastructure/postgres/costing"
+	freightpg "orderapp/internal/infrastructure/postgres/freight"
 	"orderapp/internal/infrastructure/postgres/orderbeans"
 	salespg "orderapp/internal/infrastructure/postgres/sales"
 	saleshttp "orderapp/internal/interfaces/http/sales"
 	"strings"
 	"testing"
 )
+
+// Obtain the same signed quote that the order endpoints validate. Close the
+// quote transaction before the HTTP call takes the order lock for an edit.
+func (f *sampleFixture) quoteOrderFreight(body map[string]any, customer, order, product, spec, variant, qty, cents int64) {
+	f.t.Helper()
+	tx, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	fr := freightpg.NewRepository(f.pool, f.schema)
+	var previous string
+	if order != 0 {
+		old, err := fr.SnapshotTx(f.ctx, tx, order)
+		if err != nil || old == nil || old.Token == "" {
+			f.t.Fatalf("order %d missing freight snapshot: %v", order, err)
+		}
+		previous = old.Token
+	}
+	free := cents == 0
+	override := &freightdomain.Override{FreeShipping: &free}
+	if !free {
+		override.ManualAmountCents = &cents
+	}
+	items := []freightpg.WeightItem{{ProductID: product, BomSpecID: spec, BomVariantID: variant, Qty: qty}}
+	q, err := fr.QuoteOrderTx(f.ctx, tx, customer, order, previous, freightdomain.Destination{}, items, override)
+	if err != nil || q.Token == "" || q.CurrentReceivableCents != cents {
+		f.t.Fatalf("order %d freight quote: %v, amount %d want %d", order, err, q.CurrentReceivableCents, cents)
+	}
+	body["freight_protocol"] = freightdomain.OrderProtocol
+	body["expected_freight_token"] = previous
+	body["freight_quote_token"] = q.Token
+	body["freight_override"] = override
+}
 
 func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 	f := newSampleFixture(t)
@@ -42,7 +78,8 @@ func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 		if i == 1 {
 			packaging = bigBag
 		}
-		variants = append(variants, bomapp.ProductionBomDraftVariant{SpecKey: fmt.Sprintf("spec%d", i), Name: []string{"100g", "500g", "250g"}[i], InventoryUnit: "袋", IsDefault: i == 1, SortOrder: i + 1, Items: []bomapp.ProductionBomDraftItem{{ComponentType: "material", MaterialID: mat, ConsumeUnit: "kg", QtyPerUnit: qty}, {ComponentType: "material", MaterialID: packaging, ConsumeUnit: "个", QtyPerUnit: 1}}})
+		weightG := qty * 1000
+		variants = append(variants, bomapp.ProductionBomDraftVariant{SpecKey: fmt.Sprintf("spec%d", i), LogisticsWeightG: &weightG, Name: []string{"100g", "500g", "250g"}[i], InventoryUnit: "袋", IsDefault: i == 1, SortOrder: i + 1, Items: []bomapp.ProductionBomDraftItem{{ComponentType: "material", MaterialID: mat, ConsumeUnit: "kg", QtyPerUnit: qty}, {ComponentType: "material", MaterialID: packaging, ConsumeUnit: "个", QtyPerUnit: 1}}})
 	}
 	bom, err := bomsvc.CreateProductionBom(f.ctx, bomapp.CreateProductionBomCommand{Name: "报价测试BOM", OutputType: "product", OutputProductID: pid, OutputQty: 1, Actor: "test", Variants: variants})
 	if err != nil {
@@ -123,6 +160,13 @@ func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 	payload := map[string]any{"pay_status_id": f.id("SELECT id FROM %s.pay_statuses WHERE name='未付款' LIMIT 1"), "ship_status_id": f.id("SELECT id FROM %s.ship_statuses WHERE name='未发货' LIMIT 1"), "order_date": "2026-10-18", "customer_id": customer, "product_id": []string{fmt.Sprint(pid)}, "bom_spec_id": []string{fmt.Sprint(target)}, "bom_variant_id": []string{fmt.Sprint(targetV)}, "qty": []string{"2"}, "item_name": []string{"测试商品"}, "unit_price": []string{"0.01"}, "price_selection_mode": []string{"auto"}, "item_bean_list_publication_id": []string{fmt.Sprint(f.publication)}, "selected_price_table_ids": []int64{f.publication}}
 	miniItem := map[string]any{"product_id": pid, "bom_spec_id": target, "bom_variant_id": targetV, "qty": 2, "unit": "袋", "name": "测试商品", "unit_price": 0.01, "bean_list_publication_id": f.publication, "price_selection_mode": "auto"}
 	miniPayload := map[string]any{"order_date": "2026-10-18", "customer_id": customer, "pay_status_id": payload["pay_status_id"], "ship_status_id": payload["ship_status_id"], "selected_price_table_ids": []int64{f.publication}, "items": []any{miniItem}}
+	quoteBoth := func(spec, variant, qty int64) {
+		f.quoteOrderFreight(payload, customer, 0, pid, spec, variant, qty, 0)
+		f.quoteOrderFreight(miniPayload, customer, 0, pid, spec, variant, qty, 0)
+	}
+	payload["shipping_amount"] = "0"
+	miniPayload["shipping_amount"] = 0
+	quoteBoth(target, targetV, 2)
 	f.call("POST", "/api/order", payload, "basic-admin", 400)
 	f.call("POST", "/api/mini/employee/orders", miniPayload, f.salesToken, 400)
 	payload["price_selection_mode"] = []string{"manual"}
@@ -163,6 +207,7 @@ func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 	miniItem["price_selection_mode"] = "auto"
 	delete(miniItem, "selected_price_row_key")
 	delete(miniItem, "spec_conversion")
+	quoteBoth(source, sourceV, 2)
 	saved := f.call("POST", "/api/order", payload, "basic-admin", 200)
 	var orderID int64
 	_ = json.Unmarshal(saved["order_id"], &orderID)
@@ -177,6 +222,7 @@ func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 	}
 	// Editing a genuine saved conversion freezes its price. A copied/forged line cannot do so.
 	itemID := f.id("SELECT id FROM %s.order_items WHERE order_id=$1", orderID)
+	f.quoteOrderFreight(payload, customer, orderID, pid, target, targetV, 3, 0)
 	payload["edit_id"] = orderID
 	payload["item_id"] = []string{fmt.Sprint(itemID)}
 	payload["bom_spec_id"] = []string{fmt.Sprint(target)}
@@ -198,11 +244,20 @@ func TestPriceTableOnlyOrderScopePostgresHTTP(t *testing.T) {
 	miniItem["selected_price_row_key"] = key
 	miniItem["spec_conversion"] = quote.SpecConversionSelection
 	miniItem["qty"] = 3
+	f.quoteOrderFreight(miniPayload, customer, miniID, pid, target, targetV, 3, 0)
 	f.call("PUT", fmt.Sprintf("/api/mini/employee/orders/%d", miniID), miniPayload, f.salesToken, 200)
 	if n := f.id("SELECT count(*) FROM %s.order_items WHERE order_id IN ($1,$2) AND bom_spec_id=$3 AND unit_price=51.60 AND line_total=154.80", orderID, miniID, target); n != 2 {
 		t.Fatal("historical target or price changed")
 	}
+	for _, id := range []int64{orderID, miniID} {
+		snapshot, err := freightpg.NewRepository(f.pool, f.schema).SnapshotTx(f.ctx, f.pool, id)
+		if err != nil || snapshot == nil || snapshot.NetWeightG != 1500 {
+			t.Fatalf("wrong weight after changing spec and quantity, order %d: %+v %v", id, snapshot, err)
+		}
+	}
 	delete(payload, "edit_id")
+	delete(miniPayload, "edit_revision")
+	quoteBoth(target, targetV, 3)
 	f.call("POST", "/api/order", payload, "basic-admin", 400)
 	f.call("POST", "/api/mini/employee/orders", miniPayload, f.salesToken, 400)
 	var after string

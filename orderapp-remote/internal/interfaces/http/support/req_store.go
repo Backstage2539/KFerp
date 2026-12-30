@@ -1117,6 +1117,7 @@ func seedReqWorkflowA(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		{table: "req_dev", code: "DEV-788-PRICE-TABLE-EDITOR-RESTORE", title: "PR-699 快照恢复、草稿版本冲突与BOM规格身份", status: "done", assignee: "Codex", evidence: "price-table-editor-identity.test.js; price-table-editor-restore.test.js"},
 		{table: "req_product", code: "PR-698-SAMPLE-ORDER-FIXES", title: "样品订单收件保存、顶部状态操作与零元结清", status: "review", assignee: "Van", evidence: "docs/acceptance/2026-10-18-sample-order-fixes.md"},
 		{table: "req_dev", code: "DEV-787-SAMPLE-ORDER-FIXES", title: "PR-698 收件快照、共享顶部表单及可信免费结清", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-10-18-sample-order-fixes.md"},
+		{table: "req_dev", code: "DEV-PR698-FREIGHT", title: "PR-698 寄样运费确认、历史缺重和样品手价保留", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-12-30-sample-freight.md"},
 		{table: "req_unit", code: "UT-698-SAMPLE-ORDER-FIXES", title: "收件回填、零值序列化、免费资格及销售资料", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-10-18-sample-order-fixes.md"},
 		{table: "req_api", code: "API-698-SAMPLE-ORDER-FIXES", title: "ERP编辑、结清转换、收款凭证及发货事务", status: "done", assignee: "Codex", evidence: "docs/acceptance/2026-10-18-sample-order-fixes.md"},
 		{table: "req_review", code: "REV-698-SAMPLE-ORDER-FIXES", prCode: "PR-698-SAMPLE-ORDER-FIXES", title: "样品订单修复真人业务验收", status: "todo", assignee: "Van", evidence: "docs/acceptance/2026-10-18-sample-order-fixes.md"},

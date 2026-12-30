@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	customers "orderapp/internal/application/customer"
 	sales "orderapp/internal/application/sales"
 	app "orderapp/internal/application/samples"
+	freightdomain "orderapp/internal/domain/freight"
 	customerpg "orderapp/internal/infrastructure/postgres/customer"
+	freightpg "orderapp/internal/infrastructure/postgres/freight"
 	salespg "orderapp/internal/infrastructure/postgres/sales"
-	"strconv"
-	"strings"
-	"time"
 )
 
 func (r Repository) customerAllowed(ctx context.Context, q querier, p app.Principal, v app.Request, id int64) (bool, error) {
@@ -119,13 +124,23 @@ func (r Repository) Confirm(ctx context.Context, p app.Principal, id int64, c ap
 	for _, i := range v.Items {
 		allowed[i.ProductID] = true
 	}
-	items := []sales.OrderItemCommand{}
+	c.Items = slices.Clone(c.Items)
+	items := make([]sales.OrderItemCommand, 0, len(c.Items))
+	weights := make([]freightpg.WeightItem, 0, len(c.Items))
 	for index, i := range c.Items {
 		if !allowed[i.ProductID] {
 			return v, app.Invalid("确认商品必须来自客户申请")
 		}
 		// Freeze a verified spec label and unit; the caller cannot supply these snapshots.
-		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(NULLIF(v.spec_name_snapshot,''),spec.name),COALESCE(NULLIF(v.inventory_unit,''),spec.inventory_unit) FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.products product ON product.id=b.output_id AND product.active JOIN %[1]s.production_bom_versions version ON version.id=b.bom_version_id AND version.bom_id=b.bom_id AND version.status='published' JOIN %[1]s.production_bom_specs spec ON spec.bom_id=b.bom_id JOIN %[1]s.production_bom_version_variants v ON v.version_id=version.id AND v.bom_spec_id=spec.id WHERE b.output_type='product' AND b.is_default AND b.output_id=$1 AND spec.id=$2 FOR SHARE OF b,product,version,spec,v`, r.Schema), i.ProductID, i.BomSpecID).Scan(&c.Items[index].SpecName, &c.Items[index].Unit)
+		var variantID int64
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT v.id,COALESCE(NULLIF(v.spec_name_snapshot,''),spec.name),COALESCE(NULLIF(v.inventory_unit,''),spec.inventory_unit)
+			FROM %[1]s.production_bom_output_bindings b
+			JOIN %[1]s.products product ON product.id=b.output_id AND product.active
+			JOIN %[1]s.production_bom_versions version ON version.id=b.bom_version_id AND version.bom_id=b.bom_id AND version.status='published'
+			JOIN %[1]s.production_bom_specs spec ON spec.bom_id=b.bom_id
+			JOIN %[1]s.production_bom_version_variants v ON v.version_id=version.id AND v.bom_spec_id=spec.id
+			WHERE b.output_type='product' AND b.is_default AND b.output_id=$1 AND spec.id=$2
+			FOR SHARE OF b,product,version,spec,v`, r.Schema), i.ProductID, i.BomSpecID).Scan(&variantID, &c.Items[index].SpecName, &c.Items[index].Unit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return v, app.Invalid("商品没有所选的有效已发布BOM规格，请先配置样品规格")
 		}
@@ -133,7 +148,8 @@ func (r Repository) Confirm(ctx context.Context, p app.Principal, id int64, c ap
 			return v, err
 		}
 		pid, price := i.ProductID, i.UnitPrice
-		items = append(items, sales.OrderItemCommand{ProductID: &pid, ParentProductID: pid, BomSpecID: i.BomSpecID, Units: i.Qty, ManualPrice: &price, PriceSelectionMode: "manual", Note: "样品申请 " + v.Number})
+		items = append(items, sales.OrderItemCommand{ProductID: &pid, ParentProductID: pid, BomSpecID: i.BomSpecID, BomVariantID: variantID, Units: i.Qty, ManualPrice: &price, PriceSelectionMode: "manual", Note: "样品申请 " + v.Number})
+		weights = append(weights, freightpg.WeightItem{ProductID: pid, BomSpecID: i.BomSpecID, BomVariantID: variantID, Qty: i.Qty})
 	}
 	customerID := c.CustomerID
 	if customerID > 0 {
@@ -169,9 +185,31 @@ func (r Repository) Confirm(ctx context.Context, p app.Principal, id int64, c ap
 	if err != nil {
 		return v, app.Invalid("请先配置未付款状态")
 	}
+	// Staff confirms the sample shipping charge now, including free delivery.
+	// Quote the same locked variants that the sales order will verify and freeze.
+	cents := math.Round(c.ShippingAmount * 100)
+	if cents > float64(freightdomain.MaxCents) {
+		return v, app.Invalid("运费超出可处理范围")
+	}
+	free := cents == 0
+	override := &freightdomain.Override{FreeShipping: &free}
+	if !free {
+		amount := int64(cents)
+		override.ManualAmountCents = &amount
+	}
+	quote, err := freightpg.NewRepository(r.Pool, r.Schema).QuoteOrderTx(ctx, tx, customerID, 0, "", freightdomain.Destination{}, weights, override)
+	if err != nil {
+		return v, err
+	}
 	now := time.Now()
 	orderService := sales.NewService(salespg.NewRepository(r.Pool, r.Schema).WithSampleOrderTransaction(tx))
-	result, err := orderService.SaveOrder(ctx, sales.SaveOrderCommand{Actor: p.Actor, CustomerID: customerID, OrderDate: now, DocumentDate: now, Items: items, ShippingAmount: c.ShippingAmount, PayStatusID: unpaid, ReceiverName: c.Receiver.Name, ReceiverPhone: c.Receiver.Phone, ReceiverAddress: c.Receiver.Address, Notes: "样品申请 " + v.Number + "；" + strings.TrimSpace(c.Note), AllowResponsibleEmployeeFallback: true, FallbackResponsibleEmployeeID: v.AssigneeID, FallbackResponsibleEmployeeName: v.AssigneeName})
+	result, err := orderService.SaveOrder(ctx, sales.SaveOrderCommand{
+		Actor: p.Actor, CustomerID: customerID, OrderDate: now, DocumentDate: now, Items: items,
+		ShippingAmount: c.ShippingAmount, FreightProtocol: freightdomain.OrderProtocol, FreightQuoteToken: quote.Token, FreightOverride: override,
+		PayStatusID: unpaid, ReceiverName: c.Receiver.Name, ReceiverPhone: c.Receiver.Phone, ReceiverAddress: c.Receiver.Address,
+		Notes:                            "样品申请 " + v.Number + "；" + strings.TrimSpace(c.Note),
+		AllowResponsibleEmployeeFallback: true, FallbackResponsibleEmployeeID: v.AssigneeID, FallbackResponsibleEmployeeName: v.AssigneeName,
+	})
 	if err != nil {
 		return v, err
 	}

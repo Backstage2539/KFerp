@@ -21,8 +21,10 @@ import (
 	page "orderapp/internal/application/pageentry"
 	salesapp "orderapp/internal/application/sales"
 	app "orderapp/internal/application/samples"
+	freightdomain "orderapp/internal/domain/freight"
 	bompg "orderapp/internal/infrastructure/postgres/bom"
 	portalpg "orderapp/internal/infrastructure/postgres/customerportal"
+	freightpg "orderapp/internal/infrastructure/postgres/freight"
 	messagepg "orderapp/internal/infrastructure/postgres/messagecenter"
 	pagepg "orderapp/internal/infrastructure/postgres/pageentry"
 	salespg "orderapp/internal/infrastructure/postgres/sales"
@@ -57,7 +59,8 @@ func (f *sampleFixture) validBOM(productID int64) int64 {
 	f.exec("UPDATE %s.products SET unit_rule_override_json='{}'::jsonb || jsonb_build_object('inventory_unit','袋') WHERE id=$1", productID)
 	material := f.id("INSERT INTO %s.materials(code,name,kind,unit,cost_unit,purchase_price) VALUES($1,'测试熟豆','bean','kg','kg',80) RETURNING id", fmt.Sprintf("SAMPLE-MAT-%d", productID))
 	svc := bomapp.NewService(bompg.NewRepository(f.pool, f.schema))
-	bom, err := svc.CreateProductionBom(f.ctx, bomapp.CreateProductionBomCommand{Name: fmt.Sprintf("样品BOM%d", productID), OutputType: "product", OutputProductID: productID, OutputQty: 1, Actor: "sample-test", Variants: []bomapp.ProductionBomDraftVariant{{SpecKey: "100g", Name: "100g 样品袋", InventoryUnit: "袋", IsDefault: true, Items: []bomapp.ProductionBomDraftItem{{ComponentType: "material", MaterialID: material, ConsumeUnit: "kg", QtyPerUnit: 0.1}}}}})
+	weightG := float64(100)
+	bom, err := svc.CreateProductionBom(f.ctx, bomapp.CreateProductionBomCommand{Name: fmt.Sprintf("样品BOM%d", productID), OutputType: "product", OutputProductID: productID, OutputQty: 1, Actor: "sample-test", Variants: []bomapp.ProductionBomDraftVariant{{SpecKey: "100g", Name: "100g 样品袋", LogisticsWeightG: &weightG, InventoryUnit: "袋", IsDefault: true, Items: []bomapp.ProductionBomDraftItem{{ComponentType: "material", MaterialID: material, ConsumeUnit: "kg", QtyPerUnit: 0.1}}}}})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -75,6 +78,84 @@ func (f *sampleFixture) validBOM(productID int64) int64 {
 		f.t.Fatalf("missing published specification: %+v", detail)
 	}
 	return detail.Variants[0].BomSpecID
+}
+
+func (f *sampleFixture) assertSampleFreight(v app.Request, cmd app.ConfirmCommand, cents, grams int64) {
+	f.t.Helper()
+	if n := f.id("SELECT count(*) FROM %s.order_freight_snapshots WHERE order_id=$1 AND customer_id=$2", v.OrderID, v.CustomerID); n != 1 {
+		f.t.Fatalf("sample freight snapshots: got %d, want 1", n)
+	}
+	if n := f.id("SELECT count(*) FROM %s.audit_logs WHERE entity_type='order_freight' AND entity_id=$1 AND action='freeze'", v.OrderID); n != 1 {
+		f.t.Fatalf("sample freight freeze audits: got %d, want 1", n)
+	}
+	q, err := freightpg.NewRepository(f.pool, f.schema).SnapshotTx(f.ctx, f.pool, v.OrderID)
+	if err != nil || q == nil {
+		f.t.Fatalf("missing sample freight quote: %v", err)
+	}
+	if q.Protocol != freightdomain.OrderProtocol || q.Token == "" || q.Policy.CustomerID != v.CustomerID || q.CurrentReceivableCents != cents || q.NetWeightG != grams || len(q.ItemWeights) != len(cmd.Items) {
+		f.t.Fatalf("sample freight quote mismatch: %+v", q)
+	}
+	if cents == 0 {
+		if q.ChargeMode != "free" || !q.Policy.FreeShipping || q.ManualAmountCents != nil {
+			f.t.Fatalf("sample shipping was not explicitly free: %+v", q)
+		}
+	} else if q.ChargeMode != "manual_current" || q.Policy.FreeShipping || q.ManualAmountCents == nil || *q.ManualAmountCents != cents {
+		f.t.Fatalf("sample shipping was not charged as confirmed: %+v", q)
+	}
+	for index, w := range q.ItemWeights {
+		item := cmd.Items[index]
+		if w.ProductID != item.ProductID || w.BomSpecID != item.BomSpecID || w.Qty != item.Qty || w.BomVersionID <= 0 || w.BomVariantID <= 0 || w.LogisticsUnitWeightG == nil || *w.LogisticsUnitWeightG != 100 {
+			f.t.Fatalf("sample freight weight mismatch for item %d: %+v", index, w)
+		}
+		if n := f.id("SELECT count(*) FROM %s.order_items WHERE order_id=$1 AND product_id=$2 AND bom_spec_id=$3 AND bom_variant_id=$4 AND qty=$5", v.OrderID, w.ProductID, w.BomSpecID, w.BomVariantID, w.Qty); n != 1 {
+			f.t.Fatalf("sample order does not match freight variant for item %d", index)
+		}
+	}
+}
+
+func TestSampleFreightWithLegacyMissingWeight(t *testing.T) {
+	for _, tc := range []struct {
+		mode  string
+		cents int64
+	}{{"free", 0}, {"manual_current", 850}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := newSampleFixture(t)
+			first, second := f.productIDs[0], f.productIDs[1]
+			known, missing := f.validBOM(first), f.validBOM(second)
+			// Simulate a historical variant only after going through today's publish validation.
+			f.exec("UPDATE %s.production_bom_version_variants SET logistics_weight_g=NULL WHERE bom_spec_id=$1", missing)
+			source := f.id("INSERT INTO %s.sources(name) VALUES('历史规格寄样') RETURNING id")
+			typ := f.id("INSERT INTO %s.order_types(name) VALUES('历史规格寄样') RETURNING id")
+			v := f.assign(f.submit("sample-legacy-weight"), f.sales.EmployeeID)
+			cmd := app.ConfirmCommand{
+				Revision: v.Revision, Receiver: v.Receiver, ShippingAmount: float64(tc.cents) / 100,
+				NewCustomer: &app.NewCustomer{Name: "历史规格寄样", CustomerType: "wholesale", SourceID: source, OrderTypeID: typ},
+				Items: []app.ConfirmItem{
+					{ProductID: first, BomSpecID: known, Qty: 2, UnitPrice: 5},
+					{ProductID: second, BomSpecID: missing, Qty: 1, UnitPrice: 0},
+				},
+			}
+			path := fmt.Sprintf("/api/mini/employee/sample-requests/%d/confirm", v.ID)
+			order := sampleDecode(t, f.call("POST", path, cmd, f.salesToken, 200))
+			retry := sampleDecode(t, f.call("POST", path, cmd, f.salesToken, 200))
+			if order.OrderID <= 0 || retry.OrderID != order.OrderID || f.id("SELECT count(*) FROM %s.orders") != 1 {
+				t.Fatal("confirmation retry did not return the original order")
+			}
+			q, err := freightpg.NewRepository(f.pool, f.schema).SnapshotTx(f.ctx, f.pool, order.OrderID)
+			if err != nil || q == nil || len(q.ItemWeights) != 2 || q.EstimateKnown || q.NetWeightG != 0 || q.CostPendingReason == "" {
+				t.Fatalf("partially unknown weight must not produce a parcel estimate: %+v, %v", q, err)
+			}
+			a, b := q.ItemWeights[0], q.ItemWeights[1]
+			if a.BomSpecID != known || a.LogisticsUnitWeightG == nil || *a.LogisticsUnitWeightG != 100 ||
+				b.BomSpecID != missing || b.LogisticsUnitWeightG != nil || b.MissingReason == "" {
+				t.Fatalf("incorrect per-variant weight basis: %+v", q.ItemWeights)
+			}
+			if q.ChargeMode != tc.mode || q.CurrentReceivableCents != tc.cents ||
+				f.id("SELECT count(*) FROM %s.orders WHERE id=$1 AND shipping_amount*100=$2 AND grand_total*100=$3", order.OrderID, tc.cents, 1000+tc.cents) != 1 {
+				t.Fatalf("confirmed shipping amount or total changed: %+v", q)
+			}
+		})
+	}
 }
 
 func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
@@ -110,6 +191,7 @@ func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
 		f.t = t
 		beforeCustomer := f.id("SELECT count(*) FROM %s.customers")
 		beforeOrder := f.id("SELECT count(*) FROM %s.orders")
+		beforeFreight := f.id("SELECT count(*) FROM %s.order_freight_snapshots")
 		beforeAudit := f.id("SELECT count(*) FROM %s.audit_logs")
 		beforeMessage := f.id("SELECT count(*) FROM %s.message_events")
 		bad := cmd
@@ -160,6 +242,9 @@ func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
 		if n := f.id("SELECT count(*) FROM %s.orders"); n != beforeOrder {
 			t.Fatal("late link failure retained order")
 		}
+		if n := f.id("SELECT count(*) FROM %s.order_freight_snapshots"); n != beforeFreight {
+			t.Fatal("late link failure retained freight snapshot")
+		}
 		if n := f.id("SELECT count(*) FROM %s.audit_logs"); n != beforeAudit {
 			t.Fatal("late link failure retained audit")
 		}
@@ -202,6 +287,12 @@ func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
 		if n := f.id("SELECT count(*) FROM %s.orders"); n != 1 {
 			t.Fatalf("created %d orders", n)
 		}
+		for _, item := range cmd.Items {
+			if item.SpecName != "" || item.Unit != "" {
+				t.Fatal("confirmation modified the caller's shared items")
+			}
+		}
+		f.assertSampleFreight(v, cmd, 850, 300)
 		if n := f.id("SELECT count(*) FROM %s.customers WHERE phone='13890000101'"); n != 1 {
 			t.Fatalf("created %d customers", n)
 		}
@@ -323,6 +414,7 @@ func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
 		if free.OrderID == 0 {
 			t.Fatal("zero-cost sample order missing")
 		}
+		f.assertSampleFreight(free, freeCmd, 0, 100)
 		if publication := f.id("SELECT COALESCE(bean_list_publication_id,0) FROM %s.orders WHERE id=$1", free.OrderID); publication != 0 {
 			t.Fatalf("free sample header acquired unrelated default publication %d", publication)
 		}
@@ -401,7 +493,7 @@ func TestSamplesPostgresAtomicConfirmation(t *testing.T) {
 			t.Fatalf("employee order omitted sample edit metadata: %s", detail["order"])
 		}
 		// Detail amounts are formatted strings; the miniapp submits numbers.
-		for _, key := range []string{"shipping_amount", "discount_amount", "prepayment_amount"} {
+		for _, key := range []string{"shipping_amount", "discount_amount", "prepayment_amount", "payment_goods_amount", "payment_shipping_amount"} {
 			amount, err := strconv.ParseFloat(httpEdit[key].(string), 64)
 			if err != nil {
 				t.Fatalf("invalid detail amount %s: %v", key, err)
