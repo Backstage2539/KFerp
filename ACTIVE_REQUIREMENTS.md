@@ -1,3 +1,9 @@
+### PR-868-ISSUED-BILL-A4
+
+- 分支 codex/issued-bill-a4-1230，Van 验收。已出账账单按订单日期核对，代发可查货物，导出大字 A4 账单。
+- DEV-PR868-VIEW 账单列表和明细正倒序、主行和展开明细。DEV-PR868-GOODS 代发货物来源和货款核对。DEV-PR868-EXPORT 竖版账单、保存的公章与导出顺序。
+- 开发中，目标为 develop 和开发环境 ERP。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
+
 ### PR-866-CUSTOMER-ORDER-HISTORY
 
 - 分支 codex/customer-order-history-read，Van 验收。销售可查看现负责客户的历史订单，保留订单归属及原操作权限。

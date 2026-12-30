@@ -1,34 +1,33 @@
 <template>
   <div class="billing-lines">
-    <table class="billing-table" :class="{ 'unbilled-table': mode === 'unbilled' }" aria-label="账单费用明细">
+    <table class="billing-table" :class="{ 'fee-table': mode !== 'preview', 'unbilled-table': mode === 'unbilled', 'issued-table': mode === 'issued' }" aria-label="账单费用明细">
       <thead>
         <tr>
           <th v-if="$slots.select" class="selection"><label><slot name="select-all" /><span>全选当前页</span></label></th>
-          <th>订单日期</th><th>费用类型</th><th>单号</th><th v-if="mode !== 'unbilled'">费用名称</th>
-          <th class="amount">应收</th>
-          <template v-if="mode === 'unbilled'">
-            <th class="amount">已收</th><th class="amount">未收</th><th>确认状态</th><th class="disclosure">明细</th>
+          <th>订单日期</th><th>费用类型</th><th>单号</th>
+          <template v-if="mode === 'issued'">
+            <th class="amount">出账金额</th><th class="amount">出账后已收</th><th class="amount">当前未收</th>
+          </template>
+          <template v-else-if="mode === 'unbilled'">
+            <th class="amount">应收</th><th class="amount">已收</th><th class="amount">未收</th><th>确认状态</th>
           </template>
           <template v-else>
-            <th v-if="mode === 'issued'" class="amount">出账</th>
-            <th class="amount">出账前已收</th>
-            <th v-if="mode === 'preview'" class="amount">本次出账</th>
-            <template v-else>
-              <th class="amount">出账后已收</th><th class="amount">当前未收</th>
-            </template>
+            <th>费用名称</th><th class="amount">应收</th><th class="amount">出账前已收</th><th class="amount">本次出账</th>
           </template>
+          <th v-if="mode !== 'preview'" class="disclosure">明细</th>
         </tr>
       </thead>
       <tbody v-for="(line, index) in lines" :key="line.id || `${line.charge_type}-${line.source_type}-${line.source_id}`">
         <tr class="line-summary">
           <td v-if="$slots.select" class="selection"><slot name="select" :line="line" /></td>
-          <td data-label="订单日期">{{ line.occurred_at }}</td>
+          <td data-label="订单日期">{{ line.occurred_at || '未记录' }}</td>
           <td data-label="费用类型" class="charge">
             {{ chargeTypeLabel(line.charge_type) }}
             <small v-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ line.service_fee.per_package_fee_cents ? line.service_fee.package_qty + ' 份' : '每单固定费' }}</small>
-            <small v-else-if="mode === 'unbilled' && line.description && line.description !== chargeTypeLabel(line.charge_type)">
+            <small v-else-if="mode !== 'preview' && line.description && line.description !== chargeTypeLabel(line.charge_type)">
               <template v-if="line.processing?.operation_name && line.processing.operation_name !== line.description">{{ line.processing.operation_name }} · </template>{{ line.description }}
             </small>
+            <small v-if="mode === 'issued' && line.charge_type === 'order_goods' && line.detail?.delivery_mode === 'customer_stock' && !line.description?.includes('购货留厂')">购货留厂</small>
           </td>
           <td data-label="单号" class="source">
             <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing'" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
@@ -36,32 +35,40 @@
             <span v-else>{{ sourceNumber(line) }}</span>
             <small v-if="mode === 'unbilled' && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
           </td>
-          <td v-if="mode !== 'unbilled'" data-label="费用名称" class="description" :class="{ redundant: !line.description || line.description === chargeTypeLabel(line.charge_type) }">{{ line.description || chargeTypeLabel(line.charge_type) }}</td>
+          <td v-if="mode === 'preview'" data-label="费用名称" class="description" :class="{ redundant: !line.description || line.description === chargeTypeLabel(line.charge_type) }">{{ line.description || chargeTypeLabel(line.charge_type) }}</td>
           <template v-if="mode === 'unbilled'">
             <td data-label="应收" class="amount">{{ isProcessing(line) ? processingFeeAmount(line) : moneyFromCents(line.receivable_cents) }}</td>
             <td data-label="已收" class="amount">{{ isProcessing(line) ? '—' : moneyFromCents(line.received_cents) }}</td>
             <td data-label="未收" class="amount" :class="{ balance: !isProcessing(line) }">{{ isProcessing(line) ? '—' : moneyFromCents(line.due_cents) }}</td>
             <td data-label="确认状态" class="status"><span :class="line.confirmation_status">{{ confirmationLabel(line.confirmation_status) }}</span></td>
-            <td class="disclosure">
-              <button v-if="line.detail?.order_id || line.processing || line.service_fee" type="button"
-                :aria-expanded="expanded.has(line)" :aria-controls="expanded.has(line) ? `${detailId}-${index}` : undefined"
-                :aria-label="`${expanded.has(line) ? '收起' : '展开'}${sourceNumber(line)} ${line.description || chargeTypeLabel(line.charge_type)}明细`"
-                @click="toggleDetail(line)">{{ expanded.has(line) ? '收起' : '展开' }}</button>
+          </template>
+          <template v-else-if="mode === 'issued'">
+            <td data-label="出账金额" class="amount">
+              {{ moneyFromCents(line.amount_cents) }}
+              <small v-if="line.adjustment_cents > 0" class="credit">已冲减 ¥{{ moneyFromCents(line.adjustment_cents) }}</small>
             </td>
+            <td data-label="出账后已收" class="amount">{{ moneyFromCents(line.received_cents) }}</td>
+            <td data-label="当前未收" class="amount balance">{{ moneyFromCents(line.due_cents) }}</td>
           </template>
           <template v-else>
             <td data-label="应收" class="amount">{{ moneyFromCents(line.receivable_cents) }}</td>
-            <td v-if="mode === 'issued'" data-label="出账" class="amount">{{ moneyFromCents(line.amount_cents) }}</td>
-            <td data-label="出账前已收" class="amount">{{ moneyFromCents(line.issued_received_cents ?? (mode === 'preview' ? line.received_cents : 0)) }}</td>
-            <td v-if="mode === 'preview'" data-label="本次出账" class="amount balance">{{ moneyFromCents(line.amount_cents) }}</td>
-            <template v-else>
-              <td data-label="出账后已收" class="amount">{{ moneyFromCents(line.received_cents) }}</td>
-              <td data-label="当前未收" class="amount balance">{{ moneyFromCents(line.due_cents) }}</td>
-            </template>
+            <td data-label="出账前已收" class="amount">{{ moneyFromCents(line.issued_received_cents ?? line.received_cents) }}</td>
+            <td data-label="本次出账" class="amount balance">{{ moneyFromCents(line.amount_cents) }}</td>
           </template>
+          <td v-if="mode !== 'preview'" class="disclosure">
+            <button v-if="mode === 'issued' || line.detail?.order_id || line.processing || line.service_fee" type="button"
+              :aria-expanded="expanded.has(line)" :aria-controls="expanded.has(line) ? `${detailId}-${index}` : undefined"
+              :aria-label="`${expanded.has(line) ? '收起' : '展开'}${sourceNumber(line)} ${line.description || chargeTypeLabel(line.charge_type)}明细`"
+              @click="toggleDetail(line)">{{ expanded.has(line) ? '收起' : '展开' }}</button>
+          </td>
         </tr>
-        <tr v-if="mode !== 'unbilled' || expanded.has(line)" :id="`${detailId}-${index}`" class="line-detail">
-          <td :colspan="mode === 'preview' ? 7 : mode === 'unbilled' && !$slots.select ? 8 : 9">
+        <tr v-if="mode === 'preview' || expanded.has(line)" :id="`${detailId}-${index}`" class="line-detail">
+          <td :colspan="mode === 'unbilled' ? ($slots.select ? 9 : 8) : 7">
+            <div v-if="mode === 'issued'" class="fee-basis">
+              <span>{{ line.adjustment_cents ? '调整后应收' : '应收' }} ¥{{ moneyFromCents(line.receivable_cents) }}</span>
+              <span>出账前已收 ¥{{ moneyFromCents(line.issued_received_cents) }}</span>
+              <strong v-if="line.adjustment_cents > 0 && line.source_type === 'order'">货款已冲减 ¥{{ moneyFromCents(line.adjustment_cents) }}</strong>
+            </div>
             <div v-if="mode === 'unbilled' && line.processing" class="fee-basis">
               <strong>{{ line.processing.product_name || line.description }}</strong>
               <span>工单 {{ line.processing.work_order_no }}</span>
@@ -85,7 +92,7 @@
               <span v-if="line.description && line.description !== chargeTypeLabel(line.charge_type)">{{ line.description }}</span>
             </div>
             <div v-else-if="mode === 'unbilled' && line.charge_type === 'direct_ship_service'" class="fee-basis">原单未记录计费依据</div>
-            <div v-if="mode !== 'unbilled' || line.detail?.order_id" class="order-info">
+            <div v-if="mode === 'preview' || line.detail?.order_id || (mode === 'issued' && (line.source_type === 'order' || line.detail?.order_no || line.detail?.shipments?.length))" class="order-info">
               <div><span>订单：</span>{{ line.detail?.order_no || (line.source_type === 'order' && line.source_no) || '未记录' }}</div>
               <div><span>收货地址：</span>{{ line.detail?.receiver_address || '未记录' }}</div>
               <div class="shipments">
@@ -105,6 +112,16 @@
             </div>
             <div v-if="mode === 'issued' && line.detail?.information_source === '原单当前信息'">历史账单缺少明细，以上为原单当前信息。</div>
             <div v-else-if="mode === 'issued' && line.detail?.receiver_address_source === '订单当前收货地址' && line.detail?.delivery_mode !== 'customer_stock'">历史账单未保存地址，此处显示原单当前地址。</div>
+            <div v-if="line.detail?.cargo?.length" class="order-cargo">
+              <strong>订单货物</strong>
+              <span v-if="line.detail.cargo_source === '原单当前信息'">（原单当前信息）</span>
+              <div v-for="(item, i) in line.detail.cargo" :key="i" class="product">
+                <span>{{ item.name || '未记录' }}</span>
+                <span v-if="!item.spec || !item.name?.includes(item.spec)">{{ item.spec || '规格未记录' }}</span>
+                <span>{{ item.quantity || '数量未记录' }}{{ item.unit }}</span>
+              </div>
+            </div>
+            <div v-else-if="mode === 'issued' && line.detail?.order_id && ['shipping', 'direct_ship_service'].includes(line.charge_type)" class="order-cargo">订单货物未记录</div>
             <div v-for="(item, index) in line.detail?.items" :key="index" class="product">
               <span>商品：{{ item.item_name || '未记录' }}</span><span>规格：{{ item.spec || '未记录' }}</span><span>数量：{{ item.qty || '未记录' }}{{ item.unit }}</span>
               <span>单价：{{ item.unit_price || '未记录' }}</span><span>金额：{{ item.line_total || '未记录' }}</span>
@@ -141,7 +158,12 @@ defineEmits(['open-order', 'open-processing'])
 
 const detailId = useId()
 const expanded = reactive(new Set())
-watch(() => props.lines, () => expanded.clear())
+watch(() => props.lines, lines => {
+  if (props.mode !== 'issued') return expanded.clear()
+  // Keep open details attached to the same charge when the display order changes.
+  const current = new Set(lines)
+  for (const line of expanded) if (!current.has(line)) expanded.delete(line)
+})
 
 function toggleDetail(line) {
   if (expanded.has(line)) expanded.delete(line)
@@ -235,32 +257,37 @@ th {
 .shipments > div + div { border-top: 1px solid #d7e2dd; padding-top: 6px; margin-top: 6px; }
 .product { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 6px 0; }
 
-.unbilled-table { font-size: 14px; }
-.unbilled-table th {
+.order-cargo { margin-top: 8px; border-top: 1px solid #d7e2dd; padding-top: 8px; }
+.order-cargo strong { color: #204d3c; }
+.order-cargo .product { border: none; padding: 0; margin: 3px 0 0; }
+
+.fee-table { font-size: 14px; }
+.fee-table th {
   background: #254c42;
   color: #fff;
   font-size: 13px;
   padding: 9px 10px;
 }
-.unbilled-table th:first-child { border-radius: 7px 0 0 0; }
-.unbilled-table th:last-child { border-radius: 0 7px 0 0; }
-.unbilled-table .line-summary td {
+.fee-table th:first-child { border-radius: 7px 0 0 0; }
+.fee-table th:last-child { border-radius: 0 7px 0 0; }
+.fee-table .line-summary td {
   padding: 10px;
   vertical-align: middle;
   border-bottom: 1px solid #e0e7e5;
 }
-.unbilled-table .line-summary:hover { background: #f6f9f8; }
-.unbilled-table .line-summary:not(:last-child) { background: #edf6f0; }
-.unbilled-table .charge { font-weight: 600; }
-.unbilled-table small {
+.fee-table .line-summary:hover { background: #f6f9f8; }
+.fee-table .line-summary:not(:last-child) { background: #edf6f0; }
+.fee-table .charge { font-weight: 600; }
+.issued-table .credit { color: #95501b; font-size: 12px; }
+.fee-table small {
   display: block;
   color: #5e6f78;
   font-weight: 400;
   font-size: 13px;
 }
-.unbilled-table .status span { font-size: 13px; color: #526574; }
-.unbilled-table .status .pending_billing { color: #176742; }
-.unbilled-table .status :is(.needs_review, .pending_confirmation) { color: #9a510a; }
+.fee-table .status span { font-size: 13px; color: #526574; }
+.fee-table .status .pending_billing { color: #176742; }
+.fee-table .status :is(.needs_review, .pending_confirmation) { color: #9a510a; }
 .disclosure { text-align: center; width: 54px; }
 .disclosure button {
   display: inline-flex;
@@ -285,7 +312,7 @@ th {
 }
 .disclosure button[aria-expanded=true]::after { transform: translateY(2px) rotate(225deg); }
 .disclosure button:hover { text-decoration: underline; }
-.unbilled-table .line-detail td {
+.fee-table .line-detail td {
   border-left: 3px solid #6b9a83;
   padding: 12px 20px;
   color: #425660;
@@ -297,9 +324,9 @@ th {
 .fee-basis + .order-info { border-top: 1px solid #d7e2dd; margin-top: 8px; padding-top: 8px; }
 
 @container bill (width > 950px) {
-  .unbilled-table td:is(.amount, [data-label="订单日期"]) { white-space: nowrap; }
-  .unbilled-table .source { min-width: 154px; max-width: 260px; }
-  .unbilled-table .charge { max-width: 245px; }
+  .fee-table td:is(.amount, [data-label="订单日期"]) { white-space: nowrap; }
+  .fee-table .source { min-width: 154px; max-width: 260px; }
+  .fee-table .charge { max-width: 245px; }
 }
 @container bill (max-width: 950px) {
   table, thead, tbody, tr, td { display: block; }
@@ -339,16 +366,19 @@ th {
   .order-info { grid-template-columns: 1fr; gap: 4px; }
   .shipments > div > div + div { margin-top: 4px; }
   .product { border-top: 1px solid #d7e2dd; padding-top: 8px; }
-  .unbilled-table th.selection { background: transparent; color: #334c44; padding: 0 0 8px; }
-  .unbilled-table .line-summary { align-items: center; }
-  .unbilled-table .line-summary td { border: none; padding: 0; font-size: 15px; }
-  .unbilled-table .line-summary td[data-label="订单日期"] { grid-column: span 2; }
-  .unbilled-table .line-summary .charge { grid-column: span 3; }
-  .unbilled-table .line-summary .status { grid-column: span 4; }
-  .unbilled-table .line-summary .disclosure { grid-column: span 2; width: auto; text-align: right; }
-  .unbilled-table .line-summary td[data-label]::before { font-size: 12px; }
-  .unbilled-table .line-summary td.amount { padding-top: 6px; border-top: 1px solid #e1e8e4; }
-  .unbilled-table .line-detail td { padding: 12px; font-size: 14px; }
+  .fee-table th.selection { background: transparent; color: #334c44; padding: 0 0 8px; }
+  .fee-table .line-summary { align-items: center; }
+  .fee-table .line-summary td { border: none; padding: 0; font-size: 15px; }
+  .fee-table .line-summary td[data-label="订单日期"] { grid-column: span 2; }
+  .fee-table .line-summary .charge { grid-column: span 3; }
+  .fee-table .line-summary .status { grid-column: span 4; }
+  .fee-table .line-summary .disclosure { grid-column: span 2; width: auto; text-align: right; }
+  .issued-table .line-summary td[data-label="订单日期"], .issued-table .line-summary .charge { grid-column: span 3; }
+  .issued-table .line-summary .source { grid-column: span 4; }
+  .issued-table .line-summary .amount { order: 1; }
+  .fee-table .line-summary td[data-label]::before { font-size: 12px; }
+  .fee-table .line-summary td.amount { padding-top: 6px; border-top: 1px solid #e1e8e4; }
+  .fee-table .line-detail td { padding: 12px; font-size: 14px; }
   .fee-basis { display: grid; }
 }
 @container bill (max-width: 390px) {
@@ -357,6 +387,7 @@ th {
   .unbilled-table .line-summary .charge::before { display: inline; margin-right: 10px; }
 }
 @container bill (max-width: 290px) {
-  .line-summary .amount { grid-column: span 3; }
+  .billing-table:not(.issued-table) .line-summary .amount { grid-column: span 3; }
+  .issued-table .line-summary td.amount { font-size: 14px; }
 }
 </style>

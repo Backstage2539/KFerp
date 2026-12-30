@@ -140,7 +140,12 @@
 
         <div v-if="billingView === 'bills'" class="billing-filters">
           <label><span>收款状态</span><select v-model="billStatusFilter" @change="loadBillingWorkspace(1)"><option value="all">全部账单</option><option value="unpaid">尚有未收</option><option value="paid">已收清</option></select></label>
-          <span class="muted">共 {{ billTotal }} 张账单</span>
+          <label><span>最新订单日期</span>
+            <select v-model="billListSort" aria-label="最新订单日期排序" @change="sortBillList">
+              <option value="desc">倒序（从新到旧）</option><option value="asc">正序（从旧到新）</option>
+            </select>
+          </label>
+          <span class="muted" aria-live="polite">{{ billingLoading ? '正在加载账单…' : `共 ${billTotal} 张账单` }}</span>
         </div>
         <div v-if="billingView === 'bills'" class="table-scroll issued-list">
           <table class="billing-table"><thead><tr><th>账单号</th><th>出账日期</th><th>费用期间</th><th>出账金额</th><th>已收</th><th>未收</th><th>状态</th><th>操作</th></tr></thead>
@@ -148,7 +153,10 @@
               <td data-label="账单号">{{ bill.settlement_no }}</td>
               <td data-label="出账日期">{{ bill.issued_at || '—' }}</td>
               <td data-label="费用期间">{{ bill.period_from }} 至 {{ bill.period_to }}</td>
-              <td data-label="出账金额">{{ moneyFromCents(bill.total_amount_cents) }}</td>
+              <td data-label="出账金额">
+                {{ moneyFromCents(bill.total_amount_cents) }}
+                <small v-if="bill.adjustment_cents > 0" class="bill-credit">已冲减 ¥{{ moneyFromCents(bill.adjustment_cents) }}</small>
+              </td>
               <td data-label="已收">{{ moneyFromCents(bill.current_received_cents) }}</td>
               <td data-label="未收">{{ moneyFromCents(bill.current_due_amount_cents) }}</td>
               <td data-label="状态">{{ bill.current_due_amount_cents > 0 ? '未收清' : '已收清' }}</td>
@@ -337,18 +345,71 @@
 
     <div v-if="activeBill" class="sales-order-drawer-mask billing-bill-mask" @click.self="activeBill = null">
       <aside class="sales-order-drawer billing-bill-drawer" aria-label="已出账费用明细">
-        <header class="panel-head"><div><h3>{{ activeBill.settlement_no }}</h3><p>{{ activeBill.period_from }} 至 {{ activeBill.period_to }} · {{ activeBill.customer_name }}</p></div><button class="secondary" type="button" @click="activeBill = null">关闭</button></header>
-        <div class="billing-bill-summary"><span>原出账 ¥{{ moneyFromCents(activeBill.total_amount_cents) }}</span><span v-if="activeBill.adjustment_cents">订单处理调整 ¥{{ moneyFromCents(-activeBill.adjustment_cents) }}</span><span>已收 ¥{{ moneyFromCents(activeBill.current_received_cents) }}</span><span>未收 ¥{{ moneyFromCents(activeBill.current_due_amount_cents) }}</span><span>{{ activeBill.issued_at }}</span></div>
+        <header class="panel-head">
+          <div>
+            <h3>{{ activeBill.settlement_no }}</h3>
+            <p>{{ activeBill.customer_name }} · {{ activeBill.period_from }} 至 {{ activeBill.period_to }}</p>
+          </div>
+          <button class="secondary" type="button" @click="activeBill = null">关闭</button>
+        </header>
+        <div class="billing-bill-summary">
+          <span>原出账 ¥{{ moneyFromCents(activeBill.total_amount_cents) }}</span>
+          <span v-if="activeBill.adjustment_cents > 0" class="bill-credit">已冲减 ¥{{ moneyFromCents(activeBill.adjustment_cents) }}</span>
+          <span v-else-if="activeBill.adjustment_cents < 0">订单处理调整 ¥{{ moneyFromCents(-activeBill.adjustment_cents) }}</span>
+          <span>已收 ¥{{ moneyFromCents(activeBill.current_received_cents) }}</span>
+          <strong>未收 ¥{{ moneyFromCents(activeBill.current_due_amount_cents) }}</strong>
+          <small>出账时间 {{ activeBill.issued_at || '未记录' }}</small>
+        </div>
         <details v-if="activeBill.receipts?.length"><summary>本账单逐笔收款</summary><p v-for="receipt in activeBill.receipts" :key="receipt.receipt_no">{{ receipt.receipt_no }} · 到账 {{ receipt.receipt_date || '未记录' }} · ¥{{ moneyFromCents(receipt.amount_cents) }}{{ receipt.reversed ? ' · 已撤销' : '' }}</p></details>
-        <div class="head-actions"><button v-if="canInternal('stock.write') && billPaymentAction(activeBill)" class="primary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill)">{{ billPaymentLoading ? '处理中…' : billPaymentAction(activeBill) === 'pay' ? '标记已收清' : '撤销收款' }}</button><button v-if="canInternal('stock.write') && activeBill.payment_reversible && billPaymentAction(activeBill)==='pay'" class="secondary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill,'reverse')">撤销最近收款</button><button class="secondary" type="button" :disabled="billingExportLoading" @click="downloadBillFile('xlsx')">导出费用 Excel</button><button class="secondary" type="button" :disabled="billPdfLoading" @click="downloadStampedBillPDF">{{ billPdfLoading ? '生成中…' : '下载费用 PDF' }}</button><button class="secondary" type="button" :disabled="billPdfLoading" @click="downloadBillImage">下载分享图片</button></div><p class="muted">商品、运费和服务费对应明细见下方；PDF 和图片使用已保存的公章设置。操作说明见客户履约手册。</p>
+        <div class="bill-tools">
+          <div class="billing-period-picker" role="group" aria-label="费用明细订单日期排序">
+            <span>订单日期</span>
+            <button v-for="(label, sort) in { asc: '正序', desc: '倒序' }" :key="sort" type="button"
+              :aria-pressed="billDetailSort === sort" :class="{active: billDetailSort === sort}"
+              :title="sort === 'asc' ? '从旧到新' : '从新到旧'" :disabled="billSettingsSaving"
+              @click="sortBillDetails(sort)">{{ label }}</button>
+            <span class="muted">共 {{ billLines.length }} 笔</span>
+          </div>
+          <div class="head-actions">
+            <button v-if="canInternal('stock.write') && billPaymentAction(activeBill)" class="primary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill)">{{ billPaymentLoading ? '处理中…' : billPaymentAction(activeBill) === 'pay' ? '标记已收清' : '撤销收款' }}</button>
+            <button v-if="canInternal('stock.write') && activeBill.payment_reversible && billPaymentAction(activeBill)==='pay'" class="secondary" type="button" :disabled="billPaymentLoading || billPaymentNeedsRefresh" @click="requestBillPayment(activeBill,'reverse')">撤销最近收款</button>
+            <button class="secondary" type="button" :disabled="billingExportLoading" @click="downloadBillFile('xlsx')">导出费用 Excel</button>
+            <button class="secondary" type="button" :disabled="billPdfLoading" @click="downloadBillFile('pdf')">{{ billPdfLoading ? '生成中…' : '下载费用 PDF' }}</button>
+            <button class="secondary" type="button" :disabled="billPdfLoading" @click="downloadBillFile('png')">下载分享图片</button>
+          </div>
+        </div>
+        <p v-if="billExportError" class="error" role="alert">{{ billExportError }}</p>
         <p v-if="billPaymentError" class="error" role="alert">{{ billPaymentError }}</p>
         <p v-if="billPaymentNotice" class="ok" role="status">{{ billPaymentNotice }}</p>
         <p v-if="canInternal('stock.write') && activeBill.status === 'paid' && !activeBill.payment_reversible" class="muted">{{ activeBill.payment_reversal_reason || '该账单没有可撤销的收款记录，请核对历史收款。' }}</p>
-        <p class="muted">无关联订单的费用显示费用发生日。历史账单保留出账时记录的日期。</p>
-        <BillingLineTable mode="issued" :lines="activeBill.lines" :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" />
-        <section v-if="canInternal('stock.write') && canInternal('settings.write')" class="bill-pdf-settings"><h4>PDF 公章</h4><div class="billing-filters"><label><span>系统公章</span><select v-model.number="billPDFSettings.seal_asset_id" @change="onBillingSealChanged"><option :value="0">不加盖公章</option><option v-for="seal in billSeals" :key="seal.id" :value="Number(seal.id)">{{ seal.filename || `公章 ${seal.id}` }}</option></select></label><button class="secondary" type="button" :disabled="billPdfLoading" @click="saveBillingPDFSettings">保存公章设置</button></div>
-          <div v-if="billPDFSettings.seal_asset_id && billPDFPages.length" class="billing-seal-pages" aria-label="选择盖章页"><label v-for="page in billPDFPages" :key="page.pageNumber"><input type="checkbox" :checked="hasBillingSealPage(page.pageNumber)" @change="toggleBillingSealPage(page,$event.target.checked)" />第 {{ page.pageNumber }} 页</label></div>
-          <PDFStampPreview v-if="activeBill" :key="`bill-pdf-${activeBill.batch_id}`" :pdf-url="`${customerBillExportURL(normalizedCustomerId, activeBill.batch_id, 'pdf')}?unstamped=1`" :placements="billPDFSettings.placements || []" :seal-url="selectedBillSeal?.url || ''" seal-label="公章" :editable="Boolean(selectedBillSeal)" @loaded="onBillPDFLoaded" @placement-change="updateBillPDFPlacement" @placement-commit="saveBillingPDFSettings" />
+        <BillingLineTable mode="issued" :lines="billLines" :charge-type-label="chargeTypeLabel" @open-order="openSalesOrderDrawer" />
+        <p class="bill-note">无关联订单的费用按费用发生日排序，历史账单沿用出账时记录的日期。导出顺序与上表一致。</p>
+        <section v-if="canEditBillSeal" class="bill-pdf-settings">
+          <h4>A4 账单预览与公章</h4>
+          <p v-if="billSettingsError" class="error" role="alert">{{ billSettingsError }}</p>
+          <template v-else-if="!billSettingsLoading">
+            <p v-if="billPDFSettings.layout_notice" class="bill-layout-notice" role="status">{{ billPDFSettings.layout_notice }}</p>
+            <div class="billing-filters">
+              <label><span>系统公章</span>
+                <select v-model.number="billPDFSettings.seal_asset_id" :disabled="billSettingsSaving || !billPDFPages.length" @change="onBillingSealChanged">
+                  <option :value="0">不加盖公章</option>
+                  <option v-for="seal in billSeals" :key="seal.id" :value="Number(seal.id)">{{ seal.filename || `公章 ${seal.id}` }}</option>
+                </select>
+              </label>
+              <button class="secondary" type="button" :disabled="billSettingsSaving || !billPDFPages.length" @click="saveBillingPDFSettings">保存公章设置</button>
+              <span class="muted">PDF 和分享图片使用已保存的公章设置。</span>
+            </div>
+            <p v-if="billSettingsSaveError" class="error" role="alert">{{ billSettingsSaveError }}</p>
+            <div v-if="billPDFSettings.seal_asset_id && billPDFPages.length" class="billing-seal-pages" aria-label="选择盖章页">
+              <label v-for="page in billPDFPages" :key="page.pageNumber"><input type="checkbox" :disabled="billSettingsSaving" :checked="hasBillingSealPage(page.pageNumber)" @change="toggleBillingSealPage(page,$event.target.checked)" />第 {{ page.pageNumber }} 页</label>
+            </div>
+            <PDFStampPreview :key="`bill-pdf-${activeBill.batch_id}-${billDetailSort}-${activeBill.payment_revision}`"
+              :pdf-url="customerBillExportURL(normalizedCustomerId, activeBill.batch_id, 'pdf', { orderDateSort: billDetailSort, unstamped: true })"
+              :placements="billPDFSettings.placements || []" :seal-url="selectedBillSeal?.url || ''" seal-label="公章"
+              :editable="Boolean(selectedBillSeal) && !billSettingsSaving" @loaded="onBillPDFLoaded"
+              @placement-change="updateBillPDFPlacement" @placement-commit="saveBillingPDFSettings" />
+          </template>
+          <p v-else class="muted" role="status">正在加载公章设置…</p>
         </section>
       </aside>
     </div>
@@ -399,7 +460,6 @@ import { apiFetch, apiGet, appURL } from '../api/client'
 import { fulfillmentModuleTabs, fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
 import { settlementChargeOptions as buildSettlementChargeOptions, settlementPeriodRange } from '../lib/customer-settlement.js'
 import { billPaymentAction, billingPartialAllocation, customerOrderPayment, pageSelectionState, togglePageSelection } from '../lib/customer-billing.js'
-import { defaultContractStampPlacement } from '../lib/contract-stamp.js'
 import PDFStampPreview from '../components/PDFStampPreview.vue'
 import {freightLabel} from '../lib/freight'
 import PurchaseProcessingLine from '../components/PurchaseProcessingLine.vue'
@@ -626,6 +686,7 @@ const billingTotals = ref({ total_unpaid_cents: 0, unbilled_cents: 0, issued_cen
 const unbilledCharges = ref([]), issuedBills = ref([])
 const billingPage = ref(1), billingLimit = ref(25), billingTotal = ref(0), billingLoading = ref(false)
 const billPage = ref(1), billTotal = ref(0), billStatusFilter = ref('all')
+const billListSort = ref('desc'), billDetailSort = ref('asc')
 const billingDateMode = ref('all')
 const billingDateOptions = [{ value: 'all', label: '全部日期' }, { value: 'previous', label: '上月' }, { value: 'current', label: '当月' }, { value: 'custom', label: '自定义' }]
 const billingSelectableTotal = ref(0)
@@ -640,6 +701,19 @@ const billPartialSummary = computed(() => { try { return billingPartialAllocatio
 const billPaymentDialogElement = ref(null)
 useDialogFocus(computed(() => Boolean(billPaymentPrompt.value)), billPaymentDialogElement, () => { billPaymentPrompt.value = null })
 const activeBill = ref(null), billPDFSettings = ref({ seal_asset_id: 0, placements: [] }), billSeals = ref([]), billPDFPages = ref([]), billPdfLoading = ref(false)
+const canEditBillSeal = computed(() => canInternal('stock.write') && canInternal('settings.write'))
+const billSettingsLoading = ref(false), billSettingsSaving = ref(false), billSettingsDirty = ref(false)
+const billSettingsError = ref(''), billSettingsSaveError = ref(''), billExportError = ref('')
+let billOpenSequence = 0, billSettingsSequence = 0
+const billLines = computed(() => {
+  const direction = billDetailSort.value === 'desc' ? -1 : 1
+  // Display only: preserve the original order of equal dates and the receipt allocation data.
+  return [...(activeBill.value?.lines || [])].sort((a, b) => {
+    const left = a.occurred_at?.trim(), right = b.occurred_at?.trim()
+    if (!left || !right) return Number(!left) - Number(!right)
+    return direction * left.localeCompare(right)
+  })
+})
 const billingIdempotencyKey = ref('')
 let billingLoadSequence = 0
 const normalizedCustomerId = computed(() => Number(customerId.value || 0))
@@ -748,6 +822,10 @@ function resetCustomerWorkspace() {
 
  processingPrefill.value=null;fromOrderRequest.value=0;activeTab.value='overview';activeAction.value='';orderQueue.value='';orderSearch.value='';settingsDrawerOpen.value=false;editingDefaults.value=false;dispatchMode.value=''
  billingLoadSequence++
+ billOpenSequence++
+ billSettingsSequence++
+ billListSort.value = 'desc'
+ billDetailSort.value = 'asc'
  billingFilterOptions.value = []
  billingTotal.value = processingCents.value = fulfillmentCents.value = 0
  billingLoading.value = false
@@ -774,7 +852,7 @@ async function loadAll() {
       if (activeTab.value !== 'fees' || billingView.value !== 'bills') issuedBills.value = []
       const batchID = Number(activeBill.value?.batch_id || 0)
       if (batchID) {
-        const bill = await fetchCustomerBill(id, batchID, props.customerAccountActor)
+        const bill = await fetchCustomerBill(id, batchID, props.customerAccountActor, billDetailSort.value)
         if (sequence!==customerLoadSequence || id!==normalizedCustomerId.value) return
         if (Number(activeBill.value?.batch_id) === batchID) activeBill.value = bill
       }
@@ -795,7 +873,7 @@ async function loadBillingWorkspace(page = 1) {
       fetchCustomerBillingSummary(customerID, props.customerAccountActor),
       billingView.value === 'unbilled'
         ? fetchCustomerUnbilledCharges(customerID, { ...billingFilter, page, limit: billingLimit.value, customerPortal: props.customerAccountActor })
-        : fetchCustomerIssuedBills(customerID, { status: billStatusFilter.value === 'all' ? '' : billStatusFilter.value, page, limit: billingLimit.value, customerPortal: props.customerAccountActor }),
+        : fetchCustomerIssuedBills(customerID, { orderDateSort: billListSort.value, status: billStatusFilter.value === 'all' ? '' : billStatusFilter.value, page, limit: billingLimit.value, customerPortal: props.customerAccountActor }),
     ])
     if (sequence !== billingLoadSequence || customerID !== normalizedCustomerId.value) return
     billingTotals.value = totals || { total_unpaid_cents: 0, unbilled_cents: 0, issued_cents: 0 }
@@ -1015,24 +1093,61 @@ async function changeBillPayment(bill, action, paymentMethod = '', receiptDate =
 async function openIssuedBill(batchID) {
   const customerID = normalizedCustomerId.value
   if (!customerID || !Number(batchID)) return
-  billPdfLoading.value = true
-  billPaymentError.value = ''; billPaymentNotice.value = ''
+  const sequence = ++billOpenSequence
+  billPaymentError.value = ''; billPaymentNotice.value = ''; billExportError.value = ''
   error.value = ''
   try {
-    const [bill, settings, sealData] = await Promise.all([
-      fetchCustomerBill(customerID, batchID, props.customerAccountActor),
-      canInternal('stock.write') && canInternal('settings.write') ? fetchCustomerBillPDFSettings(customerID, batchID) : Promise.resolve({}),
-      canInternal('stock.write') && canInternal('settings.write') ? apiGet('/api/settings/sales-order/seals') : Promise.resolve({}),
-    ])
+    const bill = await fetchCustomerBill(customerID, batchID, props.customerAccountActor, billDetailSort.value)
+    if (sequence !== billOpenSequence || customerID !== normalizedCustomerId.value) return
     activeBill.value = bill
-    billPDFSettings.value = { seal_asset_id: Number(settings?.seal_asset_id || 0), placements: settings?.placements || [] }
-    billSeals.value = sealData?.rows || []
-    billPDFPages.value = []
+    if (canEditBillSeal.value) await loadBillSettings(true)
   } catch (err) {
-    error.value = err.message || '读取账单明细失败'
-  } finally {
-    billPdfLoading.value = false
+    if (sequence === billOpenSequence) error.value = err.message || '读取账单明细失败'
   }
+}
+
+function sortBillList() {
+  billPage.value = 1
+  issuedBills.value = []
+  billTotal.value = 0
+  loadBillingWorkspace(1)
+}
+
+function sortBillDetails(sort) {
+  if (sort === billDetailSort.value) return
+  if (billSettingsDirty.value && !window.confirm('切换排序会重新加载已保存的盖章页。放弃未保存的公章改动？')) return
+  billDetailSort.value = sort
+  if (canEditBillSeal.value) loadBillSettings()
+}
+
+async function loadBillSettings(loadSeals = false) {
+  const billID = activeBill.value.batch_id
+  const sequence = ++billSettingsSequence
+  billSettingsLoading.value = true
+  billSettingsSaving.value = billSettingsDirty.value = false
+  billSettingsError.value = billSettingsSaveError.value = ''
+  billPDFPages.value = []
+  if (loadSeals) billSeals.value = []
+  try {
+    // Sorting can change the page count and the valid set of saved placements.
+    const [settings, sealData] = await Promise.all([
+      fetchCustomerBillPDFSettings(normalizedCustomerId.value, billID, billDetailSort.value),
+      loadSeals || !billSeals.value.length ? apiGet('/api/settings/sales-order/seals') : null,
+    ])
+    if (sequence !== billSettingsSequence || activeBill.value?.batch_id !== billID) return
+    billPDFSettings.value = { ...settings, seal_asset_id: Number(settings?.seal_asset_id || 0), placements: settings?.placements || [] }
+    if (sealData) billSeals.value = sealData.rows || []
+  } catch (err) {
+    if (sequence === billSettingsSequence) billSettingsError.value = err.message || '公章设置加载失败，请重新打开账单。'
+  } finally {
+    if (sequence === billSettingsSequence) billSettingsLoading.value = false
+  }
+}
+
+// The A4 portrait bill reserves the upper-right corner for its seal, in PDF points.
+function defaultBillPlacement(page) {
+  return { page_number: page.pageNumber, x: 452, y: 18, width: 108, height: 108,
+    kind: 'seal', resizable: true, lock_aspect_ratio: true, min_width: 36, min_height: 36 }
 }
 
 function onBillPDFLoaded(pages) {
@@ -1047,9 +1162,9 @@ function toggleBillingSealPage(page, checked) {
   const placements = [...(billPDFSettings.value.placements || [])]
   const index = placements.findIndex(row => Number(row.page_number) === Number(page.pageNumber))
   if (checked && index < 0) {
-    const placement = defaultContractStampPlacement({ pageNumber: page.pageNumber, pageWidth: page.pageWidth, pageHeight: page.pageHeight })
-    placements.push({ ...placement, kind: 'seal', resizable: true, lock_aspect_ratio: true, min_width: 36, min_height: 36 })
+    placements.push(defaultBillPlacement(page))
   } else if (!checked && index >= 0) placements.splice(index, 1)
+  billSettingsDirty.value = true
   billPDFSettings.value = { ...billPDFSettings.value, placements }
 }
 
@@ -1058,65 +1173,49 @@ function updateBillPDFPlacement(placement) {
   const index = placements.findIndex(row => Number(row.page_number) === Number(placement.page_number))
   if (index >= 0) placements[index] = { ...placements[index], ...placement }
   else placements.push({ ...placement, kind: 'seal', resizable: true, lock_aspect_ratio: true, min_width: 36, min_height: 36 })
+  billSettingsDirty.value = true
   billPDFSettings.value = { ...billPDFSettings.value, placements }
 }
 
 async function onBillingSealChanged() {
-  billPDFSettings.value = { ...billPDFSettings.value, placements: [] }
-  if (billPDFSettings.value.seal_asset_id && billPDFPages.value.length) {
-    const page = billPDFPages.value[0]
-    const placement = defaultContractStampPlacement({ pageNumber: page.pageNumber, pageWidth: page.pageWidth, pageHeight: page.pageHeight })
-    billPDFSettings.value = { ...billPDFSettings.value, placements: [{ ...placement, kind: 'seal', resizable: true, lock_aspect_ratio: true, min_width: 36, min_height: 36 }] }
-  }
+  billPDFSettings.value.placements = billPDFSettings.value.seal_asset_id ? [defaultBillPlacement(billPDFPages.value[0])] : []
+  billSettingsDirty.value = true
   await saveBillingPDFSettings()
 }
 
 async function saveBillingPDFSettings() {
-  if (!activeBill.value) return
+  if (!activeBill.value || billSettingsSaving.value) return
+  const sequence = billSettingsSequence
+  billSettingsSaving.value = true
+  billSettingsSaveError.value = ''
   try {
-    billPDFSettings.value = await saveCustomerBillPDFSettings(normalizedCustomerId.value, activeBill.value.batch_id, billPDFSettings.value)
+    const { seal_asset_id, placements } = billPDFSettings.value
+    const settings = await saveCustomerBillPDFSettings(normalizedCustomerId.value, activeBill.value.batch_id,
+      { seal_asset_id, placements, layout_version: 2 }, billDetailSort.value)
+    if (sequence !== billSettingsSequence) return
+    billPDFSettings.value = settings
+    billSettingsDirty.value = false
     ok.value = '公章设置已保存'
   } catch (err) {
-    error.value = err.message || '公章设置保存失败'
+    if (sequence === billSettingsSequence) billSettingsSaveError.value = err.message || '公章设置保存失败'
+  } finally {
+    if (sequence === billSettingsSequence) billSettingsSaving.value = false
   }
 }
 
 async function downloadBillFile(format) {
-  if (!activeBill.value) return
-  billingExportLoading.value = true
+  const bill = activeBill.value
+  if (!bill) return
+  const loadingFile = format === 'xlsx' ? billingExportLoading : billPdfLoading
+  billExportError.value = ''
+  loadingFile.value = true
   try {
-    const blob = await downloadCustomerBill(normalizedCustomerId.value, activeBill.value.batch_id, format, props.customerAccountActor)
-    saveBillingBlob(blob, `${activeBill.value.settlement_no}.${format}`)
+    const blob = await downloadCustomerBill(normalizedCustomerId.value, bill.batch_id, format, props.customerAccountActor, billDetailSort.value)
+    saveBillingBlob(blob, `${bill.settlement_no}.${format}`)
   } catch (err) {
-    error.value = err.message || '账单导出失败'
+    if (activeBill.value === bill) billExportError.value = err.message || '账单导出失败'
   } finally {
-    billingExportLoading.value = false
-  }
-}
-
-async function downloadStampedBillPDF() {
-  if (!activeBill.value) return
-  billPdfLoading.value = true
-  try {
-    const output = await downloadCustomerBill(normalizedCustomerId.value, activeBill.value.batch_id, 'pdf', props.customerAccountActor)
-    saveBillingBlob(output, `${activeBill.value.settlement_no}.pdf`)
-  } catch (err) {
-    error.value = err.message || '费用 PDF 导出失败'
-  } finally {
-    billPdfLoading.value = false
-  }
-}
-
-async function downloadBillImage() {
-  if (!activeBill.value) return
-  billPdfLoading.value = true
-  try {
-    const image = await downloadCustomerBill(normalizedCustomerId.value, activeBill.value.batch_id, 'png', props.customerAccountActor)
-    saveBillingBlob(image, `${activeBill.value.settlement_no}.png`)
-  } catch (err) {
-    error.value = err.message || '账单图片生成失败'
-  } finally {
-    billPdfLoading.value = false
+    loadingFile.value = false
   }
 }
 
@@ -1955,7 +2054,15 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
 .processing-product h4,.processing-product p { margin:0 }
 .processing-product p { margin-top:5px;color:#596b79 }
 
-.issued-list { container: issued / inline-size; }
+.issued-list { container: issued / inline-size; font-variant-numeric: tabular-nums; }
+.issued-list .billing-table th { background: #254c42; color: #fff; font-size: 13px; }
+.issued-list .billing-table td { font-size: 14px; }
+.issued-list tbody tr:hover { background: #f6f9f8; }
+.issued-list td[data-label="未收"] { font-weight: 650; color: #176742; }
+@container issued (width > 920px) {
+  .issued-list :is(th, td):nth-child(n+4):nth-child(-n+6) { text-align: right; white-space: nowrap; }
+  .issued-list .billing-table td { overflow-wrap: anywhere; }
+}
 @container issued (max-width: 920px) {
   .issued-list .billing-table { display: block; min-width: 0; }
   .issued-list thead { display: none; }
@@ -1969,7 +2076,31 @@ button.inline-toggle { min-height: 26px; min-width: 26px; padding: 0; border: 1p
   .issued-list td:last-child { display: flex; flex-wrap: wrap; gap: 8px 18px; }
   .issued-list .link-button { padding: 6px 0; font-size: 16px; }
 }
-.billing-bill-drawer > .billing-lines { margin: 12px 0 18px; }
+.billing-bill-mask ~ .sales-order-drawer-mask { z-index: 1201; }
+.billing-bill-drawer .panel-head { margin-bottom: 4px; }
+.billing-bill-drawer .panel-head p { font-size: 14px; }
+.billing-bill-drawer .billing-bill-summary {
+  align-items: center;
+  padding: 12px 0 16px;
+  border-bottom: 1px solid #e0e7e5;
+  font-variant-numeric: tabular-nums;
+}
+.billing-bill-summary strong { color: #176742; }
+.billing-bill-summary .bill-credit, .issued-list .bill-credit { color: #95501b; }
+.billing-bill-summary small { margin-left: auto; color: #617282; }
+.billing-bill-drawer > details { margin-top: 12px; font-size: 14px; }
+.bill-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 10px; }
+.bill-tools .billing-period-picker { font-size: 14px; color: #334c44; }
+.bill-tools .billing-period-picker button { font-size: 14px; }
+.bill-tools .head-actions { justify-content: flex-start; }
+.bill-note, .bill-tools .muted, .bill-pdf-settings .muted { color: #617282; font-size: 13px; line-height: 1.6; }
+.bill-note { margin: 12px 0 18px; }
+.bill-layout-notice { margin: 0; color: #86511a; font-size: 14px; }
+@media (max-width: 650px) {
+  .billing-bill-summary small { width: 100%; }
+  .bill-tools .head-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .bill-tools .head-actions button { padding-inline: 3px; }
+}
 @media(max-width:650px){
   .billing-workspace.panel, .billing-preview { padding: 10px; }
   .billing-preview .panel-head, .billing-bill-drawer .panel-head { flex-wrap: wrap; }

@@ -26,6 +26,18 @@ const splitShipmentTrackingSQL = `LEFT JOIN LATERAL regexp_split_to_table(trim(s
 
 const billingDeliveryModeSQL = `coalesce(nullif(to_jsonb(o)->>'delivery_mode',''),'ship')`
 
+// Select only non-monetary fields from the customer-scoped order o. An order
+// can have multiple parcels, with no reliable allocation of items to parcels.
+func billingCargoSQL(schema string) string {
+	return fmt.Sprintf(`(SELECT jsonb_agg(jsonb_build_object(
+        'name',i.item_name,'spec',i.spec,'quantity',trim_scale(i.qty::numeric)::text,'unit',i.unit
+        ) ORDER BY i.id) FROM %s.order_items i WHERE i.order_id=o.id AND i.qty>0)`, schema)
+}
+
+func billingCargoCharge(kind string) bool {
+	return kind == "shipping" || kind == "direct_ship_service"
+}
+
 // billingLineDetail reads only sources belonging to the bill's customer.
 // It is used within the issuing transaction and, for older bills, read-only.
 func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, customerID int64, line app.SettlementLineSummary, source string) (*app.BillingLineDetail, error) {
@@ -51,16 +63,21 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 		}
 	}
 	order := app.AccountOrder{}
+	var cargo []app.BillingCargoItem
 	if orderID > 0 {
+		cargoSQL := "NULL::jsonb"
+		if billingCargoCharge(line.ChargeType) {
+			cargoSQL = billingCargoSQL(r.schema)
+		}
 		err := q.QueryRow(ctx, fmt.Sprintf(`SELECT id,coalesce(order_no,''),round(coalesce(discount_amount,0)*100)::bigint,
-			coalesce(receiver_address,''),%s,round(coalesce((to_jsonb(o)->>'other_fee')::numeric,0)*100)::bigint,coalesce(to_jsonb(o)->>'other_fee_note','')
-			FROM %s.orders o WHERE id=$1 AND customer_id=$2`, billingDeliveryModeSQL, r.schema), orderID, customerID).
-			Scan(&order.ID, &order.OrderNo, &order.DiscountCents, &order.ReceiverAddress, &order.DeliveryMode, &order.OtherFeeCents, &order.OtherFeeNote)
+			coalesce(receiver_address,''),%s,round(coalesce((to_jsonb(o)->>'other_fee')::numeric,0)*100)::bigint,coalesce(to_jsonb(o)->>'other_fee_note',''),%s
+			FROM %s.orders o WHERE id=$1 AND customer_id=$2`, billingDeliveryModeSQL, cargoSQL, r.schema), orderID, customerID).
+			Scan(&order.ID, &order.OrderNo, &order.DiscountCents, &order.ReceiverAddress, &order.DeliveryMode, &order.OtherFeeCents, &order.OtherFeeNote, &cargo)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 	}
-	if order.ID == 0 && line.ChargeType != "order_goods" && line.ChargeType != "product" && line.ChargeType != "shipping" && line.ChargeType != "direct_ship_service" {
+	if order.ID == 0 && line.ChargeType != "order_goods" && line.ChargeType != "product" && !billingCargoCharge(line.ChargeType) {
 		return nil, nil
 	}
 	goods := line.ChargeType == "order_goods" || line.ChargeType == "product"
@@ -85,7 +102,7 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 		}
 	}
 	shipments := []app.AccountShipment{}
-	loadShipments := order.ID > 0 && (line.ChargeType == "shipping" || line.ChargeType == "direct_ship_service" || (goods && order.DeliveryMode != "customer_stock"))
+	loadShipments := order.ID > 0 && (billingCargoCharge(line.ChargeType) || (goods && order.DeliveryMode != "customer_stock"))
 	hasReturns := loadShipments && relationExists(ctx, q, r.schema+".shipping_return_rows")
 	if loadShipments && relationExists(ctx, q, r.schema+".order_shipment_orders") {
 		join, fields := "", "''::text,''::text"
@@ -173,6 +190,10 @@ func (r *Repository) billingLineDetail(ctx context.Context, q billingReader, cus
 		}
 	}
 	detail := app.BuildBillingLineDetail(line, order, fee, shipments, source)
+	if order.ID > 0 && billingCargoCharge(line.ChargeType) {
+		// A deliberately empty snapshot must not pick up future order changes.
+		detail.Cargo, detail.CargoSource = cargo, source
+	}
 	return &detail, nil
 }
 
@@ -207,7 +228,48 @@ func (r *Repository) hydrateBillingLineDetails(ctx context.Context, q billingRea
 		}
 		lines[i].Detail = detail
 	}
-	return nil
+	return r.fillLegacyBillingCargo(ctx, q, customerID, lines)
+}
+
+// Enrich only pre-cargo snapshots. Recheck the original fee -> order link
+// and the snapshot's order identity in one query for the entire bill.
+func (r *Repository) fillLegacyBillingCargo(ctx context.Context, q billingReader, customerID int64, lines []app.SettlementLineSummary) error {
+	var ids []int64
+	missing := make(map[int64]*app.BillingLineDetail)
+	for _, line := range lines {
+		d := line.Detail
+		if d == nil || d.OrderID <= 0 || d.CargoSource != "" || len(d.Cargo) > 0 || !billingCargoCharge(line.ChargeType) {
+			continue
+		}
+		ids = append(ids, line.ID)
+		missing[line.ID] = d
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, fmt.Sprintf(`WITH fees AS (%[2]s)
+        SELECT l.id,o.id,coalesce(o.order_no,''),%[3]s
+        FROM %[1]s.customer_settlement_lines l
+        LEFT JOIN fees f ON l.source_type='customer_fee_item' AND l.source_id=f.id AND l.charge_type=f.fee_type
+        JOIN %[1]s.orders o ON o.customer_id=l.customer_id AND o.id=CASE WHEN l.source_type='order' THEN l.source_id ELSE f.billing_order_id END
+        WHERE l.customer_id=$1 AND l.id=ANY($2)`, r.schema, r.billingFeeSourcesSQL(ctx, q), billingCargoSQL(r.schema)), customerID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lineID, orderID int64
+		var orderNo string
+		var cargo []app.BillingCargoItem
+		if err := rows.Scan(&lineID, &orderID, &orderNo, &cargo); err != nil {
+			return err
+		}
+		d := missing[lineID]
+		if d.OrderID == orderID && (d.OrderNo == "" || d.OrderNo == orderNo) && len(cargo) > 0 {
+			d.Cargo, d.CargoSource = cargo, "原单当前信息"
+		}
+	}
+	return rows.Err()
 }
 
 // Older snapshots lack delivery_mode and may include a retained warehouse's

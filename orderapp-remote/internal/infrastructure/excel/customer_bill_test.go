@@ -132,3 +132,61 @@ func TestRenderCustomerBillFilterableDeliveryFields(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderCustomerBillUnpricedCargo(t *testing.T) {
+	var d app.BillingLineDetail
+	if err := json.Unmarshal([]byte(`{"order_id":7,"order_no":"SO-A","charge_type":"shipping","information_source":"出账快照","cargo":[{"name":"咖啡豆（454g）","quantity":"2","unit":"袋","spec":"454g"},{"name":"赠品","spec":"4g","quantity":"1","unit":"袋"}],"cargo_source":"原单当前信息","shipments":[{"tracking_no":"SF-A"}]}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	body, err := RenderCustomerBill(app.BillingBill{SettlementResult: app.SettlementResult{Lines: []app.SettlementLineSummary{{ChargeType: "shipping", AmountCents: 1550, Detail: &d}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	for sheet, cells := range map[string]map[string]string{
+		"费用明细": {"F8": "15.5", "N7": "订单货物", "N8": "咖啡豆（454g） × 2袋、赠品 4g × 1袋（原单当前信息）"},
+		"订单明细": {"C2": "15.5", "M2": "SF-A", "C3": "", "D3": "原单当前信息", "E3": "咖啡豆（454g）", "F3": "454g", "G3": "2", "H3": "袋", "I3": "", "J3": "", "K3": "", "E4": "赠品", "C4": ""},
+	} {
+		for cell, want := range cells {
+			if got, err := book.GetCellValue(sheet, cell); err != nil || got != want {
+				t.Errorf("%s %s=%q want %q err=%v", sheet, cell, got, want, err)
+			}
+		}
+	}
+}
+
+func TestRenderCustomerBillCreditKeepsOriginalAmountAndCash(t *testing.T) {
+	bill := app.BillingBill{
+		SettlementResult: app.SettlementResult{
+			TotalAmountCents: 104750,
+			Lines: []app.SettlementLineSummary{
+				{ChargeType: "order_goods", AmountCents: 103200, AdjustmentCents: 103200},
+				{ChargeType: "shipping", AmountCents: 1550, ReceivableCents: 1550, DueCents: 1550},
+			},
+		},
+		AdjustmentCents: 103200, DueAmountCents: 1550,
+	}
+	body, err := RenderCustomerBill(bill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	for cell, want := range map[string]string{
+		"B4": "1047.5", "F4": "0", "H4": "15.5", "I4": "冲减合计", "J4": "1032",
+		"N8": "订单货物", "O8": "冲减（元）",
+		"E9": "0", "F9": "1032", "H9": "0", "I9": "0", "O9": "1032",
+		"E10": "15.5", "I10": "15.5", "O10": "0",
+	} {
+		if got, err := book.GetCellValue("费用明细", cell); err != nil || got != want {
+			t.Errorf("费用明细 %s=%q want %q err=%v", cell, got, want, err)
+		}
+	}
+}

@@ -122,7 +122,7 @@ func (r *Repository) billingFeeSourcesSQL(ctx context.Context, q queryRower) str
 		SELECT f.id,f.customer_id,f.source_type,f.source_id,f.fee_type,f.note,f.status,f.settlement_batch_id,
 		       (round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)) AS net_cents,
 		       COALESCE(o.order_date, (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date) AS billing_date,
-		       %[2]s AS billing_source_no
+		       %[2]s AS billing_source_no,o.id AS billing_order_id
 		FROM %[1]s.customer_fee_items f
 		%[3]s
 		LEFT JOIN %[1]s.orders o ON o.customer_id=f.customer_id AND o.id=CASE
@@ -325,6 +325,7 @@ func (r *Repository) ListIssuedBills(ctx context.Context, query app.BillingQuery
 		}
 		out = append(out, bill)
 	}
+	app.SortIssuedBills(out, query.OrderDateSort)
 	page, limit := query.Page, query.Limit
 	if page <= 0 {
 		page = 1
@@ -711,7 +712,8 @@ func billingPreviewDetailVersion(detail *app.BillingLineDetail) string {
 		DeliveryMode string
 		Address      string
 		Shipments    []shipmentVersion
-	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress}
+		Cargo        []app.BillingCargoItem `json:",omitempty"`
+	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress, Cargo: detail.Cargo}
 	for _, s := range detail.Shipments {
 		v.Shipments = append(v.Shipments, shipmentVersion{TrackingNo: s.TrackingNo, Weight: s.SettlementWeightKG, ShippedAt: s.ShippedAt})
 	}

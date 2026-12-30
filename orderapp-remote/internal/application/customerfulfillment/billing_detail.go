@@ -6,13 +6,13 @@ import (
 	"strings"
 )
 
-// Use the same A4 landscape default as the interactive stamp preview only
-// until a bill has its own saved settings, including an explicitly empty set.
-func ApplyBillingSealDefault(settings BillingPDFSettings, hasSaved bool) BillingPDFSettings {
-	if !hasSaved && settings.SealAssetID > 0 && len(settings.Placements) == 0 {
-		settings.Placements = []BillingPDFPlacement{{PageNumber: 1, X: 673.89, Y: 107.15, Width: 120, Height: 120, Kind: "seal", Resizable: true, LockAspectRatio: true, MinWidth: 36, MinHeight: 36}}
-	}
-	return settings
+// BillingCargoItem describes the whole source order, not an individual parcel.
+// Freight and service lines must not carry the order's sales prices or totals.
+type BillingCargoItem struct {
+	Name     string `json:"name"`
+	Spec     string `json:"spec"`
+	Quantity string `json:"quantity"`
+	Unit     string `json:"unit"`
 }
 
 // BillingLineDetail explains one existing receivable; it never creates another charge.
@@ -29,6 +29,8 @@ type BillingLineDetail struct {
 	DiscountCents         int64              `json:"discount_cents,omitempty"`
 	InformationSource     string             `json:"information_source"`
 	Items                 []AccountOrderItem `json:"items,omitempty"`
+	Cargo                 []BillingCargoItem `json:"cargo,omitempty"`
+	CargoSource           string             `json:"cargo_source,omitempty"`
 	Shipments             []AccountShipment  `json:"shipments,omitempty"`
 }
 
@@ -112,10 +114,31 @@ func BillingDetailText(detail BillingLineDetail) []string {
 	return lines
 }
 
+// BillingCargoText keeps the origin of a historical lookup separate from
+// the source of the frozen fee, address and shipment details.
+func BillingCargoText(detail BillingLineDetail) string {
+	parts := make([]string, 0, len(detail.Cargo))
+	for _, item := range detail.Cargo {
+		name, spec := billingTextValue(strings.TrimSpace(item.Name)), strings.TrimSpace(item.Spec)
+		if spec != "" && !strings.Contains(name, spec) {
+			name += " " + spec
+		}
+		parts = append(parts, fmt.Sprintf("%s × %s%s", name, billingTextValue(item.Quantity), item.Unit))
+	}
+	text := strings.Join(parts, "、")
+	if text != "" && detail.CargoSource == "原单当前信息" {
+		text += "（原单当前信息）"
+	}
+	return text
+}
+
 // BillingItemDetailText formats goods, discounts and additional fees without
 // repeating the order and shipping fields placed separately in the table.
 func BillingItemDetailText(detail BillingLineDetail) []string {
 	var lines []string
+	if cargo := BillingCargoText(detail); cargo != "" {
+		lines = append(lines, "订单货物："+cargo)
+	}
 	for _, item := range detail.Items {
 		lines = append(lines, fmt.Sprintf("商品：%s　规格：%s　数量：%s%s　单价：%s　金额：%s", billingTextValue(item.Name), billingTextValue(item.Spec), billingTextValue(item.Quantity), item.Unit, billingTextValue(item.UnitPrice), billingTextValue(item.LineTotal)))
 	}

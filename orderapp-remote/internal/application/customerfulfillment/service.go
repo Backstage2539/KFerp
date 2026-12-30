@@ -90,6 +90,7 @@ type CreateSettlementCommand struct {
 }
 
 type BillingQuery struct {
+	OrderDateSort             string
 	IncludePurchaseProcessing bool `json:"-"`
 	CustomerID                int64
 	FeeType                   string
@@ -225,6 +226,7 @@ type BillingBillsPage struct {
 }
 
 type BillingPDFPlacement struct {
+	LayoutVersion   int     `json:"layout_version,omitempty"`
 	PageNumber      int     `json:"page_number"`
 	X               float64 `json:"x"`
 	Y               float64 `json:"y"`
@@ -238,10 +240,12 @@ type BillingPDFPlacement struct {
 }
 
 type BillingPDFSettings struct {
-	CustomerID   int64                 `json:"customer_id"`
-	SettlementID int64                 `json:"settlement_id"`
-	SealAssetID  int64                 `json:"seal_asset_id"`
-	Placements   []BillingPDFPlacement `json:"placements"`
+	LayoutVersion int                   `json:"layout_version,omitempty"`
+	LayoutNotice  string                `json:"layout_notice,omitempty"`
+	CustomerID    int64                 `json:"customer_id"`
+	SettlementID  int64                 `json:"settlement_id"`
+	SealAssetID   int64                 `json:"seal_asset_id"`
+	Placements    []BillingPDFPlacement `json:"placements"`
 }
 
 type BillingPreviewCommand struct {

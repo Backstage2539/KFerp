@@ -42,7 +42,7 @@ func TestRenderCustomerBillPNGUsesSavedSealAndAllPages(t *testing.T) {
 	if got.Bounds().Dy() < 2400 {
 		t.Fatalf("image truncated: %v", got.Bounds())
 	}
-	r, g, bl, _ := got.At(80, 1191+120).RGBA()
+	r, g, bl, _ := got.At(80, 1684+120).RGBA()
 	if r < 60000 || g > 1000 || bl > 1000 {
 		t.Fatalf("stamp is not at page two position: %d,%d,%d", r, g, bl)
 	}
@@ -62,6 +62,13 @@ func TestRenderCustomerBillPNGShowsInheritedDefaultSeal(t *testing.T) {
 	if err := png.Encode(&data, seal); err != nil {
 		t.Fatal(err)
 	}
+	legacy := app.BillingPDFSettings{SealAssetID: 9, Placements: []app.BillingPDFPlacement{{PageNumber: 3, X: 675, Y: 100, Width: 120}}}
+	if _, err := RenderCustomerBillStamped(sampleCustomerBill(), legacy, data.Bytes()); err == nil {
+		t.Fatal("invalid unsaved placement should be rejected")
+	}
+	if _, err := RenderCustomerBillStamped(sampleCustomerBill(), app.ApplyBillingSealDefault(legacy, true), data.Bytes()); err != nil {
+		t.Errorf("saved legacy page should fit the new sheet: %v", err)
+	}
 	settings := app.ApplyBillingSealDefault(app.BillingPDFSettings{SealAssetID: 9}, false)
 	body, err := RenderCustomerBillPNG(context.Background(), app.BillingBill{CustomerName: "测试客户"}, settings, data.Bytes())
 	if err != nil {
@@ -71,7 +78,7 @@ func TestRenderCustomerBillPNGShowsInheritedDefaultSeal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, g, b, _ := img.At(1365, 230).RGBA()
+	r, g, b, _ := img.At(1012, 144).RGBA()
 	if r < 60000 || g > 1000 || b > 1000 {
 		t.Fatalf("default seal missing at preview position: %d,%d,%d", r, g, b)
 	}
@@ -81,18 +88,23 @@ func TestCustomerBillPNGKeepsLongMobileBillsWithinImageLimits(t *testing.T) {
 	if _, err := exec.LookPath("pdftoppm"); err != nil {
 		t.Skip("pdftoppm unavailable")
 	}
-	// 76 entries need more than the former 24 landscape pages. Retain a
-	// complete image with enough horizontal resolution to read on a phone.
+	// Include enough text for a full-size raster to exceed the portrait
+	// image height limit. It must be downsampled, not cut short.
 	lines := make([]app.SettlementLineSummary, 76)
 	for i := range lines {
-		lines[i] = app.SettlementLineSummary{ChargeType: "shipping", SourceNo: "SF123", Detail: &app.BillingLineDetail{OrderID: 1, OrderNo: "SO-1", ReceiverAddress: "示例路", Shipments: []app.AccountShipment{{TrackingNo: "SF123", ShippedAt: "2026-12-15"}}}}
+		lines[i] = app.SettlementLineSummary{ChargeType: "shipping", SourceNo: "SF123", Description: "一\n二\n三\n四\n五\n六\n七", Detail: &app.BillingLineDetail{OrderID: 1, OrderNo: "SO-1", ReceiverAddress: "示例路", Shipments: []app.AccountShipment{{TrackingNo: "SF123", ShippedAt: "2026-12-15"}}}}
 	}
-	data, err := RenderCustomerBillPNG(context.Background(), app.BillingBill{SettlementResult: app.SettlementResult{Lines: lines}}, app.BillingPDFSettings{}, nil)
+	bill := app.BillingBill{SettlementResult: app.SettlementResult{Lines: lines}}
+	pages, err := CustomerBillPageCount(bill)
+	if err != nil || pages*1684 <= 32767 {
+		t.Fatalf("fixture must require downsampling, pages=%d err=%v", pages, err)
+	}
+	data, err := RenderCustomerBillPNG(context.Background(), bill, app.BillingPDFSettings{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width < 780 || config.Height > 32767 || config.Height < 26*config.Width*70/100 {
+	if err != nil || config.Width < 780 || config.Height > 32767 || config.Height%pages != 0 || config.Height < pages*config.Width*140/100 {
 		t.Fatalf("incomplete or oversized image %dx%d: %v", config.Width, config.Height, err)
 	}
 }
