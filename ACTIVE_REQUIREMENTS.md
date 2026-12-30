@@ -2,6 +2,8 @@
 
 - 分支 codex/service-fee-at-billing，Van 验收。现做现发及库存代发自动服务费随有效设置，确认出账时冻结。保护人工调整、已出账、财务处置和订单运费。
 - DEV-PR871-RATE 同步暂估及旧单，DEV-PR871-ISSUE 预览校验与出账依据，DEV-PR871-VIEW 页面与手册。已在 8847c599f 上合并验证，29 项定向测试、104 个 Go 测试包、2466 项 Vue 测试与 Vite 构建通过。目标为 ERP 开发环境，保留小程序。见 orderapp-remote/docs/acceptance/2026-12-30-service-fee-at-billing.md。
+- 2026-12-30 开发部署完成。功能分支 90d4b9217 经 #421 合到 develop，bb32d564da036dcc4718295c96eff18c6c5ee599，KFERP_ERP_ONLY=1 ./deploy_orderapp.sh development。备份 /opt/stacks/erp/orderapp.backup.deploy-20261230221038-bb32d564da03。
+- 开发容器正常，登录页 200，首页 303 到订单，匿名接口 401，认证履约页面、共享配置与 PR/DEV 接口均 200，构建资源含新文案。PR 为 review，三项 DEV 为 done。未合入 main，未发布生产和小程序，Van 业务验收待确认。
 
 ### PR-870-CUSTOMER-BILL-EXPORT
 
