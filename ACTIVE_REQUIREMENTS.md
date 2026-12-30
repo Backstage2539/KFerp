@@ -3,6 +3,8 @@
 - 分支 codex/customer-order-history-read，Van 验收。销售可查看现负责客户的历史订单，保留订单归属及原操作权限。
 - DEV-PR866-SCOPE 按原订单负责人或当前客户负责人筛选列表、统计和详情。DEV-PR866-ACCESS 保护写入、文件及凭证权限。DEV-PR866-VIEW 标明客户历史订单只读并更新手册。
 - 隔离 PostgreSQL 及接口 58 项通过。scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build 通过，103 个 Go 测试包和 2,442 项 Vue 测试通过。小程序类型检查、899 项测试和开发构建通过。交付目标为 develop 和开发环境，Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-customer-order-history.md。
+- 2026-12-30 已推送功能分支并快进远端 develop 到 b920440d0。执行 `./deploy_orderapp.sh development`，开发服务和本地开发包均为该提交。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261230102459-b920440d0a99`，镜像 `kferp-orderapp-rollback:development-20261230102459-b920440d0a99`。
+- 开发环境登录页及认证后网页返回 200。匿名首页经 303、302 进入网页框架，网页与员工小程序订单列表和详情 API 均返回 401。PR-866 为 review，三个 DEV 均为 done。两份手册已可读。开发包 36 页、144 个清单文件、只读标记和开发 API 校验通过。未合 main、未发布生产或上传微信。
 
 ### PR-865-PUBLIC-PRICE-LIST
 
