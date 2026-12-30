@@ -43,8 +43,9 @@ const templates = [
   { id: 2, owner_customer_id: 41, name: '甲挂耳', versions: [{ id: 21, status: 'published', version_no: 'V001' }, { id: 22, status: 'draft' }] },
   { id: 3, owner_customer_id: 42, name: '乙挂耳', versions: [{ id: 31, status: 'published', version_no: 'V001' }] },
 ]
-async function mount(t, { fixed = 0, write = true, owner = 41, designer = false, intercept } = {}) {
+async function mount(t, { fixed = 0, write = true, owner = 41, designer = false, extraNodes = [], intercept } = {}) {
   const nodes = [
+    ...extraNodes,
     { id: 'bom', kind: 'bom', name: '包装 BOM', config: { output_type: 'product', spec_template_version_id: fixed } },
     { id: 'out', kind: 'product', name: '成品', config: { data_role: 'output' } },
   ]
@@ -72,6 +73,53 @@ async function mount(t, { fixed = 0, write = true, owner = 41, designer = false,
   await flush()
   return { calls, navigations }
 }
+
+test('选择已有商品时，初始列表和搜索结果都排除失效商品', async t => {
+  await mount(t, { intercept: (path, init, search) => {
+    if (!path.endsWith('/products/options')) return
+    const query = new URLSearchParams(search).get('q')
+    return Response.json({ rows: [
+      { id: query ? 12 : 11, name: query || '新商品', active: true },
+      { id: 13, name: '甜香茶韵旧版', active: false },
+    ] })
+  } })
+  await change(document.querySelector('option[value="reuse"]').parentElement, 'reuse')
+  const input = document.querySelector('input[placeholder="输入商品名称或编码"]')
+  const ids = () => [...input.closest('.pc-run-field-inline').querySelectorAll('option')].map(option => option.value)
+  const initial = ids()
+  input.value = '甜香茶韵'
+  input.dispatchEvent(new Event('input'))
+  await flush()
+  assert.deepEqual({ initial, searched: ids() }, { initial: ['0', '11'], searched: ['0', '12'] })
+})
+
+test('已有物料搜索过滤失效档案，查看更多按原始结果数翻页', async t => {
+  const offsets = []
+  await mount(t, {
+    extraNodes: [{ id: 'raw', kind: 'material', name: '配方原料', config: { data_role: 'input' } }],
+    intercept: (path, init, search) => {
+      if (!path.endsWith('/materials')) return
+      const params = new URLSearchParams(search)
+      offsets.push(params.get('offset'))
+      const rows = offsets.length === 1
+        ? Array.from({ length: 50 }, (_, i) => ({ id: i + 1, name: '原料' + i, deprecated_at: i ? '' : '2026-01-01' }))
+        : [{ id: 51, name: '原料50' }]
+      return Response.json({ rows })
+    },
+  })
+  const input = document.querySelector('.pc-material-row input')
+  input.value = '原料'
+  input.dispatchEvent(new Event('input'))
+  await new Promise(resolve => setTimeout(resolve, 300))
+  await flush()
+  const results = () => [...document.querySelectorAll('.pc-material-search-results strong')].map(el => el.textContent)
+  assert.equal(results().length, 49)
+  assert.ok(!results().includes('原料0'))
+  document.querySelector('.pc-material-search-more').click()
+  await flush()
+  assert.deepEqual(offsets, ['0', '50'])
+  assert.equal(results().at(-1), '原料50')
+})
 
 test('建品按产出客户查询并分组，切换后清空专属版本，阻止迟到的包材回填', async t => {
   let finish

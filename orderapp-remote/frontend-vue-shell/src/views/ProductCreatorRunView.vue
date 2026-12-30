@@ -107,7 +107,7 @@
                   <label class="pc-row-field"><span>处理方式</span><select v-model="row.action" @change="handleMaterialAction(node.id, row)"><option value="reuse">引用已有</option><option value="create">新建物料</option></select></label>
                   <template v-if="row.action === 'reuse'">
                     <label class="pc-row-field pc-row-wide"><span>搜索物料名称、编码或规格 *</span><input :value="materialSearchText[materialSearchKey(node.id, row.row_id)] || selectedMaterialLabel(row)" placeholder="输入关键词，例如：云南水洗豆" @input="searchMaterialForRow(node.id, row, $event.target.value)" /></label>
-                    <div v-if="materialSearchResults[materialSearchKey(node.id, row.row_id)]?.length" class="pc-material-search-results pc-row-wide">
+                    <div v-if="materialSearchResults[materialSearchKey(node.id, row.row_id)]?.length || materialSearchHasMore[materialSearchKey(node.id, row.row_id)]" class="pc-material-search-results pc-row-wide">
                       <button v-for="option in materialSearchResults[materialSearchKey(node.id, row.row_id)]" :key="option.id" type="button" @click="selectMaterialForRow(node.id, row, option)"><strong>{{ option.name }}</strong><span>{{ option.code || '无编码' }} · {{ option.unit || '无单位' }} · {{ option.owner_label }}</span></button>
                       <button v-if="materialSearchHasMore[materialSearchKey(node.id, row.row_id)]" class="pc-material-search-more" type="button" @click="searchMoreMaterials(node.id, row)">查看更多</button>
                     </div>
@@ -549,7 +549,7 @@ const templateName = ref('商品创建模板')
 const selectedOutputSupplyModes = ref({})
 const materialSearchText = ref({})
 const materialSearchResults = ref({})
-const materialSearchOffsets = ref({})
+const materialSearchNextOffsets = ref({})
 const materialSearchHasMore = ref({})
 const materialSearchLoading = ref({})
 const productSpecOptions = ref({})
@@ -797,6 +797,17 @@ function referenceSummary(node) {
     : preview?.bom_id ? `已有默认 BOM #${preview.bom_id}` : '制造配置在预览时核对'
   return [material ? values.material_code : values.product_code, label, material ? values.unit : '', source, `分类：${values.existing_classification || '未分类'}`].filter(Boolean).join(' · ')
 }
+function isActiveArchive(item) {
+  return item.active !== false && !item.deprecated_at
+}
+
+function activeProductOptions(rows) {
+  return rows.filter(isActiveArchive).map(item => ({
+    ...item, customer_id: item.customer_id || 0,
+    label: `${item.name}${item.product_code ? ` · ${item.product_code}` : ''}`,
+  }))
+}
+
 async function searchExistingProducts(nodeID, query) {
   productSearchText.value[nodeID] = query
   const revision = (productSearchRevisions.get(nodeID) || 0) + 1
@@ -805,7 +816,7 @@ async function searchExistingProducts(nodeID, query) {
     const data = await apiGet(`/api/products/options?q=${encodeURIComponent(query)}&limit=30`)
     if (productSearchRevisions.get(nodeID) !== revision) return
     const rows = data.rows || data.items || data.options || []
-    productOptions.value = rows.map(item => ({ ...item, label: `${item.name}${item.product_code ? ` · ${item.product_code}` : ''}` }))
+    productOptions.value = activeProductOptions(rows)
   } catch (error) { optionError.value = error.message || '搜索商品失败' }
 }
 async function selectProductOutput(node) {
@@ -1510,7 +1521,7 @@ function queueMaterialSearch(nodeID, rowID, query) {
   if (String(query || '').trim().length < 2) {
     materialSearchResults.value[key] = []
     materialSearchHasMore.value[key] = false
-    materialSearchOffsets.value[key] = 0
+    materialSearchNextOffsets.value[key] = 0
     materialSearchLoading.value[key] = false
     return
   }
@@ -1524,13 +1535,15 @@ async function fetchMaterialSearch(nodeID, rowID, query, offset, append, revisio
     const params = new URLSearchParams({ q: String(query || '').trim(), active: 'active', limit: '50', offset: String(offset) })
     const response = await apiGet(`/api/materials?${params.toString()}`)
     if (materialSearchRevisions.get(key) !== revision || materialSearchText.value[key] !== query) return
-    const rows = (response.rows || []).map(normalizedMaterialOption)
+    const page = response.rows || []
+    const rows = page.filter(isActiveArchive).map(normalizedMaterialOption)
     materialSearchResults.value[key] = append ? [...(materialSearchResults.value[key] || []), ...rows] : rows
-    materialSearchOffsets.value[key] = offset
-    materialSearchHasMore.value[key] = rows.length === 50
+    materialSearchNextOffsets.value[key] = offset + page.length
+    materialSearchHasMore.value[key] = page.length === 50
   } catch (error) {
     optionError.value = error.message || '搜索物料失败'
     materialSearchResults.value[key] = []
+    materialSearchHasMore.value[key] = false
   } finally {
     if (materialSearchRevisions.get(key) === revision) materialSearchLoading.value[key] = false
   }
@@ -1540,7 +1553,7 @@ function searchMoreMaterials(nodeID, row) {
   const key = materialSearchKey(nodeID, row.row_id)
   const query = materialSearchText.value[key]
   if (!query || materialSearchLoading.value[key] || !materialSearchHasMore.value[key]) return
-  const offset = Number(materialSearchOffsets.value[key] || 0) + (materialSearchResults.value[key] || []).length
+  const offset = materialSearchNextOffsets.value[key]
   const revision = materialSearchRevisions.get(key) || 0
   materialSearchLoading.value[key] = true
   fetchMaterialSearch(nodeID, row.row_id, query, offset, true, revision)
@@ -1556,6 +1569,7 @@ function selectMaterialForRow(nodeID, row, rawOption) {
   row.owner_customer_id = option.owner_customer_id
   const key = materialSearchKey(nodeID, row.row_id)
   materialSearchResults.value[key] = []
+  materialSearchHasMore.value[key] = false
   materialSearchText.value[key] = ''
   refreshComponentRowsForSource(nodeID)
 }
@@ -2186,8 +2200,8 @@ async function loadOptions() {
     apiGet('/api/business-group-feature-selections/production_bom'),
   ])
   const rows = (result) => result.status === 'fulfilled' ? (result.value.rows || result.value.items || result.value.options || []) : []
-  materialOptions.value = rows(results[0]).map((item) => ({ id: item.id, label: `${item.name}${item.code ? ` · ${item.code}` : ''}`, owner_customer_id: item.owner_customer_id || 0, unit: item.unit || item.inventory_unit || '' }))
-  productOptions.value = rows(results[1]).map((item) => ({ ...item, id: item.id, label: `${item.name}${item.product_code ? ` · ${item.product_code}` : ''}`, customer_id: item.customer_id || 0 }))
+  materialOptions.value = rows(results[0]).filter(isActiveArchive).map((item) => ({ id: item.id, label: `${item.name}${item.code ? ` · ${item.code}` : ''}`, owner_customer_id: item.owner_customer_id || 0, unit: item.unit || item.inventory_unit || '' }))
+  productOptions.value = activeProductOptions(rows(results[1]))
   supplierOptions.value = rows(results[2]).filter((item) => item.active !== false).map((item) => ({ id: item.id, label: item.name }))
   routeOptions.value = rows(results[3]).map((item) => ({ id: item.id, label: item.name }))
   unitOptions.value = (results[4].status === 'fulfilled' ? (Array.isArray(results[4].value) ? results[4].value : results[4].value.rows || results[4].value.units || []) : []).filter((item) => item.active !== false)
