@@ -1,3 +1,9 @@
+### PR-870-CUSTOMER-BILL-EXPORT
+
+- 分支 codex/customer-bill-external-1230，Van 验收。客户对账单导出省略内部手工冲减标记与金额，保留实际账务及原出账依据。
+- DEV-PR870-EXPORT 核对 PDF、分享图片和 Excel。DEV-PR870-STOCK 核对已购留厂货物的库存代发、原始货权和实物批次，避免重复计价。
+- 已通过 31 项定向、103 个 Go 包、2458 项前端测试和 Vite 构建。导出改动目标为开发环境 ERP，库存代发数据核对单独记录。见 orderapp-remote/docs/acceptance/2026-12-30-customer-bill-export.md。
+
 ### PR-869-ON-DEMAND-CONFIRMATION
 
 - 分支 codex/dropship-confirm-speed-1230，Van 验收。缩短无库存代发提交到继续录单和查看新单的等待。
