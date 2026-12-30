@@ -23,3 +23,13 @@ Van 验收。适用现做现发及库存代发。
 ## 上线及历史数据
 
 应用启动时检查仍未出账且原计价可识别的旧代发服务费。仅在现行费率有效、金额有变化且未受财务保护时更正暂估金额。每笔变动在操作日志保留订单、费用、前后金额与配置版本。旧单原始资料保留供核查。无需人工重新保存设置。单笔免收请在订单费用中填写 0 和调整原因。
+
+## 合并前复验
+
+同步 develop 8847c599f，保留历史销售转库存代发原运费保护。29 项定向验证全部通过，包括 PostgreSQL 库、运费与 HTTP 路由。脚本 `GOFLAGS=-p=1 scripts/verify_kferp.sh all` 通过差异检查、104 个 Go 测试包、2466 项 Vue 测试及 Vite 构建。前端交互用组件 DOM 回归，未用真实订单做写入验收。
+
+在独立空库配置 ORDERAPP_TEST_DATABASE_URL 后，从 orderapp-remote 运行核心回归。
+
+```sh
+go test -p 1 -count=1 -run 'Test(PendingServiceFee|LegacyServiceFee|BillingServiceFee|DirectShipServiceFeeAtBillingHTTP|FulfillmentOrderEditConvertedSale|StockConversionKeepsOriginalFreight)' ./internal/infrastructure/postgres/customerfulfillment ./internal/infrastructure/postgres/freight ./internal/interfaces/http/customerfulfillment
+```
