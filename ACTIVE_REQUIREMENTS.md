@@ -2,7 +2,8 @@
 
 - 分支 codex/customer-bill-external-1230，Van 验收。客户对账单导出省略内部手工冲减标记与金额，保留实际账务及原出账依据。
 - DEV-PR870-EXPORT 核对 PDF、分享图片和 Excel。DEV-PR870-STOCK 核对已购留厂货物的库存代发、原始货权和实物批次，避免重复计价。
-- 已通过 31 项定向、103 个 Go 包、2458 项前端测试和 Vite 构建。导出改动目标为开发环境 ERP，库存代发数据核对单独记录。见 orderapp-remote/docs/acceptance/2026-12-30-customer-bill-export.md。
+- 已通过 31 项定向、103 个 Go 包、2458 项前端测试和 Vite 构建。导出改动通过 #418 合并开发分支 cab6129b2。见 orderapp-remote/docs/acceptance/2026-12-30-customer-bill-export.md。
+- DEV-PR870-FREIGHT 分支 codex/retained-dispatch-fixed-freight。历史库存代发只读核对，原运费固定，单票、多票和运费导入只记实际成本。验证 TestFulfillmentOrderEditConvertedSaleKeepsFreight 与 TestStockConversionKeepsOriginalFreight。正式环境仅发布导出和运费兼容两项，保留小程序。
 
 ### PR-869-ON-DEMAND-CONFIRMATION
 
