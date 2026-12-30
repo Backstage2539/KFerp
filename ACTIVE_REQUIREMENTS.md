@@ -2,7 +2,8 @@
 
 - 分支 codex/bill-order-groups-1230，Van 验收。按确认的交互原型归集履约未出账及账单导出。
 - DEV-PR872-LIST 按订单分页和展开、整单及逐项勾选。DEV-PR872-DOC 按订单展示客户 PDF、分享图片及 Excel，逐费核对与小计。
-- 验证计划为隔离 PostgreSQL、HTTP 下载、Go 和 Vue 测试、实看样张和页面、前端构建。目标为 develop 及开发环境 ERP。
+- 同步 develop bb32d564d 后通过 54 项 Go 定向验证，含隔离 PostgreSQL、HTTP 分页及下载。2,471 项 Vue 测试和 Vite 构建通过。已核对实际页面与导出样张。见 orderapp-remote/docs/acceptance/2026-12-30-bill-order-groups.md。
+- 核验命令为 scripts/verify_kferp.sh changed、backend、frontend。目标为 develop 及开发环境 ERP，保留现有小程序。产品需求待 Van 验收。
 
 ### PR-871-SERVICE-FEE-AT-BILLING
 

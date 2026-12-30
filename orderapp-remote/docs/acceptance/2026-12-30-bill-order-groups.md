@@ -28,4 +28,14 @@ Van 验收。操作入口见[客户履约手册](../OP_MANUAL_CUSTOMER_FULFILLME
 
 ## 验证与交付边界
 
+合入 develop bb32d564d 后，25 项应用层、PDF、分享图及 Excel 测试和 29 项 HTTP、隔离库及分组测试通过。覆盖服务费锁定、混合订单分摊及撤销、账单历史快照、跨客户运单隔离和旧客户端兼容。前端在更新预览标题后重跑 2,471 项测试和 Vite 构建，全部通过。
+
+在独立测试库设置 `ORDERAPP_TEST_DATABASE_URL` 后，从 orderapp-remote 运行核心回归。全量检查按仓库根目录的 `scripts/verify_kferp.sh` 分别执行 changed、backend 和 frontend。
+
+```sh
+go test -p 1 -count=1 -run 'Test(BillingGroupedOrderHTTPPaging|ProcessingGroupBeforePagination|BillingOrderGroups|GroupedBillDownloads|IssuedBillManualCredit|CustomerBill|RenderCustomerBill)' ./internal/infrastructure/postgres/customerfulfillment ./internal/interfaces/http/customerfulfillment ./internal/application/customerfulfillment ./internal/infrastructure/pdf ./internal/infrastructure/excel
+cd frontend-vue-shell
+node --test src/lib/customer-billing.test.js src/lib/fulfillment-operations-dom.test.js
+```
+
 本次只改展示、分组查询及文件生成。保留出账、收款、操作日志和已保存的计价依据。无新增业务写入，不迁移历史账单。开发环境仅更新 ERP，Van 的业务验收单独进行。
