@@ -11,8 +11,48 @@ import (
 
 // ReceivableState counts each existing shipping charge once, irrespective of order type.
 type ReceivableState struct {
-	Current, Paid, Surcharge int64
-	Free, Unknown            bool
+	Current, Paid, Surcharge    int64
+	Free, Unknown, KeepOriginal bool
+}
+
+// Use the same decision for import previews, single shipments and grouped returns.
+func (s ReceivableState) confirmActual(cost int64) (domain.ActualReceivableDecision, error) {
+	return domain.ConfirmActualReceivable(domain.ActualReceivableInput{
+		Actual: cost, Surcharge: s.Surcharge, Current: s.Current, Paid: s.Paid,
+		Free: s.Free, UnknownPayment: s.Unknown, KeepOriginal: s.KeepOriginal,
+	})
+}
+
+// KeepsOriginalShipping identifies a sale corrected to prepaid stock dispatch.
+// The credit cancels the goods only. Both fee records must still refer to the
+// same original freight charge, even on a legacy order without an order ID in
+// the quote. Normal stock orders use deferred freight and do not qualify.
+func (r *Repository) KeepsOriginalShipping(ctx context.Context, tx Queryer, oid int64) (bool, error) {
+	var available bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL`,
+		r.schema+".order_freight_snapshots", r.schema+".fulfillment_order_fee_snapshots").Scan(&available); err != nil || !available {
+		return false, err
+	}
+	var keep bool
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (
+		SELECT 1 FROM %[1]s.orders o
+		JOIN %[1]s.order_freight_snapshots f ON f.order_id=o.id AND f.customer_id=o.customer_id
+		JOIN %[1]s.fulfillment_order_fee_snapshots s ON s.order_id=o.id AND s.customer_id=o.customer_id
+		WHERE o.id=$1 AND to_jsonb(o)->>'portal_service_code'='direct_ship' AND to_jsonb(o)->>'fulfillment_mode'='stock'
+		  AND o.shipping_amount>0 AND (to_jsonb(o)->>'resolution_shipping_credit_cents')::bigint=0
+		  AND (to_jsonb(o)->>'resolution_credit_cents')::bigint>0
+		  AND (to_jsonb(o)->>'resolution_credit_cents')::bigint=round(((to_jsonb(o)->>'grand_total')::numeric-o.shipping_amount)*100)
+		  AND f.snapshot_json->>'protocol'=$2 AND f.snapshot_json->'policy'->>'scene'='sale'
+		  AND f.snapshot_json->'policy'->>'customer_id'=o.customer_id::text
+		  AND COALESCE(f.snapshot_json->>'order_id',o.id::text)=o.id::text
+		  AND COALESCE(s.quote_json->'freight'->>'order_id',o.id::text)=o.id::text
+		  AND f.snapshot_json->>'current_receivable_cents'=round(o.shipping_amount*100)::bigint::text
+		  AND s.mode='stock' AND s.quote_json->>'fulfillment_mode'='stock' AND s.quote_json->>'customer_id'=o.customer_id::text
+		  AND s.quote_json->>'shipping_fee_cents'=f.snapshot_json->>'current_receivable_cents'
+		  AND s.quote_json->'freight'->>'current_receivable_cents'=f.snapshot_json->>'current_receivable_cents'
+		  AND s.quote_json->'freight'->>'token'=NULLIF(f.snapshot_json->>'token','')
+	)`, r.schema), oid, domain.OrderProtocol).Scan(&keep)
+	return keep, err
 }
 
 func (r *Repository) ReceivableState(ctx context.Context, tx interface {
@@ -23,7 +63,10 @@ func (r *Repository) ReceivableState(ctx context.Context, tx interface {
 	var raw []byte
 	var base, prepay, goods int64
 	var status string
-	e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT round(coalesce(o.shipping_amount,0)*100)::bigint,round(coalesce(o.payment_shipping_amount,0)*100)::bigint,round(coalesce((to_jsonb(o)->>'prepayment_amount')::numeric,0)*100)::bigint,round(coalesce(o.payment_goods_amount,0)*100)::bigint,coalesce(p.name,''),coalesce(f.snapshot_json,'{}') FROM %[1]s.orders o LEFT JOIN %[1]s.pay_statuses p ON p.id=o.pay_status_id LEFT JOIN %[1]s.order_freight_snapshots f ON f.order_id=o.id WHERE o.id=$1`, r.schema), oid).Scan(&base, &s.Paid, &prepay, &goods, &status, &raw)
+	var stock bool
+	e := tx.QueryRow(ctx, fmt.Sprintf(`SELECT round(coalesce(o.shipping_amount,0)*100)::bigint,round(coalesce(o.payment_shipping_amount,0)*100)::bigint,round(coalesce((to_jsonb(o)->>'prepayment_amount')::numeric,0)*100)::bigint,round(coalesce(o.payment_goods_amount,0)*100)::bigint,coalesce(p.name,''),coalesce(f.snapshot_json,'{}'),
+ coalesce(to_jsonb(o)->>'portal_service_code'='direct_ship' AND to_jsonb(o)->>'fulfillment_mode'='stock',false)
+ FROM %[1]s.orders o LEFT JOIN %[1]s.pay_statuses p ON p.id=o.pay_status_id LEFT JOIN %[1]s.order_freight_snapshots f ON f.order_id=o.id WHERE o.id=$1`, r.schema), oid).Scan(&base, &s.Paid, &prepay, &goods, &status, &raw, &stock)
 	if e != nil {
 		return s, e
 	}
@@ -34,6 +77,12 @@ func (r *Repository) ReceivableState(ctx context.Context, tx interface {
 	s.Current = base
 	s.Surcharge = q.SurchargeCents
 	s.Free = q.Policy.FreeShipping || q.ChargeMode == "free" || (q.ChargeMode == "manual_current" && q.ManualAmountCents != nil && *q.ManualAmountCents == 0)
+	if stock && base > 0 && q.Protocol == domain.OrderProtocol {
+		s.KeepOriginal, e = r.KeepsOriginalShipping(ctx, tx, oid)
+		if e != nil {
+			return s, e
+		}
+	}
 	if q.Protocol == "" {
 		s.Free = base == 0
 		e = tx.QueryRow(ctx, fmt.Sprintf(`SELECT coalesce(p.surcharge_cents,sys.surcharge_cents,0) FROM %[1]s.orders o LEFT JOIN %[1]s.customer_shipping_policies p ON p.customer_id=o.customer_id AND p.scene=CASE WHEN coalesce(to_jsonb(o)->>'fulfillment_mode','') IN ('stock','on_demand') THEN to_jsonb(o)->>'fulfillment_mode' ELSE 'sale' END LEFT JOIN %[1]s.system_shipping_policy sys ON sys.singleton=true WHERE o.id=$1`, r.schema), oid).Scan(&s.Surcharge)
@@ -129,9 +178,7 @@ func (r *Repository) prepareActualPosting(ctx context.Context, tx pgx.Tx, oid, c
 	if err != nil {
 		return p, err
 	}
-	p.decision, err = domain.ConfirmActualReceivable(domain.ActualReceivableInput{
-		Actual: total, Surcharge: p.state.Surcharge, Current: p.state.Current, Paid: p.state.Paid, Free: p.state.Free, UnknownPayment: p.state.Unknown,
-	})
+	p.decision, err = p.state.confirmActual(total)
 	if err != nil {
 		return p, err
 	}

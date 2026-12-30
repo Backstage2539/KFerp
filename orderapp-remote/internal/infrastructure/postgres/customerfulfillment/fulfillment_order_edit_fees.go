@@ -18,6 +18,18 @@ import (
 // The caller takes LockOrderFreight before locking the order. Both preview and
 // save use the original policy/settings; opening an order never upgrades prices.
 func (r *Repository) loadFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.Tx, customerID, orderID int64) (app.FulfillmentFeeQuote, error) {
+	old, err := r.readFulfillmentFeesTx(ctx, tx, customerID, orderID)
+	if err == nil && old.Freight.Protocol == domain.OrderProtocol {
+		return old, fmt.Errorf("%s", preservedFreightReason)
+	}
+	return old, err
+}
+
+const preservedFreightReason = "历史库存代发保留原运费，仅可查看，不能重新计费或修改订单"
+
+// The original sales charge can be displayed, but never enters the deferred
+// quote or save paths. Keep the customer, token and order-level checks for both.
+func (r *Repository) readFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, customerID, orderID int64) (app.FulfillmentFeeQuote, error) {
 	var old app.FulfillmentFeeQuote
 	var raw []byte
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT quote_json FROM %s.fulfillment_order_fee_snapshots WHERE order_id=$1 AND customer_id=$2 FOR UPDATE`, r.schema), orderID, customerID).Scan(&raw); err != nil {
@@ -26,8 +38,22 @@ func (r *Repository) loadFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.
 	if err := json.Unmarshal(raw, &old); err != nil {
 		return old, err
 	}
-	if old.CustomerID != customerID || (old.FulfillmentMode != "stock" && old.FulfillmentMode != "on_demand") || old.Freight == nil || old.Freight.Protocol != domain.Protocol || old.Freight.CurrentReceivableCents != 0 || old.ShippingFeeCents != 0 || old.FeeQuoteToken != app.FulfillmentFeeQuoteToken(old) {
+	if old.CustomerID != customerID || (old.FulfillmentMode != "stock" && old.FulfillmentMode != "on_demand") || old.Freight == nil || old.FeeQuoteToken != app.FulfillmentFeeQuoteToken(old) {
 		return old, fmt.Errorf("原订单代发费用快照无效，不能自动覆盖")
+	}
+	deferred := old.Freight.Protocol == domain.Protocol && old.Freight.CurrentReceivableCents == 0 && old.ShippingFeeCents == 0
+	if !deferred {
+		keep := false
+		if old.FulfillmentMode == "stock" && old.Freight.Protocol == domain.OrderProtocol && old.ShippingFeeCents > 0 && old.Freight.Token == domain.Token(*old.Freight) {
+			var err error
+			keep, err = freightpg.NewRepository(r.pool, r.schema).KeepsOriginalShipping(ctx, tx, orderID)
+			if err != nil {
+				return old, err
+			}
+		}
+		if !keep {
+			return old, fmt.Errorf("原订单代发费用快照无效，不能自动覆盖")
+		}
 	}
 	var freightRaw []byte
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT snapshot_json FROM %s.order_freight_snapshots WHERE order_id=$1 AND customer_id=$2 FOR UPDATE`, r.schema), orderID, customerID).Scan(&freightRaw); err != nil {
