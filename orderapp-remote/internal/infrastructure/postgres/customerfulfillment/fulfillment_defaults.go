@@ -94,6 +94,9 @@ func (r *Repository) SaveFulfillmentDefaults(ctx context.Context, c app.SaveFulf
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.fulfillment_defaults SET revision=$1,modes_json=$2,updated_by=$3,updated_at=now() WHERE singleton=true`, r.schema), d.Revision, raw, c.Actor); err != nil {
 		return d, err
 	}
+	if err = r.refreshPendingServiceFees(ctx, tx, 0, c.Actor, false); err != nil {
+		return d, err
+	}
 	if err = r.auditFulfillmentConfig(ctx, tx, c.Actor, "fulfillment_defaults", 0, "save", old, d); err != nil {
 		return d, err
 	}

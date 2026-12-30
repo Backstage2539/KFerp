@@ -1,6 +1,6 @@
 <template>
  <section class="defaults-editor">
-  <p class="default-impact">共享默认按场景维护。保存后，继承的字段会随新规则更新，客户自定义项、仓库与历史订单保持原值。</p>
+  <p class="default-impact">共享默认按场景维护。保存后只更新客户继承的项目，客户自定义项和仓库保持原值。</p>
   <p v-if="loading" role="status">正在加载默认配置…</p><p v-if="error" role="alert" class="error">{{ error }}</p><p v-if="message" role="status" class="success">{{ message }}</p>
   <form v-if="loaded" @submit.prevent="save">
    <p class="version">当前默认 V{{ revision }} · {{ inheritingCustomers }} 位客户正在使用继承配置</p>
@@ -10,7 +10,7 @@
     <label>每票固定附加运费（元）<input v-model="mode.surcharge" inputmode="decimal" /></label>
     <label class="checkbox"><input v-model="mode.shipping_free" type="checkbox" />客户包邮（免基础运费及附加运费）</label>
    </fieldset>
-   <p class="default-impact">本次保存将更新上述 {{ inheritingCustomers }} 位客户的继承字段。已存在订单继续使用保存时的费用快照。</p>
+   <p class="default-impact">修改服务费会更新所有继承该费率的客户在此场景下的未出账自动计费订单。填 0 表示免费。人工调整和已出账金额保持不变。</p>
    <div class="actions"><button type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存共享默认配置' }}</button><button type="button" class="secondary" :disabled="saving" @click="load">重新载入</button></div>
   </form>
  </section>

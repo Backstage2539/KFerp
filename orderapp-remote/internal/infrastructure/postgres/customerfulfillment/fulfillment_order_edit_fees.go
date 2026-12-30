@@ -29,6 +29,9 @@ func (r *Repository) loadFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.
 	if old.CustomerID != customerID || (old.FulfillmentMode != "stock" && old.FulfillmentMode != "on_demand") || old.Freight == nil || old.Freight.Protocol != domain.Protocol || old.Freight.CurrentReceivableCents != 0 || old.ShippingFeeCents != 0 || old.FeeQuoteToken != app.FulfillmentFeeQuoteToken(old) {
 		return old, fmt.Errorf("原订单代发费用快照无效，不能自动覆盖")
 	}
+	if err := r.hydrateServiceFee(ctx, tx, customerID, orderID, &old); err != nil {
+		return old, err
+	}
 	var freightRaw []byte
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT snapshot_json FROM %s.order_freight_snapshots WHERE order_id=$1 AND customer_id=$2 FOR UPDATE`, r.schema), orderID, customerID).Scan(&freightRaw); err != nil {
 		return old, fmt.Errorf("原订单运费快照不可用，请核对后重试")
@@ -122,10 +125,11 @@ func (r *Repository) previewFulfillmentOrderEditFeesTx(ctx context.Context, tx p
 		q.PackageQty, q.NetWeightG, q.PackagingWeightG, q.ChargeableWeightG = qty, grams, freight.PackagingWeightG, freight.Estimate.WeightG
 		q.CalculatedShippingFeeCents = freight.EstimatedTotalCents
 	}
-	q.CalculatedServiceFeeCents = old.FixedFeeCents + old.PerPackageFeeCents*qty
-	if qty != old.PackageQty {
+	// A usable current rule is always per order. Only legacy orders without
+	// a replacement policy retain a per-piece tariff and its settlement guard.
+	if old.PerPackageFeeCents > 0 && qty != old.PackageQty && old.AdjustmentReason == "" && old.ServiceFeeCents == old.CalculatedServiceFeeCents {
+		q.CalculatedServiceFeeCents = old.FixedFeeCents + old.PerPackageFeeCents*qty
 		q.ServiceFeeCents = q.CalculatedServiceFeeCents
-		q.AdjustmentReason = ""
 	}
 	if c.ServiceOverrideCents != nil && *c.ServiceOverrideCents != q.ServiceFeeCents {
 		if !c.EmployeeAdjustment || strings.TrimSpace(c.AdjustmentReason) == "" || *c.ServiceOverrideCents < 0 || *c.ServiceOverrideCents > domain.MaxCents {
@@ -253,7 +257,10 @@ func (r *Repository) saveFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.
 			return err
 		}
 	}
-	raw, _ := json.Marshal(q)
+	raw, err := fulfillmentOrderContext(q)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.fulfillment_order_fee_snapshots SET quote_json=$3,updated_by=$4,updated_at=now() WHERE order_id=$1 AND customer_id=$2`, r.schema), orderID, customerID, raw, actor); err != nil {
 		return err
 	}

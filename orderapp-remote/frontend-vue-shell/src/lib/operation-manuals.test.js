@@ -115,3 +115,14 @@ test('employee and fulfillment manuals explain customer delegation and price rec
     }
   }
 })
+
+test('履约运营台手册区分代发服务费的现行规则和正式账单', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const file = manualDocNameForView('customerFulfillmentManual')
+  const markdown = await readFile(new URL(`../../../docs/${file}`, import.meta.url), 'utf8')
+  const text = JSON.stringify(parseManualMarkdown(markdown))
+  assert.match(text, /未出账.*现行履约设置.*确认出账/)
+  assert.match(text, /人工调整.*已出账/)
+  assert.match(text, /0 元.*不计入应收/)
+  assert.doesNotMatch(text, /默认变更仅用于后续新订单|历史订单沿用原费用快照/)
+})

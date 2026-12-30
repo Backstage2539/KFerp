@@ -315,6 +315,9 @@ func (r *Repository) SaveFulfillmentSettings(ctx context.Context, c app.SaveFulf
 	if err != nil {
 		return old, err
 	}
+	if err = r.refreshPendingServiceFees(ctx, tx, c.Settings.CustomerID, c.Actor, false); err != nil {
+		return old, err
+	}
 	if err = r.auditFulfillmentConfig(ctx, tx, c.Actor, "customer_fulfillment_settings", c.Settings.CustomerID, "save", old, c.Settings); err != nil {
 		return old, err
 	}
@@ -501,7 +504,12 @@ func (r *Repository) SaveFulfillmentOrderFeesTx(ctx context.Context, tx pgx.Tx, 
 	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT quote_json FROM %s.fulfillment_order_fee_snapshots WHERE order_id=$1`, r.schema), orderID).Scan(&existing)
 	if err == nil {
 		var old app.FulfillmentFeeQuote
-		_ = json.Unmarshal(existing, &old)
+		if err = json.Unmarshal(existing, &old); err != nil {
+			return err
+		}
+		if err = r.hydrateServiceFee(ctx, tx, customerID, orderID, &old); err != nil {
+			return err
+		}
 		if old.FeeQuoteToken == q.FeeQuoteToken {
 			return nil
 		}
@@ -515,7 +523,10 @@ func (r *Repository) SaveFulfillmentOrderFeesTx(ctx context.Context, tx pgx.Tx, 
 			return err
 		}
 	}
-	raw, _ := json.Marshal(q)
+	raw, err := fulfillmentOrderContext(q)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.fulfillment_order_fee_snapshots(order_id,customer_id,request_id,mode,quote_json,updated_by) VALUES($1,$2,$3,$4,$5,$6)`, r.schema), orderID, customerID, requestID, mode, raw, actor); err != nil {
 		return err
 	}
@@ -550,10 +561,25 @@ func (r *Repository) AdjustFulfillmentOrderFees(ctx context.Context, c app.Adjus
 	if void {
 		return q, fmt.Errorf("订单已作废或费用已变化，请刷新")
 	}
+	// A settings save can change the ledger without touching the order.
+	// Avoid waiting for finance while holding an order needed by an issuer.
+	var locked bool
+	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1))`, r.schema+":finance-period").Scan(&locked); err != nil {
+		return q, err
+	}
+	if !locked {
+		return q, fmt.Errorf("费用正在更新，请刷新后重试")
+	}
 	if err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT quote_json FROM %s.fulfillment_order_fee_snapshots WHERE order_id=$1 AND customer_id=$2 FOR UPDATE`, r.schema), c.OrderID, c.CustomerID).Scan(&raw); err != nil {
 		return q, fmt.Errorf("订单费用不存在或不属于当前客户")
 	}
 	if err = json.Unmarshal(raw, &q); err != nil {
+		return q, err
+	}
+	if q.FeeQuoteToken != app.FulfillmentFeeQuoteToken(q) {
+		return q, fmt.Errorf("原订单代发费用记录无效，请核对")
+	}
+	if err = r.hydrateServiceFee(ctx, tx, c.CustomerID, c.OrderID, &q); err != nil {
 		return q, err
 	}
 	if void || q.FeeQuoteToken != c.ExpectedQuoteToken {
@@ -573,7 +599,10 @@ func (r *Repository) AdjustFulfillmentOrderFees(ctx context.Context, c app.Adjus
 	q.ShippingFeeCents = c.ShippingFeeCents
 	q.AdjustmentReason = strings.TrimSpace(c.Reason)
 	q.FeeQuoteToken = app.FulfillmentFeeQuoteToken(q)
-	raw, _ = json.Marshal(q)
+	raw, err = fulfillmentOrderContext(q)
+	if err != nil {
+		return q, err
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.fulfillment_order_fee_snapshots SET quote_json=$3,updated_by=$4,updated_at=now() WHERE order_id=$1 AND customer_id=$2`, r.schema), c.OrderID, c.CustomerID, raw, c.Actor); err != nil {
 		return q, err
 	}
@@ -595,11 +624,19 @@ func (r *Repository) AdjustFulfillmentOrderFees(ctx context.Context, c app.Adjus
 func (r *Repository) GetFulfillmentOrderFees(ctx context.Context, customerID, orderID int64) (app.FulfillmentFeeQuote, error) {
 	var q app.FulfillmentFeeQuote
 	var raw []byte
-	err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT quote_json FROM %s.fulfillment_order_fee_snapshots WHERE customer_id=$1 AND order_id=$2`, r.schema), customerID, orderID).Scan(&raw)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return q, err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT quote_json FROM %s.fulfillment_order_fee_snapshots WHERE customer_id=$1 AND order_id=$2`, r.schema), customerID, orderID).Scan(&raw)
 	if err != nil {
 		return q, fmt.Errorf("该订单暂无代发场景费用快照")
 	}
-	err = json.Unmarshal(raw, &q)
+	if err = json.Unmarshal(raw, &q); err != nil {
+		return q, err
+	}
+	err = r.hydrateServiceFee(ctx, tx, customerID, orderID, &q)
 	return q, err
 }
 
@@ -632,12 +669,18 @@ func (r *Repository) ReverseFulfillmentOrderFeesTx(ctx context.Context, tx pgx.T
 	if settlementID > 0 || status != "unsettled" {
 		return fmt.Errorf("代发费用已结算，请先冲销结算后取消订单")
 	}
+	if err = r.hydrateServiceFee(ctx, tx, customerID, orderID, &old); err != nil {
+		return err
+	}
 	q := old
 	q.ServiceFeeCents = 0
 	q.ShippingFeeCents = 0
 	q.AdjustmentReason = "订单取消，未结费用撤销"
 	q.FeeQuoteToken = app.FulfillmentFeeQuoteToken(q)
-	raw, _ = json.Marshal(q)
+	raw, err = fulfillmentOrderContext(q)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.customer_fee_items SET amount=0,status='reversed',note='订单取消，代发服务费已撤销' WHERE customer_id=$1 AND source_type='order' AND source_id=$2 AND fee_type='direct_ship_service'`, r.schema), customerID, orderID); err != nil {
 		return err
 	}
