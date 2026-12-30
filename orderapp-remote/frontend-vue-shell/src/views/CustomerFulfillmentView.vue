@@ -116,6 +116,7 @@
           </label>
           <div class="billing-count" aria-live="polite">
             <span v-if="billingLoading">正在加载费用…</span>
+            <span v-else-if="billingFeeTotal != null">共 {{ billingTotal }} 组<template v-if="canInternal('stock.write')">，履约出账可勾选 {{ billingSelectableTotal }} 项</template></span>
             <span v-else>共 {{ billingTotal }} 笔费用<template v-if="canInternal('stock.write')">，履约出账可勾选 {{ billingSelectableTotal }} 笔</template></span>
             <small>加工单按申请日，无关联订单的其他费用按费用发生日。</small>
           </div>
@@ -130,17 +131,31 @@
 
         <BillingLineTable v-if="billingView === 'unbilled'" mode="unbilled" :lines="unbilledCharges" :loading="billingLoading"
           :charge-type-label="chargeTypeLabel" :can-bill="canBillProcessing" :finance-only="financeOnly"
-          @preview-work="openWorkPreview" @edit-work="editWork"
+          :selected="!financeOnly && canInternal('stock.write') ? selectedBillingSources : undefined"
+          @select-order="toggleBillingRows" @preview-work="openWorkPreview" @edit-work="editWork"
           @open-order="openSalesOrderDrawer" @open-processing="openFulfillmentOrderDetail">
-          <template v-if="!financeOnly && canInternal('stock.write')" #select-all>
-            <input title="全选本页履约费用" type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingPage($event.target.checked)" />
+          <template v-if="!financeOnly && !billingLoading && billingFeeTotal" #totals>
+            <div class="order-totals">
+              <span>{{ showProcessingSubtotal ? '履约待出账' : '待出账合计' }} <strong>¥{{ moneyFromCents(fulfillmentCents) }}</strong></span>
+              <span>{{ billingOrderTotal }} 笔订单 · {{ billingFeeTotal }} 项费用</span>
+            </div>
           </template>
-          <template v-if="!financeOnly && canInternal('stock.write') || canBillProcessing" #select="{ line }">
+          <template v-if="!financeOnly && canInternal('stock.write')" #select-all>
+            <input title="全选本页履约费用" type="checkbox" aria-label="全选当前页" :disabled="!unbilledCharges.some(isSelectableBillingRow)" :checked="billingPageSelection.checked" :indeterminate="billingPageSelection.indeterminate" @change="toggleBillingRows(unbilledCharges, $event.target.checked)" />
+          </template>
+          <template v-if="!financeOnly && canInternal('stock.write') || canBillProcessing" #select="{ line, orderNumber }">
             <input v-if="canBillProcessing && line.processing_items?.length" type="checkbox" :aria-label="'合并加工出账 ' + line.source_no"
               :checked="processingWorks(line).every(work=>selectedWorks.has(work.id))" @change="toggleProcessing(line,$event.target.checked)" />
-            <input v-else-if="!financeOnly && canInternal('stock.write')" type="checkbox" :aria-label="`选择${line.source_no || line.description || line.id}`" :checked="selectedBillingSources.has(line.id)" :disabled="!isSelectableBillingRow(line)" @change="toggleBillingRow(line,$event.target.checked)" />
+            <input v-else-if="!financeOnly && canInternal('stock.write')" type="checkbox" :aria-label="orderNumber ? '选择 ' + orderNumber + ' ' + chargeTypeLabel(line.charge_type) + (line.charge_type === 'shipping' ? ' ' + line.source_no : '') : '选择' + (line.source_no || line.description || line.id)" :checked="selectedBillingSources.has(String(line.id))" :disabled="!isSelectableBillingRow(line)" @change="toggleBillingRows([line], $event.target.checked)" />
           </template>
         </BillingLineTable>
+        <div v-if="billingView === 'unbilled' && !financeOnly && canInternal('stock.write') && (billingSelectableTotal || selectedBillingSources.size)" class="order-selection">
+          <span aria-live="polite">已选 {{ billingSelection.orders }} 笔订单 · {{ selectedBillingSources.size }} 项费用</span>
+          <div>
+            <span aria-live="polite">本次出账 <strong>¥{{ moneyFromCents(billingSelection.cents) }}</strong></span>
+            <button type="button" class="primary" :disabled="!selectedBillingSources.size || billingPreviewLoading" @click="openBillingPreview">预览所选账单</button>
+          </div>
+        </div>
 
         <ProcessingBillEditor v-if="workEditor && canBillProcessing && billingView === 'unbilled'"
           :key="normalizedCustomerId" :customer-id="normalizedCustomerId" :customer-name="overview.customer_name"
@@ -183,7 +198,7 @@
         <div v-if="billingView === 'unbilled'" class="billing-pagination"><span>第 {{ billingPage }} 页 / {{ Math.max(1, Math.ceil(billingTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billingPage <= 1" @click="loadBillingWorkspace(billingPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billingPage * billingLimit >= billingTotal" @click="loadBillingWorkspace(billingPage + 1)">下一页</button></div>
         <div v-if="!financeOnly && billingView === 'bills'" class="billing-pagination"><span>第 {{ billPage }} 页 / {{ Math.max(1, Math.ceil(billTotal / billingLimit)) }} 页</span><button class="secondary" :disabled="billingLoading || billPage <= 1" @click="loadBillingWorkspace(billPage - 1)">上一页</button><button class="secondary" :disabled="billingLoading || billPage * billingLimit >= billTotal" @click="loadBillingWorkspace(billPage + 1)">下一页</button></div>
 
-        <div v-if="billingPreview" class="billing-preview">
+        <div v-if="billingPreview" ref="billingPreviewPanel" class="billing-preview" tabindex="-1">
           <div class="panel-head"><div><h4>确认出账</h4><p>{{ billingPreview.customer_name }} · {{ billingPreview.period_from }} 至 {{ billingPreview.period_to }} · {{ billingPreview.fee_items }} 笔</p></div><strong>合计 ¥{{ moneyFromCents(billingPreview.total_amount_cents) }}</strong></div>
           <div class="billing-category-totals"><span v-for="item in billingPreviewCategories" :key="item.type">{{ chargeTypeLabel(item.type) }}：¥{{ moneyFromCents(item.amount_cents) }}</span></div>
           <BillingLineTable mode="preview" :lines="billingPreview.lines" :charge-type-label="chargeTypeLabel" />
@@ -460,7 +475,7 @@ import ProcessingBillEditor from '../components/ProcessingBillEditor.vue'
 import ProcessingIssuedBills from '../components/ProcessingIssuedBills.vue'
 import { processingWorks } from '../lib/processing-fee-groups.js'
 import BillingLineTable from '../components/BillingLineTable.vue'
-import { isSelectableBillingRow, moneyFromCents } from '../lib/customer-billing.js'
+import { billingSelectionTotals, isSelectableBillingRow, moneyFromCents } from '../lib/customer-billing.js'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
 import FulfillmentOperationsOverview from '../components/FulfillmentOperationsOverview.vue'
 import FulfillmentInventory from '../components/FulfillmentInventory.vue'
@@ -488,7 +503,7 @@ import OrderConfirmationPanel from '../components/OrderConfirmationPanel.vue'
 import { orderConfirmationLabel, visibleOrderRefresh } from '../lib/order-confirmation.js'
 import { onBeforeUnmount as onConfirmationUnmount, onMounted as onConfirmationMount } from 'vue'
 
-import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import DataPanel from '../components/DataPanel.vue'
 import PaginationControls from '../components/PaginationControls.vue'
 import SearchableSelect from '../components/SearchableSelect.vue'
@@ -708,7 +723,8 @@ const billPage = ref(1), billTotal = ref(0), billStatusFilter = ref('all')
 const billListSort = ref('desc'), billDetailSort = ref('asc')
 const billingDateMode = ref('all')
 const billingDateOptions = [{ value: 'all', label: '全部日期' }, { value: 'previous', label: '上月' }, { value: 'current', label: '当月' }, { value: 'custom', label: '自定义' }]
-const billingSelectableTotal = ref(0)
+const billingSelectableTotal = ref(0), billingOrderTotal = ref(0), billingFeeTotal = ref(null)
+const billingPreviewPanel = ref(null)
 const billingFilter = reactive({ fee_type: '', date_from: '', date_to: '' })
 const selectedBillingSources = ref(new Map())
 const billingPreview = ref(null), billingPreviewLoading = ref(false), billingIssueLoading = ref(false), billingExportLoading = ref(false)
@@ -745,7 +761,8 @@ const selectedCustomerLabel = computed(() => selectedCustomer.value ? customerFu
 const enabledCapabilities = computed(() => Array.isArray(overview.value?.capabilities) ? overview.value.capabilities : [])
 const workbenchSections = computed(() => customerFulfillmentWorkbenchSections(enabledCapabilities.value))
 const settlementChargeOptions = computed(() => buildSettlementChargeOptions(overview.value.fees || []))
-const billingPageSelection = computed(() => pageSelectionState(unbilledCharges.value, new Set(selectedBillingSources.value.keys())))
+const billingPageSelection = computed(() => pageSelectionState(unbilledCharges.value, selectedBillingSources.value))
+const billingSelection = computed(() => billingSelectionTotals(selectedBillingSources.value.values()))
 const billingFilterOptions = ref([])
 const processingCents = ref(0)
 const fulfillmentCents = ref(0)
@@ -800,7 +817,8 @@ const selectedBillSeal = computed(() => {
 watch(() => [billingFilter.fee_type, billingFilter.date_from, billingFilter.date_to], () => {
   selectedBillingSources.value = new Map()
   unbilledCharges.value = []
-  billingTotal.value = billingSelectableTotal.value = 0
+  billingTotal.value = billingSelectableTotal.value = billingOrderTotal.value = 0
+  billingFeeTotal.value = null
   processingCents.value = fulfillmentCents.value = 0
   billingPreview.value = null
   billingIdempotencyKey.value = ''
@@ -872,7 +890,8 @@ function resetCustomerWorkspace() {
  billListSort.value = 'desc'
  billDetailSort.value = 'asc'
  billingFilterOptions.value = []
- billingTotal.value = processingCents.value = fulfillmentCents.value = 0
+ billingTotal.value = billingOrderTotal.value = processingCents.value = fulfillmentCents.value = 0
+ billingFeeTotal.value = null
  billingLoading.value = false
  billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingSelectableTotal.value=0;billingPage.value=1;billPage.value=1
  billingIdempotencyKey.value='';billPaymentError.value='';billPaymentNotice.value='';billPaymentNeedsRefresh.value=false;billPaymentPrompt.value=null;billPaymentMethod.value='';billPDFSettings.value={seal_asset_id:0,placements:[]};billSeals.value=[];billPDFPages.value=[]
@@ -928,7 +947,7 @@ async function loadBillingWorkspace(page = 1) {
     const [totals, listing] = await Promise.all([
       financeOnly.value ? null : fetchCustomerBillingSummary(customerID, props.customerAccountActor),
       billingView.value === 'unbilled'
-        ? fetchCustomerUnbilledCharges(customerID, { ...billingFilter, groupProcessing:true,financeOnly:financeOnly.value,page, limit: billingLimit.value, customerPortal: props.customerAccountActor })
+        ? fetchCustomerUnbilledCharges(customerID, { ...billingFilter, groupProcessing: true, groupOrders: !financeOnly.value, financeOnly: financeOnly.value, page, limit: billingLimit.value, customerPortal: props.customerAccountActor })
         : fetchCustomerIssuedBills(customerID, { orderDateSort: billListSort.value, status: billStatusFilter.value === 'all' ? '' : billStatusFilter.value, page, limit: billingLimit.value, customerPortal: props.customerAccountActor }),
     ])
     if (sequence !== billingLoadSequence || customerID !== normalizedCustomerId.value) return
@@ -944,6 +963,8 @@ async function loadBillingWorkspace(page = 1) {
       processingCents.value = Number(listing?.processing_cents || 0)
       unbilledCharges.value = rows
       billingTotal.value = Number(listing?.total || 0)
+      billingOrderTotal.value = Number(listing?.order_total || 0)
+      billingFeeTotal.value = listing?.fee_total ?? null
       billingSelectableTotal.value = Number(listing?.selectable_total ?? listing?.total ?? 0)
       billingPage.value = Number(listing?.page || page)
     } else {
@@ -987,23 +1008,13 @@ function setBillingPeriod(mode) {
   billingFilter.date_to = range.period_to
 }
 
-function toggleBillingPage(checked) {
-  const ids = togglePageSelection(unbilledCharges.value, new Set(selectedBillingSources.value.keys()), checked)
+function toggleBillingRows(rows, checked) {
+  const ids = togglePageSelection(rows, new Set(selectedBillingSources.value.keys()), checked)
   const next = new Map(selectedBillingSources.value)
-  for (const row of unbilledCharges.value) {
+  for (const row of rows) {
     if (ids.has(String(row.id))) next.set(String(row.id), row)
     else next.delete(String(row.id))
   }
-  selectedBillingSources.value = next
-  billingPreview.value = null
-  billingIdempotencyKey.value = ''
-}
-
-function toggleBillingRow(row, checked) {
-  const next = new Map(selectedBillingSources.value)
-  if (!isSelectableBillingRow(row)) return
-  if (checked) next.set(String(row.id), row)
-  else next.delete(String(row.id))
   selectedBillingSources.value = next
   billingPreview.value = null
   billingIdempotencyKey.value = ''
@@ -1028,6 +1039,9 @@ async function openBillingPreview() {
     if (selection !== selectedBillingSources.value) return
     billingPreview.value = preview
     billingIdempotencyKey.value = createBillingIdempotencyKey()
+    await nextTick()
+    billingPreviewPanel.value?.focus({ preventScroll: true })
+    billingPreviewPanel.value?.scrollIntoView?.({ block: 'start' })
   } catch (err) {
     if (selection !== selectedBillingSources.value) return
     error.value = billingErrorMessage(err.message)
@@ -1493,6 +1507,20 @@ onConfirmationUnmount(() => { inlineOrders.reset(); stopConfirmationRefresh?.() 
   margin-left: auto;
   font-size: 13px;
   color: #384c5b;
+}
+.order-totals, .order-selection, .order-selection > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+  color: #566a74; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.order-totals strong { font-size: 21px; color: #116a45; vertical-align: middle; margin-left: 5px; }
+.order-totals span + span { padding-left: 14px; border-left: 1px solid #dce6e2; }
+.order-selection { justify-content: space-between; }
+.order-selection strong { color: #182b34; font-size: 18px; margin-left: 4px; }
+.order-selection .primary { font-size: 14px; }
+.billing-preview { scroll-margin-top: 70px; }
+@media(max-width: 640px) {
+  .order-selection > div { width: 100%; justify-content: space-between; gap: 6px; }
+  .order-totals span + span { border-left: none; padding-left: 0; }
 }
 .billing-count small { font-size: 12px; color: #627486; }
 .billing-fee-choice { width: min(100%, 242px); }

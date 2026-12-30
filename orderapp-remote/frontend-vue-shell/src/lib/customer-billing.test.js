@@ -121,3 +121,34 @@ test('金额无效、订单关闭或作废时不套用履约账单状态', () =>
     }
   }
 })
+
+test('按订单真实标识汇总，不能按单号合并独立费用、加工或同名订单', async () => {
+  const { groupBillingOrderLines, billingSelectionTotals } = await import('./customer-billing.js')
+  const goods = { id: 'goods', source_type: 'order', source_id: 61, source_no: 'SO-61', charge_type: 'order_goods',
+    receivable_cents: 5200, received_cents: 100, due_cents: 5100, amount_cents: 5100,
+    detail: { order_id: 61, order_no: 'SO-61', items: [{ item_name: '山茶' }], shipments: [{ tracking_no: 'A' }] } }
+  const fee = { id: 'service', source_type: 'customer_fee_item', source_id: 8, order_id: 61, charge_type: 'direct_ship_service',
+    receivable_cents: 50, received_cents: 0, due_cents: 50, amount_cents: 50 }
+  const shipping = { ...fee, id: 'ship', charge_type: 'shipping', order_id: 0, source_no: 'SF-55',
+    detail: { order_id: 61, order_no: 'SO-61', shipments: [{ tracking_no: 'A' }, { tracking_no: 'B' }] } }
+  const others = [
+    { ...fee, id: 'diff', order_id: 55, source_no: 'SO-61' },
+    { ...fee, id: 'alone', order_id: 0, source_no: 'SO-61' },
+    { ...fee, id: 'alone2', order_id: 0, source_no: 'SO-61' },
+    { ...fee, id: 'processing', charge_type: 'purchase_processing' },
+    { ...fee, id: 'work', charge_type: 'processing_work' },
+  ]
+  const lines = [shipping, ...others, goods, fee]
+  const [group, otherOrder, ...other] = groupBillingOrderLines(lines)
+  assert.equal(group.order_id, 61)
+  assert.equal(group.source_no, 'SO-61')
+  assert.equal(group.orderItems.length, 3)
+  assert.deepEqual(group.detail.shipments.map(s => s.tracking_no), ['A', 'B'])
+  assert.equal(group.detail.items[0].item_name, '山茶')
+  assert.deepEqual([group.receivable_cents, group.received_cents, group.due_cents, group.amount_cents], [5300, 100, 5200, 5200])
+  assert.equal(otherOrder.orderItems.length, 1)
+  assert.deepEqual(other, others.slice(1))
+  assert.equal(goods.detail.shipments.length, 1)
+  assert.deepEqual(billingSelectionTotals([goods, fee, others[1]]), { orders: 1, cents: 5200 })
+  assert.equal(groupBillingOrderLines([{ ...goods, detail: null }])[0].order_id, 61)
+})

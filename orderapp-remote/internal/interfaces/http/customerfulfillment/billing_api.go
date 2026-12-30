@@ -38,6 +38,7 @@ func (a api) unbilledCharges(c echo.Context) error {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
 	query.GroupProcessing = c.QueryParam("group_processing") == "1"
+	query.GroupOrders = c.QueryParam("group_orders") == "1"
 	// The portal wrapper binds the customer and verifies the settlement capability.
 	if c.Path() == "/api/customer-processing/portal/fulfillment/billing/unbilled" {
 		query.IncludePurchaseProcessing = true

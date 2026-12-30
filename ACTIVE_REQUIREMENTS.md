@@ -1,3 +1,9 @@
+### PR-872-BILL-ORDER-GROUPS
+
+- 分支 codex/bill-order-groups-1230，Van 验收。按确认的交互原型归集履约未出账及账单导出。
+- DEV-PR872-LIST 按订单分页和展开、整单及逐项勾选。DEV-PR872-DOC 按订单展示客户 PDF、分享图片及 Excel，逐费核对与小计。
+- 验证计划为隔离 PostgreSQL、HTTP 下载、Go 和 Vue 测试、实看样张和页面、前端构建。目标为 develop 及开发环境 ERP。
+
 ### PR-870-CUSTOMER-BILL-EXPORT
 
 - 分支 codex/customer-bill-external-1230，Van 验收。客户对账单导出省略内部手工冲减标记与金额，保留实际账务及原出账依据。

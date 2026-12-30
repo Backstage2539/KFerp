@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable','BillingServiceBasis', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else if (name === 'PDFStampPreview') {
@@ -215,7 +215,7 @@ test('无库存代发提交后立即刷新当前队列，慢概览返回时不�
   assert.deepEqual(calls.slice(3), ['pending_shipment'])
 })
 
-test('未出账每笔默认只显示一行，同单不同费用可单独展开，切页收起且不改变勾选', async () => {
+test('未出账同单合并一行，展开费用和共用订单信息，切页收起且不改变勾选', async () => {
   const { component } = await loadComponent('../components/BillingLineTable.vue')
   const goods = {
     id: 'order_goods:order:61', source_type: 'order', source_id: 61, source_no: 'SO-61', charge_type: 'order_goods',
@@ -235,32 +235,35 @@ test('未出账每笔默认只显示一行，同单不同费用可单独展开�
   try {
     app.mount(document.querySelector('#app'))
     const table = document.querySelector('.billing-table')
-    const [first, second, third] = table.tBodies
-    assert.equal(table.querySelectorAll('tbody tr').length, 3)
+    const [first, second] = table.tBodies
+    assert.equal(table.querySelectorAll('tbody tr').length, 2)
     assert.deepEqual([...table.tHead.querySelectorAll('th')].slice(1).map(th => th.textContent),
-      ['订单日期', '费用类型', '单号', '应收', '已收', '未收', '确认状态', '明细'])
-    assert.match(first.textContent, /订单款项.*现做现发货款.*SO-61.*5.00.*1.00.*4.00/)
-    assert.equal(second.textContent.split('代发服务费').length, 2, '费用类型和名称相同时只显示一次')
+      ['订单日期', '订单号 / 费用项目', '应收', '已收', '未收', '确认状态', '明细'])
+    assert.match(first.textContent, /SO-61.*2 项.*订单款项.*代发服务费.*10.00.*2.00.*8.00/)
     assert.doesNotMatch(table.textContent, /测试地址|山茶/)
-    assert.equal(third.querySelector('button[aria-expanded]'), null)
+    assert.equal(second.querySelector('button[aria-expanded]'), null)
     const toggle = first.querySelector('button[aria-expanded="false"]')
     toggle.click()
     await nextTick()
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
     assert.equal(document.getElementById(toggle.getAttribute('aria-controls')), first.rows[1])
-    assert.equal(first.rows[1].cells[0].colSpan, table.tHead.rows[0].cells.length)
-    assert.match(first.rows[1].textContent, /测试地址.*山茶.*1袋/)
+    assert.match(first.rows[1].textContent, /订单款项.*现做现发货款.*5.00.*1.00.*4.00/)
+    assert.equal(first.rows[2].textContent.split('代发服务费').length, 2, '费用类型和名称相同时只显示一次')
+    assert.match(first.textContent, /测试地址.*山茶.*1袋/)
+    assert.equal(first.textContent.split('测试地址').length, 2)
     assert.equal(second.rows.length, 1)
     assert.ok(first.querySelector('input').checked)
     assert.deepEqual(opened, [])
-    toggle.click()
+    first.rows[0].querySelector('.amount').click()
     await nextTick()
     assert.equal(first.rows.length, 1)
     first.querySelector('.source button').click()
-    assert.deepEqual(opened, [61])
-    second.querySelector('button[aria-expanded]').click()
     await nextTick()
-    assert.equal(second.rows.length, 2)
+    assert.deepEqual(opened, [61])
+    assert.equal(first.rows.length, 1)
+    button('全部展开').click()
+    await nextTick()
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
     lines.value = [service]
     await nextTick()
     assert.doesNotMatch(table.textContent, /测试地址/)
@@ -302,7 +305,7 @@ test('未出账分开显示工序费和待核价工单，服务费明细核对�
     assert.doesNotMatch(review.textContent, /39.00|0.00/)
     for (const row of table.tBodies) row.querySelector('button[aria-expanded]').click()
     await nextTick()
-    assert.equal(first.rows[1].cells[0].colSpan, table.tHead.rows[0].cells.length)
+    assert.equal(first.rows[1].cells[0].colSpan, [...table.tHead.rows[0].cells].reduce((n, cell) => n + cell.colSpan, 0))
     for (const part of ['WO-1', 'PJ-1-B1', '拼配咖啡', '研磨', 'V4', '实际产出', '12.5 kg', '3.12']) {
       assert.ok(first.rows[1].textContent.includes(part), part)
     }
@@ -503,6 +506,13 @@ for (const customerAccountActor of [false, true]) test(`${customerAccountActor ?
     for (const field of [start, end]) field.dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
     const query = requests.findLast(url => url.pathname === root + '/unbilled').searchParams
+    assert.equal(query.get('group_orders'), '1')
+    if (customerAccountActor) {
+      button('全部展开').click()
+      await nextTick()
+      assert.equal(workspace.querySelector('input[type=checkbox]'), null)
+      assert.equal(button('预览所选账单'), undefined)
+    }
     assert.equal(query.get('date_from'), '2026-11-01')
     assert.equal(query.get('date_to'), '2026-11-30')
     assert.deepEqual([...workspace.querySelectorAll('tbody .line-summary')].map(row => row.querySelector('td:not(:has(input))').textContent), ['2026-11-04', '2026-11-15'])
@@ -546,9 +556,9 @@ test('费用页按选择来源预览出账并生成已出账账单', async () =>
   assert.match(document.querySelector('.billing-preview').textContent,/SO-FEE-61/)
   assert.match(document.querySelector('.billing-preview').textContent,/订单当前地址/)
   const previewRows = document.querySelectorAll('.billing-preview tbody tr')
-  assert.equal(previewRows.length, 2)
-  assert.match(previewRows[1].textContent, /订单：SO-FEE-61/)
-  assert.match(previewRows[1].textContent, /收货地址：订单当前地址/)
+  assert.match(previewRows[0].textContent, /SO-FEE-61.*1 项/)
+  assert.match(previewRows[1].textContent, /订单款项.*100.00.*75.00.*25.00/)
+  assert.match(previewRows[2].textContent, /收货地址：订单当前地址/)
   assert.doesNotMatch(document.querySelector('.billing-preview').textContent, /订单当前收货地址/)
   assert.match(document.querySelector('.billing-preview').textContent,/100\.00/)
   assert.match(document.querySelector('.billing-preview').textContent,/75\.00/)
@@ -2281,4 +2291,139 @@ test('待核价的旧工单先选模板，用试算金额核对差额后允许�
     assert.equal(calls[1].template_id,6)
     assert.deepEqual(calls[1].lines,[{rule_id:21,amount_cents:525}])
   } finally { app.unmount(); document.body.innerHTML='<div id="app"></div>' }
+})
+
+test('履约费用按订单分页和勾选，全选与展开独立，只提交所选来源并按单预览', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const rows = [5, 4, 5, 4].map((id, i) => ({
+    id: 'source-' + i, source_type: i < 2 ? 'order' : 'customer_fee_item', source_id: i < 2 ? id : i + 30,
+    charge_type: i < 2 ? 'order_goods' : 'direct_ship_service', occurred_at: '2026-12-29',
+    receivable_cents: [5200, 25500, 50, 150][i], received_cents: 0, due_cents: [5200, 25500, 50, 150][i],
+    confirmation_status: 'confirmed', source_no: 'SO-' + id, detail: { order_no: 'SO-' + id, order_id: id },
+  }))
+  let params, sources
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname.endsWith('/overview')) return response({ customer_id: 8, capabilities: ['settlement'], operations: {} })
+    if (pathname.endsWith('/billing/unbilled')) {
+      params = searchParams
+      return response({ rows, order_total: 2, fee_total: 4, selectable_total: 4, total: 2, fulfillment_cents: 30900 })
+    }
+    if (pathname.endsWith('/settlements/preview')) {
+      sources = JSON.parse(options.body).sources
+      return response({ fee_items: 2, total_amount_cents: 5250, lines: [rows[0],rows[2]].map(r => ({ ...r, amount_cents:r.due_cents })) })
+    }
+    return response({ rows: [], modes: [] })
+  })
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  await flush()
+  button('费用').click()
+  await flush()
+  assert.equal(params.get('group_orders'), '1')
+  assert.equal(params.get('group_processing'), '1')
+  const workspace = document.querySelector('.billing-workspace')
+  assert.match(workspace.textContent, /2 笔订单.*4 项费用/)
+  const table = workspace.querySelector('.unbilled-table')
+  const all = table.querySelector('thead input')
+  const [first, second] = table.tBodies
+  assert.equal(table.tBodies.length, 2)
+  const order = first.querySelector('input')
+  assert.match(first.textContent, /SO-5.*52.50/)
+  assert.match(second.textContent, /SO-4.*256.50/)
+  assert.ok(button('全部收起').disabled)
+  order.click()
+  await nextTick()
+  assert.ok(all.indeterminate && order.checked)
+  assert.equal(first.rows.length, 1)
+  const expand = button('全部展开')
+  expand.focus()
+  assert.equal(document.activeElement, expand)
+  expand.click()
+  await nextTick()
+  assert.ok(button('全部展开').disabled)
+  assert.equal(table.querySelectorAll('button[aria-expanded="true"]').length, 2)
+  assert.equal(table.querySelectorAll('tbody input:checked').length, 3)
+  first.rows[1].querySelector('input').click()
+  await nextTick()
+  assert.ok(order.indeterminate && all.indeterminate)
+  assert.match(first.rows[0].textContent, /已选 1\/2/)
+  button('全部收起').click()
+  await nextTick()
+  assert.ok(order.indeterminate)
+  assert.equal(table.querySelectorAll('tbody tr').length, 2)
+  assert.match(workspace.textContent, /已选 1 笔订单.*1 项费用.*本次出账.*0.50/)
+  all.click()
+  await nextTick()
+  assert.ok(all.checked && second.querySelector('input').checked)
+  assert.match(workspace.textContent, /本次出账.*309.00/)
+  second.querySelector('input').click()
+  await nextTick()
+  button('预览所选账单').click()
+  await flush()
+  assert.deepEqual(sources.sort((a,b) => a.source_id - b.source_id), [
+    { charge_type: 'order_goods', source_type: 'order', source_id: 5 },
+    { charge_type: 'direct_ship_service', source_type: 'customer_fee_item', source_id: 32 },
+  ])
+  const preview = workspace.querySelector('.billing-preview')
+  assert.equal(document.activeElement, preview)
+  assert.equal(preview.querySelectorAll('tbody').length, 1)
+  assert.match(preview.querySelector('tbody').textContent, /SO-5.*52.50.*订单款项.*52.00.*代发服务费.*0.50/)
+  assert.doesNotMatch(preview.textContent, /SO-4/)
+  order.click()
+  await nextTick()
+  assert.equal(workspace.querySelector('.billing-preview'), null)
+  assert.ok(!all.checked && !all.indeterminate)
+})
+
+test('订单全选只计可出账项，同号加工与独立费用另列，跨页保留勾选', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const goods = { id: 'g', order_id: 8, source_no: 'SO-8', source_id: 8, source_type: 'order', charge_type: 'order_goods',
+    receivable_cents: 500, due_cents: 500, confirmation_status: 'confirmed' }
+  const pending = { ...goods, id: 's', source_id: 10, source_type: 'customer_fee_item', charge_type: 'shipping',
+    confirmation_status: 'pending_billing' }
+  const standalone = { ...pending, id: 'a', order_id: 0, source_id: 77, charge_type: 'other', confirmation_status: 'confirmed' }
+  const work = { ...goods, id: 'p', charge_type: 'purchase_processing', confirmation_status: 'awaiting_completion' }
+  const pages = [[goods, pending, standalone, work], [{ ...goods, id: 'g2', order_id: 9, source_id: 9, source_no: 'SO-9' }]]
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname.endsWith('/overview')) return response({ customer_id: 8, capabilities: ['settlement'], operations: {} })
+    if (pathname.endsWith('/billing/unbilled')) {
+      const page = Number(searchParams.get('page'))
+      return response({ rows: pages[page-1], total: 26, order_total: 24, fee_total: 26, selectable_total: 25, page })
+    }
+    return response({ rows: [], modes: [] })
+  })
+  const app = createApp(component, { customerContextId: 8, viewParams: {tab:'fees'}, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  await flush()
+  const table = document.querySelector('.unbilled-table')
+  const all = table.querySelector('thead input')
+  assert.equal(table.tBodies.length, 3)
+  const first = table.tBodies[0]
+  assert.equal(first.querySelector('.balance').textContent, '5.00')
+  first.querySelector('input').click()
+  button('全部展开').click()
+  await nextTick()
+  assert.ok(first.rows[0].querySelector('input').checked && first.rows[1].querySelector('input').checked)
+  assert.ok(first.rows[2].querySelector('input').disabled && !first.rows[2].querySelector('input').checked)
+  assert.ok(table.tBodies[2].querySelector('input').disabled)
+  assert.ok(all.indeterminate)
+  assert.match(document.querySelector('.order-selection').textContent, /已选 1 笔订单.*1 项费用.*5.00/)
+  button('下一页').click()
+  await flush()
+  assert.ok(!all.checked && !all.indeterminate)
+  assert.doesNotMatch(table.textContent, /SO-8/)
+  all.click()
+  await nextTick()
+  assert.match(document.querySelector('.order-selection').textContent, /已选 2 笔订单.*2 项费用.*10.00/)
+  button('上一页').click()
+  await flush()
+  assert.ok(all.indeterminate)
+  assert.ok(table.tBodies[0].querySelector('input').checked)
+  assert.ok(button('全部收起').disabled)
 })

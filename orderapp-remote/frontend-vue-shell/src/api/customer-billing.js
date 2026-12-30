@@ -13,6 +13,7 @@ function queryString(options = {}) {
   if (['asc', 'desc'].includes(options.orderDateSort)) params.set('order_date_sort', options.orderDateSort)
   if (options.unstamped) params.set('unstamped', '1')
   if (options.groupProcessing) params.set('group_processing','1')
+  if (options.groupOrders) params.set('group_orders', '1')
   const query = params.toString()
   return query ? `?${query}` : ''
 }

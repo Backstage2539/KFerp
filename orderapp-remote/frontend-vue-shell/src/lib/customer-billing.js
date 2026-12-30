@@ -98,3 +98,77 @@ export function billingPartialAllocation(lines, values) {
   if (!allocations.length) throw new Error('请填写至少一条账单明细的收款金额')
   return {actual_cents:total,allocations}
 }
+
+// Order numbers and waybills are display values. A processing job can also
+// reference its sales order, but it has its own selection and billing flow.
+export function billingOrderID(row) {
+  if (row.charge_type === 'processing_work' || row.charge_type === 'purchase_processing') return 0
+  if (Number(row.order_id) > 0) return Number(row.order_id)
+  if (Number(row.detail?.order_id) > 0) return Number(row.detail.order_id)
+  return row.source_type === 'order' && Number(row.source_id) > 0 ? Number(row.source_id) : 0
+}
+
+export function billingSelectionTotals(rows) {
+  const orders = new Set()
+  let cents = 0
+  for (const row of rows) {
+    const id = billingOrderID(row)
+    if (id) orders.add(id)
+    cents += Number(row.due_cents ?? row.amount_cents ?? 0)
+  }
+  return { orders: orders.size, cents }
+}
+
+function orderSummary(id, rows) {
+  const goods = rows.find(row => ['order_goods', 'product'].includes(row.charge_type))
+  const details = rows.map(row => row.detail).filter(Boolean)
+  const primary = goods?.detail || details[0]
+  const number = details.find(d => d.order_no)?.order_no || rows.find(r => r.charge_type !== 'shipping' && r.source_no)?.source_no || '订单 #' + id
+  // Shipment evidence may occur on the goods, service and freight rows.
+  // Keep each distinct record once without changing the fee's own waybill.
+  const shipments = new Map()
+  for (const detail of details) {
+    for (const shipment of detail.shipments || []) {
+      const key = JSON.stringify([shipment.tracking_no, shipment.shipped_at, shipment.settlement_weight_kg])
+      shipments.set(key, shipment)
+    }
+  }
+  const cargo = !primary?.items?.length && details.find(d => d.cargo?.length)
+  const billable = rows.filter(row => !(row.charge_type === 'shipping' && row.confirmation_status === 'pending_billing'))
+  const total = (field, fallback) => billable.reduce((sum, row) => sum + Number(row[field] ?? row[fallback] ?? 0), 0)
+  const statuses = new Set(rows.map(row => row.confirmation_status))
+  return {
+    id: 'billing-order-' + id,
+    order_id: id, orderItems: rows, source_no: number,
+    occurred_at: goods?.occurred_at || rows[0].occurred_at,
+    charge_type: goods?.charge_type || rows[0].charge_type,
+    confirmation_status: statuses.size > 1 ? 'mixed' : rows[0].confirmation_status,
+    receivable_cents: total('receivable_cents'), received_cents: total('received_cents'),
+    due_cents: total('due_cents'), amount_cents: total('amount_cents'),
+    issued_received_cents: total('issued_received_cents', 'received_cents'),
+    detail: primary && {
+      ...primary, order_no: number, order_id: id, shipments: [...shipments.values()],
+      cargo: cargo?.cargo, cargo_source: cargo?.cargo_source,
+    },
+  }
+}
+
+// Only the display is grouped. Keep original rows and their identifiers for
+// filter, selection, preview, issue and export requests.
+export function groupBillingOrderLines(rows) {
+  const groups = new Map()
+  const result = []
+  for (const row of rows) {
+    const id = billingOrderID(row)
+    if (!id) {
+      result.push(row)
+      continue
+    }
+    if (!groups.has(id)) {
+      groups.set(id, [])
+      result.push(id)
+    }
+    groups.get(id).push(row)
+  }
+  return result.map(entry => typeof entry === 'number' ? orderSummary(entry, groups.get(entry)) : entry)
+}
