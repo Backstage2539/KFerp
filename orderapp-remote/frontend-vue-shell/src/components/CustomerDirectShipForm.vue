@@ -128,6 +128,7 @@ async function previewForSubmit() {
 async function submit() {
   if (saving.value) return
   saving.value = true
+  notice.value = ''
   const submittedCustomerID = Number(props.customerId)
   try {
     const checked = await previewForSubmit(); if (!checked) return
@@ -135,7 +136,9 @@ async function submit() {
     const saved = await apiSend(`${baseURL.value}/direct-ship/requests`, { body: { ...command(), freight_protocol:'deferred_freight_v1', price_quote_token: checked.price_quote_token, fee_quote_token: checked.fee_quote_token || checked.fees?.fee_quote_token } })
     if (submittedCustomerID !== Number(props.customerId)) return
     notice.value = `代发订单已提交：${saved.order_no || saved.request_no || saved.id || ''}`
-    clearFormDraft(draftKey()); lines.value = [newLine()]; form.note = ''; requestID.value = newRequestID(); preview.value = null; emit('saved', saved); await loadCatalog()
+    clearFormDraft(draftKey()); lines.value = [newLine()]; form.note = ''; requestID.value = newRequestID(); preview.value = null; emit('saved', saved)
+    // 无库存代发不改变可选库存，下一单仍会重新核价。
+    if (mode.value !== 'on_demand') await loadCatalog()
   } catch (cause) {
     error.value = cause.message || '提交失败'
     saveDraft()

@@ -26,12 +26,20 @@ func (s *Service) EmployeeEntryData(ctx context.Context, part string, customerID
 	return repo.EmployeeEntryData(ctx, part, customerID)
 }
 
-func (s *Service) CustomerOrderCatalog(ctx context.Context, customerID int64, publicationIDs []int64) (OrderFormData, error) {
+// CustomerOrderCatalogQuery is scoped to the customer's bound publications.
+// Only catalogs that offer a choice of processing routes need the full route search.
+type CustomerOrderCatalogQuery struct {
+	CustomerID                int64
+	PublicationIDs            []int64
+	IncludePurchaseProcessing bool
+}
+
+func (s *Service) CustomerOrderCatalog(ctx context.Context, query CustomerOrderCatalogQuery) (OrderFormData, error) {
 	repo, ok := s.repo.(interface {
-		CustomerOrderCatalog(context.Context, int64, []int64) (OrderFormData, error)
+		CustomerOrderCatalog(context.Context, CustomerOrderCatalogQuery) (OrderFormData, error)
 	})
 	if !ok {
 		return OrderFormData{}, fmt.Errorf("customer order catalog unavailable")
 	}
-	return repo.CustomerOrderCatalog(ctx, customerID, publicationIDs)
+	return repo.CustomerOrderCatalog(ctx, query)
 }

@@ -31,7 +31,7 @@ type priceCatalogSales struct {
 	calls int
 }
 
-func (s *priceCatalogSales) CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error) {
+func (s *priceCatalogSales) CustomerOrderCatalog(context.Context, salesapp.CustomerOrderCatalogQuery) (salesapp.OrderFormData, error) {
 	s.calls++
 	return s.form, nil
 }

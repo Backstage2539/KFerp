@@ -877,7 +877,7 @@ function resetCustomerWorkspace() {
  billingView.value='unbilled';billingTotals.value={total_unpaid_cents:0,unbilled_cents:0,issued_cents:0};unbilledCharges.value=[];issuedBills.value=[];selectedBillingSources.value=new Map();billingPreview.value=null;activeBill.value=null;billingFilter.fee_type='';billingFilter.date_from='';billingFilter.date_to='';billingDateMode.value='all';billingSelectableTotal.value=0;billingPage.value=1;billPage.value=1
  billingIdempotencyKey.value='';billPaymentError.value='';billPaymentNotice.value='';billPaymentNeedsRefresh.value=false;billPaymentPrompt.value=null;billPaymentMethod.value='';billPDFSettings.value={seal_asset_id:0,placements:[]};billSeals.value=[];billPDFPages.value=[]
 }
-async function loadAll() {
+async function loadAll(options) {
   const id=normalizedCustomerId.value, sequence=++customerLoadSequence
   if (!id) return
   loading.value = true; error.value = ''; ok.value = ''
@@ -890,16 +890,18 @@ async function loadAll() {
       await loadBillingWorkspace(billingPage.value)
       return
     }
+    const parallelOrders = options?.parallelOrders && activeTab.value === 'dispatch'
     const [overviewData, settingsData] = await Promise.all([
       props.customerAccountActor ? apiGet('/api/customer-processing/portal/fulfillment/overview') : fetchCustomerFulfillmentOverview(id),
       apiGet(props.customerAccountActor ? '/api/customer-processing/portal/direct-ship/settings' : `/api/customer-fulfillment/${id}/settings`).catch(() => null),
+      parallelOrders ? loadFulfillmentOrders(fulfillmentOrdersPage.value) : null,
     ])
     if (sequence!==customerLoadSequence || id!==normalizedCustomerId.value) return
     overview.value=overviewData || {}
     effectiveSettings.value=settingsData
     rememberOverviewCustomer(overviewData)
     if (activeTab.value === 'processingProducts') await loadProcessingProducts()
-    if (['orders','dispatch'].includes(activeTab.value)) await loadFulfillmentOrders(fulfillmentOrdersPage.value)
+    if (!parallelOrders && ['orders','dispatch'].includes(activeTab.value)) await loadFulfillmentOrders(fulfillmentOrdersPage.value)
     if (activeTab.value === 'fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) await loadBillingWorkspace(billingView.value === 'unbilled' ? billingPage.value : billPage.value)
     if (billPaymentNeedsRefresh.value && !error.value) {
       if (activeTab.value !== 'fees' || billingView.value !== 'bills') issuedBills.value = []
@@ -1421,9 +1423,9 @@ const recipientOptionsForOrderEntry = computed(() => {
   }))
 })
 
-function onFulfillmentOrderSaved(data) {
-  ok.value = `订单已创建：${data.order_no || data.order_id || ''}`
-  loadAll()
+function onFulfillmentOrderSaved() {
+  // 表单已显示提交结果，队列不必等概览和设置刷新完毕。
+  loadAll({ parallelOrders: dispatchMode.value === 'on_demand' })
 }
 
 async function onDirectShipCancelled() { closeOrderDetailDrawer(); ok.value = '代发已取消，预订与未结算费用已释放'; await loadAll() }

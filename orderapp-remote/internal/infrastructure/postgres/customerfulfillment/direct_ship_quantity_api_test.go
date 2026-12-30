@@ -53,7 +53,7 @@ func TestDirectShipQuantityTiersPreviewAndSubmitAcrossChannels(t *testing.T) {
 	if err != nil || len(tables) != 1 {
 		t.Fatalf("bindings %+v, error %v", tables, err)
 	}
-	form, err := sales.CustomerOrderCatalog(ctx, 501, []int64{tables[0].ID})
+	form, err := sales.CustomerOrderCatalog(ctx, salesapp.CustomerOrderCatalogQuery{CustomerID: 501, PublicationIDs: []int64{tables[0].ID}})
 	if err != nil || len(form.BeanListVersionOptions) == 0 {
 		t.Fatalf("catalog options %+v, error %v", form.BeanListVersionOptions, err)
 	}

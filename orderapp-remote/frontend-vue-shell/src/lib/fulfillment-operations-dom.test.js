@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else if (name === 'PDFStampPreview') {
@@ -162,6 +162,59 @@ test('库存代发显示客户绑定仓名称和类型，缺名时保留可辨�
     document.body.innerHTML = '<div id="app"></div>'
   }
 })
+test('无库存代发提交后立即刷新当前队列，慢概览返回时不重复加载或覆盖新筛选', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  let saved = false, release
+  const overviewGate = new Promise(resolve => { release = resolve })
+  const calls = []
+  const order = { id: 42, order_no: 'SO-42', fulfillment_mode: 'on_demand' }
+  t.mock.method(globalThis, 'fetch', async raw => {
+    const { pathname, searchParams } = new URL(raw)
+    const endpoint = pathname.split('/').at(-1)
+    if (saved) calls.push(endpoint === 'orders' ? searchParams.get('fulfillment_queue') : endpoint)
+    if (endpoint === 'overview') {
+      if (saved) await overviewGate
+      return response({ customer_id: 8, customer_name: saved ? '刷新后客户' : '测试客户', capabilities: ['direct_ship'] })
+    }
+    if (endpoint === 'settings') return response({ modes: sampleModes })
+    if (endpoint === 'orders') return response({ rows: saved && searchParams.get('fulfillment_queue') === 'dispatch' ? [order] : [] })
+    if (endpoint === 'catalog') return response({ product_families: [{ parent_product_id: 10, name: '测试咖啡', specs: [{ product_id: 10, bom_spec_id: 12, bom_variant_id: 13, spec_name: '454g' }] }] })
+    if (endpoint === 'recipient-addresses') return response({ rows: [{ id: 1, recipient_name: '测试收件人', phone: '13800000000', detail_address: '测试地址' }] })
+    if (endpoint === 'shipping-regions') return response({ regions: [{ level: 1, code: '53' }] })
+    if (endpoint === 'preview') return response({ can_submit: true, price_quote_token: 'price', fee_quote_token: 'fee' })
+    if (endpoint === 'requests') { saved = true; return response(order) }
+    throw new Error('unexpected ' + pathname)
+  })
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.mount('#app')
+  t.after(async () => { release(); await flush(); app.unmount() })
+  await flush()
+  button('代发').click()
+  await flush()
+  button('无库存代发').click()
+  await flush()
+  document.querySelector('.address-book-button').click()
+  await flush()
+  button('使用地址').click()
+  document.querySelector('.entry-grid [role=combobox]').click()
+  await flush()
+  document.querySelector('.entry-grid [role=option]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await flush()
+  button('提交代发订单').click()
+  await flush()
+  assert.match(document.querySelector('.notice').textContent, /SO-42/)
+  assert.equal(document.querySelector('.ok.workspace-message'), null)
+  assert.ok(button('SO-42'), '概览未返回时应已看到新订单')
+  assert.deepEqual([...calls].sort(), ['dispatch', 'overview', 'settings'])
+  button('待发货').click()
+  await flush()
+  release()
+  await flush()
+  assert.match(document.querySelector('.workspace-subtitle').textContent, /刷新后客户/)
+  assert.equal(button('SO-42'), undefined)
+  assert.deepEqual(calls.slice(3), ['pending_shipment'])
+})
+
 test('未出账每笔默认只显示一行，同单不同费用可单独展开，切页收起且不改变勾选', async () => {
   const { component } = await loadComponent('../components/BillingLineTable.vue')
   const goods = {
