@@ -1,3 +1,10 @@
+### PR-873-STOCK-BILL-FREIGHT
+
+- 分支 codex/bill-dispatch-details-1231，Van 验收。库存代发的费用展开和导出只展示收货地址、订单货物名称及规格，原单已计运费只收一次。
+- DEV-PR873-DISPLAY 验证库存代发、现做现发、留厂、历史快照与导出。DEV-PR873-FREIGHT 验证订单运费的账单收款和撤销。
+- 验证 TestStockDispatchBillDocument、TestStockDispatchBillMode、TestIssuedOrderShippingPaymentAndReversal、账单下载接口和 Vue 费用展开。目标为正式 ERP，保留微信小程序。见 orderapp-remote/docs/acceptance/2026-12-31-stock-bill-freight.md。
+- 已通过独立 PostgreSQL 的 13 项账单与收款测试、2,476 项 Vue 测试及 Vite 构建。正式更正前后核对原运费、收款、分类合计和客户文件。
+
 ### PR-872-BILL-ORDER-GROUPS
 
 - 分支 codex/bill-order-groups-1230，Van 验收。按确认的交互原型归集履约未出账及账单导出。

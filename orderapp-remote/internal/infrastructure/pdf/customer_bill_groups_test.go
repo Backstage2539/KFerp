@@ -116,3 +116,65 @@ func TestCustomerBillShipmentReferencesOncePerOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerBillStockDispatchShowsOnlyAddressAndCargo(t *testing.T) {
+	gofpdf.SetDefaultCompression(false)
+	defer gofpdf.SetDefaultCompression(true)
+	d := app.BillingLineDetail{
+		FulfillmentMode: "stock", OrderID: 9, OrderNo: "SO-STOCK", ReceiverAddress: "示例门店", ReceiverAddressSource: "订单当前收货地址",
+		InformationSource: "原单当前信息", CargoSource: "原单当前信息",
+		Cargo:     []app.BillingCargoItem{{Name: "示例拼配", Spec: "454g", Quantity: "24", Unit: "袋"}},
+		Shipments: []app.AccountShipment{{TrackingNo: "TEST-TRACK", ShippedAt: "12:34", SettlementWeightKG: "11.37"}},
+	}
+	goods, service, shipping := d, d, d
+	goods.ChargeType, service.ChargeType, shipping.ChargeType = "order_goods", "direct_ship_service", "shipping"
+	goods.Cargo = nil
+	goods.Items = []app.AccountOrderItem{{Name: "示例拼配", Spec: "454g", Quantity: "24", Unit: "袋", UnitPrice: "43.00", LineTotal: "1032.00"}}
+	service.Shipments = []app.AccountShipment{{TrackingNo: "OTHER-TRACK", ShippedAt: "12:35"}}
+	bill := app.BillingBill{Status: "confirmed", CustomerName: "示例客户", IssuedAt: "2026-12-30", DueAmountCents: 3010, AdjustmentCents: 103200, SettlementResult: app.SettlementResult{
+		SettlementNo: "BILL-TEST", PeriodFrom: "2026-12-27", PeriodTo: "2026-12-27", TotalAmountCents: 106210, ReceivableCents: 3010, FeeItems: 3,
+		Lines: []app.SettlementLineSummary{
+			{ChargeType: goods.ChargeType, SourceType: "order", SourceID: 9, SourceNo: d.OrderNo, OccurredAt: "2026-12-27", Detail: &goods, AmountCents: 103200, AdjustmentCents: 103200},
+			{ChargeType: service.ChargeType, SourceType: "customer_fee_item", SourceID: 11, SourceNo: d.OrderNo, OccurredAt: "2026-12-27", Description: "库存代发 · 24 份", Detail: &service, AmountCents: 300, ReceivableCents: 300, DueCents: 300},
+			{ChargeType: shipping.ChargeType, SourceType: "customer_fee_item", SourceID: 12, SourceNo: "TEST-TRACK\nLEGACY-TRACK", OccurredAt: "2026-12-27", Detail: &shipping, AmountCents: 2710, ReceivableCents: 2710, DueCents: 2710},
+		},
+	}}
+	data, err := RenderCustomerBill(bill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"SO-STOCK", "收货地址", "示例门店", "订单货物", "示例拼配", "454g", "代发服务费", "运费", "27.10", "3.00", "30.10"} {
+		if billPDFTextCount(t, data, label) == 0 {
+			t.Errorf("missing %q", label)
+		}
+	}
+	for _, label := range []string{"订单款项", "订单优惠", "发货时间", "信息来源", "原单当前信息", "运单号", "寄件重量", "TRACK", "11.37", "12:34", "数量", "24袋", "24 份", "单价", "43.00", "1032.00", "1062.10"} {
+		if billPDFTextCount(t, data, label) != 0 {
+			t.Errorf("stock dispatch includes %q", label)
+		}
+	}
+	if len(bill.Lines) != 3 || len(shipping.Shipments) != 1 || len(goods.Items) != 1 {
+		t.Fatal("modified source bill")
+	}
+}
+
+func TestCustomerBillStockWithoutShipmentDoesNotHideOtherOrders(t *testing.T) {
+	gofpdf.SetDefaultCompression(false)
+	defer gofpdf.SetDefaultCompression(true)
+	bill := groupedCustomerBill()
+	bill.Lines = append(bill.Lines, app.SettlementLineSummary{
+		ChargeType: "direct_ship_service", SourceNo: "SO-STOCK", AmountCents: 200, ReceivableCents: 200, DueCents: 200,
+		Detail: &app.BillingLineDetail{FulfillmentMode: "stock", OrderID: 6, OrderNo: "SO-STOCK", ReceiverAddress: "第三门店",
+			Cargo: []app.BillingCargoItem{{Name: "发货样品", Spec: "150g", Quantity: "13", Unit: "袋"}}},
+	})
+	bill.TotalAmountCents, bill.ReceivableCents, bill.DueAmountCents = 31100, 31100, 31100
+	data, err := RenderCustomerBill(bill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, want := range map[string]int{"发货时间": 2, "商品": 2, "单价": 2, "订单优惠": 2, "第三门店": 1, "发货样品": 1, "13袋": 0, "150g": 1} {
+		if got := billPDFTextCount(t, data, label); got != want {
+			t.Errorf("PDF contains %q %d times, want %d", label, got, want)
+		}
+	}
+}

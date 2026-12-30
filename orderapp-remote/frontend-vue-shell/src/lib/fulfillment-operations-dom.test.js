@@ -2277,6 +2277,49 @@ test('已出账日期排序同步导出、PDF 预览和竖版印章，缺日期�
   assert.deepEqual(numbers(), ['SF-2','SF-1','SF-3','SO-0'])
 })
 
+for (const mode of ['unbilled', 'preview', 'issued']) test(mode + ' 库存代发明细只列地址和货物名称规格，费用仍单列', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const detail = {
+    order_id: 5, order_no: 'SO-5', fulfillment_mode: 'stock', receiver_address: '测试地址',
+    shipments: [{ tracking_no: 'SF-5', shipped_at: '2026-12-27', settlement_weight_kg: '11' }],
+    discount_cents: 100, other_fee_cents: 500, other_fee_note: '礼盒',
+    items: [{ item_name: '历史拼配', spec: '227g', qty: '24', unit: '袋', unit_price: '43.00', line_total: '1032.00' }],
+  }
+  const service = { mode: 'stock', fixed_fee_cents: 300, service_fee_cents: 300, pricing_source: 'current' }
+  const lines = [
+    { id: 1, charge_type: 'order_goods', source_type: 'order', source_no: 'SO-5', detail, adjustment_cents: 103200 },
+    { id: 2, charge_type: 'direct_ship_service', source_type: 'customer_fee_item', source_no: 'SO-5',
+      receivable_cents: 300, amount_cents: 300, due_cents: 300, service_fee: service,
+      detail: { ...detail, service_fee: service, cargo: [
+        { name: '春日（454g袋装）', spec: '454g袋装', quantity: '24', unit: '袋' },
+        { name: '日晒', spec: '100g', quantity: '4', unit: '袋' },
+      ] } },
+    { id: 3, charge_type: 'shipping', source_type: 'customer_fee_item', source_no: 'SF-5', detail },
+  ]
+  const app = createApp(component, { mode, lines, chargeTypeLabel: type => type })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  if (mode !== 'preview') {
+    for (const toggle of document.querySelectorAll('.billing-table button[aria-expanded]')) toggle.click()
+    await nextTick()
+  }
+  const table = document.querySelector('.billing-table')
+  const rows = [...table.querySelectorAll('.line-detail')]
+  assert.equal(rows.length, mode === 'issued' ? 3 : 1)
+  if (mode === 'issued') {
+    assert.match(rows[0].textContent, /收货地址：测试地址.*订单货物.*历史拼配.*227g/)
+    assert.match(table.querySelector('.line-summary').textContent, /已冲减 ¥1032.00/)
+  }
+  const cargo = rows[mode === 'issued' ? 1 : 0].textContent
+  assert.match(cargo, /收货地址：测试地址.*订单货物.*春日（454g袋装）.*日晒.*100g/)
+  assert.doesNotMatch(cargo, /历史拼配|454g.*454g/)
+  for (const row of rows) {
+    assert.doesNotMatch(row.textContent, /数量|24袋|4袋|单价|43.00|金额|1032.00|优惠|礼盒|发货时间|运单号|SF-5|寄件重量|固定费|¥/)
+  }
+  assert.match(table.textContent, /direct_ship_service.*3\.00/)
+  for (const fee of table.querySelectorAll('.order-fee')) assert.doesNotMatch(fee.textContent, /运单号|SF-5|固定费/)
+})
+
 test('出账预览展示代发订单货物，商品名已含完整规格时不重复、不展示货物金额', async t => {
   const { component } = await loadComponent('../components/BillingLineTable.vue')
   const lines = [{ id: 7, charge_type: 'shipping', source_no:'SF-7', detail: {

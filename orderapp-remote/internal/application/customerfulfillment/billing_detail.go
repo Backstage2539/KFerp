@@ -17,6 +17,7 @@ type BillingCargoItem struct {
 
 // BillingLineDetail explains one existing receivable; it never creates another charge.
 type BillingLineDetail struct {
+	FulfillmentMode       string             `json:"fulfillment_mode,omitempty"`
 	ServiceFee            *BillingServiceFee `json:"service_fee,omitempty"`
 	OrderID               int64              `json:"order_id,omitempty"`
 	OrderNo               string             `json:"order_no,omitempty"`
@@ -101,6 +102,9 @@ func billingTextValue(s string) string {
 
 // BillingDetailText is shared by document renderers and contains no new charges.
 func BillingDetailText(detail BillingLineDetail) []string {
+	if detail.FulfillmentMode == "stock" {
+		return append([]string{"收货地址：" + billingTextValue(detail.ReceiverAddress)}, BillingItemDetailText(detail)...)
+	}
 	lines := []string{fmt.Sprintf("订单：%s（%s）", billingTextValue(detail.OrderNo), billingTextValue(detail.InformationSource))}
 	if detail.OrderID > 0 {
 		lines = append(lines, fmt.Sprintf("收货地址：%s", billingTextValue(detail.ReceiverAddress)))
@@ -118,16 +122,27 @@ func BillingDetailText(detail BillingLineDetail) []string {
 // BillingCargoText keeps the origin of a historical lookup separate from
 // the source of the frozen fee, address and shipment details.
 func BillingCargoText(detail BillingLineDetail) string {
+	if detail.FulfillmentMode == "stock" && len(detail.Cargo) == 0 {
+		// A converted sale may predate the separate cargo snapshot.
+		detail.Cargo = make([]BillingCargoItem, 0, len(detail.Items))
+		for _, item := range detail.Items {
+			detail.Cargo = append(detail.Cargo, BillingCargoItem{Name: item.Name, Spec: item.Spec})
+		}
+	}
 	parts := make([]string, 0, len(detail.Cargo))
 	for _, item := range detail.Cargo {
 		name, spec := billingTextValue(strings.TrimSpace(item.Name)), strings.TrimSpace(item.Spec)
 		if spec != "" && !strings.Contains(name, spec) {
 			name += " " + spec
 		}
+		if detail.FulfillmentMode == "stock" {
+			parts = append(parts, name)
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("%s × %s%s", name, billingTextValue(item.Quantity), item.Unit))
 	}
 	text := strings.Join(parts, "、")
-	if text != "" && detail.CargoSource == "原单当前信息" {
+	if detail.FulfillmentMode != "stock" && text != "" && detail.CargoSource == "原单当前信息" {
 		text += "（原单当前信息）"
 	}
 	return text
@@ -136,6 +151,9 @@ func BillingCargoText(detail BillingLineDetail) string {
 // BillingItemDetailText formats goods, discounts and additional fees without
 // repeating the order and shipping fields placed separately in the table.
 func BillingItemDetailText(detail BillingLineDetail) []string {
+	if detail.FulfillmentMode == "stock" {
+		return []string{"订单货物：" + billingTextValue(BillingCargoText(detail))}
+	}
 	var lines []string
 	if cargo := BillingCargoText(detail); cargo != "" {
 		lines = append(lines, "订单货物："+cargo)

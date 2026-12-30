@@ -133,7 +133,8 @@ function orderSummary(id, rows) {
       shipments.set(key, shipment)
     }
   }
-  const cargo = !primary?.items?.length && details.find(d => d.cargo?.length)
+  // Stock dispatches describe cargo even when a historical goods line also carries prices.
+  const cargo = (primary?.fulfillment_mode === 'stock' || !primary?.items?.length) && details.find(d => d.cargo?.length)
   const billable = rows.filter(row => !(row.charge_type === 'shipping' && row.confirmation_status === 'pending_billing'))
   const total = (field, fallback) => billable.reduce((sum, row) => sum + Number(row[field] ?? row[fallback] ?? 0), 0)
   const statuses = new Set(rows.map(row => row.confirmation_status))

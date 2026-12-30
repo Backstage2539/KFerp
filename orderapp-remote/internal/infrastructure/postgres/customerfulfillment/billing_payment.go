@@ -189,7 +189,7 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 		}
 		ids := make(map[int64]bool)
 		for _, line := range lines {
-			if line.ChargeType == "order_goods" && line.SourceType == "order" {
+			if line.SourceType == "order" && (line.ChargeType == "order_goods" || line.ChargeType == "shipping") {
 				ids[line.SourceID] = true
 			}
 		}
@@ -243,7 +243,8 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 			return app.BillingBill{}, fmt.Errorf("部分收款须明确分配到账单明细")
 		}
 		lineAllocations := make([]app.BillingPaymentLineAllocation, 0, len(currentBill.Lines))
-		due := make(map[int64]int64)
+		goodsDueByOrder := make(map[int64]int64)
+		shippingDueByOrder := make(map[int64]int64)
 		for _, line := range currentBill.Lines {
 			amount := line.DueCents
 			if len(cmd.Allocations) > 0 {
@@ -256,8 +257,13 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 			if amount > 0 {
 				lineAllocations = append(lineAllocations, app.BillingPaymentLineAllocation{LineID: line.ID, AmountCents: amount})
 			}
-			if line.ChargeType == "order_goods" && line.SourceType == "order" {
-				due[line.SourceID] += amount
+			if line.SourceType == "order" {
+				switch line.ChargeType {
+				case "order_goods":
+					goodsDueByOrder[line.SourceID] += amount
+				case "shipping":
+					shippingDueByOrder[line.SourceID] += amount
+				}
 			}
 		}
 		if len(selected) > 0 {
@@ -267,7 +273,8 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 		for i := range allocs {
 			a := &allocs[i]
 			a.Before = snapshots[a.OrderID]
-			a.Amount = due[a.OrderID]
+			goodsAdd, shippingAdd := goodsDueByOrder[a.OrderID], shippingDueByOrder[a.OrderID]
+			a.Amount = goodsAdd + shippingAdd
 			a.After = a.Before
 			if a.Amount == 0 {
 				continue
@@ -285,8 +292,11 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 			if goods < 0 || shipping < 0 || effective+a.Amount > a.Before.Total || a.Before.Total < 0 {
 				return app.BillingBill{}, fmt.Errorf("订单收款或应收金额已变化，请核对")
 			}
-			a.After.Goods = goods + a.Amount
-			a.After.ShippingPaid = shipping
+			if shippingAdd > 0 && shipping+shippingAdd > a.Before.Shipping {
+				return app.BillingBill{}, fmt.Errorf("订单运费待收已变化，请刷新核对")
+			}
+			a.After.Goods = goods + goodsAdd
+			a.After.ShippingPaid = shipping + shippingAdd
 			if strings.TrimSpace(a.After.Method) == "" {
 				a.After.Method = strings.TrimSpace(cmd.PaymentMethod)
 			}
@@ -334,11 +344,17 @@ func (r *Repository) ChangeBillingPayment(ctx context.Context, cmd app.BillingPa
 			if e != nil {
 				return app.BillingBill{}, e
 			}
-			receiptID, receiptNo, receiptDate, e := receipts.RecordTx(ctx, tx, r.schema, receipts.Receipt{CustomerID: cmd.CustomerID, SourceType: "billing_payment", SourceID: paymentID, ActualCents: actual, ReceivableCents: currentBill.TotalAmountCents, ReceiptDate: cmd.ReceiptDate, Method: cmd.PaymentMethod, Actor: cmd.Actor, Allocations: receiptAllocations})
+			receivable := currentBill.TotalAmountCents
+			if len(shippingDueByOrder) > 0 && currentBill.AdjustmentCents > 0 {
+				// A corrected original-freight bill keeps the original goods
+				// snapshot internally. Report the net bill on its receipt.
+				receivable = currentBill.ReceivedCents + currentBill.DueAmountCents
+			}
+			receiptID, receiptNo, receiptDate, e := receipts.RecordTx(ctx, tx, r.schema, receipts.Receipt{CustomerID: cmd.CustomerID, SourceType: "billing_payment", SourceID: paymentID, ActualCents: actual, ReceivableCents: receivable, ReceiptDate: cmd.ReceiptDate, Method: cmd.PaymentMethod, Actor: cmd.Actor, Allocations: receiptAllocations})
 			if e != nil {
 				return app.BillingBill{}, e
 			}
-			if e = messagepg.RecordBusinessEvent(ctx, tx, r.schema, "receipt_received", fmt.Sprintf("receipt_received:%d", receiptID), 0, cmd.CustomerID, map[string]any{"receipt_id": receiptID, "receipt_no": receiptNo, "receipt_date": receiptDate, "amount_cents": actual, "receivable_cents": currentBill.TotalAmountCents, "bill_id": cmd.BatchID}); e != nil {
+			if e = messagepg.RecordBusinessEvent(ctx, tx, r.schema, "receipt_received", fmt.Sprintf("receipt_received:%d", receiptID), 0, cmd.CustomerID, map[string]any{"receipt_id": receiptID, "receipt_no": receiptNo, "receipt_date": receiptDate, "amount_cents": actual, "receivable_cents": receivable, "bill_id": cmd.BatchID}); e != nil {
 				return app.BillingBill{}, e
 			}
 		}
