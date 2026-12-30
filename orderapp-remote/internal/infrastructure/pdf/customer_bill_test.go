@@ -179,7 +179,13 @@ func TestCustomerBillCreditDoesNotLookLikePayment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"当前应收", "原出账", "冲减金额", "1152.00", "2188.10", "1036.10"} {
+	// The original amount remains in its own column, never repeated as a credit.
+	for label, want := range map[string]int{"冲减": 0, "1152.00": 1, "2188.10": 1, "1036.10": 3} {
+		if got := billPDFTextCount(t, data, label); got != want {
+			t.Errorf("statement contains %q %d times, want %d", label, got, want)
+		}
+	}
+	for _, label := range []string{"当前应收", "原出账", "出账后已收", "当前未收"} {
 		if !bytes.Contains(data, billPDFText(t, label)) {
 			t.Errorf("missing %q", label)
 		}

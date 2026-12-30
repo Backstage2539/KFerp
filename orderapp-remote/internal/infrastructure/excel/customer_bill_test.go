@@ -180,10 +180,10 @@ func TestRenderCustomerBillCreditKeepsOriginalAmountAndCash(t *testing.T) {
 	}
 	defer book.Close()
 	for cell, want := range map[string]string{
-		"B4": "1047.5", "F4": "0", "H4": "15.5", "I4": "冲减合计", "J4": "1032",
-		"N8": "订单货物", "O8": "冲减（元）",
-		"E9": "0", "F9": "1032", "H9": "0", "I9": "0", "O9": "1032",
-		"E10": "15.5", "I10": "15.5", "O10": "0",
+		"B4": "1047.5", "F4": "0", "H4": "15.5", "I4": "", "J4": "",
+		"N8": "订单货物", "O8": "",
+		"E9": "0", "F9": "1032", "H9": "0", "I9": "0", "O9": "",
+		"E10": "15.5", "I10": "15.5", "O10": "",
 	} {
 		if got, err := book.GetCellValue("费用明细", cell); err != nil || got != want {
 			t.Errorf("费用明细 %s=%q want %q err=%v", cell, got, want, err)

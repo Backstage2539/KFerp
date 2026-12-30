@@ -239,7 +239,7 @@ func (r *Repository) resolveRow(ctx context.Context, tx pgx.Tx, carrier int64, v
 	if e != nil {
 		return v, e
 	}
-	decision, e := domain.ConfirmActualReceivable(domain.ActualReceivableInput{Actual: v.ActualCents, Surcharge: state.Surcharge, Current: state.Current, Paid: state.Paid, Free: state.Free, UnknownPayment: state.Unknown})
+	decision, e := state.confirmActual(v.ActualCents)
 	if e != nil {
 		v.Error = e.Error()
 		return v, nil
