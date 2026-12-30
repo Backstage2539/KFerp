@@ -107,11 +107,13 @@
                 <slot v-if="selected" name="select" :line="fee" :order-number="line.source_no" />
                 <div>
                   <strong>{{ chargeTypeLabel(fee.charge_type) }}</strong>
-                  <span v-if="fee.charge_type === 'shipping'">运单号 {{ fee.source_no || '未记录' }}</span>
-                  <span v-if="fee.description && fee.description !== chargeTypeLabel(fee.charge_type)">{{ fee.description }}</span>
-                  <BillingServiceFeeBasis v-if="serviceFee(fee)" :mode="mode" :line="fee" :fee="serviceFee(fee)" />
-                  <span v-else-if="mode === 'unbilled' && fee.charge_type === 'direct_ship_service'">原单未记录计费依据，请核对</span>
-                  <span v-if="mode === 'preview' && fee.adjustment_cents">订单处理调整 ¥{{ moneyFromCents(-fee.adjustment_cents) }}</span>
+                  <template v-if="line.detail?.fulfillment_mode !== 'stock'">
+                    <span v-if="fee.charge_type === 'shipping'">运单号 {{ fee.source_no || '未记录' }}</span>
+                    <span v-if="fee.description && fee.description !== chargeTypeLabel(fee.charge_type)">{{ fee.description }}</span>
+                    <BillingServiceFeeBasis v-if="serviceFee(fee)" :mode="mode" :line="fee" :fee="serviceFee(fee)" />
+                    <span v-else-if="mode === 'unbilled' && fee.charge_type === 'direct_ship_service'">原单未记录计费依据，请核对</span>
+                    <span v-if="mode === 'preview' && fee.adjustment_cents">订单处理调整 ¥{{ moneyFromCents(-fee.adjustment_cents) }}</span>
+                  </template>
                 </div>
               </div>
             </td>
@@ -130,7 +132,18 @@
         </template>
         <tr v-if="(mode === 'preview' || expanded.has(line)) && (!line.orderItems || line.detail)"
             :id="line.orderItems ? undefined : `${detailId}-${index}`" class="line-detail" :class="{ 'order-detail': line.orderItems }">
-          <td :colspan="mode === 'unbilled' ? ($slots.select ? 9 : 8) : 7">
+          <td v-if="line.detail?.fulfillment_mode === 'stock'" :colspan="detailColumns($slots.select)">
+            <div>收货地址：{{ line.detail.receiver_address || '未记录' }}</div>
+            <div class="order-cargo">
+              <strong>订单货物</strong>
+              <span v-if="!line.detail.cargo?.length && !line.detail.items?.length">未记录</span>
+              <div v-for="(item, i) in dispatchCargo(line.detail)" :key="i" class="product">
+                <span>{{ item.name || '未记录' }}</span>
+                <span v-if="!item.spec || !item.name?.includes(item.spec)">{{ item.spec || '规格未记录' }}</span>
+              </div>
+            </div>
+          </td>
+          <td v-else :colspan="detailColumns($slots.select)">
             <div v-if="mode === 'issued'" class="fee-basis">
               <span>{{ line.adjustment_cents ? '调整后应收' : '应收' }} ¥{{ moneyFromCents(line.receivable_cents) }}</span>
               <span>出账前已收 ¥{{ moneyFromCents(line.issued_received_cents) }}</span>
@@ -240,6 +253,15 @@ const selections = computed(() => {
   }
   return states
 })
+
+function detailColumns(select) {
+  return props.mode === 'unbilled' ? (select ? 9 : 8) : 7
+}
+
+function dispatchCargo(detail) {
+  if (detail.cargo?.length) return detail.cargo
+  return detail.items?.map(item => ({ name: item.item_name, spec: item.spec }))
+}
 
 function feeNames(line) {
   const names = line.orderItems.map(row => {

@@ -82,3 +82,108 @@ func TestStockShipBillGoodsOnlyCredit(t *testing.T) {
 		t.Fatalf("unbilled goods %+v %v", page.Rows, err)
 	}
 }
+
+func TestIssuedOrderShippingPaymentAndReversal(t *testing.T) {
+	ctx := context.Background()
+	pool, s := newMiniDirectShipTestDB(t)
+	seedMiniDirectShipStock(t, pool, s)
+	repo := NewRepository(pool, s)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, fmt.Sprintf(sql, s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// This historical order has a fully credited goods line. The corrected
+	// bill references its original shipping charge, never a second fee.
+	exec(`
+ ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS finance_actual_cents bigint;
+ INSERT INTO %[1]s.orders(id,order_no,customer_id,order_date,portal_service_code,fulfillment_mode,total_amount,shipping_amount,grand_total,resolution_credit_cents,resolution_payment_tracked,pay_status_id) VALUES
+ (78001,'TEST-SHIP',501,'2026-12-27','direct_ship','stock',1032,27.10,1059.10,103200,true,(SELECT id FROM %[1]s.pay_statuses WHERE name='未付款' LIMIT 1));
+ INSERT INTO %[1]s.customer_settlement_batches(id,customer_id,settlement_no,period_from,period_to,status,total_amount,confirmed_at) VALUES
+ (87001,501,'TEST-CB','2026-12-01','2026-12-31','confirmed',2263.20,now());
+ INSERT INTO %[1]s.customer_settlement_lines(id,customer_id,settlement_batch_id,charge_type,source_type,source_id,occurred_at,receivable_cents,amount_cents,due_cents,settlement_status) VALUES
+ (81001,501,87001,'order_goods','order',78001,'2026-12-27',103200,103200,103200,'confirmed'),
+ (81002,501,87001,'shipping','order',78001,'2026-12-27',2710,2710,2710,'confirmed'),
+ (81003,501,87001,'direct_ship_service','customer_fee_item',78002,'2026-12-26',120410,120410,120410,'confirmed');
+ `)
+	exec(`INSERT INTO %[1]s.order_resolution_requests(id,order_id,idempotency_key,status,applied,request_hash,command_json,plan_json,actor) VALUES(82001,78001,'test-shipping-credit','completed',true,'test','{}','{}','test');
+ INSERT INTO %[1]s.order_resolution_billing_adjustments(request_id,line_id,credit_cents,posting_date,actor) VALUES(82001,81001,103200,'2026-12-30','test')`)
+	check := func(wantDue, wantShip int64) app.BillingBill {
+		t.Helper()
+		b, err := repo.GetIssuedBill(ctx, 501, 87001)
+		if err != nil || b.DueAmountCents != wantDue || b.ReceivedCents != 123120-wantDue {
+			t.Fatalf("bill due=%d received=%d, expected due=%d err=%v", b.DueAmountCents, b.ReceivedCents, wantDue, err)
+		}
+		for _, line := range b.Lines {
+			if (line.ID == 81001 && (line.ReceivedCents != 0 || line.DueCents != 0)) || (line.ID == 81002 && (line.ReceivedCents != wantShip || line.DueCents != 2710-wantShip)) {
+				t.Fatalf("bad line %d received=%d due=%d", line.ID, line.ReceivedCents, line.DueCents)
+			}
+		}
+		return b
+	}
+	pay := func(b app.BillingBill, key string) app.BillingPaymentCommand {
+		return app.BillingPaymentCommand{CustomerID: 501, BatchID: 87001, Action: "pay", Actor: "test", IdempotencyKey: key, ExpectedDueAmountCents: &b.DueAmountCents, ExpectedPaymentRevision: &b.PaymentRevision, PaymentMethod: "微信", ReceiptDate: "2026-11-10"}
+	}
+	order := func(want int64) {
+		t.Helper()
+		var total, goods, shipping int64
+		if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT round(prepayment_amount*100)::bigint,round(payment_goods_amount*100)::bigint,round(payment_shipping_amount*100)::bigint FROM %s.orders WHERE id=78001", s)).Scan(&total, &goods, &shipping); err != nil || goods != 0 || total != want || shipping != want {
+			t.Fatalf("order got total=%d goods=%d shipping=%d, want shipping=%d err=%v", total, goods, shipping, want, err)
+		}
+	}
+	receipt := func(wantTotal, wantShipping int64) {
+		t.Helper()
+		var count int
+		var actual, receivable, shipping int64
+		err := pool.QueryRow(ctx, fmt.Sprintf(`
+			SELECT count(*),coalesce(sum(r.actual_cents),0),coalesce(sum(r.receivable_cents),0),coalesce(sum(a.amount_cents),0)
+			FROM %[1]s.cash_receipts r
+			LEFT JOIN %[1]s.customer_settlement_payment_line_allocations a ON a.payment_id=r.source_id AND a.line_id=81002
+			WHERE r.source_type='billing_payment' AND r.reversed_at IS NULL AND r.customer_id=501`, s)).
+			Scan(&count, &actual, &receivable, &shipping)
+		if err != nil || count != 1 || actual != wantTotal || receivable != 123120 || shipping != wantShipping {
+			t.Fatalf("receipt count=%d actual=%d receivable=%d shipping=%d err=%v", count, actual, receivable, shipping, err)
+		}
+	}
+	initial := check(123120, 0)
+	cmd := pay(initial, "original")
+	if _, err := repo.ChangeBillingPayment(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	order(2710)
+	paid := check(0, 2710)
+	if _, err := repo.ChangeBillingPayment(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ChangeBillingPayment(ctx, pay(initial, "stale")); err == nil {
+		t.Fatal("accepted stale payment")
+	}
+	receipt(123120, 2710)
+	reverse := app.BillingPaymentCommand{CustomerID: 501, BatchID: 87001, Action: "reverse", Actor: "test", IdempotencyKey: "reverse", ExpectedDueAmountCents: &paid.DueAmountCents, ExpectedPaymentRevision: &paid.PaymentRevision}
+	if _, err := repo.ChangeBillingPayment(ctx, reverse); err != nil {
+		t.Fatal(err)
+	}
+	order(0)
+	restored := check(123120, 0)
+	exec(`UPDATE %[1]s.orders SET payment_shipping_amount=10,prepayment_amount=10 WHERE id=78001`)
+	partial := check(122120, 1000)
+	if _, err := repo.ChangeBillingPayment(ctx, pay(restored, "stale2")); err == nil {
+		t.Fatal("double charged order-level receipt")
+	}
+	if _, err := repo.ChangeBillingPayment(ctx, pay(partial, "remainder")); err != nil {
+		t.Fatal(err)
+	}
+	order(2710)
+	paid = check(0, 2710)
+	receipt(122120, 1710)
+	reverse.ExpectedPaymentRevision = &paid.PaymentRevision
+	reverse.IdempotencyKey = "restore-partial"
+	if _, err := repo.ChangeBillingPayment(ctx, reverse); err != nil {
+		t.Fatal(err)
+	}
+	order(1000)
+	check(122120, 1000)
+	exec(`UPDATE %[1]s.orders SET finance_actual_cents=2710 WHERE id=78001`)
+	check(120410, 2710)
+}

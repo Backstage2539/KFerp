@@ -156,3 +156,67 @@ func TestCustomerBillOrderSheetLongProductsRemainReadable(t *testing.T) {
 		t.Errorf("missing provenance or product rows: %s", labels.String())
 	}
 }
+
+func TestCustomerBillStockDispatchAcrossSheets(t *testing.T) {
+	d := app.BillingLineDetail{
+		FulfillmentMode: "stock", OrderID: 9, OrderNo: "SO-STOCK", ReceiverAddress: "示例门店", ReceiverAddressSource: "订单当前收货地址",
+		InformationSource: "原单当前信息", CargoSource: "原单当前信息", ChargeType: "shipping",
+		Cargo:     []app.BillingCargoItem{{Name: "示例拼配", Spec: "454g", Quantity: "24", Unit: "袋"}},
+		Shipments: []app.AccountShipment{{TrackingNo: "TEST-TRACK", ShippedAt: "12:34", SettlementWeightKG: "11.37"}},
+	}
+	goods := d
+	goods.ChargeType, goods.Cargo = "order_goods", nil
+	goods.Items = []app.AccountOrderItem{{Name: "示例拼配", Spec: "454g", Quantity: "24", Unit: "袋", UnitPrice: "43.00", LineTotal: "1032.00"}}
+	bill := app.BillingBill{Status: "confirmed", DueAmountCents: 2710, AdjustmentCents: 103200, SettlementResult: app.SettlementResult{
+		TotalAmountCents: 105910, ReceivableCents: 2710, FeeItems: 2,
+		Lines: []app.SettlementLineSummary{
+			{ChargeType: goods.ChargeType, SourceType: "order", SourceID: 9, SourceNo: d.OrderNo, Detail: &goods, AmountCents: 103200, AdjustmentCents: 103200},
+			{ChargeType: d.ChargeType, SourceType: "customer_fee_item", SourceID: 11, SourceNo: "TEST-TRACK\nLEGACY-TRACK", Detail: &d, AmountCents: 2710, ReceivableCents: 2710, DueCents: 2710},
+		},
+	}}
+	book := openBillOrders(t, bill)
+	for _, sheet := range book.GetSheetList() {
+		rows, err := book.GetRows(sheet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all strings.Builder
+		for _, row := range rows {
+			all.WriteString(strings.Join(row, "|") + "\n")
+		}
+		for _, want := range []string{"SO-STOCK", "示例门店", "示例拼配", "454g", "运费", "27.1"} {
+			if !strings.Contains(all.String(), want) {
+				t.Errorf("%s missing %q", sheet, want)
+			}
+		}
+		for _, hidden := range []string{"订单款项", "订单优惠：", "原单当前信息", "当前订单", "TRACK", "11.37", "12:34", "24袋", "|24|", "43.00", "1032", "1059.1"} {
+			if strings.Contains(all.String(), hidden) {
+				t.Errorf("%s includes %q", sheet, hidden)
+			}
+		}
+	}
+	for _, cell := range []string{"D2", "G2", "H2", "I2", "J2", "K2", "L2", "M2", "N2", "P2", "A3"} {
+		if value, err := book.GetCellValue("订单明细", cell); err != nil || value != "" {
+			t.Errorf("订单明细 %s = %q, %v", cell, value, err)
+		}
+	}
+}
+
+func TestCustomerBillStockDispatchKeepsRealReceipt(t *testing.T) {
+	d := &app.BillingLineDetail{FulfillmentMode: "stock", OrderID: 6, OrderNo: "SO-HIST", ChargeType: "order_goods", ReceiverAddress: "示例门店", Items: []app.AccountOrderItem{{Name: "测试咖啡", Spec: "200g", Quantity: "3", Unit: "袋", UnitPrice: "15.00", LineTotal: "45.00"}}}
+	b := app.BillingBill{Status: "paid", ReceivedCents: 4500, SettlementResult: app.SettlementResult{
+		TotalAmountCents: 4500, ReceivableCents: 4500,
+		Lines: []app.SettlementLineSummary{{ChargeType: "order_goods", SourceType: "order", SourceID: 6, Detail: d, AmountCents: 4500, ReceivableCents: 4500, ReceivedCents: 4500}},
+	}}
+	book := openBillOrders(t, b)
+	for cell, want := range map[string]string{"A2": "SO-HIST", "B2": "订单款项", "C2": "45", "E2": "测试咖啡", "F2": "200g", "G2": "", "I2": "", "J2": "", "K2": "", "O2": "示例门店"} {
+		if got, err := book.GetCellValue("订单明细", cell); err != nil || got != want {
+			t.Errorf("订单明细 %s = %q, want %q, %v", cell, got, want, err)
+		}
+	}
+	for cell, want := range map[string]string{"B4": "45", "F4": "45", "H4": "0", "H8": "45", "I8": "0", "M8": ""} {
+		if got, err := book.GetCellValue("费用明细", cell); err != nil || got != want {
+			t.Errorf("费用明细 %s = %q, want %q, %v", cell, got, want, err)
+		}
+	}
+}

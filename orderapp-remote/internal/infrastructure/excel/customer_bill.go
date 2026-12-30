@@ -13,6 +13,7 @@ import (
 )
 
 func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
+	bill = bill.CustomerDocument()
 	f := excelize.NewFile()
 	defer f.Close()
 	// Preview rows carry the same advance payment in both receipt fields.
@@ -128,33 +129,54 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		}
 		d := line.Detail
 		rows := make([][]any, 0, len(d.Items)+len(d.Shipments)+len(d.Cargo))
-		for _, item := range d.Items {
-			rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.InformationSource, item.Name, item.Spec, parseNumber(item.Quantity), item.Unit, parseNumber(item.UnitPrice), parseNumber(item.LineTotal), nil, "", "", ""})
-		}
-		for _, shipment := range d.Shipments {
-			rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.InformationSource, "", "", "", "", "", "", nil, shipment.ShippedAt, shipment.TrackingNo, parseNumber(shipment.SettlementWeightKG)})
-		}
-		// List order cargo once per fee, independently of the parcel rows.
-		for _, item := range d.Cargo {
-			rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.CargoSource, item.Name, item.Spec, parseNumber(item.Quantity), item.Unit})
+		stock := d.FulfillmentMode == "stock"
+		if stock {
+			// Stock dispatch identifies the prepaid goods without quoting a sale
+			// or exposing parcel metadata in the filterable order sheet.
+			for _, item := range d.Cargo {
+				rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, "", item.Name, item.Spec})
+			}
+			if len(rows) == 0 {
+				for _, item := range d.Items {
+					rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, "", item.Name, item.Spec})
+				}
+			}
+		} else {
+			for _, item := range d.Items {
+				rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.InformationSource, item.Name, item.Spec, parseNumber(item.Quantity), item.Unit, parseNumber(item.UnitPrice), parseNumber(item.LineTotal), nil, "", "", ""})
+			}
+			for _, shipment := range d.Shipments {
+				rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.InformationSource, "", "", "", "", "", "", nil, shipment.ShippedAt, shipment.TrackingNo, parseNumber(shipment.SettlementWeightKG)})
+			}
+			// List order cargo once per fee, independently of the parcel rows.
+			for _, item := range d.Cargo {
+				rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.CargoSource, item.Name, item.Spec, parseNumber(item.Quantity), item.Unit})
+			}
 		}
 		if len(rows) == 0 {
-			rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, d.InformationSource, "未记录"})
+			source := d.InformationSource
+			if stock {
+				source = ""
+			}
+			rows = append(rows, []any{d.OrderNo, app.AccountFeeLabel(line.ChargeType), nil, source, "未记录"})
 		}
 		rows[0][2] = money(line.AmountCents)
 		if len(rows[0]) > 10 && (line.ChargeType == "order_goods" || line.ChargeType == "product") {
 			rows[0][10] = money(d.DiscountCents)
 		}
 		address, addressSource := billOrderAddress(d)
+		if stock {
+			addressSource = ""
+		}
 		for i, row := range rows {
 			for len(row) < 14 {
 				row = append(row, "")
 			}
-			if i == 0 && len(d.Shipments) == 0 {
+			if !stock && i == 0 && len(d.Shipments) == 0 {
 				row[11] = billShippingTimes(d)
 			}
 			row = append(row, address, addressSource)
-			if i == 0 && d.OtherFeeCents > 0 {
+			if !stock && i == 0 && d.OtherFeeCents > 0 {
 				row = append(row, money(d.OtherFeeCents), d.OtherFeeNote)
 			}
 			if err := f.SetSheetRow("订单明细", fmt.Sprintf("A%d", rowNum), &row); err != nil {
@@ -215,6 +237,9 @@ func billOrderAddress(d *app.BillingLineDetail) (address, source string) {
 
 // All times stay in shipment order on one fee row, without repeating amounts.
 func billShippingTimes(d *app.BillingLineDetail) string {
+	if d.FulfillmentMode == "stock" {
+		return ""
+	}
 	if len(d.Shipments) == 0 {
 		if d.DeliveryMode == "customer_stock" {
 			return "—"

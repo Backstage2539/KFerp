@@ -30,6 +30,7 @@ func CustomerBillPageCount(bill app.BillingBill) (int, error) {
 }
 
 func customerBillDocument(bill app.BillingBill) (*gofpdf.Fpdf, error) {
+	bill = bill.CustomerDocument()
 	font, err := (SalesOrderRenderer{}).resolveFontPath()
 	if err != nil {
 		return nil, err

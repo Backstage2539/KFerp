@@ -144,15 +144,17 @@ func writeBillOrders(f *excelize.File, bill app.BillingBill, issuedReceived int6
 		}
 		if d := g.Detail; d != nil {
 			address, source := billOrderAddress(d)
-			if source == "当前订单" && d.DeliveryMode != "customer_stock" {
-				address += "（原单当前信息）"
-			}
 			details := []string{"收货地址：" + address}
-			if d.InformationSource == "原单当前信息" && len(d.Items) > 0 {
-				details = append(details, "商品来源：原单当前信息")
-			}
-			for _, ship := range g.ReferenceShipments() {
-				details = append(details, "发货信息："+billParcelText(ship))
+			if d.FulfillmentMode != "stock" {
+				if source == "当前订单" && d.DeliveryMode != "customer_stock" {
+					details[0] += "（原单当前信息）"
+				}
+				if d.InformationSource == "原单当前信息" && len(d.Items) > 0 {
+					details = append(details, "商品来源：原单当前信息")
+				}
+				for _, ship := range g.ReferenceShipments() {
+					details = append(details, "发货信息："+billParcelText(ship))
+				}
 			}
 			details = append(details, app.BillingItemDetailText(*d)...)
 			if err := row(info, strings.Join(details, "\n")); err != nil {
@@ -183,6 +185,9 @@ func billFeeLabel(l app.SettlementLineSummary, orderNo string) string {
 	name := app.AccountFeeLabel(l.ChargeType)
 	if note := strings.TrimSpace(l.Description); note != "" && note != name && note != orderNo {
 		name += "　" + note
+	}
+	if l.Detail != nil && l.Detail.FulfillmentMode == "stock" {
+		return name
 	}
 	if d := l.Detail; d != nil && l.ChargeType == "shipping" {
 		for _, ship := range d.Shipments {

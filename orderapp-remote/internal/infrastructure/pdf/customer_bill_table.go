@@ -121,25 +121,30 @@ func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) 
 		section.title = "独立费用"
 	}
 	// A cargo list is an order-level reference, never another billable row.
+	stock := group.Detail != nil && group.Detail.FulfillmentMode == "stock"
 	if d := group.Detail; d != nil {
 		var shared billBlock
-		shipped := false
-		for _, line := range group.Lines {
-			if line.Detail != nil && len(line.Detail.Shipments) != 0 {
-				shipped = true
-				break
-			}
-		}
-		if !shipped && d.DeliveryMode == "customer_stock" {
-			shared.add(p, "收货地址", d.ReceiverAddress, "发货时间", "—")
-		} else {
+		if stock {
 			shared.add(p, "收货地址", d.ReceiverAddress)
-			if !shipped {
-				shared.add(p, "发货时间", "")
+		} else {
+			shipped := false
+			for _, line := range group.Lines {
+				if line.Detail != nil && len(line.Detail.Shipments) != 0 {
+					shipped = true
+					break
+				}
 			}
-		}
-		for _, ship := range group.ReferenceShipments() {
-			shared.shipment(p, ship)
+			if !shipped && d.DeliveryMode == "customer_stock" {
+				shared.add(p, "收货地址", d.ReceiverAddress, "发货时间", "—")
+			} else {
+				shared.add(p, "收货地址", d.ReceiverAddress)
+				if !shipped {
+					shared.add(p, "发货时间", "")
+				}
+			}
+			for _, ship := range group.ReferenceShipments() {
+				shared.shipment(p, ship)
+			}
 		}
 		for _, item := range app.BillingItemDetailText(*d) {
 			if label, value, ok := strings.Cut(item, "："); ok {
@@ -148,7 +153,7 @@ func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) 
 				shared.add(p, "", item)
 			}
 		}
-		if d.InformationSource == "原单当前信息" || (d.ReceiverAddressSource == "订单当前收货地址" && d.DeliveryMode != "customer_stock") {
+		if !stock && (d.InformationSource == "原单当前信息" || (d.ReceiverAddressSource == "订单当前收货地址" && d.DeliveryMode != "customer_stock")) {
 			shared.add(p, "信息来源", "原单当前信息")
 		}
 		section.blocks = append(section.blocks, shared)
@@ -156,12 +161,12 @@ func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) 
 	for i := range group.Lines {
 		line := &group.Lines[i]
 		block := billBlock{fee: line}
-		if d := line.Detail; d != nil && line.ChargeType == "shipping" {
+		if d := line.Detail; !stock && d != nil && line.ChargeType == "shipping" {
 			for _, ship := range d.Shipments {
 				block.shipment(p, ship)
 			}
 		}
-		if source := line.OtherSourceNumbers(group.OrderNo); source != "" {
+		if source := line.OtherSourceNumbers(group.OrderNo); !stock && source != "" {
 			block.add(p, "来源单号", source)
 		}
 		if name := strings.TrimSpace(line.Description); name != "" && name != app.AccountFeeLabel(line.ChargeType) {

@@ -506,6 +506,14 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 				}
 				currentReceived = max(currentReceived, reviewAllocations[line.ID])
 			}
+		} else if line.SourceType == "order" && line.ChargeType == "shipping" {
+			// This is the original freight on the order. A bill payment and
+			// a separate order receipt both update the same shipping bucket.
+			paid, err := r.orderShippingReceived(ctx, query, customerID, line.SourceID)
+			if err != nil {
+				return out, err
+			}
+			currentReceived = max(int64(0), paid-line.IssuedReceivedCents)
 		} else if out.Status == "paid" {
 			currentReceived = line.AmountCents
 		} else if lineAllocationsExist {
@@ -563,6 +571,39 @@ func (r *Repository) getIssuedBill(ctx context.Context, query billingReader, cus
 		}
 	}
 	return out, nil
+}
+
+// orderShippingReceived also covers inventory dispatches that are intentionally
+// omitted from the goods selector. Never use an order payment label as cash.
+func (r *Repository) orderShippingReceived(ctx context.Context, q billingReader, customerID, orderID int64) (int64, error) {
+	var total, freight, pre, goodsPaid, shippingPaid, legacy, offset, outgoing int64
+	var actual *int64
+	err := q.QueryRow(ctx, fmt.Sprintf(`
+		SELECT round(%s*100)::bigint,
+			GREATEST(0,round(COALESCE(o.shipping_amount,0)*100)::bigint-COALESCE((to_jsonb(o)->>'resolution_shipping_credit_cents')::bigint,0)),
+			round(COALESCE(o.prepayment_amount,0)*100)::bigint,
+			round(COALESCE(o.payment_goods_amount,0)*100)::bigint,
+			round(COALESCE(o.payment_shipping_amount,0)*100)::bigint,
+			COALESCE((to_jsonb(o)->>'resolution_legacy_cash_cents')::bigint,0),
+			COALESCE((to_jsonb(o)->>'resolution_offset_cents')::bigint,0),
+			COALESCE((to_jsonb(o)->>'resolution_settled_out_cents')::bigint,0),
+			(to_jsonb(o)->>'finance_actual_cents')::bigint
+		FROM %s.orders o WHERE o.id=$1 AND o.customer_id=$2`, resolutionpg.ReceivableAmountSQL("o"), r.schema),
+		orderID, customerID).Scan(&total, &freight, &pre, &goodsPaid, &shippingPaid, &legacy, &offset, &outgoing, &actual)
+	if err != nil {
+		return 0, err
+	}
+	// Finance confirmation supersedes the recorded split, including an explicit
+	// zero. Legacy unsplit totals are applied to goods before freight.
+	goods := max(int64(0), total-freight)
+	if actual != nil {
+		shippingPaid = *actual + offset - outgoing - goods
+	} else if legacy != 0 || offset != 0 || outgoing != 0 {
+		shippingPaid = max(pre, goodsPaid+shippingPaid) + legacy + offset - outgoing - goods
+	} else if goodsPaid == 0 && shippingPaid == 0 {
+		shippingPaid = pre - goods
+	}
+	return min(freight, max(int64(0), shippingPaid)), nil
 }
 
 // A finance decision, including zero, supersedes the pending-review fallback.
