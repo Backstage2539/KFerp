@@ -101,6 +101,14 @@ func (block *billBlock) add(p *gofpdf.Fpdf, pairs ...string) {
 
 func billMoney(cents int64) string { return fmt.Sprintf("%.2f", float64(cents)/100) }
 
+func (block *billBlock) shipment(p *gofpdf.Fpdf, ship app.AccountShipment) {
+	kg := strings.TrimSpace(ship.SettlementWeightKG)
+	if kg != "" {
+		kg += " kg"
+	}
+	block.add(p, "运单号", ship.TrackingNo, "发货时间", ship.ShippedAt, "寄件重量", kg)
+}
+
 func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) billSection {
 	p.SetFont("bill", "", size)
 	section := billSection{title: group.OrderNo, date: group.OccurredAt}
@@ -130,6 +138,9 @@ func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) 
 				shared.add(p, "发货时间", "")
 			}
 		}
+		for _, ship := range group.ReferenceShipments() {
+			shared.shipment(p, ship)
+		}
 		for _, item := range app.BillingItemDetailText(*d) {
 			if label, value, ok := strings.Cut(item, "："); ok {
 				shared.add(p, label, value)
@@ -145,20 +156,12 @@ func makeBillSection(p *gofpdf.Fpdf, group app.BillingOrderGroup, size float64) 
 	for i := range group.Lines {
 		line := &group.Lines[i]
 		block := billBlock{fee: line}
-		source := strings.TrimSpace(line.SourceNo)
-		if d := line.Detail; d != nil {
+		if d := line.Detail; d != nil && line.ChargeType == "shipping" {
 			for _, ship := range d.Shipments {
-				kg := strings.TrimSpace(ship.SettlementWeightKG)
-				if kg != "" {
-					kg += " kg"
-				}
-				block.add(p, "运单号", ship.TrackingNo, "发货时间", ship.ShippedAt, "寄件重量", kg)
-				if source == ship.TrackingNo {
-					source = ""
-				}
+				block.shipment(p, ship)
 			}
 		}
-		if source != "" && source != group.OrderNo {
+		if source := line.OtherSourceNumbers(group.OrderNo); source != "" {
 			block.add(p, "来源单号", source)
 		}
 		if name := strings.TrimSpace(line.Description); name != "" && name != app.AccountFeeLabel(line.ChargeType) {

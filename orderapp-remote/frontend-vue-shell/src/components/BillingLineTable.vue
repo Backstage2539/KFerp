@@ -56,7 +56,7 @@
             </template>
             <template v-else>{{ chargeTypeLabel(line.charge_type) }}</template>
             <small v-if="line.processing_items?.length && line.processing_items.some(row=>row.processing.updated)">费用已更新</small>
-            <small v-else-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ line.service_fee.per_package_fee_cents ? line.service_fee.package_qty + ' 份' : '每单固定费' }}</small>
+            <small v-else-if="mode === 'unbilled' && line.service_fee">{{ businessLabel(line.service_fee.mode) }} · {{ serviceFeeSummary(line.service_fee) }}</small>
             <small v-else-if="mode !== 'preview' && !line.processing_items?.length && line.description && line.description !== chargeTypeLabel(line.charge_type)">
               <template v-if="line.processing?.operation_name && line.processing.operation_name !== line.description">{{ line.processing.operation_name }} · </template>{{ line.description }}
             </small>
@@ -108,8 +108,9 @@
                 <div>
                   <strong>{{ chargeTypeLabel(fee.charge_type) }}</strong>
                   <span v-if="fee.charge_type === 'shipping'">运单号 {{ fee.source_no || '未记录' }}</span>
-                  <span v-if="!fee.service_fee && fee.description && fee.description !== chargeTypeLabel(fee.charge_type)">{{ fee.description }}</span>
-                  <BillingServiceBasis v-if="mode === 'unbilled' && (fee.service_fee || fee.charge_type === 'direct_ship_service')" :line="fee" :label="chargeTypeLabel(fee.charge_type)" />
+                  <span v-if="fee.description && fee.description !== chargeTypeLabel(fee.charge_type)">{{ fee.description }}</span>
+                  <BillingServiceFeeBasis v-if="serviceFee(fee)" :mode="mode" :line="fee" :fee="serviceFee(fee)" />
+                  <span v-else-if="mode === 'unbilled' && fee.charge_type === 'direct_ship_service'">原单未记录计费依据，请核对</span>
                   <span v-if="mode === 'preview' && fee.adjustment_cents">订单处理调整 ¥{{ moneyFromCents(-fee.adjustment_cents) }}</span>
                 </div>
               </div>
@@ -150,7 +151,10 @@
                 <span v-else>单价 ¥{{ line.processing.unit_price }}</span>
               </template>
             </div>
-            <BillingServiceBasis v-if="mode === 'unbilled' && !line.orderItems" :line="line" :label="chargeTypeLabel(line.charge_type)" />
+            <BillingServiceFeeBasis v-if="!line.orderItems && serviceFee(line)" :mode="mode" :line="line" :fee="serviceFee(line)">
+              <span v-if="mode === 'unbilled' && line.description && line.description !== chargeTypeLabel(line.charge_type)">{{ line.description }}</span>
+            </BillingServiceFeeBasis>
+            <div v-else-if="!line.orderItems && mode === 'unbilled' && line.charge_type === 'direct_ship_service'" class="fee-basis">原单未记录计费依据，请核对</div>
             <div v-if="mode === 'preview' || line.detail?.order_id || (mode === 'issued' && (line.source_type === 'order' || line.detail?.order_no || line.detail?.shipments?.length))" class="order-info">
               <div v-if="!line.orderItems"><span>订单：</span>{{ line.detail?.order_no || (line.source_type === 'order' && line.source_no) || '未记录' }}</div>
               <div><span>收货地址：</span>{{ line.detail?.receiver_address || '未记录' }}</div>
@@ -202,10 +206,10 @@
 </template>
 
 <script setup>
+import BillingServiceFeeBasis from './BillingServiceFeeBasis.vue'
 import ProcessingStageList from './ProcessingStageList.vue'
 import { processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
 import { computed, reactive, useId, watch } from 'vue'
-import BillingServiceBasis from './BillingServiceBasis.vue'
 import { shouldToggleOrderRow } from '../lib/order-list-inline.js'
 import { basisLabel } from '../lib/processing-fee-basis.js'
 import { groupBillingOrderLines, isSelectableBillingRow, moneyFromCents, pageSelectionState } from '../lib/customer-billing.js'
@@ -240,7 +244,9 @@ const selections = computed(() => {
 function feeNames(line) {
   const names = line.orderItems.map(row => {
     const label = props.chargeTypeLabel(row.charge_type)
-    return row.charge_type === 'shipping' && row.source_no ? label + ' ' + row.source_no : label
+    if (row.charge_type === 'shipping' && row.source_no) return label + ' ' + row.source_no
+    if (row.service_fee && row.service_fee.pricing_source !== 'current') return label + '（' + serviceFeeSummary(row.service_fee) + '）'
+    return label
   })
   return [...new Set(names)].join(' · ')
 }
@@ -265,6 +271,17 @@ watch(() => props.lines, lines => {
 function toggleDetail(line) {
   if (expanded.has(line)) expanded.delete(line)
   else expanded.add(line)
+}
+
+function serviceFee(line) {
+  if (line.charge_type !== 'direct_ship_service') return null
+  return props.mode === 'unbilled' ? line.service_fee : line.detail?.service_fee
+}
+
+function serviceFeeSummary(fee) {
+  if (fee.pricing_source === 'manual') return '人工调整'
+  if (fee.pricing_source === 'current') return '每单固定费'
+  return fee.per_package_fee_cents ? fee.package_qty + ' 份 · 待核对' : '待核对'
 }
 
 function isProcessing(row) {

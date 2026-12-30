@@ -2,6 +2,7 @@
   <component :is="embedded ? 'section' : 'details'" class="fulfillment-settings" :open="embedded" @toggle="onToggle">
     <summary v-if="!embedded">一件代发履约设置</summary>
     <p>直接修改客户有特殊约定的项目，其他项目沿用原规则。点击“保存履约设置”一次保存全部场景。</p>
+    <p>修改服务费会更新此客户该场景下所有未出账的自动计费订单。填 0 表示免费。人工调整和已出账金额保持不变。</p>
     <div v-if="error" class="error" role="alert">{{ error }}</div>
     <div v-if="message" class="ok" role="status">{{ message }}</div>
     <span v-if="loading">正在加载履约设置…</span>

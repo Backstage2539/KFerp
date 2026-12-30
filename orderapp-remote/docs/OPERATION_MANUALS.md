@@ -1,3 +1,5 @@
+客户履约的未出账费用可[按订单展开与勾选](OP_MANUAL_CUSTOMER_FULFILLMENT.md#履约费用)，正式账单的逐单小计和 Excel 分组见[导出及公章](OP_MANUAL_CUSTOMER_FULFILLMENT.md#导出及公章)。
+
 客户交接后，在员工小程序[查看历史订单](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md#客户改派后查看历史订单)，核对原订单负责人和只读范围。
 
 [商品创建器从客户送料开始加工](OP_MANUAL_PRODUCT_CREATOR.md#从客户送料开始加工)说明如何直接使用客户提供的熟豆做挂耳。

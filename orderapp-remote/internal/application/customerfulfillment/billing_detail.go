@@ -17,6 +17,7 @@ type BillingCargoItem struct {
 
 // BillingLineDetail explains one existing receivable; it never creates another charge.
 type BillingLineDetail struct {
+	ServiceFee            *BillingServiceFee `json:"service_fee,omitempty"`
 	OrderID               int64              `json:"order_id,omitempty"`
 	OrderNo               string             `json:"order_no,omitempty"`
 	DeliveryMode          string             `json:"delivery_mode,omitempty"`

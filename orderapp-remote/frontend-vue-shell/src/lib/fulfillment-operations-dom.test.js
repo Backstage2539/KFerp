@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable','BillingServiceBasis', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['BillingServiceFeeBasis', 'CustomerFulfillmentSettings', 'FulfillmentDefaultsEditor', 'CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else if (name === 'PDFStampPreview') {
@@ -65,6 +65,7 @@ test('两种代发直接编辑规则，只取消已改项的继承，整组恢�
   app.mount('#app')
   t.after(() => app.unmount())
   await flush()
+  assert.match(document.body.textContent, /未出账.*人工调整.*已出账/)
   const [stock, demand] = [...document.querySelectorAll('fieldset')].filter(row => row.textContent.includes('每单固定服务费'))
   const control = (row, text) => [...row.querySelectorAll('label')].find(label => label.textContent.includes(text)).querySelector('select,input')
   for (const row of [stock, demand]) {
@@ -116,6 +117,8 @@ test('共享默认只需每单固定服务费，旧的包装件费不展示也�
   t.after(() => app.unmount())
   await flush()
   assert.doesNotMatch(document.body.textContent, /包装件/)
+  assert.match(document.body.textContent, /继承.*未出账.*人工调整.*已出账/)
+  assert.doesNotMatch(document.body.textContent, /历史订单保持原值|已存在订单继续使用/)
   button('保存共享默认配置').click()
   await flush()
   assert.deepEqual(saved.modes.map(m => m.fixed_fee_cents), [300, 300])
@@ -323,6 +326,122 @@ test('未出账分开显示工序费和待核价工单，服务费明细核对�
     app.unmount()
     document.body.innerHTML = '<div id="app"></div>'
   }
+})
+
+const quotedFee = {
+  mode: 'on_demand', settings_revision: 4, defaults_revision: 9, pricing_source: 'current', package_qty: 3,
+  fixed_fee_cents: 300, per_package_fee_cents: 0, calculated_service_fee_cents: 300, service_fee_cents: 300,
+}
+const serviceCharge = {
+  id: 'fee:71', charge_type: 'direct_ship_service', source_type: 'customer_fee_item', source_id: 71,
+  source_no: 'SO-71', confirmation_status: 'confirmed', receivable_cents: 300, due_cents: 300, service_fee: quotedFee,
+}
+
+test('未出账代发服务费区分现行设置、人工调整和缺少配置的原单计价', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const lines = [
+    serviceCharge,
+    { ...serviceCharge, id: 'fee:72', receivable_cents: 140, service_fee: {
+      ...quotedFee, pricing_source: 'manual', defaults_revision: 0, service_fee_cents: 200,
+    } },
+    { ...serviceCharge, id: 'fee:73', service_fee: { ...quotedFee, pricing_source: 'historical', defaults_revision: 0 } },
+    { ...serviceCharge, id: 'fee:74', service_fee: { ...quotedFee, pricing_source: 'historical', defaults_revision: 0, settings_revision: 0 } },
+  ]
+  const app = createApp(component, { mode: 'unbilled', lines, chargeTypeLabel: () => '代发服务费' })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  const [current, manual, historical, protectedFee] = document.querySelectorAll('.billing-table tbody')
+  assert.match(current.textContent, /现做现发 · 每单固定费/)
+  assert.match(manual.textContent, /现做现发 · 人工调整/)
+  assert.match(historical.textContent, /待核对/)
+  for (const row of [current, manual, historical, protectedFee]) row.querySelector('button[aria-expanded]').click()
+  await nextTick()
+  assert.match(current.rows[1].textContent, /现行履约设置 V4.*共享默认 V9.*每单固定费 ¥3.00.*确认出账/)
+  assert.doesNotMatch(current.textContent, /原单计价|商品数量|人工调整/)
+  assert.match(manual.rows[1].textContent, /人工调整.*调整后 ¥2.00.*当前应收 ¥1.40/)
+  assert.doesNotMatch(manual.textContent, /现行履约设置|原履约设置|共享默认/)
+  assert.match(historical.rows[1].textContent, /原单计价.*请核对/)
+  assert.match(protectedFee.rows[1].textContent, /记录金额 ¥3.00.*请核对/)
+  assert.doesNotMatch(protectedFee.textContent, /每单固定费|原单计价|共享默认/)
+})
+
+for (const mode of ['preview', 'issued']) test(mode + ' 代发服务费只看本次明细的费率，保留旧账单缺少计价明细的兼容', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const lines = [
+    { ...serviceCharge, service_fee: { ...quotedFee, settings_revision: 8 }, detail: { service_fee: quotedFee }, amount_cents: 300 },
+    { ...serviceCharge, id: 'fee:72', amount_cents: 300, detail: {} },
+  ]
+  const app = createApp(component, { mode, lines, chargeTypeLabel: () => '代发服务费' })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  const [current, old] = document.querySelectorAll('.billing-table tbody')
+  if (mode === 'issued') {
+    for (const row of [current, old]) row.querySelector('button[aria-expanded]').click()
+    await nextTick()
+  }
+  assert.match(current.rows[1].textContent, mode === 'preview' ? /现行履约设置 V4.*每单固定费 ¥3.00/ : /出账时履约设置 V4.*每单固定费 ¥3.00/)
+  assert.match(current.rows[1].textContent, /共享默认 V9/)
+  assert.doesNotMatch(current.textContent, /V8/)
+  assert.doesNotMatch(old.textContent, /履约设置|每单固定费/)
+  if (mode === 'issued') assert.doesNotMatch(current.textContent, /现行履约设置|请核对|确认出账/)
+})
+
+for (const path of ['客户设置', '共享默认', '出账时设置已变更', '导出时预览已过期']) test('调为免费后清除已选服务费和过期预览并刷新未出账列表 ' + path, async t => {
+  const shared = path === '共享默认'
+  const modes = sampleModes.map(mode => ({ ...mode, inherited_fields: inheritedRules }))
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  let saved = false
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    if (url.includes('/overview')) return response({ customer_id: 8, customer_name: '客户', capabilities: ['settlement', 'direct_ship'] })
+    if (url.includes('/billing/unbilled')) return response({ rows: saved ? [] : [serviceCharge], total: saved ? 0 : 1 })
+    if (url.includes('/billing/summary')) return response({ unbilled_cents: saved ? 0 : 300 })
+    if (url.endsWith('/settlements/preview')) return response({ preview_version: 'p1', lines: [serviceCharge], total_amount_cents: 300 })
+    if (url.endsWith('/settlements/preview.xlsx')) {
+      saved = true
+      return { ...response({ error: 'billing preview changed; review again' }), status: 409, ok: false }
+    }
+    if (url.endsWith('/settlements/issue')) {
+      saved = true
+      return { ...response({ error: 'billing source changed or unavailable' }), status: 409, ok: false }
+    }
+    if (url.endsWith('/settings') || url.endsWith('/fulfillment-defaults')) {
+      if (options.method === 'PUT') saved = JSON.parse(options.body).modes[1].fixed_fee_cents === 0
+      return response({ revision: 2, modes, shipping_templates: templates })
+    }
+    if (url.includes('/shipping-templates')) return response({ templates })
+    return response({ rows: [] })
+  })
+  const app = createApp(component, { viewParams: {}, customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  button('费用').click()
+  await flush()
+  document.querySelector('input[aria-label="选择SO-71"]').click()
+  await flush()
+  button('出账（1）').click()
+  await flush()
+  if (path === '出账时设置已变更') {
+    button('确认出账').click()
+  } else if (path === '导出时预览已过期') {
+    button('导出预览 Excel').click()
+  } else {
+    assert.match(document.querySelector('.configuration-caption').textContent, /使用默认配置/)
+    button('客户设置').click()
+    await flush()
+    if (shared) { button('共享默认配置').click(); await flush() }
+    assert.ok(document.querySelector('.billing-preview'), '打开设置尚未改费，保留预览')
+    const input = [...document.querySelectorAll('label')].filter(el => el.textContent.includes('每单固定服务费'))[1].querySelector('input')
+    input.value = '0'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    button(shared ? '保存共享默认配置' : '保存履约设置').click()
+  }
+  await flush()
+  assert.ok(saved)
+  assert.equal(document.querySelector('.billing-preview'), null)
+  assert.ok(button('出账').disabled)
+  assert.match(document.querySelector('.unbilled-table').textContent, /没有符合条件的未出账费用/)
 })
 
 test('运费清单和历史账单显示运单号而非内部来源编号', async () => {
@@ -2426,4 +2545,30 @@ test('订单全选只计可出账项，同号加工与独立费用另列，跨�
   assert.ok(all.indeterminate)
   assert.ok(table.tBodies[0].querySelector('input').checked)
   assert.ok(button('全部收起').disabled)
+})
+
+for (const mode of ['unbilled', 'preview']) test(mode + ' 同订单不同服务费保留逐项计价来源和版本，不从汇总行重复展示', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const lines = ['current', 'manual'].map((source, i) => {
+    const fee = { ...quotedFee, pricing_source: source }
+    const unrelated = { ...quotedFee, settings_revision: 99 }
+    return {
+      ...serviceCharge, id: 'svc-' + i, source_id: 71 + i,
+      service_fee: mode === 'preview' ? unrelated : fee,
+      detail: { order_id: 71, order_no: 'SO-71', service_fee: mode === 'preview' ? fee : unrelated },
+    }
+  })
+  const app = createApp(component, { mode, lines, chargeTypeLabel: () => '代发服务费' })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  if (mode === 'unbilled') {
+    button('全部展开').click()
+    await nextTick()
+  }
+  const groups = document.querySelectorAll('.billing-table tbody')
+  assert.equal(groups.length, 1)
+  assert.match(groups[0].rows[1].textContent, /现行履约设置 V4.*每单固定费 ¥3.00/)
+  assert.match(groups[0].rows[2].textContent, /人工调整.*调整后 ¥3.00/)
+  assert.equal(groups[0].querySelectorAll('.fee-basis').length, 2)
+  assert.doesNotMatch(groups[0].textContent, /V99/)
 })

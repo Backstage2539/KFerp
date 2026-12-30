@@ -110,8 +110,11 @@ type BillingSource struct {
 	SourceID   int64  `json:"source_id"`
 }
 
-// BillingServiceFee exposes just the pricing fields of the saved order quote.
+// BillingServiceFee contains only the public pricing basis. A confirmed bill
+// keeps the basis used at issue, independent of later customer settings.
 type BillingServiceFee struct {
+	PricingSource             string `json:"pricing_source,omitempty"`
+	DefaultsRevision          int64  `json:"defaults_revision,omitempty"`
 	Mode                      string `json:"mode"`
 	SettingsRevision          int64  `json:"settings_revision"`
 	PackageQty                int64  `json:"package_qty"`

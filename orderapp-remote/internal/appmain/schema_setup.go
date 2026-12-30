@@ -70,6 +70,9 @@ func ensureAppSchema(ctx context.Context, pool *pgxpool.Pool, schema string) err
 		{Name: "customer-settlement-legacy-draft-release", Run: func(ctx context.Context) error {
 			return postgrescustomerfulfillment.NewRepository(pool, schema).ReleaseLegacyBillingDrafts(ctx)
 		}},
+		{Name: "pending-service-fee-pricing", Run: func(ctx context.Context) error {
+			return postgrescustomerfulfillment.NewRepository(pool, schema).RefreshLegacyServiceFees(ctx)
+		}},
 		{Name: "product-bom-spec-authority-guards", Run: func(ctx context.Context) error {
 			return postgresproductspecmigration.EnsureAuthorityProjection(ctx, pool, schema)
 		}},

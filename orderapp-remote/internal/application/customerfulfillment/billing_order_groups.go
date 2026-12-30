@@ -87,3 +87,51 @@ func (g *BillingOrderGroup) includeOrderDetail(src BillingLineDetail) {
 		d.Cargo, d.CargoSource = src.Cargo, src.CargoSource
 	}
 }
+
+// ReferenceShipments returns order-level delivery evidence only. If a fee
+// already describes the same parcel, keep it under that specific freight line.
+func (g BillingOrderGroup) ReferenceShipments() []AccountShipment {
+	type parcel struct{ number, sent, weight string }
+	seen := make(map[parcel]bool)
+	var out []AccountShipment
+	for _, freight := range []bool{true, false} {
+		for _, l := range g.Lines {
+			if l.Detail == nil || (l.ChargeType == "shipping") != freight {
+				continue
+			}
+			for _, s := range l.Detail.Shipments {
+				key := parcel{s.TrackingNo, s.ShippedAt, s.SettlementWeightKG}
+				if !seen[key] && !freight {
+					out = append(out, s)
+				}
+				seen[key] = true
+			}
+		}
+	}
+	return out
+}
+
+// OtherSourceNumbers avoids printing a multiline waybill list again after
+// the individual freight details, while retaining unmatched legacy numbers.
+func (l SettlementLineSummary) OtherSourceNumbers(orderNo string) string {
+	var remaining []string
+	for _, part := range strings.Split(l.SourceNo, "\n") {
+		no := strings.TrimSpace(part)
+		if no == "" || no == orderNo {
+			continue
+		}
+		found := false
+		if l.Detail != nil {
+			for _, ship := range l.Detail.Shipments {
+				if ship.TrackingNo == no {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			remaining = append(remaining, no)
+		}
+	}
+	return strings.Join(remaining, "\n")
+}

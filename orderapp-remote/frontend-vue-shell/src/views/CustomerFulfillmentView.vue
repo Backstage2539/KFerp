@@ -268,7 +268,7 @@
       />
     </section>
 
-    <div v-if="settingsDrawerOpen" class="fulfillment-settings-mask" @click.self="settingsDrawerOpen = false" @keydown.esc="settingsDrawerOpen = false"><aside ref="settingsDrawerElement" tabindex="-1" class="fulfillment-settings-drawer" role="dialog" aria-modal="true" aria-label="客户履约设置"><div class="drawer-head"><div><p>{{ overview.customer_name || selectedCustomerLabel }}</p><h3>履约设置</h3></div><button class="secondary" @click="settingsDrawerOpen = false" aria-label="关闭履约设置"><IconX :size="18" /></button></div><p class="settings-intro">多数客户跟随默认，特殊约定只修改例外项。仓库和商品授权按客户单独管理。</p><div class="settings-switch"><button :class="{active: !editingDefaults}" @click="editingDefaults = false">此客户配置</button><button v-if="canInternal('settings.write')" :class="{active: editingDefaults}" @click="editingDefaults = true">共享默认配置</button></div><CustomerFulfillmentSettings v-if="!editingDefaults" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" embedded @settings-changed="handleSettingsChanged" /><FulfillmentDefaultsEditor v-else @saved="handleDefaultsSaved" /><button class="text-link" @click="openCapabilitySettings">前往客户能力与价格授权</button></aside></div>
+    <div v-if="settingsDrawerOpen" class="fulfillment-settings-mask" @click.self="settingsDrawerOpen = false" @keydown.esc="settingsDrawerOpen = false"><aside ref="settingsDrawerElement" tabindex="-1" class="fulfillment-settings-drawer" role="dialog" aria-modal="true" aria-label="客户履约设置"><div class="drawer-head"><div><p>{{ overview.customer_name || selectedCustomerLabel }}</p><h3>履约设置</h3></div><button class="secondary" @click="settingsDrawerOpen = false" aria-label="关闭履约设置"><IconX :size="18" /></button></div><p class="settings-intro">多数客户跟随默认，特殊约定只修改例外项。仓库和商品授权按客户单独管理。</p><div class="settings-switch"><button :class="{active: !editingDefaults}" @click="editingDefaults = false">此客户配置</button><button v-if="canInternal('settings.write')" :class="{active: editingDefaults}" @click="editingDefaults = true">共享默认配置</button></div><CustomerFulfillmentSettings v-if="!editingDefaults" :key="normalizedCustomerId" :customer-id="normalizedCustomerId" embedded @settings-changed="handleSettingsChanged" /><FulfillmentDefaultsEditor v-else @saved="reloadAfterFulfillmentSave" /><button class="text-link" @click="openCapabilitySettings">前往客户能力与价格授权</button></aside></div>
 
     <div v-if="orderDetailDrawerOpen" class="order-detail-drawer-mask" @click.self="closeOrderDetailDrawer">
       <aside class="order-detail-drawer" aria-label="履约订单详情">
@@ -474,6 +474,7 @@ import ProcessingTypeOrderForm from '../components/ProcessingTypeOrderForm.vue'
 import ProcessingBillEditor from '../components/ProcessingBillEditor.vue'
 import ProcessingIssuedBills from '../components/ProcessingIssuedBills.vue'
 import { processingWorks } from '../lib/processing-fee-groups.js'
+import { fulfillmentDefaultFields } from '../lib/fulfillment-settings.js'
 import BillingLineTable from '../components/BillingLineTable.vue'
 import { billingSelectionTotals, isSelectableBillingRow, moneyFromCents } from '../lib/customer-billing.js'
 import { IconBook, IconRefresh, IconSettings, IconUsers, IconX } from '@tabler/icons-vue'
@@ -627,7 +628,7 @@ const configurationCaption = computed(() => {
  if (!effectiveSettings.value) return '配置摘要未加载'
  const modes = (effectiveSettings.value.modes || []).filter(row => row.enabled)
  if (!modes.length) return '尚未开启代发场景'
- const count = modes.reduce((n, mode) => n + 5 - (mode.inherited_fields || []).length, 0)
+ const count = modes.reduce((n, mode) => n + fulfillmentDefaultFields.filter(field => !mode.inherited_fields?.includes(field)).length, 0)
  return count ? `自定义 ${count} 项 · 其余跟随默认` : '使用默认配置'
 })
 const orderFilters = computed(() => activeTab.value === 'dispatch' ? [{key:'dispatch',label:'全部代发'},{key:'stock_waiting',label:'待备货'},{key:'pending_shipment',label:'待发货'},{key:'missing_recipient',label:'待补信息'}] : [{key:'',label:'全部订单'},{key:'pending_confirmation',label:'待确认'},{key:'pending_payment',label:'待收款'}])
@@ -668,8 +669,17 @@ async function openRelatedOrder(order) {
 function changeTab(key) { if(financeOnly.value && key!=='fees')return; processingPrefill.value=null; dispatchProduct.value=null; fromOrderRequest.value=0; activeTab.value=key; activeAction.value=''; if (['orders','dispatch'].includes(key)) {orderQueue.value=key === 'dispatch' ? 'dispatch' : ''; loadFulfillmentOrders(1)} if(key==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1); if (key === 'processingProducts') loadProcessingProducts() }
 function openTodo(item) { activeTab.value=item.tab; activeAction.value=''; orderQueue.value=item.queue || ''; if(['orders','dispatch'].includes(item.tab)) loadFulfillmentOrders(1); if(item.tab==='fees' && (!props.customerAccountActor || workbenchSections.value.settlement)) loadBillingWorkspace(1) }
 function setOrderQueue(queue) { orderQueue.value=queue; loadFulfillmentOrders(1) }
-function handleSettingsChanged(data) { if (Number(data.customerId) !== normalizedCustomerId.value) return; effectiveSettings.value = {...effectiveSettings.value, modes: data.modes}; if(data.saved) loadAll() }
-function handleDefaultsSaved() { loadAll() }
+function handleSettingsChanged(data) {
+  if (Number(data.customerId) !== normalizedCustomerId.value) return
+  effectiveSettings.value = { ...effectiveSettings.value, modes: data.modes }
+  if (data.saved) reloadAfterFulfillmentSave()
+}
+function reloadAfterFulfillmentSave() {
+  if ([...selectedBillingSources.value.values()].some(row => row.charge_type === 'direct_ship_service')) {
+    resetBillingSelection()
+  }
+  loadAll()
+}
 function openCapabilitySettings() { window.dispatchEvent(new CustomEvent('kferp:navigate-view',{detail:{key:'customerPortalSettings',params:{customer_id:normalizedCustomerId.value},customerContext:{customerID:normalizedCustomerId.value,customerName:overview.value.customer_name || selectedCustomerLabel.value},returnNavigation:{key:'customerFulfillment',label:'返回履约运营台',params:{customer_id:normalizedCustomerId.value}}}})) }
 const customerId = ref(0)
 const customerOptions = ref([])
@@ -979,12 +989,16 @@ async function loadBillingWorkspace(page = 1) {
   }
 }
 
-function switchBillingView(view) {
-  if (!['unbilled', 'bills'].includes(view) || billingView.value === view) return
-  billingView.value = view
+function resetBillingSelection() {
   selectedBillingSources.value = new Map()
   billingPreview.value = null
   billingIdempotencyKey.value = ''
+}
+
+function switchBillingView(view) {
+  if (!['unbilled', 'bills'].includes(view) || billingView.value === view) return
+  billingView.value = view
+  resetBillingSelection()
   loadBillingWorkspace(view === 'unbilled' ? billingPage.value : billPage.value)
 }
 
@@ -1044,8 +1058,7 @@ async function openBillingPreview() {
     billingPreviewPanel.value?.scrollIntoView?.({ block: 'start' })
   } catch (err) {
     if (selection !== selectedBillingSources.value) return
-    error.value = billingErrorMessage(err.message)
-    await loadBillingWorkspace(billingPage.value)
+    await handleBillingError(err, true)
   } finally {
     billingPreviewLoading.value = false
   }
@@ -1054,11 +1067,12 @@ async function openBillingPreview() {
 async function exportBillingPreview() {
   if (!billingPreview.value) return
   billingExportLoading.value = true
+  const preview = billingPreview.value
   try {
-    const blob = await previewCustomerBillExcel(normalizedCustomerId.value, { sources: billingSources() }, billingPreview.value.preview_version)
-    saveBillingBlob(blob, '出账预览.xlsx')
+    const blob = await previewCustomerBillExcel(normalizedCustomerId.value, { sources: billingSources() }, preview.preview_version)
+    if (preview === billingPreview.value) saveBillingBlob(blob, '出账预览.xlsx')
   } catch (err) {
-    error.value = err.message || '出账预览 Excel 导出失败'
+    if (preview === billingPreview.value) await handleBillingError(err)
   } finally {
     billingExportLoading.value = false
   }
@@ -1083,8 +1097,7 @@ async function confirmBillingIssue() {
     ok.value = `已出账 ${bill.settlement_no}，${bill.fee_items || bill.lines?.length || 0} 笔，合计 ¥${moneyFromCents(bill.total_amount_cents || 0)}`
     await openIssuedBill(bill.batch_id)
   } catch (err) {
-    error.value = billingErrorMessage(err.message)
-    if (String(err.message || '').includes('preview changed')) billingPreview.value = null
+    await handleBillingError(err)
   } finally {
     billingIssueLoading.value = false
   }
@@ -1302,10 +1315,15 @@ function createBillingIdempotencyKey() {
   return globalThis.crypto?.randomUUID?.() || `bill-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+async function handleBillingError(err, refresh = false) {
+  const changed = /preview changed|changed or unavailable/.test(err.message)
+  error.value = changed ? '所选费用已变化或不可出账，请重新勾选并核对预览' : billingErrorMessage(err.message)
+  if (changed) resetBillingSelection()
+  if (changed || refresh) await loadBillingWorkspace(billingPage.value)
+}
+
 function billingErrorMessage(message) {
   const text = String(message || '')
-  if (text.includes('preview changed')) return '费用发生变化，请刷新并重新核对出账明细'
-  if (text.includes('changed or unavailable')) return '所选费用已变化或不可出账，请刷新后重新选择'
   if (text.includes('at least one billing source')) return '请选择至少一笔可出账费用'
   if (text.includes('permission') || text.includes('capability')) return '当前客户未开通出账权限'
   return text || '出账失败，请刷新后重试'

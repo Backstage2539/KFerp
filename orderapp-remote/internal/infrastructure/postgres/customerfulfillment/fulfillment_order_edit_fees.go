@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The caller takes LockOrderFreight before locking the order. Both preview and
-// save use the original policy/settings; opening an order never upgrades prices.
+// The caller takes LockOrderFreight before locking the order. Freight keeps
+// the original policy. Pending service charges use the current ledger amount.
 func (r *Repository) loadFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.Tx, customerID, orderID int64) (app.FulfillmentFeeQuote, error) {
 	old, err := r.readFulfillmentFeesTx(ctx, tx, customerID, orderID)
 	if err == nil && old.Freight.Protocol == domain.OrderProtocol {
@@ -54,6 +54,8 @@ func (r *Repository) readFulfillmentFeesTx(ctx context.Context, tx pgx.Tx, custo
 		if !keep {
 			return old, fmt.Errorf("原订单代发费用快照无效，不能自动覆盖")
 		}
+	} else if err := r.hydrateServiceFee(ctx, tx, customerID, orderID, &old); err != nil {
+		return old, err
 	}
 	var freightRaw []byte
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT snapshot_json FROM %s.order_freight_snapshots WHERE order_id=$1 AND customer_id=$2 FOR UPDATE`, r.schema), orderID, customerID).Scan(&freightRaw); err != nil {
@@ -148,10 +150,11 @@ func (r *Repository) previewFulfillmentOrderEditFeesTx(ctx context.Context, tx p
 		q.PackageQty, q.NetWeightG, q.PackagingWeightG, q.ChargeableWeightG = qty, grams, freight.PackagingWeightG, freight.Estimate.WeightG
 		q.CalculatedShippingFeeCents = freight.EstimatedTotalCents
 	}
-	q.CalculatedServiceFeeCents = old.FixedFeeCents + old.PerPackageFeeCents*qty
-	if qty != old.PackageQty {
+	// A usable current rule is always per order. Only legacy orders without
+	// a replacement policy retain a per-piece tariff and its settlement guard.
+	if old.PerPackageFeeCents > 0 && qty != old.PackageQty && old.AdjustmentReason == "" && old.ServiceFeeCents == old.CalculatedServiceFeeCents {
+		q.CalculatedServiceFeeCents = old.FixedFeeCents + old.PerPackageFeeCents*qty
 		q.ServiceFeeCents = q.CalculatedServiceFeeCents
-		q.AdjustmentReason = ""
 	}
 	if c.ServiceOverrideCents != nil && *c.ServiceOverrideCents != q.ServiceFeeCents {
 		if !c.EmployeeAdjustment || strings.TrimSpace(c.AdjustmentReason) == "" || *c.ServiceOverrideCents < 0 || *c.ServiceOverrideCents > domain.MaxCents {
@@ -279,7 +282,10 @@ func (r *Repository) saveFulfillmentOrderEditFeesTx(ctx context.Context, tx pgx.
 			return err
 		}
 	}
-	raw, _ := json.Marshal(q)
+	raw, err := fulfillmentOrderContext(q)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.fulfillment_order_fee_snapshots SET quote_json=$3,updated_by=$4,updated_at=now() WHERE order_id=$1 AND customer_id=$2`, r.schema), orderID, customerID, raw, actor); err != nil {
 		return err
 	}

@@ -2,7 +2,6 @@ package customerfulfillment
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -175,31 +174,11 @@ func (r *Repository) attachBillingServiceFees(ctx context.Context, tx pgx.Tx, cu
 			orders = append(orders, row.Detail.OrderID)
 		}
 	}
-	if len(orders) == 0 || !relationExists(ctx, tx, r.schema+".fulfillment_order_fee_snapshots") {
+	if len(orders) == 0 {
 		return nil
 	}
-	result, err := tx.Query(ctx, fmt.Sprintf(`SELECT order_id,mode,quote_json FROM %s.fulfillment_order_fee_snapshots
- WHERE customer_id=$1 AND order_id=ANY($2)
- AND quote_json ?& ARRAY['settings_revision','package_qty','fixed_fee_cents','per_package_fee_cents','calculated_service_fee_cents','service_fee_cents']`, r.schema), customerID, orders)
+	quotes, err := r.billingServiceFees(ctx, tx, customerID, orders)
 	if err != nil {
-		return err
-	}
-	defer result.Close()
-	quotes := make(map[int64]*app.BillingServiceFee)
-	for result.Next() {
-		var orderID int64
-		var mode string
-		var raw []byte
-		if err = result.Scan(&orderID, &mode, &raw); err != nil {
-			return err
-		}
-		var quote app.BillingServiceFee
-		if json.Unmarshal(raw, &quote) == nil && quote.PackageQty > 0 {
-			quote.Mode = mode
-			quotes[orderID] = &quote
-		}
-	}
-	if err = result.Err(); err != nil {
 		return err
 	}
 	for i, row := range rows {
