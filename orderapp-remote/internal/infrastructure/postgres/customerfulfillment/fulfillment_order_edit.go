@@ -149,18 +149,42 @@ func (r *Repository) beginFulfillmentEdit(ctx context.Context, id, expectedCusto
 	if e != nil {
 		return fail(e)
 	}
-	v.Fees, e = r.loadFulfillmentOrderEditFeesTx(ctx, tx, customer, id)
+	v.Fees, e = r.readFulfillmentFeesTx(ctx, tx, customer, id)
 	if e != nil {
 		return fail(e)
 	}
 	if v.Fees.FulfillmentMode != v.FulfillmentMode {
 		return fail(fmt.Errorf("代发费用场景不一致"))
 	}
-	views, e := freightpg.NewRepository(r.pool, r.schema).OrderViews(ctx, tx, []int64{id})
+	fr := freightpg.NewRepository(r.pool, r.schema)
+	views, e := fr.OrderViews(ctx, tx, []int64{id})
 	if e != nil {
 		return fail(e)
 	}
 	v.Freight = views[id]
+	if v.Fees.Freight.Protocol == freightdomain.OrderProtocol {
+		block(preservedFreightReason)
+		if v.Freight != nil {
+			v.Freight.EditLocked = true
+			if v.Freight.ActualCostCents == nil {
+				// OrderViews fills these from the settlement only after the first waybill.
+				state, err := fr.ReceivableState(ctx, tx, id)
+				if err != nil {
+					return fail(err)
+				}
+				v.Freight.ReceivedFreightCents = state.Paid
+				v.Freight.DueFreightCents = max(0, state.Current-state.Paid)
+			}
+		}
+		// Keep original amounts on the historical sale and project only the stock dispatch.
+		for idx := range v.Items {
+			i := &v.Items[idx]
+			i.UnitPrice, i.LineAmount, i.BaseLineAmount = 0, 0, 0
+			i.DiscountType, i.DiscountValue, i.DiscountAmount = "", 0, 0
+			i.ProcessingQuote, i.PriceSourceJSON = nil, "{}"
+		}
+		return tx, v, nil
+	}
 	amounts, e := r.fulfillmentEditAmountsTx(ctx, tx, v, v.Items)
 	if e != nil {
 		return fail(e)
@@ -175,7 +199,7 @@ func (r *Repository) FulfillmentOrderEdit(ctx context.Context, id int64) (app.Fu
 		return v, e
 	}
 	defer tx.Rollback(ctx)
-	if v.FulfillmentMode == "stock" {
+	if v.FulfillmentMode == "stock" && v.Fees.Freight.Protocol != freightdomain.OrderProtocol {
 		v.Catalog, e = r.fulfillmentEditStockCatalog(ctx, tx, v)
 	}
 	if v.FulfillmentMode == "on_demand" && v.CanEdit && !v.PriceOnly {

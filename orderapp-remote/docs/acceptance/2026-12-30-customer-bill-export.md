@@ -13,4 +13,11 @@
 - 隔离库通过 `TestFulfillmentExplicitPhysicalReplenishment`、`TestPR703RetainedSaleReservesConvertsAndBlocksShipment`、`TestStockShipBillGoodsOnlyCredit`。验证切换现货时原预订释放，未收货不得重复实扣，冲减不作为收款。已处理单的金额和货权保护保持生效。
 - 生产单据更正单独核对并记录在操作日志。代码发布不执行客户数据修复。业务验收待 Van 确认。
 
+## 历史库存代发保留原运费
+
+- 隔离库用已有销售金额、全额商品冲减和原运费快照构造历史单。修复前，打开代发单返回 HTTP 400。实际运费导入预览按成本和附加费计算，会多出 9.10 元。
+- `TestFulfillmentOrderEditConvertedSaleKeepsFreight` 验证查看返回 200，商品应收为零，原应收运费为 27.10 元，原销售明细不变。预览、保存和收件人修改均返回 409。部分冲减不能复用例外。
+- `TestStockConversionKeepsOriginalFreight` 和 `TestActualReceivableKeepsConvertedStockFreight` 验证导入预览、确认、组合运单和重复提交只记成本，原运费不变。覆盖客户、订单、协议及金额不一致、旧库和普通销售等对照情形。线上仅回读业务数据，未为验收创建运单。
+- [运费手册](../OP_MANUAL_FREIGHT.md#库存代发保留原运费)与[库存代发手册](../OP_MANUAL_CUSTOMER_STOCK_DROPSHIP.md)说明核对方法。
+
 见[履约结算单导出](../OP_MANUAL_CUSTOMER_FULFILLMENT.md#导出及公章)、[客户门户](../OP_MANUAL_CUSTOMER_PORTAL.md)、[财务手册](../OP_MANUAL_FINANCE.md)及[库存来源核对](../OP_MANUAL_SHIPPING_RETURN.md#客户有现货但本单仍占用待入库权益)。
