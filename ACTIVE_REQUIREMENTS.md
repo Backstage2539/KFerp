@@ -1,10 +1,29 @@
+### PR-869-ON-DEMAND-CONFIRMATION
+
+- 分支 codex/dropship-confirm-speed-1230，Van 验收。缩短无库存代发提交到继续录单和查看新单的等待。
+- DEV-PR869-QUOTE 仅在需要选择加工路线时加载选项，按绑定价表核价并在计费后读取一次订单。DEV-PR869-VIEW 无库存代发保留目录，列表与概览同时刷新。
+- 验证使用隔离 PostgreSQL、真实 API、Vue 和本机浏览器。目标为 ERP 开发及生产环境，保留小程序包。生产发布以 PR-867/868 完成且运行版本与 main 一致为前提，业务验收待确认。见 orderapp-remote/docs/acceptance/2026-12-30-on-demand-confirmation.md。
+
+### PR-868-ISSUED-BILL-A4
+
+- 分支 codex/issued-bill-a4-1230，Van 验收。已出账账单按订单日期核对，代发可查货物，导出大字 A4 账单。
+- DEV-PR868-VIEW 账单列表和明细正倒序、主行和展开明细。DEV-PR868-GOODS 代发货物来源和货款核对。DEV-PR868-EXPORT 竖版账单、保存的公章与导出顺序。
+- 58 项定向测试含隔离 PostgreSQL，103 个 Go 测试包、2,456 项前端测试和 Vite 构建通过。已在桌面及窄屏验证正倒序和展开明细。目标为 develop 和开发环境 ERP，Van 业务验收待确认。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
+
+### PR-867-FULFILLMENT-PROCESSING-BILLING
+
+- 分支 codex/fulfillment-processing-billing，Van 验收。按客户在履约费用页核价、出账与查询历史，全局账单按客户汇总。
+- DEV-PR867-OVERVIEW 全局概览。DEV-PR867-GROUP 按申请聚合工序。DEV-PR867-PRICE 出账前更新模板及改费留痕。DEV-PR867-BILL 客户费用页预览、出账、查账。
+- 本地已通过 scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build。103 个 Go 测试包、2,453 项前端测试、93 项含隔离 PostgreSQL 的定向测试通过。桌面及手机布局和账单导出已核对。额外启用数据库的销售 HTTP 全包有 83 项与基线相同的失败。目标为 develop 与开发环境 ERP，Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-processing-billing.md。
+
 ### PR-866-CUSTOMER-ORDER-HISTORY
 
 - 分支 codex/customer-order-history-read，Van 验收。销售可查看现负责客户的历史订单，保留订单归属及原操作权限。
 - DEV-PR866-SCOPE 按原订单负责人或当前客户负责人筛选列表、统计和详情。DEV-PR866-ACCESS 保护写入、文件及凭证权限。DEV-PR866-VIEW 标明客户历史订单只读并更新手册。
-- 隔离 PostgreSQL 及接口 58 项通过。scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build 通过，103 个 Go 测试包和 2,442 项 Vue 测试通过。小程序类型检查、899 项测试和开发构建通过。交付目标为 develop 和开发环境，Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-customer-order-history.md。
-- 2026-12-30 已推送功能分支并快进远端 develop 到 b920440d0。执行 `./deploy_orderapp.sh development`，开发服务和本地开发包均为该提交。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261230102459-b920440d0a99`，镜像 `kferp-orderapp-rollback:development-20261230102459-b920440d0a99`。
-- 开发环境登录页及认证后网页返回 200。匿名首页经 303、302 进入网页框架，网页与员工小程序订单列表和详情 API 均返回 401。PR-866 为 review，三个 DEV 均为 done。两份手册已可读。开发包 36 页、144 个清单文件、只读标记和开发 API 校验通过。未合 main、未发布生产或上传微信。
+- 隔离 PostgreSQL 及接口 58 项通过。scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build 通过，103 个 Go 测试包和 2,442 项 Vue 测试通过。小程序类型检查、899 项测试和开发构建通过。Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-customer-order-history.md。
+- 2026-12-30 已推送功能分支并快进远端 develop 到 b920440d0。执行 `./deploy_orderapp.sh development`，当时开发服务和本地开发包均为该提交。回滚源码 `/opt/stacks/erp/orderapp.backup.deploy-20261230102459-b920440d0a99`，镜像 `kferp-orderapp-rollback:development-20261230102459-b920440d0a99`。
+- 开发环境登录页及认证后网页返回 200。匿名首页经 303、302 进入网页框架，网页与员工小程序订单列表和详情 API 均返回 401。PR-866 为 review，三个 DEV 均为 done。两份手册已可读。开发包 36 页、144 个清单文件、只读标记和开发 API 校验通过。
+- 2026-12-30 功能已合入远端 develop 和 main。14:54 按 Van 要求在小程序测试阶段停止本轮正式发布，正式服务和正式包均未更新，未上传微信。后续等统一安排部署。
 
 ### PR-865-PUBLIC-PRICE-LIST
 

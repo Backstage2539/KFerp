@@ -34,16 +34,18 @@ type CustomerBillWorkOrder struct {
 }
 
 type CustomerBillLine struct {
-	WorkOrderID     int64  `json:"work_order_id"`
-	FeeType         string `json:"fee_type"`
-	FeeName         string `json:"fee_name"`
-	Basis           string `json:"basis"`
-	BillingUnit     string `json:"billing_unit,omitempty"`
-	TierMinQuantity string `json:"tier_min_quantity,omitempty"`
-	OperationName   string `json:"operation_name,omitempty"`
-	BaseQuantity    string `json:"base_quantity"`
-	UnitPrice       string `json:"unit_price"`
-	Amount          string `json:"amount"`
+	WorkOrderID      int64  `json:"work_order_id"`
+	FeeType          string `json:"fee_type"`
+	FeeName          string `json:"fee_name"`
+	Basis            string `json:"basis"`
+	BillingUnit      string `json:"billing_unit,omitempty"`
+	TierMinQuantity  string `json:"tier_min_quantity,omitempty"`
+	OperationName    string `json:"operation_name,omitempty"`
+	BaseQuantity     string `json:"base_quantity"`
+	UnitPrice        string `json:"unit_price"`
+	Amount           string `json:"amount"`
+	Manual           bool   `json:"manual"`
+	CalculatedAmount string `json:"calculated_amount,omitempty"`
 }
 
 type CustomerBillDetail struct {

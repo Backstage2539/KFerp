@@ -91,6 +91,7 @@ func RegisterRoutes(e *echo.Echo, deps Dependencies) {
 	e.POST("/api/customer-fulfillment/:customer_id/settlements", api.createSettlement)
 	e.GET("/api/customer-fulfillment/:customer_id/billing/summary", api.billingSummary)
 	e.GET("/api/customer-fulfillment/:customer_id/billing/unbilled", api.unbilledCharges)
+	e.GET("/api/finance/customer-processing-billing/unbilled/:customer_id", api.unbilledCharges)
 	e.GET("/api/customer-fulfillment/:customer_id/billing/bills", api.issuedBills)
 	e.GET("/api/customer-fulfillment/:customer_id/billing/bills/:bill_id", api.issuedBill)
 	e.POST("/api/customer-fulfillment/:customer_id/billing/bills/:bill_id/payment", api.changeBillingPayment)

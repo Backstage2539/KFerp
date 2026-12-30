@@ -71,18 +71,47 @@ func registerOutsourceSettingsRoutes(e *echo.Echo, salesSvc *salesapp.Service) {
 		return c.JSON(http.StatusOK, map[string]any{"ok": true, "rows": rows})
 	})
 
+	registerProcessingOverview(e, salesSvc)
 	e.GET("/api/finance/customer-processing-billing/runs", func(c echo.Context) error {
 		customerID, err := strconv.ParseInt(strings.TrimSpace(c.QueryParam("customer_id")), 10, 64)
 		if err != nil || customerID <= 0 {
 			return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "customer_id required"})
 		}
 		limit, _ := strconv.Atoi(strings.TrimSpace(c.QueryParam("limit")))
+		if c.QueryParam("page") != "" {
+			page, err := processingPageNumber(c)
+			if err != nil {
+				return err
+			}
+			result, err := salesSvc.ProcessingBillingRunsPage(c.Request().Context(), customerID, page, limit)
+			if err != nil {
+				return c.JSON(http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			}
+			return c.JSON(http.StatusOK, map[string]any{"ok": true, "rows": result.Rows, "total": result.Total, "page": result.Page, "limit": result.Limit})
+		}
 		rows, err := salesSvc.ListProcessingBillingRuns(c.Request().Context(), salesapp.ProcessingBillingRunsQuery{CustomerID: customerID, Limit: limit})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		}
 		return c.JSON(http.StatusOK, map[string]any{"ok": true, "rows": rows})
 	})
+
+	reprice := func(save bool) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			var req salesapp.RepriceProcessingCommand
+			if err := c.Bind(&req); err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request"})
+			}
+			req.Actor = support.ActorOf(c)
+			preview, err := salesSvc.RepriceProcessing(c.Request().Context(), req, save)
+			if err != nil {
+				return c.JSON(http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			}
+			return c.JSON(http.StatusOK, map[string]any{"ok": true, "preview": preview})
+		}
+	}
+	e.POST("/api/finance/customer-processing-billing/reprice/preview", reprice(false))
+	e.POST("/api/finance/customer-processing-billing/reprice", reprice(true))
 
 	e.POST("/api/finance/customer-processing-billing/preview", func(c echo.Context) error {
 		var req salesapp.PreviewProcessingBillingCommand

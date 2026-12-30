@@ -146,10 +146,55 @@ test('提交时自动核价并使用报价凭证，连续点击只创建一次',
     const previews = requests.filter(row => row.url.endsWith('/preview'))
     const creates = requests.filter(row => row.url.endsWith('/requests'))
     assert.equal(previews.length, 1); assert.equal(creates.length, 1)
+    assert.match(requests.at(-1).url, /\/catalog\?fulfillment_mode=stock$/)
     const body = JSON.parse(creates[0].init.body)
     assert.equal(body.price_quote_token, 'price-token'); assert.equal(body.fee_quote_token, 'fee-token')
     assert.equal(body.province, '云南省'); assert.equal(body.detail_address, '测试路1号')
   } finally { globalThis.fetch = originalFetch }
+})
+
+test('无库存代发成功后不重载目录，下一单和失败重试均重新核价', async t => {
+  let editor
+  await renderToString(createSSRApp({ setup() {
+    editor = View.setup({ customerId: 81, externalMode: 'on_demand' }, { expose() {}, emit() {} })
+    return () => h('div')
+  } }))
+  editor.mode.value = 'on_demand'
+  editor.settings.value = { modes: [{ mode: 'on_demand', enabled: true }] }
+  const family = { parent_product_id: 10, specs: [{ product_id: 11, bom_spec_id: 12, bom_variant_id: 13, inventory_unit: '袋' }] }
+  editor.catalog.value = { product_families: [family] }
+  editor.selectRecipient({ receiver_name: '收件人', receiver_phone: '13800000000' }, { id: 8, detail_address: '测试路1号' })
+  const paths = [], creates = []
+  let quote = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    paths.push(String(url).split('/').at(-1))
+    if (paths.at(-1) === 'preview') return Response.json({ can_submit: true, price_quote_token: 'price-' + ++quote, fee_quote_token: 'fee-' + quote })
+    if (paths.at(-1) === 'requests') {
+      creates.push(JSON.parse(init.body))
+      if (creates.length === 2) return Response.json({ error: '请重新核价' }, { status: 409 })
+      return Response.json({ order_no: 'TEST-' + creates.length })
+    }
+    return Response.json({ product_families: [] })
+  })
+  editor.selectFamily(editor.lines.value[0], family)
+  await Promise.all([editor.submit(), editor.submit()])
+  assert.deepEqual(paths, ['preview', 'requests'])
+  assert.equal(editor.saving.value, false)
+  assert.equal(editor.loading.value, false)
+  assert.match(editor.notice.value, /TEST-1/)
+  assert.equal(editor.lines.value[0].family_key, '')
+  editor.selectFamily(editor.lines.value[0], editor.families.value[0])
+  await editor.submit()
+  assert.match(editor.error.value, /重新核价/)
+  assert.equal(editor.notice.value, '', '第二单失败时不显示上一单的成功提示')
+  assert.equal(editor.command().items[0].product_id, 11)
+  await editor.submit()
+  assert.deepEqual(paths, ['preview', 'requests', 'preview', 'requests', 'preview', 'requests'])
+  assert.deepEqual(creates.map(row => row.price_quote_token), ['price-1', 'price-2', 'price-3'])
+  assert.deepEqual(creates.map(row => row.fee_quote_token), ['fee-1', 'fee-2', 'fee-3'])
+  assert.notEqual(creates[0].idempotency_key, creates[1].idempotency_key)
+  assert.equal(creates[1].idempotency_key, creates[2].idempotency_key)
+  assert.match(editor.notice.value, /TEST-3/)
 })
 
 test('库存不足时只返回补购提示，不创建代发单', async () => {

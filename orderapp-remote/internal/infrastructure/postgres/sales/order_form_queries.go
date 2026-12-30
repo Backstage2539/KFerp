@@ -141,6 +141,9 @@ func (r Repository) fetchOrderBOMSpecOptions(ctx context.Context) ([]salesapp.Pr
 	}
 	defer rows.Close()
 	options := make([]salesapp.ProductBOMSpecOption, 0)
+	// Bound customer catalogs use ProductOption.Tiers and match them to the
+	// current BOM identities. Only the employee form needs a second, per-spec copy.
+	needSpecTiers := len(r.entryPublicationIDs) == 0
 	legacyProducts := make([]salesapp.ProductOption, 0)
 	for rows.Next() {
 		var option salesapp.ProductBOMSpecOption
@@ -173,6 +176,9 @@ func (r Repository) fetchOrderBOMSpecOptions(ctx context.Context) ([]salesapp.Pr
 		option.Published = true
 		option.OwnerCustomerID = customerID
 		options = append(options, option)
+		if !needSpecTiers {
+			continue
+		}
 		publicationProductID := orderBOMSpecPublicationLookupProductID(option)
 		legacyProducts = append(legacyProducts, salesapp.ProductOption{
 			ID:              publicationProductID,
@@ -184,6 +190,9 @@ func (r Repository) fetchOrderBOMSpecOptions(ctx context.Context) ([]salesapp.Pr
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if !needSpecTiers {
+		return options, nil
 	}
 	commercial, err := r.fetchCommercialOrderPublicationTiers(ctx, legacyProducts)
 	if err != nil {

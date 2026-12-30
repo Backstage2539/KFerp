@@ -55,3 +55,19 @@ test('customer billing API keeps filters, paging, selected sources and idempoten
     globalThis.fetch = oldFetch
   }
 })
+
+test('客户门户的已出账明细与导出沿用绑定账号路径及订单日期排序', async t => {
+  const { downloadCustomerBill } = await import('./customer-billing.js')
+  const oldWindow = globalThis.window
+  globalThis.window = { location: { origin: 'https://erp.qacoohee.com' }, localStorage: { getItem: () => '' } }
+  t.after(() => { globalThis.window = oldWindow })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(new URL(url))
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  })
+  await fetchCustomerBill(488, 91, true, 'desc')
+  for (const ext of ['png', 'xlsx', 'pdf']) await downloadCustomerBill(488, 91, ext, true, 'desc')
+  assert.deepEqual(requests.map(url => url.pathname + url.search), ['', '.png', '.xlsx', '.pdf'].map(ext =>
+    '/api/customer-processing/portal/fulfillment/billing/bills/91' + ext + '?order_date_sort=desc'))
+})

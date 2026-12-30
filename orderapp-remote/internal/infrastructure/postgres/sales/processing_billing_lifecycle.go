@@ -28,7 +28,11 @@ type processingBillingRunRecord struct {
 }
 
 func (r Repository) ListProcessingBillingRuns(ctx context.Context, query salesapp.ProcessingBillingRunsQuery) ([]salesapp.ProcessingBillingRun, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+	return r.listProcessingBillingRuns(ctx, r.pool, query, 0)
+}
+
+func (r Repository) listProcessingBillingRuns(ctx context.Context, db processingRouteQuery, query salesapp.ProcessingBillingRunsQuery, offset int) ([]salesapp.ProcessingBillingRun, error) {
+	rows, err := db.Query(ctx, fmt.Sprintf(`
 		SELECT r.id,r.customer_id,COALESCE(c.name,''),r.template_id,r.template_version_id,
 		       r.settlement_batch_id,COALESCE(s.settlement_no,''),COALESCE(r.run_kind,'standard'),
 		       COALESCE(r.source_billing_run_id,0),COALESCE(r.status,''),COALESCE(r.total_amount,0)::float8,
@@ -37,7 +41,7 @@ func (r Repository) ListProcessingBillingRuns(ctx context.Context, query salesap
 		       COALESCE(to_char(r.paid_at,'YYYY-MM-DD HH24:MI'),''),
 		       COALESCE(to_char(r.reversed_at,'YYYY-MM-DD HH24:MI'),''),COALESCE(r.lifecycle_reason,'')
 		FROM %s.processing_billing_runs r
-		JOIN %s.customer_settlement_batches s ON s.id=r.settlement_batch_id
+		JOIN %s.customer_settlement_batches s ON s.id=r.settlement_batch_id AND s.customer_id=r.customer_id
 		LEFT JOIN %s.customers c ON c.id=r.customer_id
 		LEFT JOIN %s.processing_billing_work_orders bwo ON bwo.billing_run_id=r.id
 		WHERE r.customer_id=$1
@@ -45,8 +49,8 @@ func (r Repository) ListProcessingBillingRuns(ctx context.Context, query salesap
 		         s.settlement_no,r.run_kind,r.source_billing_run_id,r.status,r.total_amount,r.currency,
 		         r.confirmed_at,r.paid_at,r.reversed_at,r.lifecycle_reason
 		ORDER BY r.confirmed_at DESC,r.id DESC
-		LIMIT $2
-	`, r.schema, r.schema, r.schema, r.schema), query.CustomerID, query.Limit)
+		LIMIT $2 OFFSET $3
+	`, r.schema, r.schema, r.schema, r.schema), query.CustomerID, query.Limit, offset)
 	if err != nil {
 		return nil, err
 	}

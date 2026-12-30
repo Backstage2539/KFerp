@@ -1,6 +1,7 @@
 package customerfulfillment
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -93,5 +94,15 @@ func TestBillingGoodsDetailShowsOnlyOwnActualShipments(t *testing.T) {
 		if len(got.Shipments) != 1 || got.Shipments[0].TrackingNo != "A" || got.Shipments[0].ShippingCents != 0 || got.AmountCents != 4500 {
 			t.Fatalf("%s: %+v", kind, got)
 		}
+	}
+}
+
+func TestBillingCargoTextHasNoGoodsCharges(t *testing.T) {
+	var d BillingLineDetail
+	if err := json.Unmarshal([]byte(`{"charge_type":"direct_ship_service","cargo_source":"原单当前信息","cargo":[{"name":"咖啡豆（454g）","quantity":"2","unit":"袋","spec":"454g"},{"name":"赠品","spec":"4g","quantity":"1","unit":"袋"}]}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(BillingItemDetailText(d), " "); got != "订单货物：咖啡豆（454g） × 2袋、赠品 4g × 1袋（原单当前信息）" {
+		t.Fatalf("unpriced cargo detail %q", got)
 	}
 }

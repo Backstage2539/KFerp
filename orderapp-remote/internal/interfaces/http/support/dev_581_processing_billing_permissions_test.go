@@ -13,6 +13,7 @@ func TestProcessingBillingPermissionsSeparateTemplatePreviewAndConfirm(t *testin
 	}{
 		{http.MethodGet, "/api/outsource/templates", "settings.write"},
 		{http.MethodPost, "/api/outsource/templates", "settings.write"},
+		{http.MethodGet, "/api/finance/customer-processing-billing/overview", "finance.read"},
 		{http.MethodGet, "/api/finance/customer-processing-billing/options", "finance.read"},
 		{http.MethodGet, "/api/finance/customer-processing-billing/candidates", "finance.read"},
 		{http.MethodPost, "/api/finance/customer-processing-billing/preview", "finance.read"},

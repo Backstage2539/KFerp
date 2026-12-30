@@ -514,6 +514,12 @@ func requiredPermissionForRequest(method, path string) string {
 		}
 		return "customers.write"
 	}
+	if method == http.MethodGet && strings.HasPrefix(path, "/api/customer-fulfillment/") {
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		if len(parts) == 6 && parts[3] == "processing-history" && parts[4] == "bill" {
+			return "finance.read"
+		}
+	}
 	if strings.HasPrefix(path, "/api/customer-fulfillment") {
 		if method == http.MethodGet {
 			return "stock.read"
@@ -622,7 +628,7 @@ func requiredPermissionForRequest(method, path string) string {
 	if strings.HasPrefix(path, "/api/finance/adjustments") {
 		return "finance.close"
 	}
-	if path == "/api/finance/customer-processing-billing/preview" {
+	if path == "/api/finance/customer-processing-billing/preview" || path == "/api/finance/customer-processing-billing/reprice/preview" {
 		return "finance.read"
 	}
 	if strings.HasPrefix(path, "/api/finance/") {

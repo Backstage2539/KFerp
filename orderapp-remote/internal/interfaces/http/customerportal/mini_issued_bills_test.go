@@ -2,6 +2,7 @@ package customerportal
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/labstack/echo/v4"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +25,7 @@ func (f *issuedBillFake) ListIssuedBills(_ context.Context, q fulfillment.Billin
 func (f *issuedBillFake) GetIssuedBill(_ context.Context, customerID, id int64) (fulfillment.BillingBill, error) {
 	f.customerID = customerID
 	f.id = id
-	return fulfillment.BillingBill{SettlementResult: fulfillment.SettlementResult{BatchID: id}}, nil
+	return fulfillment.BillingBill{SettlementResult: fulfillment.SettlementResult{BatchID: id, Lines: []fulfillment.SettlementLineSummary{{ID: 2, OccurredAt: "2026-12-27"}, {ID: 1, OccurredAt: "2026-11-29"}}}}, nil
 }
 func (f *issuedBillFake) GetBillingPDFSettings(_ context.Context, _, _ int64) (fulfillment.BillingPDFSettings, error) {
 	return fulfillment.BillingPDFSettings{}, nil
@@ -46,6 +47,19 @@ func TestMiniIssuedBillScopesToSessionAndValidatesDates(t *testing.T) {
 	}
 	if rec = request("/api/mini/customer-issued-bills/4"); rec.Code != 200 || fake.customerID != 74 || fake.id != 4 {
 		t.Fatalf("detail=%d customer=%d id=%d", rec.Code, fake.customerID, fake.id)
+	}
+	for _, tc := range []struct {
+		suffix string
+		first  int64
+	}{{"", 1}, {"?order_date_sort=desc", 2}} {
+		var bill fulfillment.BillingBill
+		rec = request("/api/mini/customer-issued-bills/4" + tc.suffix)
+		if json.Unmarshal(rec.Body.Bytes(), &bill) != nil || len(bill.Lines) != 2 || bill.Lines[0].ID != tc.first {
+			t.Errorf("mini ordering: wanted %d as first line", tc.first)
+		}
+	}
+	if rec = request("/api/mini/customer-issued-bills/4?order_date_sort=bad"); rec.Code != 400 {
+		t.Errorf("invalid sort status %d", rec.Code)
 	}
 	if rec = request("/api/mini/customer-issued-bills?date_from=2026-11-09&date_to=2026-11-08"); rec.Code != 400 {
 		t.Fatalf("expected invalid range, got %d", rec.Code)

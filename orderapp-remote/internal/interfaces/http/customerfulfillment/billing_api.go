@@ -3,7 +3,7 @@ package customerfulfillment
 import (
 	"fmt"
 	"net/http"
-	"orderapp/internal/interfaces/http/support"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +11,7 @@ import (
 	app "orderapp/internal/application/customerfulfillment"
 	excelinfra "orderapp/internal/infrastructure/excel"
 	pdfinfra "orderapp/internal/infrastructure/pdf"
+	"orderapp/internal/interfaces/http/support"
 
 	"github.com/labstack/echo/v4"
 )
@@ -36,6 +37,7 @@ func (a api) unbilledCharges(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
+	query.GroupProcessing = c.QueryParam("group_processing") == "1"
 	// The portal wrapper binds the customer and verifies the settlement capability.
 	if c.Path() == "/api/customer-processing/portal/fulfillment/billing/unbilled" {
 		query.IncludePurchaseProcessing = true
@@ -45,6 +47,12 @@ func (a api) unbilledCharges(c echo.Context) error {
 			return actorErr
 		}
 		query.IncludePurchaseProcessing = ok && actor.Can("finance.read")
+		if c.Path() == "/api/finance/customer-processing-billing/unbilled/:customer_id" {
+			if !query.IncludePurchaseProcessing {
+				return echo.NewHTTPError(http.StatusForbidden, "无权查看加工费用")
+			}
+			query.ProcessingOnly, query.GroupProcessing = true, true
+		}
 	}
 	row, err := a.svc.ListUnbilledCharges(c.Request().Context(), query)
 	if err != nil {
@@ -62,6 +70,11 @@ func (a api) issuedBills(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
+	order, err := app.ParseBillOrderSort(c.QueryParam("order_date_sort"))
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	query.OrderDateSort = order
 	row, err := a.svc.ListIssuedBills(c.Request().Context(), query)
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
@@ -71,6 +84,10 @@ func (a api) issuedBills(c echo.Context) error {
 
 func (a api) issuedBill(c echo.Context) error {
 	customerID, err := parseID(c.Param("customer_id"), "customer")
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
+	order, err := app.ParseBillOrderSort(c.QueryParam("order_date_sort"))
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
@@ -91,6 +108,7 @@ func (a api) issuedBill(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusNotFound, err)
 	}
+	bill = bill.OrderedLines(order)
 	if format == "" {
 		return c.JSON(http.StatusOK, bill)
 	}
@@ -205,9 +223,20 @@ func (a api) billingPDFSettings(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
+	order, err := app.ParseBillOrderSort(c.QueryParam("order_date_sort"))
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
 	settings, err := a.svc.GetBillingPDFSettings(c.Request().Context(), customerID, billID)
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusNotFound, err)
+	}
+	if settings.SealAssetID > 0 && slices.ContainsFunc(settings.Placements, func(p app.BillingPDFPlacement) bool { return p.PageNumber > 1 }) {
+		n, e := a.billingPageCount(c, customerID, billID, order)
+		if e != nil {
+			return customerFulfillmentError(c, http.StatusInternalServerError, e)
+		}
+		settings = settings.ForBillPages(n)
 	}
 	return c.JSON(http.StatusOK, settings)
 }
@@ -221,16 +250,41 @@ func (a api) saveBillingPDFSettings(c echo.Context) error {
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, err)
 	}
+	order, err := app.ParseBillOrderSort(c.QueryParam("order_date_sort"))
+	if err != nil {
+		return customerFulfillmentError(c, http.StatusBadRequest, err)
+	}
 	var settings app.BillingPDFSettings
 	if err := c.Bind(&settings); err != nil {
 		return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("invalid request"))
 	}
 	settings.CustomerID, settings.SettlementID = customerID, billID
+	if settings.LayoutVersion == app.BillingPortraitVersion && len(settings.Placements) > 0 {
+		n, e := a.billingPageCount(c, customerID, billID, order)
+		if e != nil {
+			return customerFulfillmentError(c, http.StatusConflict, e)
+		}
+		for i, p := range settings.Placements {
+			if p.PageNumber > n || p.X+p.Width > 595.28 || p.Y+p.Height > 841.89 {
+				return customerFulfillmentError(c, http.StatusBadRequest, fmt.Errorf("公章超出当前账单范围，请重新预览后保存"))
+			}
+			settings.Placements[i].LayoutVersion = app.BillingPortraitVersion
+		}
+	}
+	settings.LayoutNotice = ""
 	result, err := a.svc.SaveBillingPDFSettings(c.Request().Context(), settings, currentCustomerFulfillmentActor(c))
 	if err != nil {
 		return customerFulfillmentError(c, http.StatusConflict, err)
 	}
 	return c.JSON(http.StatusOK, result)
+}
+
+func (a api) billingPageCount(c echo.Context, customerID, billID int64, order string) (int, error) {
+	bill, err := a.svc.GetIssuedBill(c.Request().Context(), customerID, billID)
+	if err != nil {
+		return 0, err
+	}
+	return pdfinfra.CustomerBillPageCount(bill.OrderedLines(order))
 }
 
 func billingQuery(c echo.Context, customerID int64) (app.BillingQuery, error) {

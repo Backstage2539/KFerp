@@ -19,15 +19,34 @@ func RenderCustomerBillStamped(bill app.BillingBill, settings app.BillingPDFSett
 	return renderCustomerBill(bill, settings, seal)
 }
 
-func renderCustomerBill(bill app.BillingBill, settings app.BillingPDFSettings, seal []byte) ([]byte, error) {
+// CustomerBillPageCount uses the exact same font measurements and page
+// breaks as preview and download, including for existing stamp placements.
+func CustomerBillPageCount(bill app.BillingBill) (int, error) {
+	p, err := customerBillDocument(bill)
+	if err != nil {
+		return 0, err
+	}
+	return p.PageCount(), nil
+}
+
+func customerBillDocument(bill app.BillingBill) (*gofpdf.Fpdf, error) {
 	font, err := (SalesOrderRenderer{}).resolveFontPath()
 	if err != nil {
 		return nil, err
 	}
-	p := gofpdf.New("L", "mm", "A4", filepath.Dir(font))
+	p := gofpdf.New("P", "mm", "A4", filepath.Dir(font))
 	p.AddUTF8Font("bill", "", filepath.Base(font))
 	drawBillTable(p, bill)
+	return p, p.Error()
+}
+
+func renderCustomerBill(bill app.BillingBill, settings app.BillingPDFSettings, seal []byte) ([]byte, error) {
+	p, err := customerBillDocument(bill)
+	if err != nil {
+		return nil, err
+	}
 	if settings.SealAssetID > 0 {
+		settings = settings.ForBillPages(p.PageCount())
 		stamp, _, err := image.Decode(bytes.NewReader(seal))
 		if err != nil || stamp.Bounds().Dx() <= 0 || stamp.Bounds().Dy() <= 0 {
 			return nil, fmt.Errorf("账单公章图片无效")

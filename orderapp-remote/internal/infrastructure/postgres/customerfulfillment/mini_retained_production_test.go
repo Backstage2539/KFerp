@@ -31,7 +31,7 @@ func TestMiniRetainedPurchaseKeepsOriginalProductionDemand(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	cmd := app.MiniDirectShipCommand{FreightProtocol: "deferred_freight_v1", CustomerID: 501, UsageCode: "product_order", DeliveryMode: "customer_stock", DeliveryWarehouseCode: "DEV-E2E-A1", IdempotencyKey: "MINI-RETAINED24", Actor: "mini_user:703", Items: []app.MiniDirectShipItemCommand{{ProductID: 910, BomSpecID: 7031, BomVariantID: 7032, Qty: 24, InventoryUnit: "袋"}}}
-	request, err := NewRepository(pool, schema).recordMiniDirectShipOrderTx(ctx, tx, app.PreparedMiniDirectShipOrder{Command: cmd, RequestHash: "MINI-RETAINED24"}, app.DirectShipOrderSummary{OrderID: sale.OrderID, OrderNo: sale.OrderNo})
+	request, err := NewRepository(pool, schema).recordMiniDirectShipOrderTx(ctx, tx, app.PreparedMiniDirectShipOrder{Command: cmd, RequestHash: "MINI-RETAINED24"}, app.DirectShipOrderSummary{OrderID: sale.OrderID, OrderNo: sale.OrderNo}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

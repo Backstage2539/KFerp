@@ -18,6 +18,17 @@ const processingWorkDemandJoin = `(CASE WHEN ` + processingWorkRequestItem + ` I
  ` + processingWorkRequestItem + `=to_jsonb(d)->>'request_item_id' AND (to_jsonb(wo)->>'customer_id')::bigint=d.customer_id
  ELSE wo.id=d.linked_work_order_id AND COALESCE((to_jsonb(wo)->>'customer_id')::bigint,0) IN(0,d.customer_id) END)`
 
+// Candidates and all repricing/confirmation paths accept unlinked historic
+// work, but a linked request and its parent must both still be billable.
+const processingRequestJoins = ` LEFT JOIN %[1]s.processing_job_requests p ON p.id=(to_jsonb(d)->>'request_id')::bigint AND p.customer_id=d.customer_id
+ LEFT JOIN %[1]s.processing_job_requests parent ON parent.id=(to_jsonb(p)->>'dynamic_parent_id')::bigint AND parent.customer_id=d.customer_id`
+
+const processingRequestEligible = `(COALESCE((to_jsonb(d)->>'request_id')::bigint,0)=0 OR p.id IS NOT NULL)
+    AND (COALESCE((to_jsonb(p)->>'dynamic_parent_id')::bigint,0)=0 OR parent.id IS NOT NULL)
+    AND COALESCE(to_jsonb(p)->>'status','')<>'cancelled' AND COALESCE(to_jsonb(parent)->>'status','')<>'cancelled'
+    AND COALESCE((to_jsonb(p)->>'replaced_by_request_id')::bigint,0)=0
+    AND COALESCE((to_jsonb(parent)->>'replaced_by_request_id')::bigint,0)=0`
+
 func (r Repository) ListProcessingOperationOptions(ctx context.Context) ([]app.ProcessingOperationOption, error) {
 	rows, err := r.pool.Query(ctx, fmt.Sprintf("SELECT id,name FROM %s.manufacturing_operations WHERE status='active' ORDER BY name,id", r.schema))
 	if err != nil {
@@ -33,9 +44,24 @@ func (r Repository) frozenProcessingBillingVersionTx(ctx context.Context, tx pgx
 		return 0, nil
 	}
 	var low, high int64
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(min(COALESCE((to_jsonb(p)->'pricing_quote'->>'template_version_id')::bigint,0)),0),COALESCE(max(COALESCE((to_jsonb(p)->'pricing_quote'->>'template_version_id')::bigint,0)),0) FROM %[1]s.customer_processing_production_demands d JOIN %[1]s.work_orders wo ON `+processingWorkDemandJoin+` LEFT JOIN %[1]s.processing_job_requests p ON p.id=(to_jsonb(d)->>'request_id')::bigint AND p.customer_id=d.customer_id WHERE d.customer_id=$1 AND wo.id=ANY($2)`, r.schema), customerID, ids).Scan(&low, &high)
+	var eligible bool
+	// Match the unbilled list even when a request was cancelled or superseded
+	// between preview and confirmation. A missing link is valid only for old
+	// demands which never referenced a request.
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(min(version),0),COALESCE(max(version),0),COALESCE(bool_and(valid),true)
+ FROM (
+ SELECT COALESCE((to_jsonb(p)->'pricing_quote'->>'template_version_id')::bigint,0) AS version,
+        `+processingRequestEligible+` AS valid
+ FROM %[1]s.customer_processing_production_demands d
+ JOIN %[1]s.work_orders wo ON `+processingWorkDemandJoin+`
+`+processingRequestJoins+`
+ WHERE d.customer_id=$1 AND wo.id=ANY($2)
+ ) requests`, r.schema), customerID, ids).Scan(&low, &high, &eligible)
 	if err != nil {
 		return 0, err
+	}
+	if !eligible {
+		return 0, fmt.Errorf("加工申请或母单已取消、被替换或归属不符，请刷新费用列表")
 	}
 	if relationExistsTx(ctx, tx, r.schema+".order_purchase_processing_jobs") {
 		var minPurchase, maxPurchase int64
@@ -216,4 +242,36 @@ func processingGramsPerCount(it app.ProcessingQuoteItem, unit string) float64 {
 		}
 	}
 	return 0
+}
+
+// A legacy job without a completion log can only be measured from its first
+// completed operation. Later cards reuse that input. Do not guess a unit or
+// use a partial sum when any of the cards for that operation is ambiguous.
+func (r Repository) completedProcessingInputKGTx(ctx context.Context, tx pgx.Tx, workOrderID int64) (float64, error) {
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT j.actual_input_qty::float8,COALESCE(to_jsonb(j)->'metrics_json'->>'input_unit','')
+		FROM %s.job_cards j WHERE j.work_order_id=$1 AND to_jsonb(j)->>'status'='completed'
+		ORDER BY (to_jsonb(j)->>'sequence_no')::int FETCH FIRST 1 ROW WITH TIES`, r.schema), workOrderID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var kg float64
+	valid := true
+	for rows.Next() {
+		var qty float64
+		var unit string
+		if err := rows.Scan(&qty, &unit); err != nil {
+			return 0, err
+		}
+		factor := production.OperationUnitFactor(unit)
+		if qty <= 0 || factor <= 0 {
+			valid = false
+		}
+		kg += qty * factor / 1000
+	}
+	if !valid {
+		return 0, rows.Err()
+	}
+	return kg, rows.Err()
 }

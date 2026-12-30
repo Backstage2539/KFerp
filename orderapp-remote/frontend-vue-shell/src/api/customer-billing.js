@@ -10,6 +10,9 @@ function queryString(options = {}) {
     const value = Number(options[key] || 0)
     if (value > 0) params.set(key, String(value))
   }
+  if (['asc', 'desc'].includes(options.orderDateSort)) params.set('order_date_sort', options.orderDateSort)
+  if (options.unstamped) params.set('unstamped', '1')
+  if (options.groupProcessing) params.set('group_processing','1')
   const query = params.toString()
   return query ? `?${query}` : ''
 }
@@ -21,6 +24,7 @@ export function fetchCustomerBillingSummary(customerId, customerPortal = false) 
 }
 
 export function fetchCustomerUnbilledCharges(customerId, options = {}) {
+  if (options.financeOnly && !options.customerPortal) return apiGet(`/api/finance/customer-processing-billing/unbilled/${Number(customerId)}${queryString(options)}`)
   return apiGet(`${root(customerId, options.customerPortal)}/unbilled${queryString(options)}`)
 }
 
@@ -43,9 +47,8 @@ export async function previewCustomerBillExcel(customerId, payload, previewVersi
   return response.blob()
 }
 
-export async function downloadCustomerBill(customerId, batchId, format = 'xlsx', customerPortal = false) {
-	const extension = ['pdf', 'png', 'xlsx'].includes(format) ? format : 'xlsx'
-	const response = await apiFetch(`${root(customerId, customerPortal)}/bills/${Number(batchId)}.${extension}`)
+export async function downloadCustomerBill(customerId, batchId, format = 'xlsx', customerPortal = false, orderDateSort) {
+  const response = await apiFetch(customerBillExportURL(customerId, batchId, format, { customerPortal, orderDateSort }))
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw new Error(data.error || data.message || '账单下载失败')
@@ -57,22 +60,24 @@ export function issueCustomerBill(customerId, payload) {
   return apiSend(`/api/customer-fulfillment/${Number(customerId)}/settlements/issue`, { body: payload })
 }
 
-export function fetchCustomerBill(customerId, batchId, customerPortal = false) {
-  return apiGet(`${root(customerId, customerPortal)}/bills/${Number(batchId)}`)
+export function fetchCustomerBill(customerId, batchId, customerPortal = false, orderDateSort) {
+  return apiGet(`${root(customerId, customerPortal)}/bills/${Number(batchId)}${queryString({ orderDateSort })}`)
 }
 
 export function updateCustomerBillPayment(customerId, batchId, action, expectedDueAmountCents, idempotencyKey, expectedPaymentRevision, paymentMethod = '', receiptDate = '', allocation = null) {
   return apiSend(`${root(customerId)}/bills/${Number(batchId)}/payment`, { body: { action, expected_due_amount_cents: expectedDueAmountCents, idempotency_key: idempotencyKey, expected_payment_revision: expectedPaymentRevision, ...(paymentMethod ? { payment_method: paymentMethod } : {}), ...(receiptDate ? { receipt_date: receiptDate } : {}), ...(allocation || {}) } })
 }
 
-export function fetchCustomerBillPDFSettings(customerId, batchId) {
-  return apiGet(`${root(customerId)}/bills/${Number(batchId)}/pdf-settings`)
+export function fetchCustomerBillPDFSettings(customerId, batchId, orderDateSort) {
+  return apiGet(`${root(customerId)}/bills/${Number(batchId)}/pdf-settings${queryString({ orderDateSort })}`)
 }
 
-export function saveCustomerBillPDFSettings(customerId, batchId, payload) {
-  return apiSend(`${root(customerId)}/bills/${Number(batchId)}/pdf-settings`, { method: 'PUT', body: payload })
+export function saveCustomerBillPDFSettings(customerId, batchId, payload, orderDateSort) {
+  return apiSend(`${root(customerId)}/bills/${Number(batchId)}/pdf-settings${queryString({ orderDateSort })}`, { method: 'PUT', body: payload })
 }
 
-export function customerBillExportURL(customerId, batchId, format) {
-  return `${root(customerId)}/bills/${Number(batchId)}.${format === 'pdf' ? 'pdf' : 'xlsx'}`
+export function customerBillExportURL(customerId, batchId, format, { customerPortal, orderDateSort, unstamped } = {}) {
+  const extension = ['pdf', 'png', 'xlsx'].includes(format) ? format : 'xlsx'
+  const query = queryString({ orderDateSort, unstamped: extension === 'pdf' && unstamped })
+  return `${root(customerId, customerPortal)}/bills/${Number(batchId)}.${extension}${query}`
 }

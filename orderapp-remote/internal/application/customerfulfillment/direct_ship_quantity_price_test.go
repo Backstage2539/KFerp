@@ -83,7 +83,7 @@ type revisedDirectShipSales struct {
 	catalog salesapp.OrderFormData
 }
 
-func (s *revisedDirectShipSales) CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error) {
+func (s *revisedDirectShipSales) CustomerOrderCatalog(context.Context, salesapp.CustomerOrderCatalogQuery) (salesapp.OrderFormData, error) {
 	return s.catalog, nil
 }
 

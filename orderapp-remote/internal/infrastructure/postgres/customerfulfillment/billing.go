@@ -31,7 +31,7 @@ type billingReader interface {
 
 func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQuery) (app.BillingPage, error) {
 	includeProcessing := query.IncludePurchaseProcessing
-	if includeProcessing {
+	if includeProcessing && !query.ProcessingOnly {
 		capabilities, err := r.listCustomerCapabilityCodes(ctx, query.CustomerID)
 		if err != nil {
 			return app.BillingPage{}, err
@@ -46,9 +46,12 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 	// Options describe the entire date range, including other types and pages.
 	allTypes := query
 	allTypes.FeeType = ""
-	rows, err := r.loadUnbilledCharges(ctx, tx, allTypes)
-	if err != nil {
-		return app.BillingPage{}, err
+	var rows []app.BillingCharge
+	if !query.ProcessingOnly {
+		rows, err = r.loadUnbilledCharges(ctx, tx, allTypes)
+		if err != nil {
+			return app.BillingPage{}, err
+		}
 	}
 	sales := salespg.NewRepository(r.pool, r.schema)
 	if includeProcessing && relationExists(ctx, tx, r.schema+".processing_job_requests") &&
@@ -67,11 +70,24 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		}
 		// Only completed work contributes to the filtered subtotal, even
 		// when its sales order falls beyond the visible page.
-		if query.FeeType == "" || query.FeeType == purchaseProcessingCharge {
+		if query.GroupProcessing || query.FeeType == "" || query.FeeType == purchaseProcessingCharge {
 			for i := range processing {
 				row := &processing[i]
 				work, ok := pending[row.SourceID]
 				if !ok {
+					continue
+				}
+				if query.GroupProcessing {
+					items, err := sales.UnbilledPurchaseProcessingWork(ctx, tx, query.CustomerID, work.version, work.ids)
+					if err != nil {
+						return app.BillingPage{}, err
+					}
+					row.ProcessingItems = appendProcessingCharges(nil, items)
+					for j, entry := range row.ProcessingItems {
+						row.ProcessingTotalCents += entry.DisplayAmountCents
+						row.ProcessingItems[j].SourceNo = row.SourceNo
+					}
+					row.DisplayAmountCents = row.ProcessingTotalCents
 					continue
 				}
 				amount, err := sales.UnbilledPurchaseProcessingAmount(ctx, tx, query.CustomerID, work.version, work.ids)
@@ -122,13 +138,13 @@ func (r *Repository) billingFeeSourcesSQL(ctx context.Context, q queryRower) str
 		SELECT f.id,f.customer_id,f.source_type,f.source_id,f.fee_type,f.note,f.status,f.settlement_batch_id,
 		       (round(f.amount*100)::bigint-COALESCE((to_jsonb(f)->>'resolution_credit_cents')::bigint,0)) AS net_cents,
 		       COALESCE(o.order_date, (f.occurred_at AT TIME ZONE 'Asia/Shanghai')::date) AS billing_date,
-		       %[2]s AS billing_source_no
+		       %[2]s AS billing_source_no,o.id AS billing_order_id
 		FROM %[1]s.customer_fee_items f
 		%[3]s
 		LEFT JOIN %[1]s.orders o ON o.customer_id=f.customer_id AND o.id=CASE
 			WHEN f.source_type IN ('order','direct_ship_order') THEN f.source_id
 			%[4]s END
-		WHERE f.customer_id=$1`, r.schema, sourceNo, freightJoin, freightOrder)
+		WHERE f.customer_id=$1 AND COALESCE((to_jsonb(f)->>'processing_billing_run_id')::bigint,0)=0`, r.schema, sourceNo, freightJoin, freightOrder)
 }
 
 func (r *Repository) loadUnbilledCharges(ctx context.Context, q billingReader, query app.BillingQuery) ([]app.BillingCharge, error) {
@@ -325,6 +341,7 @@ func (r *Repository) ListIssuedBills(ctx context.Context, query app.BillingQuery
 		}
 		out = append(out, bill)
 	}
+	app.SortIssuedBills(out, query.OrderDateSort)
 	page, limit := query.Page, query.Limit
 	if page <= 0 {
 		page = 1
@@ -711,7 +728,8 @@ func billingPreviewDetailVersion(detail *app.BillingLineDetail) string {
 		DeliveryMode string
 		Address      string
 		Shipments    []shipmentVersion
-	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress}
+		Cargo        []app.BillingCargoItem `json:",omitempty"`
+	}{OrderID: detail.OrderID, DeliveryMode: detail.DeliveryMode, Address: detail.ReceiverAddress, Cargo: detail.Cargo}
 	for _, s := range detail.Shipments {
 		v.Shipments = append(v.Shipments, shipmentVersion{TrackingNo: s.TrackingNo, Weight: s.SettlementWeightKG, ShippedAt: s.ShippedAt})
 	}

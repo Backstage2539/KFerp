@@ -90,6 +90,9 @@ type CreateSettlementCommand struct {
 }
 
 type BillingQuery struct {
+	OrderDateSort             string
+	GroupProcessing           bool
+	ProcessingOnly            bool `json:"-"`
 	IncludePurchaseProcessing bool `json:"-"`
 	CustomerID                int64
 	FeeType                   string
@@ -118,24 +121,36 @@ type BillingServiceFee struct {
 }
 
 type BillingProcessingDetail struct {
-	Basis         string  `json:"basis,omitempty"`
-	WorkOrderNo   string  `json:"work_order_no"`
-	BatchNo       string  `json:"batch_no,omitempty"`
-	ProductName   string  `json:"product_name"`
-	VersionNo     int64   `json:"version_no"`
-	OperationID   int64   `json:"operation_id,omitempty"`
-	OperationName string  `json:"operation_name,omitempty"`
-	BaseQuantity  float64 `json:"base_quantity"`
-	BillingUnit   string  `json:"billing_unit"`
-	UnitPrice     float64 `json:"unit_price"`
+	Manual          bool    `json:"manual,omitempty"`
+	CalculatedCents int64   `json:"calculated_cents,omitempty"`
+	TemplateID      int64   `json:"template_id,omitempty"`
+	VersionID       int64   `json:"template_version_id,omitempty"`
+	ProductQuantity float64 `json:"product_quantity,omitempty"`
+	ProductUnit     string  `json:"product_unit,omitempty"`
+	Updated         bool    `json:"updated,omitempty"`
+	RuleID          int64   `json:"rule_id,omitempty"`
+	Position        int     `json:"position,omitempty"`
+	Basis           string  `json:"basis,omitempty"`
+	WorkOrderNo     string  `json:"work_order_no"`
+	BatchNo         string  `json:"batch_no,omitempty"`
+	ProductName     string  `json:"product_name"`
+	VersionNo       int64   `json:"version_no"`
+	OperationID     int64   `json:"operation_id,omitempty"`
+	OperationName   string  `json:"operation_name,omitempty"`
+	BaseQuantity    float64 `json:"base_quantity"`
+	BillingUnit     string  `json:"billing_unit"`
+	UnitPrice       float64 `json:"unit_price"`
 }
 
 type BillingCharge struct {
-	Processing         *BillingProcessingDetail `json:"processing,omitempty"`
-	ServiceFee         *BillingServiceFee       `json:"service_fee,omitempty"`
-	OrderID            int64                    `json:"order_id,omitempty"`
-	DisplayAmountCents int64                    `json:"display_amount_cents,omitempty"`
-	ID                 string                   `json:"id"`
+	ProcessingItems      []BillingCharge          `json:"processing_items,omitempty"`
+	ProcessingTotalCents int64                    `json:"processing_total_cents,omitempty"`
+	OutsideFilter        bool                     `json:"outside_filter,omitempty"`
+	Processing           *BillingProcessingDetail `json:"processing,omitempty"`
+	ServiceFee           *BillingServiceFee       `json:"service_fee,omitempty"`
+	OrderID              int64                    `json:"order_id,omitempty"`
+	DisplayAmountCents   int64                    `json:"display_amount_cents,omitempty"`
+	ID                   string                   `json:"id"`
 	BillingSource
 	Detail             *BillingLineDetail `json:"detail,omitempty"`
 	SourceNo           string             `json:"source_no,omitempty"`
@@ -225,6 +240,7 @@ type BillingBillsPage struct {
 }
 
 type BillingPDFPlacement struct {
+	LayoutVersion   int     `json:"layout_version,omitempty"`
 	PageNumber      int     `json:"page_number"`
 	X               float64 `json:"x"`
 	Y               float64 `json:"y"`
@@ -238,10 +254,12 @@ type BillingPDFPlacement struct {
 }
 
 type BillingPDFSettings struct {
-	CustomerID   int64                 `json:"customer_id"`
-	SettlementID int64                 `json:"settlement_id"`
-	SealAssetID  int64                 `json:"seal_asset_id"`
-	Placements   []BillingPDFPlacement `json:"placements"`
+	LayoutVersion int                   `json:"layout_version,omitempty"`
+	LayoutNotice  string                `json:"layout_notice,omitempty"`
+	CustomerID    int64                 `json:"customer_id"`
+	SettlementID  int64                 `json:"settlement_id"`
+	SealAssetID   int64                 `json:"seal_asset_id"`
+	Placements    []BillingPDFPlacement `json:"placements"`
 }
 
 type BillingPreviewCommand struct {
@@ -796,7 +814,7 @@ type Repository interface {
 
 type CustomerSalesService interface {
 	SaveOrder(context.Context, salesapp.SaveOrderCommand) (salesapp.SaveOrderResult, error)
-	CustomerOrderCatalog(context.Context, int64, []int64) (salesapp.OrderFormData, error)
+	CustomerOrderCatalog(context.Context, salesapp.CustomerOrderCatalogQuery) (salesapp.OrderFormData, error)
 }
 
 type Service struct {

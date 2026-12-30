@@ -49,13 +49,13 @@ func RenderCustomerBillPNG(ctx context.Context, bill app.BillingBill, settings a
 			break
 		}
 	}
-	// The two-row layout uses more pages. Keep the original raster budget
-	// (24 A4 pages at 144 dpi) and at least 72 dpi, about 842 pixels wide.
+	// Fit the merged portrait image inside the encoder's height limit.
+	// Round each A4 page up separately, as pdftoppm does.
 	const normalDPI, pageBudget = 144, 24
 	if pageCount < 1 || pageCount > 2*pageBudget {
 		return nil, fmt.Errorf("账单过长，无法生成完整图片，请下载 PDF")
 	}
-	dpi := min(normalDPI, normalDPI*pageBudget/pageCount)
+	dpi := min(normalDPI, (32767/pageCount)*72/842)
 	command := exec.CommandContext(renderCtx, "pdftoppm", "-png", "-r", strconv.Itoa(dpi), input, filepath.Join(dir, "page"))
 	if out, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("账单图片生成失败: %w (%s)", err, string(out))

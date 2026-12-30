@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -136,16 +138,45 @@ func billReportNumber(s string) any {
 	}
 	return value
 }
+
+// AdjustmentAmount uses the frozen calculation, never a current template.
+func (l CustomerBillLine) AdjustmentAmount() string {
+	if !l.Manual {
+		return ""
+	}
+	original, err := strconv.ParseFloat(l.CalculatedAmount, 64)
+	if err != nil {
+		return ""
+	}
+	final, err := strconv.ParseFloat(l.Amount, 64)
+	if err != nil {
+		return ""
+	}
+	cents := int64(math.Round(final*100)) - int64(math.Round(original*100))
+	return fmt.Sprintf("%.2f", float64(cents)/100)
+}
+
 func BillSheets(b CustomerBillDetail) []ProcessingHistoryPage {
 	summary := ProcessingHistoryPage{Title: "账单", Columns: []string{"账单号", "状态", "出账时间", "付款时间", "币种", "金额"}, Rows: []ProcessingHistoryRow{{Cells: []any{b.SettlementNo, HistoryStatusLabel(b.Status), b.ConfirmedAt, b.PaidAt, b.Currency, billReportNumber(b.TotalAmount)}}}}
 	lines := ProcessingHistoryPage{Title: "加工费明细", Columns: []string{"工单号", "商品", "工序", "服务项目", "单位", "数量", "阶梯起点", "单价", "金额"}}
+	manual := slices.ContainsFunc(b.Lines, func(l CustomerBillLine) bool { return l.Manual })
+	if manual {
+		lines.Columns[8] = "出账金额"
+		lines.Columns = append(lines.Columns, "原试算金额", "调整差额", "计价说明")
+	}
 	work := map[int64]CustomerBillWorkOrder{}
 	for _, w := range b.WorkOrders {
 		work[w.WorkOrderID] = w
 	}
 	for _, l := range b.Lines {
 		w := work[l.WorkOrderID]
-		lines.Rows = append(lines.Rows, ProcessingHistoryRow{Cells: []any{w.WorkOrderNo, w.ProductName, l.OperationName, l.FeeName, l.BillingUnit, billReportNumber(l.BaseQuantity), billReportNumber(l.TierMinQuantity), billReportNumber(l.UnitPrice), billReportNumber(l.Amount)}})
+		cells := []any{w.WorkOrderNo, w.ProductName, l.OperationName, l.FeeName, l.BillingUnit, billReportNumber(l.BaseQuantity), billReportNumber(l.TierMinQuantity), billReportNumber(l.UnitPrice), billReportNumber(l.Amount)}
+		if l.Manual {
+			cells = append(cells, billReportNumber(l.CalculatedAmount), billReportNumber(l.AdjustmentAmount()), "手动调整")
+		} else if manual {
+			cells = append(cells, "—", "—", "—")
+		}
+		lines.Rows = append(lines.Rows, ProcessingHistoryRow{Cells: cells})
 	}
 	return []ProcessingHistoryPage{summary, lines}
 }
