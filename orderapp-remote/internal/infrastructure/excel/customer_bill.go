@@ -33,7 +33,7 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		{"客户", bill.CustomerName, "账单号", bill.SettlementNo},
 		{"状态", map[string]string{"preview": "出账预览", "confirmed": "已出账", "paid": "已收清", "settled": "已出账"}[bill.Status]},
 		{"出账日期", bill.IssuedAt, "费用期间", bill.PeriodFrom + " 至 " + bill.PeriodTo},
-		{"账单金额", money(bill.TotalAmountCents), "出账前已收", money(issuedReceived), "当前已收", money(bill.ReceivedCents), "当前未收", money(bill.DueAmountCents), "冲减合计", money(bill.AdjustmentCents)},
+		{"账单金额", money(bill.TotalAmountCents), "出账前已收", money(issuedReceived), "当前已收", money(bill.ReceivedCents), "当前未收", money(bill.DueAmountCents)},
 	}
 	for i, row := range head {
 		if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", i+1), &row); err != nil {
@@ -50,7 +50,7 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		}
 	}
 	headerRow := 6 + len(chargeTypes)
-	if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", headerRow), &[]any{"费用类型", "订单日期", "单号", "费用名称", "应收", "出账金额", "出账前已收", "当前已收", "当前未收", "订单及发货明细", "订单", "收货地址", "发货时间", "订单货物", "冲减（元）"}); err != nil {
+	if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", headerRow), &[]any{"费用类型", "订单日期", "单号", "费用名称", "应收", "出账金额", "出账前已收", "当前已收", "当前未收", "订单及发货明细", "订单", "收货地址", "发货时间", "订单货物"}); err != nil {
 		return nil, err
 	}
 	for i, line := range bill.Lines {
@@ -62,7 +62,7 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 			shipped = billShippingTimes(d)
 			cargo = app.BillingCargoText(*d)
 		}
-		row := []any{app.AccountFeeLabel(line.ChargeType), line.OccurredAt, line.SourceNo, line.Description, money(line.ReceivableCents), money(line.AmountCents), money(line.IssuedReceivedCents), money(line.ReceivedCents), money(line.DueCents), detail, order, address, shipped, cargo, money(line.AdjustmentCents)}
+		row := []any{app.AccountFeeLabel(line.ChargeType), line.OccurredAt, line.SourceNo, line.Description, money(line.ReceivableCents), money(line.AmountCents), money(line.IssuedReceivedCents), money(line.ReceivedCents), money(line.DueCents), detail, order, address, shipped, cargo}
 		if err := f.SetSheetRow("费用明细", fmt.Sprintf("A%d", i+headerRow+1), &row); err != nil {
 			return nil, err
 		}
@@ -76,9 +76,6 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 	if err := f.SetColWidth("费用明细", "N", "N", 48); err != nil {
 		return nil, err
 	}
-	if err := f.SetColWidth("费用明细", "O", "O", 18); err != nil {
-		return nil, err
-	}
 	if err := f.SetColWidth("费用明细", "L", "L", 55); err != nil {
 		return nil, err
 	}
@@ -90,7 +87,7 @@ func RenderCustomerBill(bill app.BillingBill) ([]byte, error) {
 		if err := f.SetCellStyle("费用明细", fmt.Sprintf("J%d", headerRow+1), fmt.Sprintf("N%d", last), style); err != nil {
 			return nil, err
 		}
-		if err := f.AutoFilter("费用明细", fmt.Sprintf("A%d:O%d", headerRow, last), nil); err != nil {
+		if err := f.AutoFilter("费用明细", fmt.Sprintf("A%d:N%d", headerRow, last), nil); err != nil {
 			return nil, err
 		}
 	}
