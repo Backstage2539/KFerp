@@ -116,9 +116,6 @@ func billDetailRows(p *gofpdf.Fpdf, line app.SettlementLineSummary, size float64
 			add("信息来源", "原单当前信息")
 		}
 	}
-	if line.AdjustmentCents > 0 {
-		add("冲减金额", fmt.Sprintf("¥%.2f", float64(line.AdjustmentCents)/100))
-	}
 	return rows
 }
 
@@ -249,12 +246,8 @@ func drawBillTable(p *gofpdf.Fpdf, bill app.BillingBill) {
 		p.SetLineWidth(.24)
 		p.Line(billLeft, y, billLeft+billWidth, y)
 	}
-	credit := ""
-	if bill.AdjustmentCents > 0 {
-		credit = "已冲减 " + money(bill.AdjustmentCents)
-	}
 	billAmountRow(p, y, billTotalHeight, 13, [8]string{
-		"合计（元）", "", credit, money(bill.ReceivableCents), money(bill.TotalAmountCents),
+		"合计（元）", "", "", money(bill.ReceivableCents), money(bill.TotalAmountCents),
 		money(sumIssuedReceived(bill.Lines)), money(bill.ReceivedCents), money(bill.DueAmountCents),
 	}, false, true)
 }
