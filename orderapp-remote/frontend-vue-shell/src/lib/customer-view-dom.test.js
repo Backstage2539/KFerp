@@ -20,6 +20,9 @@ async function mount(t, view, imports = {}, overrides = {}) {
     if (pathname.endsWith('/customers/41')) data = { customer: other }
     if (pathname.endsWith('/customers/42')) data = { customer }
     if (pathname.endsWith('/options')) data = { options: { customers: [other, customer] } }
+    if (pathname.endsWith('/customer-processing-billing/overview')) data = {
+      rows: [other, customer].map(row => ({ customer_id: row.id, customer_name: row.name })), total: 2,
+    }
     if (pathname.endsWith('/dashboard')) data = { daily: { available: true, days: [] } }
     if (pathname.endsWith('/sample-requests/123')) data = { customer_id: 41, id: 123, number: 'SP-OTHER' }
     return new Response(JSON.stringify(data), { status: 200 })
@@ -43,11 +46,12 @@ for (const page of ['Customers', 'CustomerPortalSettings']) {
   })
 }
 
-test('billing auto-loads scoped runs and candidates without a second customer picker', async t => {
+test('客户视角打开代加工账单仍仅加载全局汇总，不加载工单与单客流水', async t => {
   const requests = await mount(t, 'ProcessingBilling')
-  assert.equal(requests.some(path => path.endsWith('/runs?customer_id=42')), true)
-  assert.equal(requests.some(path => path.endsWith('/candidates?customer_id=42')), true)
-  assert.equal(document.querySelector('option[value="41"]'), null)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0], /customer-processing-billing\/overview\?/)
+  assert.doesNotMatch(requests[0], /customer_id/)
+  assert.match(document.body.textContent, /客户 #41.*客户 #42/)
 })
 
 test('customer finance dashboard and daily ledger have the same customer, without global actions', async t => {
@@ -82,14 +86,17 @@ test('order entry in a customer workspace has one locked customer', async t => {
 })
 
 test('factory billing customer search keeps the exact selected ID', async t => {
-  const requests = await mount(t, 'ProcessingBilling', { '../components/SearchableSelect.vue': componentURL('../components/SearchableSelect.vue') }, { customerContextId: 0, workspaceMode: 'factory' })
-  const input = document.querySelector('[role=combobox]')
-  assert.ok(input)
-  input.value = '乙公司'
+  const requests = await mount(t, 'ProcessingBilling', {}, { customerContextId: 0, workspaceMode: 'factory', actor: { basic_auth_admin: true } })
+  const input = document.querySelector('input[type=search]')
+  input.value = '同名客户'
   input.dispatchEvent(new Event('input'))
-  await nextTick()
-  assert.equal(document.querySelectorAll('[role=option]').length, 1)
-  document.querySelector('[role=option]').dispatchEvent(new window.MouseEvent('mousedown'))
-  await nextTick()
-  assert.ok(requests.some(path => path.endsWith('/candidates?customer_id=42')))
+  document.querySelector('button[type=submit]').click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(new URL(requests.at(-1), window.location.origin).searchParams.get('keyword'), '同名客户')
+  let target
+  window.addEventListener('kferp:navigate-view', event => { target = event.detail }, { once: true })
+  document.querySelectorAll('.ledger tbody tr')[1].querySelector('button').click()
+  assert.equal(target.viewContext.customerID, 42)
+  assert.equal(target.params.customer_id, 42)
+  assert.equal(target.params.tab, 'fees')
 })

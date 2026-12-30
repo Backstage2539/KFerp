@@ -120,8 +120,13 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 		       to_char(COALESCE(line.base_quantity,0),'FM999999990.0000'),
 		       to_char(COALESCE(line.unit_price,0),'FM999999990.0000'),
 		       to_char(COALESCE(line.amount,0),'FM999999990.00'),
- COALESCE(to_jsonb(line)->'calculation_json'->>'billing_unit',''), COALESCE(to_jsonb(line)->'calculation_json'->>'tier_min_quantity',''), COALESCE(to_jsonb(line)->'calculation_json'->>'operation_name','')
+		       COALESCE(calc->>'billing_unit',''), COALESCE(calc->>'tier_min_quantity',''), COALESCE(calc->>'operation_name',''),
+		       COALESCE(calc->>'manual'='true',false),
+		       CASE WHEN calc->>'manual'='true' AND jsonb_typeof(calc->'calculated_amount')='number' THEN
+		         to_char((calc->>'calculated_amount')::numeric * (CASE WHEN line.basis='reversal' THEN -1 ELSE 1 END),'FM999999999990.00')
+		       ELSE '' END
 		FROM %s.processing_billing_line_snapshots line
+		CROSS JOIN LATERAL (SELECT to_jsonb(line)->'calculation_json' AS calc) snapshot
 		JOIN %s.processing_billing_runs r ON r.id=line.billing_run_id
 		JOIN %s.customer_settlement_batches s ON s.processing_billing_run_id=r.id
 		WHERE s.customer_id=$1 AND s.id=$2 AND r.id=$3
@@ -135,7 +140,7 @@ func (r Repository) GetCustomerProcessingBill(ctx context.Context, customerID, b
 	defer lineRows.Close()
 	for lineRows.Next() {
 		var row customerportalapp.CustomerBillLine
-		if err := lineRows.Scan(&row.WorkOrderID, &row.FeeType, &row.FeeName, &row.Basis, &row.BaseQuantity, &row.UnitPrice, &row.Amount, &row.BillingUnit, &row.TierMinQuantity, &row.OperationName); err != nil {
+		if err := lineRows.Scan(&row.WorkOrderID, &row.FeeType, &row.FeeName, &row.Basis, &row.BaseQuantity, &row.UnitPrice, &row.Amount, &row.BillingUnit, &row.TierMinQuantity, &row.OperationName, &row.Manual, &row.CalculatedAmount); err != nil {
 			return customerportalapp.CustomerBillDetail{}, err
 		}
 		out.Lines = append(out.Lines, row)

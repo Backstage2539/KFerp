@@ -15,7 +15,7 @@ import (
 // A ready batch has one final product and a graph of upstream work orders.
 // Only the final receipt is billable. Its request item freezes the recipe and
 // prices used by the entire graph, including any manufacturing shortfalls.
-func (r Repository) dynamicProcessingBillingTx(ctx context.Context, tx pgx.Tx, customer, work, version int64, rules []app.OutsourceTemplateRule) (app.ProcessingBillingMetrics, []app.ProcessingBillingLine, float64, error) {
+func (r Repository) dynamicProcessingBillingTx(ctx context.Context, tx pgx.Tx, customer, work, version int64, rules []app.OutsourceTemplateRule, change processingOverride) (app.ProcessingBillingMetrics, []app.ProcessingBillingLine, float64, error) {
 	m := app.ProcessingBillingMetrics{WorkOrderID: work, DynamicProcessing: true}
 	var request, itemID, product, spec, variant int64
 	var line int
@@ -33,6 +33,13 @@ func (r Repository) dynamicProcessingBillingTx(ctx context.Context, tx pgx.Tx, c
 	if err != nil {
 		return m, nil, 0, err
 	}
+	repriced := locked.TemplateVersionID != version && change.SourceVersion == locked.TemplateVersionID && change.Version == version
+	if repriced {
+		// Rebind prices in memory only. Keep the original batch, ordered
+		// quantity, operation graph and exact product/spec identities.
+		locked.TemplateVersionID = version
+		locked.Lines = nil
+	}
 	if locked.TemplateVersionID != version || len(locked.Items) != 1 || locked.Items[0].LineNo != line || locked.Items[0].Dynamic == nil {
 		return m, nil, 0, fmt.Errorf("工单 %s 缺少匹配的锁价明细", m.WorkOrderNo)
 	}
@@ -42,6 +49,16 @@ func (r Repository) dynamicProcessingBillingTx(ctx context.Context, tx pgx.Tx, c
 		return m, nil, 0, fmt.Errorf("工单 %s 入库规格与加工申请不一致", m.WorkOrderNo)
 	}
 	m.OrderedQty, m.BatchQty, m.BatchUnit, m.EstimatedAmount = item.OrderedQty, item.Qty, item.InventoryUnit, locked.TotalAmount
+	if repriced {
+		// Set tiers from the frozen order quantities before substituting the
+		// actual receipt and operation measures. Re-scaling the actual yield
+		// could select a different tier on the upstream input weight.
+		revised, e := app.CalculateDynamicProcessingQuote(locked, rules, []app.DynamicProcessingItem{item}, &locked)
+		if e != nil {
+			return m, nil, 0, e
+		}
+		locked.Lines = revised.Lines
+	}
 	if err = r.dynamicReceiptTx(ctx, tx, customer, work, itemID, &item, &m); err != nil {
 		return m, nil, 0, err
 	}

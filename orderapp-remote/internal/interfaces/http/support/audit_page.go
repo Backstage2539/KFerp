@@ -1192,6 +1192,8 @@ func ptrText(v *string) string {
 
 func labelEntityType(t string) string {
 	switch strings.TrimSpace(t) {
+	case "customer_processing_bill":
+		return "代加工账单"
 	case "processing_job_request":
 		return "加工订单"
 	case "customer_delegation":
@@ -1297,6 +1299,8 @@ func labelEntityType(t string) string {
 
 func labelAction(a string) string {
 	switch strings.TrimSpace(a) {
+	case "reprice":
+		return "更新加工费"
 	case "fulfillment_order":
 		return "提交加工订单"
 	case "release_batch":

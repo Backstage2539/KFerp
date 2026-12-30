@@ -4,6 +4,12 @@
 - DEV-PR868-VIEW 账单列表和明细正倒序、主行和展开明细。DEV-PR868-GOODS 代发货物来源和货款核对。DEV-PR868-EXPORT 竖版账单、保存的公章与导出顺序。
 - 开发中，目标为 develop 和开发环境 ERP。验证详见 orderapp-remote/docs/acceptance/2026-12-30-issued-bill-a4.md。
 
+### PR-867-FULFILLMENT-PROCESSING-BILLING
+
+- 分支 codex/fulfillment-processing-billing，Van 验收。按客户在履约费用页核价、出账与查询历史，全局账单按客户汇总。
+- DEV-PR867-OVERVIEW 全局概览。DEV-PR867-GROUP 按申请聚合工序。DEV-PR867-PRICE 出账前更新模板及改费留痕。DEV-PR867-BILL 客户费用页预览、出账、查账。
+- 本地已通过 scripts/verify_kferp.sh 的 changed、backend、frontend-tests、frontend-build。103 个 Go 测试包、2,453 项前端测试、93 项含隔离 PostgreSQL 的定向测试通过。桌面及手机布局和账单导出已核对。额外启用数据库的销售 HTTP 全包有 83 项与基线相同的失败。目标为 develop 与开发环境 ERP，Van 业务验收待确认。详见 orderapp-remote/docs/acceptance/2026-12-30-fulfillment-processing-billing.md。
+
 ### PR-866-CUSTOMER-ORDER-HISTORY
 
 - 分支 codex/customer-order-history-read，Van 验收。销售可查看现负责客户的历史订单，保留订单归属及原操作权限。

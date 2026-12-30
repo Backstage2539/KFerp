@@ -15,15 +15,20 @@ import (
 // UnbilledProcessingItem is a read-only projection. Only processing billing
 // can issue a charge for this work order.
 type UnbilledProcessingItem struct {
-	WorkOrderID int64
-	WorkOrderNo string
-	RequestNo   string
-	BatchNo     string
-	ProductName string
-	Date        string
-	VersionNo   int64
-	Lines       []salesapp.ProcessingBillingLine
-	NeedsReview bool
+	TemplateID      int64
+	VersionID       int64
+	ProductQuantity float64
+	ProductUnit     string
+	Updated         bool
+	WorkOrderID     int64
+	WorkOrderNo     string
+	RequestNo       string
+	BatchNo         string
+	ProductName     string
+	Date            string
+	VersionNo       int64
+	Lines           []salesapp.ProcessingBillingLine
+	NeedsReview     bool
 }
 
 func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, customerID int64, from, to string) ([]UnbilledProcessingItem, error) {
@@ -106,7 +111,7 @@ func (r Repository) UnbilledProcessingWork(ctx context.Context, tx pgx.Tx, custo
 
 func (r Repository) priceUnbilledProcessingWork(ctx context.Context, tx pgx.Tx, customerID int64, item *UnbilledProcessingItem, templates map[int64]salesapp.OutsourceTemplate) error {
 	ids := []int64{item.WorkOrderID}
-	version, err := r.frozenProcessingBillingVersionTx(ctx, tx, customerID, ids)
+	version, changes, err := r.processingPricesTx(ctx, tx, customerID, ids)
 	if err != nil {
 		return err
 	}
@@ -125,10 +130,20 @@ func (r Repository) priceUnbilledProcessingWork(ctx context.Context, tx pgx.Tx, 
 		templates[version] = template
 	}
 	item.VersionNo = int64(template.CurrentVersionNo)
-	preview, err := r.buildProcessingBillingPreviewTx(ctx, tx, customerID, ids, template, template.Rules, false)
+	item.TemplateID, item.VersionID, item.Updated = template.ID, version, len(changes) > 0
+	preview, err := r.buildProcessingBillingPreviewTx(ctx, tx, customerID, ids, template, template.Rules, processingPreviewOptions{changes: changes})
 	if err != nil {
 		return err
 	}
-	item.Lines = slices.DeleteFunc(preview.Lines, func(line salesapp.ProcessingBillingLine) bool { return line.Amount == 0 })
+	m := preview.WorkOrders[0]
+	item.WorkOrderNo, item.ProductName = m.WorkOrderNo, m.ProductName
+	item.ProductQuantity, item.ProductUnit = m.ActualUnits, m.InventoryUnit
+	if m.BatchUnit != "" {
+		item.ProductUnit = m.BatchUnit
+	}
+	if item.ProductQuantity <= 0 && m.ActualOutputKG > 0 {
+		item.ProductQuantity, item.ProductUnit = m.ActualOutputKG, "kg"
+	}
+	item.Lines = slices.DeleteFunc(preview.Lines, func(line salesapp.ProcessingBillingLine) bool { return line.Amount == 0 && !item.Updated })
 	return nil
 }

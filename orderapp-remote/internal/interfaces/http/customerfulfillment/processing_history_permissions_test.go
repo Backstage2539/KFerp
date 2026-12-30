@@ -77,3 +77,34 @@ func TestEmployeeProcessingReportPreservesOperationalExportAndScopesFeeSheets(t 
 		}
 	}
 }
+
+func (s *historyDocumentSpy) GetProcessingBillForCustomer(_ context.Context, customerID, billID int64) (portal.CustomerBillDetail, error) {
+	if customerID == 149 && billID == 75 {
+		return portal.CustomerBillDetail{}, nil
+	}
+	return portal.CustomerBillDetail{}, portal.ErrCustomerBillNotFound
+}
+
+func TestFinanceHistoricalProcessingBillBoundToCustomer(t *testing.T) {
+	for _, tc := range []struct {
+		permission string
+		path       string
+		want       int
+	}{
+		{"finance.read", "149/processing-history/bill/75", 200},
+		{"finance.read", "150/processing-history/bill/75", 404},
+		{"stock.read", "149/processing-history/bill/75", 403},
+	} {
+		svc := &fakeCustomerFulfillmentService{customerOverviewResult: app.CustomerPortalOverview{CustomerName: "历史客户"}}
+		e := echo.New()
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error { c.Set("employee_id", int64(23)); return next(c) }
+		})
+		RegisterRoutes(e, Dependencies{CustomerFulfillment: svc, SharedProcessing: &historyDocumentSpy{}, Authz: historyEmployeePermissions{codes: []string{tc.permission}}})
+		r := httptest.NewRecorder()
+		e.ServeHTTP(r, httptest.NewRequest("GET", "/api/customer-fulfillment/"+tc.path, nil))
+		if r.Code != tc.want {
+			t.Errorf("%s %s: status %d want %d", tc.permission, tc.path, r.Code, tc.want)
+		}
+	}
+}

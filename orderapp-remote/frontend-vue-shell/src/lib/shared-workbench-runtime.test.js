@@ -28,5 +28,7 @@ test('客户工作台按本人身份读取数据，费用入口不使用内部�
  assert(!calls.some(([path])=>path.startsWith('/api/customer-fulfillment/')))
  assert(calls.every(([,method])=>method==='GET'))
  assert.doesNotMatch(descriptor.template.content,/客户来料入库|调整库存|库存手动调整/)
- assert.match(descriptor.template.content,/v-if="activeTab === 'fees' && billingView === 'unbilled' && canInternal\('stock.write'\)"/)
+ assert.equal(view.canBillProcessing.value,false)
+ assert.equal(view.financeOnly.value,false)
+ assert.match(descriptor.template.content,/v-if="!financeOnly && activeTab === 'fees' && billingView === 'unbilled' && canInternal\('stock.write'\)"/)
 })

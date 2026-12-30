@@ -20,3 +20,16 @@ func TestProcessingBillPDFRendersChineseAndMultiplePages(t *testing.T) {
 		t.Fatal("expected multipage PDF")
 	}
 }
+
+func TestProcessingBillPDFShowsManualTrialAndFinalAmounts(t *testing.T) {
+	for _, tc := range []struct{ calc, final, want string }{
+		{"2100.00", "2000.00", "原试算 2100.00 元　调整差额 -100.00 元　手动调整后 2000.00 元"},
+		{"25.00", "0.00", "原试算 25.00 元　调整差额 -25.00 元　手动调整后 0.00 元"},
+		{"-25.00", "-20.00", "原试算 -25.00 元　调整差额 5.00 元　手动调整后 -20.00 元"},
+		{"", "0.00", "原试算 未记录　调整差额 未记录　手动调整后 0.00 元"},
+	} {
+		if got := processingBillAdjustmentText(app.CustomerBillLine{Manual: true, CalculatedAmount: tc.calc, Amount: tc.final}); got != tc.want {
+			t.Fatalf("adjustment %q, want %q", got, tc.want)
+		}
+	}
+}

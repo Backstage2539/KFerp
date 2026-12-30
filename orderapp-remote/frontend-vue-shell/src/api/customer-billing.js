@@ -12,6 +12,7 @@ function queryString(options = {}) {
   }
   if (['asc', 'desc'].includes(options.orderDateSort)) params.set('order_date_sort', options.orderDateSort)
   if (options.unstamped) params.set('unstamped', '1')
+  if (options.groupProcessing) params.set('group_processing','1')
   const query = params.toString()
   return query ? `?${query}` : ''
 }
@@ -23,6 +24,7 @@ export function fetchCustomerBillingSummary(customerId, customerPortal = false) 
 }
 
 export function fetchCustomerUnbilledCharges(customerId, options = {}) {
+  if (options.financeOnly && !options.customerPortal) return apiGet(`/api/finance/customer-processing-billing/unbilled/${Number(customerId)}${queryString(options)}`)
   return apiGet(`${root(customerId, options.customerPortal)}/unbilled${queryString(options)}`)
 }
 

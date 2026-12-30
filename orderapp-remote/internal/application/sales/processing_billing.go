@@ -125,21 +125,23 @@ type ProcessingBillingMetrics struct {
 }
 
 type ProcessingBillingLine struct {
-	LineNo          int     `json:"line_no,omitempty"`
-	OperationID     int64   `json:"operation_id,omitempty"`
-	OperationName   string  `json:"operation_name,omitempty"`
-	BillingUnit     string  `json:"billing_unit,omitempty"`
-	MaterialID      int64   `json:"material_id,omitempty"`
-	TierMinQuantity float64 `json:"tier_min_quantity"`
-	WorkOrderID     int64   `json:"work_order_id"`
-	WorkOrderNo     string  `json:"work_order_no"`
-	RuleID          int64   `json:"rule_id"`
-	FeeType         string  `json:"fee_type"`
-	FeeName         string  `json:"fee_name"`
-	Basis           string  `json:"basis"`
-	BaseQuantity    float64 `json:"base_quantity"`
-	UnitPrice       float64 `json:"unit_price"`
-	Amount          float64 `json:"amount"`
+	Manual           bool    `json:"manual,omitempty"`
+	CalculatedAmount float64 `json:"calculated_amount,omitempty"`
+	LineNo           int     `json:"line_no,omitempty"`
+	OperationID      int64   `json:"operation_id,omitempty"`
+	OperationName    string  `json:"operation_name,omitempty"`
+	BillingUnit      string  `json:"billing_unit,omitempty"`
+	MaterialID       int64   `json:"material_id,omitempty"`
+	TierMinQuantity  float64 `json:"tier_min_quantity"`
+	WorkOrderID      int64   `json:"work_order_id"`
+	WorkOrderNo      string  `json:"work_order_no"`
+	RuleID           int64   `json:"rule_id"`
+	FeeType          string  `json:"fee_type"`
+	FeeName          string  `json:"fee_name"`
+	Basis            string  `json:"basis"`
+	BaseQuantity     float64 `json:"base_quantity"`
+	UnitPrice        float64 `json:"unit_price"`
+	Amount           float64 `json:"amount"`
 }
 
 type PreviewProcessingBillingCommand struct {
@@ -150,6 +152,8 @@ type PreviewProcessingBillingCommand struct {
 }
 
 type ProcessingBillingPreview struct {
+	PreviewHash       string                     `json:"preview_hash"`
+	Updated           bool                       `json:"updated"`
 	CustomerID        int64                      `json:"customer_id"`
 	CustomerName      string                     `json:"customer_name"`
 	TemplateID        int64                      `json:"template_id"`
@@ -163,6 +167,7 @@ type ProcessingBillingPreview struct {
 }
 
 type ConfirmProcessingBillingCommand struct {
+	PreviewHash       string  `json:"preview_hash"`
 	CustomerID        int64   `json:"customer_id"`
 	TemplateVersionID int64   `json:"template_version_id"`
 	WorkOrderIDs      []int64 `json:"work_order_ids"`
