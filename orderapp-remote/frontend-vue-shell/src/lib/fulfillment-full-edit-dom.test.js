@@ -170,9 +170,10 @@ test('PR878 代加工筛选遇到销售状态条件时可单独清除，保留�
 
 test('PR878 查看和复制每次按当前客户和范围重读生产信息，拒绝旧单和错单，支持手动复制', async t => {
   const reads = [], writes = []
-  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => writes.push(text) } })
-  t.after(() => { if (previous) Object.defineProperty(navigator, 'clipboard', previous); else delete navigator.clipboard })
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const clipboard = { writeText: async text => writes.push(text) }
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard } })
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'navigator', previous); else delete globalThis.navigator })
   let latest = { ...processing, production_text: '首次展开' }
   let release
   const other = { ...processing, processing_request_id: 119, order_no: 'PJ-119' }
@@ -202,7 +203,7 @@ test('PR878 查看和复制每次按当前客户和范围重读生产信息，�
     assert.equal(writes.length, 1)
     assert.ok(document.querySelector('.order-copy-toast[role="alert"]'))
   }
-  navigator.clipboard.writeText = async () => { throw Error('denied') }
+  clipboard.writeText = async () => { throw Error('denied') }
   latest = { ...processing, production_text: '手动复制新内容' }
   copy.click(); await flush()
   assert.equal(document.querySelector('[aria-label="手动复制生产信息"] textarea').value, latest.production_text)
