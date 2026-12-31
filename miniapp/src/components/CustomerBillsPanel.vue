@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { fetchCustomerIssuedBill, fetchCustomerIssuedBills, customerIssuedBillDocumentPath, type CustomerIssuedBill, type CustomerIssuedBills } from '../api/customerPortal'
+import { fetchCustomerIssuedBill, fetchCustomerIssuedBills, customerIssuedBillDocumentPath, type CustomerIssuedBill, type CustomerIssuedBills, type IssuedBillLine } from '../api/customerPortal'
 import { openMiniappFileOutput } from '../utils/fileOutput'
 
 const props = defineProps<{ token: string; initialStatus?: string }>()
@@ -27,6 +27,27 @@ const range = computed(() => {
 })
 const pages = computed(() => Math.ceil(data.value.total / (data.value.limit || 20)))
 function money(cents?: number) { return (Number(cents || 0)/100).toFixed(2) }
+// Old ERP responses carry the original sale and credit, newer ones only the customer charges.
+function visibleCharge(line: IssuedBillLine) {
+ const d = line.detail
+ return !(d?.fulfillment_mode === 'stock' && line.charge_type === 'order_goods' &&
+   line.source_type === 'order' && line.source_id && line.source_id === d.order_id &&
+   line.amount_cents > 0 && line.adjustment_cents === line.amount_cents &&
+   line.receivable_cents === 0 && line.due_cents === 0 && line.received_cents === 0 &&
+   !line.issued_received_cents && !line.cash_received_cents && !line.settled_out_cents)
+}
+function chargeAmount(line: IssuedBillLine) {
+ if (line.received_cents != null && line.due_cents != null) return line.received_cents + line.due_cents
+ return Math.max(0, line.amount_cents - (line.adjustment_cents || 0))
+}
+function dispatchCargo(detail: NonNullable<IssuedBillLine['detail']>) {
+ const goods = detail.cargo?.length ? detail.cargo : detail.items?.map(i => ({ name: i.item_name, spec: i.spec }))
+ return goods?.map(item => {
+   const name = item.name?.trim() || ''
+   const spec = item.spec?.trim()
+   return spec && !name.includes(spec) ? (name + ' ' + spec).trim() : name
+ }).filter(Boolean).join('、') || '未记录'
+}
 async function load() {
  const version = ++generation
  if (range.value.date_from && range.value.date_to && range.value.date_from > range.value.date_to) { error.value = '开始日期不能晚于结束日期'; return }
@@ -42,7 +63,10 @@ async function toggle(bill: CustomerIssuedBill) {
  if (expanded.value === bill.batch_id) { expanded.value = null; return }
  expanded.value = bill.batch_id
  if (details.value[bill.batch_id]) return
- try { const detail=await fetchCustomerIssuedBill(props.token,bill.batch_id); details.value = {...details.value,[bill.batch_id]:detail} }
+ try {
+   const detail = await fetchCustomerIssuedBill(props.token, bill.batch_id)
+   details.value = { ...details.value, [bill.batch_id]: { ...detail, lines: detail.lines?.filter(visibleCharge) } }
+ }
  catch(e) { error.value=e instanceof Error ? e.message : '账单详情加载失败'; expanded.value=null }
 }
 async function download(bill: CustomerIssuedBill, kind: 'pdf' | 'xlsx') {
@@ -63,36 +87,45 @@ onBeforeUnmount(() => { generation++ })
    <view v-if="period==='custom'" class="dates"><picker mode="date" :value="from" @change="setDate('from',$event)"><view class="date">{{from}}</view></picker><text>至</text><picker mode="date" :value="to" @change="setDate('to',$event)"><view class="date">{{to}}</view></picker></view>
    <text class="hint">按出账日期筛选；账单金额和付款状态以 ERP 为准。</text>
    <view class="chips"><button :class="{active:status===''}" @tap="setStatus('')">全部</button><button :class="{active:status==='unpaid'}" @tap="setStatus('unpaid')">未付</button><button :class="{active:status==='paid'}" @tap="setStatus('paid')">已付</button></view>
-   <view class="summary"><view><text>出账金额</text><strong>¥{{money(data.summary.total_amount_cents)}}</strong></view><view><text>账后已付</text><strong>¥{{money(data.summary.received_cents)}}</strong></view><view><text>当前未付</text><strong>¥{{money(data.summary.due_amount_cents)}}</strong></view><view><text>调整</text><strong>¥{{money(data.summary.adjustment_cents)}}</strong></view></view>
+   <view class="summary">
+    <view class="payable"><text>应付总额</text><text class="summary-amount">¥{{money(data.summary.received_cents + data.summary.due_amount_cents)}}</text></view>
+    <view><text>账后已付</text><text class="summary-amount">¥{{money(data.summary.received_cents)}}</text></view>
+    <view><text>当前未付</text><text class="summary-amount">¥{{money(data.summary.due_amount_cents)}}</text></view>
+   </view>
   </view>
   <view class="panel"><text class="title">履约已出账账单（{{data.total}}）</text>
    <view v-for="bill in data.rows" :key="bill.batch_id" class="bill">
-    <view class="head" @tap="toggle(bill)"><text class="name">{{bill.settlement_no}}</text><text class="amount">¥{{money(bill.total_amount_cents)}}</text></view>
+    <view class="head" @tap="toggle(bill)"><text class="name">{{bill.settlement_no}}</text><text class="amount">¥{{money(bill.current_received_cents + bill.current_due_amount_cents)}}</text></view>
     <text class="hint" @tap="toggle(bill)">出账 {{bill.issued_at || '未记录'}} · {{bill.current_due_amount_cents > 0 ? '未付 ¥'+money(bill.current_due_amount_cents) : '已付'}} · {{expanded===bill.batch_id ? '收起' : '展开'}}</text>
     <view v-if="expanded===bill.batch_id" class="detail">
-     <text>账期 {{bill.period_from}} 至 {{bill.period_to}}</text><text>账后已付 ¥{{money(bill.current_received_cents)}} · 当前未付 ¥{{money(bill.current_due_amount_cents)}} · 调整 ¥{{money(bill.adjustment_cents)}}</text>
+     <text>账期 {{bill.period_from}} 至 {{bill.period_to}}</text><text>账后已付 ¥{{money(bill.current_received_cents)}} · 当前未付 ¥{{money(bill.current_due_amount_cents)}}</text>
      <view v-for="(line,index) in details[bill.batch_id]?.lines || []" :key="line.id || index" class="line">
       <view class="line-summary">
        <text class="line-name">{{line.description || line.charge_type}}</text>
-       <text class="line-money">¥{{money(line.amount_cents)}}</text>
+       <text class="line-money">¥{{money(chargeAmount(line))}}</text>
        <text v-if="line.occurred_at" class="line-date">订单日期 {{line.occurred_at}}</text>
       </view>
       <view class="line-details">
        <view class="field"><text class="field-label">订单</text><text>{{line.detail?.order_no || '未记录'}}</text></view>
        <view class="field"><text class="field-label">收货地址</text><text>{{line.detail?.receiver_address || '未记录'}}</text></view>
-       <view v-for="(shipment,i) in line.detail?.shipments || []" :key="i" class="shipment">
-        <view class="field"><text class="field-label">发货时间</text><text>{{shipment.shipped_at || '未记录'}}</text></view>
-        <view class="field"><text class="field-label">运单号</text><text>{{shipment.tracking_no || '未记录'}}</text></view>
-        <view v-if="shipment.settlement_weight_kg" class="field"><text class="field-label">寄件重量</text><text>{{shipment.settlement_weight_kg}} kg</text></view>
+       <view v-if="line.detail?.fulfillment_mode === 'stock'" class="field">
+        <text class="field-label">订单货物</text><text>{{dispatchCargo(line.detail)}}</text>
        </view>
-       <view v-if="!line.detail?.shipments?.length" class="field">
-        <text class="field-label">发货时间</text><text>{{line.detail?.delivery_mode === 'customer_stock' ? '—' : '未记录'}}</text>
-       </view>
-       <view v-for="(item,i) in line.detail?.items || []" :key="i" class="line-item">
-        <text>{{item.item_name}} {{item.spec}} · {{item.qty}}{{item.unit}}</text>
-        <view class="line-prices"><text>单价 ¥{{item.unit_price}}</text><text>金额 ¥{{item.line_total}}</text></view>
-       </view>
-       <text v-if="line.detail?.other_fee_cents" class="line-item">其他费用 ¥{{money(line.detail.other_fee_cents)}}{{line.detail.other_fee_note ? '（'+line.detail.other_fee_note+'）' : ''}}</text>
+       <template v-else>
+        <view v-for="(shipment,i) in line.detail?.shipments || []" :key="i" class="shipment">
+         <view class="field"><text class="field-label">发货时间</text><text>{{shipment.shipped_at || '未记录'}}</text></view>
+         <view class="field"><text class="field-label">运单号</text><text>{{shipment.tracking_no || '未记录'}}</text></view>
+         <view v-if="shipment.settlement_weight_kg" class="field"><text class="field-label">寄件重量</text><text>{{shipment.settlement_weight_kg}} kg</text></view>
+        </view>
+        <view v-if="!line.detail?.shipments?.length" class="field">
+         <text class="field-label">发货时间</text><text>{{line.detail?.delivery_mode === 'customer_stock' ? '—' : '未记录'}}</text>
+        </view>
+        <view v-for="(item,i) in line.detail?.items || []" :key="i" class="line-item">
+         <text>{{item.item_name}} {{item.spec}} · {{item.qty}}{{item.unit}}</text>
+         <view class="line-prices"><text>单价 ¥{{item.unit_price}}</text><text>金额 ¥{{item.line_total}}</text></view>
+        </view>
+        <text v-if="line.detail?.other_fee_cents" class="line-item">其他费用 ¥{{money(line.detail.other_fee_cents)}}{{line.detail.other_fee_note ? '（'+line.detail.other_fee_note+'）' : ''}}</text>
+       </template>
       </view>
      </view>
      <view class="actions"><button @tap="download(bill,'pdf')">下载 PDF</button><button @tap="download(bill,'xlsx')">下载 Excel</button></view>
@@ -104,7 +137,11 @@ onBeforeUnmount(() => { generation++ })
  </view>
 </template>
 <style scoped>
-.workspace,.panel,.bill,.detail{display:flex;flex-direction:column;gap:14rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:12rpx;background:white}.head,.dates,.actions{display:flex;align-items:center;justify-content:space-between;gap:12rpx}.title{font-size:30rpx;font-weight:900}.name,.amount{font-size:27rpx;font-weight:800}.amount{color:#5d3b17}.hint{font-size:23rpx;color:#707070;line-height:1.5}.chips{display:flex;gap:8rpx;flex-wrap:wrap}.chips button,.actions button,.small{margin:0;padding:8rpx 14rpx;font-size:23rpx;background:#fff;border:1rpx solid #ddd}.chips .active{background:#2b2118;color:white}.date{padding:12rpx;border:1rpx solid #ddd}.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:12rpx}.summary view{display:flex;flex-direction:column;gap:8rpx;padding:16rpx;background:#fafafa}.summary strong{font-size:28rpx}.bill{padding:18rpx;border:1rpx solid #eee;border-radius:10rpx}.actions button{flex:1}.error{color:#b42318;font-size:24rpx}
+.workspace,.panel,.bill,.detail{display:flex;flex-direction:column;gap:14rpx}.panel{padding:24rpx;margin-bottom:20rpx;border:1rpx solid #e6e0d8;border-radius:12rpx;background:white}.head,.dates,.actions{display:flex;align-items:center;justify-content:space-between;gap:12rpx}.title{font-size:30rpx;font-weight:900}.name,.amount{font-size:27rpx;font-weight:800}.amount{color:#5d3b17}.hint{font-size:23rpx;color:#707070;line-height:1.5}.chips{display:flex;gap:8rpx;flex-wrap:wrap}.chips button,.actions button,.small{margin:0;padding:8rpx 14rpx;font-size:23rpx;background:#fff;border:1rpx solid #ddd}.chips .active{background:#2b2118;color:white}.date{padding:12rpx;border:1rpx solid #ddd}.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:12rpx}.summary view{display:flex;flex-direction:column;gap:8rpx;padding:16rpx;background:#fafafa}.summary-amount{font-size:28rpx;font-weight:700;font-variant-numeric:tabular-nums}.bill{padding:18rpx;border:1rpx solid #eee;border-radius:10rpx}.actions button{flex:1}.error{color:#b42318;font-size:24rpx}
+.summary .payable { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; background: #f7f2ea; }
+.payable .summary-amount { color: #5d3b17; font-size: 34rpx; }
+.bill .head { flex-wrap: wrap; }
+.bill .name { overflow-wrap: anywhere; }
 .detail { font-size: 28rpx; line-height: 1.55; }
 .line { border: 1px solid #e6e0d8; border-radius: 12rpx; overflow: hidden; font-size: 30rpx; overflow-wrap: anywhere; word-break: break-word; }
 .line-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4rpx 12rpx; background: #f7f2ea; padding: 16rpx; border-bottom: 1px solid #e6e0d8; }
