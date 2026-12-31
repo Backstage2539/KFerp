@@ -442,7 +442,7 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}
-		applicable, err = salesapp.SingleProductProcessingRules(product, spec, metrics.Operations, applicable)
+		applicable, err = salesapp.SingleProductProcessingRules(product, spec, metrics, applicable)
 		if err != nil {
 			return salesapp.ProcessingBillingPreview{}, err
 		}

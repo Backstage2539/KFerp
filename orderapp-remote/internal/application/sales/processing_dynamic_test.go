@@ -165,3 +165,40 @@ func TestDynamicProcessingSingleProductLockedTier(t *testing.T) {
 		t.Fatal(total, e)
 	}
 }
+
+func TestDynamicRoastedBagsExcludeGenericBoxCharge(t *testing.T) {
+	rules := dynamicBoxRules()
+	rules[1].FeeType = "packaging"
+	otherBox := dynamicRule(6, 20, "其他规格装盒", "盒", 3)
+	otherBox.ProductID, otherBox.BomSpecID = 70, 72
+	rules = append(rules, otherBox)
+	item := DynamicProcessingItem{LineNo: 1, ProductID: 70, BomSpecID: 71, Qty: 20, InventoryUnit: "袋", GramsPerUnit: 230,
+		Operations: map[int64]ProcessingOperationMeasure{
+			20: {ProductID: 70, BomSpecID: 71, OutputUnit: "袋", OutputQty: 20},
+			40: {OutputUnit: "kg", InputKG: 5.75, OutputKG: 4.6},
+		}}
+	template := ProcessingQuote{TemplateID: 2, TemplateVersionID: 77}
+	quote, err := CalculateDynamicProcessingQuote(template, rules, []DynamicProcessingItem{item}, nil)
+	if err != nil || len(quote.Lines) != 1 || quote.Lines[0].OperationID != 40 || quote.TotalAmount != 86.25 {
+		t.Fatalf("20 bags should only incur roasting: %+v, %v", quote.Lines, err)
+	}
+	item.Operations[40] = ProcessingOperationMeasure{OutputUnit: "kg", InputKG: 6}
+	settled, err := SettleDynamicProcessingItem(quote, rules, item, ProcessingBillingMetrics{})
+	if err != nil || len(settled.Lines) != 1 || settled.TotalAmount != 90 {
+		t.Fatalf("actual roasting: %+v, %v", settled.Lines, err)
+	}
+	// A missing service must still block, as must incompatible pricing explicitly bound to this spec.
+	if _, err = CalculateDynamicProcessingQuote(template, rules[1:2], []DynamicProcessingItem{item}, nil); err == nil || !strings.Contains(err.Error(), "加工费") {
+		t.Fatalf("expected missing service, got %v", err)
+	}
+	rules[1].ProductID, rules[1].BomSpecID = item.ProductID, item.BomSpecID
+	if _, err = CalculateDynamicProcessingQuote(template, rules, []DynamicProcessingItem{item}, nil); err == nil || !strings.Contains(err.Error(), "袋到盒") {
+		t.Fatalf("expected explicit unit mismatch, got %v", err)
+	}
+	rules[1].ProductID, rules[1].BomSpecID = 0, 0
+	item.BagsPerBox = 10
+	converted, err := CalculateDynamicProcessingQuote(template, rules, []DynamicProcessingItem{item}, nil)
+	if err != nil || len(converted.Lines) != 2 || converted.TotalAmount != 94 {
+		t.Fatalf("explicit conversion lost: %+v, %v", converted.Lines, err)
+	}
+}

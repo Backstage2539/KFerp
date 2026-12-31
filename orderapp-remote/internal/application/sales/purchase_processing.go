@@ -103,7 +103,7 @@ func (r PurchaseProcessingRoute) ProcessingCharges(qualified int64, rules []Outs
 	}
 	metrics := ProcessingBillingMetrics{InventoryUnit: "袋", ActualUnits: float64(qualified), Operations: map[int64]ProcessingOperationMeasure{r.DripOperationID: {OutputQty: float64(qualified), OutputUnit: "袋"}}, FactoryMaterialNet: materials}
 	dynamic := DynamicProcessingEnabled(rules)
-	rules, err := SingleProductProcessingRules(r.ProductID, r.SpecID, metrics.Operations, rules)
+	rules, err := SingleProductProcessingRules(r.ProductID, r.SpecID, metrics, rules)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -110,6 +110,7 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 		}
 	}
 	quote.Lines = []sales.ProcessingBillingLine{}
+	sharedRoastPriced := false
 	for i, item := range prepared.Preview.Items {
 		resolved := prepared.Resolved[i]
 		outputGrams := float64(item.NeedG)
@@ -176,10 +177,23 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 			frozenItem.GramsPerUnit = m.GramsPerUnit
 			frozenItem.BagsPerBox = m.BagsPerBox
 		}
+		// The batch planner splits bags and cartons into separate items. A
+		// matching bundle needs the recursive plan to settle both together.
+		if original == nil && prepared.Roast != nil && i > 0 && prepared.Roast.Ordered[i].Edge.Kind == "carton" {
+			for _, rule := range rules {
+				if rule.CombinedOperationID > 0 && slices.Contains(frozenItem.OperationIDs, rule.OperationID) &&
+					slices.Contains(quote.Items[i-1].OperationIDs, rule.CombinedOperationID) &&
+					(rule.ProductID == 0 || rule.ProductID == item.ProductID && rule.BomSpecID == item.BomSpecID) {
+					return prepared, app.ProcessingPricingConfigurationError{Reason: "该装盒规格使用制袋装盒组合价，请选择盒装商品按成品目标下单"}
+				}
+			}
+		}
 		quote.Items = append(quote.Items, frozenItem)
-		applicable := false
-		processingMatched := false
-		itemRules, err := sales.SingleProductProcessingRules(item.ProductID, item.BomSpecID, m.Operations, rules)
+		// Only the first item carries the shared roast. Additional bean sizes
+		// still need to match any separately configured packaging rules.
+		processingMatched := prepared.Roast != nil && sharedRoastPriced && prepared.Roast.Ordered[i].Edge.Kind == "bean"
+		applicable := processingMatched
+		itemRules, err := sales.SingleProductProcessingRules(item.ProductID, item.BomSpecID, m, rules)
 		if err != nil {
 			return prepared, app.ProcessingPricingConfigurationError{Reason: err.Error()}
 		}
@@ -211,6 +225,10 @@ func (r Repository) pricePreparedProcessingRequestTx(ctx context.Context, tx pgx
 			lines, subtotal, err := sales.CalculateProcessingBillingLines(m, []sales.OutsourceTemplateRule{rule})
 			if err != nil {
 				return prepared, err
+			}
+			if prepared.Roast != nil && i == 0 && rule.DynamicProcessing && rule.ProductID == 0 &&
+				rule.OperationID == prepared.Roast.Raw.OperationID && rule.Basis == sales.BillingBasisActualInputKG && len(lines) > 0 {
+				sharedRoastPriced = true
 			}
 			for _, line := range lines {
 				line.LineNo = item.LineNo

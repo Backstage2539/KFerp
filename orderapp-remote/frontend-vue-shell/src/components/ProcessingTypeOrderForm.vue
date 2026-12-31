@@ -28,6 +28,7 @@ const loading = ref(false),
 const note = ref(''),
   date = ref('')
 const type = computed(() => types.value.find((t) => t.id === typeID.value))
+const hasSpecSelector = computed(() => props.prefill?.product && types.value.length > 1)
 const roastOnly = computed(() => props.prefill?.product && types.value.length && types.value.every(t => t.roast_required && !t.dynamic_processing))
 const byRoast = ref(false)
 const roastProducts = computed(() => types.value.filter(t => t.roast_required))
@@ -50,6 +51,9 @@ let sequence = 0,
   key = ''
 function kg(grams) {
   return Number((grams / 1000).toFixed(3)) + ' kg'
+}
+function specLabel(row) {
+  return row.spec_name?.trim() || '未记录规格'
 }
 function upstreamAction(row) {
   const steps = preview.value?.items?.[0]?.operations || []
@@ -194,15 +198,18 @@ async function submit() {
       @busy="submitting=$event" @created="emit('created',$event)" />
     <form v-else @submit.prevent="submit">
       <fieldset :disabled="submitting">
-        <label v-if="prefill?.product && types.length > 1">加工规格
+        <label v-if="hasSpecSelector">加工规格
           <select v-model.number="typeID" required>
             <option :value="0" disabled>请选择规格</option>
-            <option v-for="row in types" :key="row.id" :value="row.id">{{ row.spec_name }}（{{ row.output_unit }}）</option>
+            <option v-for="row in types" :key="row.id" :value="row.id">{{ specLabel(row) }}（{{ row.output_unit }}）</option>
           </select>
         </label>
         <div v-if="type?.dynamic_processing && type.roast_required" class="mode" role="group" aria-label="下单方式">
           <button type="button" :aria-pressed="!byRoast" @click="byRoast=false">按成品目标</button>
           <button type="button" :aria-pressed="byRoast" @click="byRoast=true">按烘焙批次</button>
+        </div>
+        <div v-if="boundProduct && dynamic && !hasSpecSelector" class="target-spec">
+          产品规格<strong class="roast-tag">{{ specLabel(type) }}</strong>
         </div>
         <section v-if="boundProduct && !useRoast && !dynamic" class="bom-summary">
           <p>{{ type.spec_name }} · {{ type.name }}</p>
@@ -354,6 +361,7 @@ async function submit() {
   white-space: nowrap;
 }
 .type-order h3,
+.target-spec,
 .bom-summary {
   overflow-wrap: anywhere;
 }

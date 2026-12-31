@@ -1,3 +1,9 @@
+### PR-877-PROCESSING-BAG-SPEC
+
+- 分支 codex/processing-bag-1231，Van 验收。排查 227g 袋装成品目标及烘焙批次试算，展示实际产品规格。
+- DEV-PR877-FEE 核对适用工序、换算和计费版本，保护挂耳装盒等原有计费。DEV-PR877-VIEW 成品目标核对规格和目标单位。
+- 通过 34 项定向测试（含隔离 PostgreSQL 及员工 HTTP）、104 个 Go 测试包、2,486 项 Vue 测试、Vite 构建和本地 Chrome 双宽度核对。运行 scripts/verify_kferp.sh 的 changed、backend、frontend。目标为开发环境 ERP，保留小程序。见 orderapp-remote/docs/acceptance/2026-12-31-processing-bag-spec.md。待 Van 验收。
+
 ### PR-876-MINI-BILL-NET
 
 - 分支 codex/mini-bill-net-1231，Van 验收。小程序费用中心的应付总额按实际应付展示，省略内部调整。代发只显示应收费用及收货地址和货物名称、规格。
