@@ -15,6 +15,10 @@ Use this skill for development-environment integration and deployment. It assume
 - Feature branch must be pushed before merge.
 - Relevant unit/API/frontend/build/manual/review evidence must be complete before integration.
 
+## Shared server disk space
+
+Van allows reclaiming idle Docker build cache by default when a KFerp deployment needs space. Follow the `kferp-deploy` disk space procedure before or after deployment. Respect read-only requests. Hold the shared release lock, wait for active builds to finish, and limit cleanup to `docker buildx prune --builder default --all --force`. Verify free space and compare tagged images, containers and volumes before and after cleanup. Preserve images, containers, volumes, databases, logs and rollback backups. Release the lock before invoking the deploy script.
+
 ## Workflow
 
 1. Confirm current branch/worktree and `git status --short`.
