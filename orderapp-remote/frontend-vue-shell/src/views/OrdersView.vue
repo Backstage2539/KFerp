@@ -6,7 +6,7 @@
         <h2>订单列表</h2>
         <button class="secondary" type="button" @click="load()" :disabled="loading">刷新</button>
       </div>
-      <p class="list-help">点击订单行展开商品和费用，点击订单号打开完整详情。可在订单状态栏查看已上传的付款凭证。类型包含订单属性及全部商品分类。点击“复制订单详情”可复制订单号、客户名称、付款登记、金额、商品和收件信息，并粘贴到生产群。</p>
+      <p class="list-help"><template v-if="!processingOnly">点击销售订单行展开商品和费用，点击订单号打开完整详情。可在订单状态栏查看已上传的付款凭证。点击“复制订单详情”可复制订单号、客户名称、付款登记、金额、商品和收件信息。</template><template v-if="canReadProcessing">点击代加工单号查看生产信息，或点“复制生产信息”后粘贴到生产群。批量操作仅适用于销售订单。</template></p>
       <div v-if="error" class="error">{{ error }}</div>
       <div class="scope-tabs" role="tablist" aria-label="订单范围">
         <button type="button" :class="{ active: filters.scope === 'all' }" @click="setScope('all')">全部订单</button>
@@ -14,9 +14,18 @@
         <button type="button" :class="{ active: filters.scope === 'fulfillment' }" @click="setScope('fulfillment')">履约客户订单</button>
       </div>
       <div class="filters">
-        <label class="order-search">
-          <span>搜索订单</span>
-          <input type="search" v-model.trim="filters.q" placeholder="订单号、客户、负责人、收件人、收件地址、付款金额" @keyup.enter="loadPage(1)" />
+        <label class="order-search" :class="{ compact: canReadProcessing }">
+          <span>搜索订单<template v-if="canReadProcessing && filters.order_kind === 'all'">（代加工可搜商品或规格）</template></span>
+          <input v-if="canReadProcessing && filters.order_kind === 'processing'" type="search" v-model.trim="filters.q" placeholder="加工单号、客户、负责人、商品、规格" @keyup.enter="loadPage(1)" />
+          <input v-else type="search" v-model.trim="filters.q" placeholder="订单号、客户、负责人、收件人、收件地址、付款金额" @keyup.enter="loadPage(1)" />
+        </label>
+        <label v-if="canReadProcessing">
+          <span>订单类型</span>
+          <select v-model="filters.order_kind">
+            <option value="all">全部</option>
+            <option value="sales">销售订单</option>
+            <option value="processing">代加工</option>
+          </select>
         </label>
         <label>
           <span>开始日期</span>
@@ -57,6 +66,10 @@
         </label>
         <button class="primary" type="button" @click="loadPage(1)" :disabled="loading">查询</button>
       </div>
+      <p v-if="canReadProcessing && filters.order_kind === 'processing' && (filters.pay_status_id || filters.ship_status_id || filters.process_status_id || filters.ship_ready)" class="filter-hint">
+        付款登记、发货、生产状态和“只看可发货”仅适用于销售订单，当前条件下查不到代加工申请。
+        <button class="text-button" type="button" :disabled="loading" @click="clearSalesStatuses">清除销售状态筛选</button>
+      </p>
       <div class="summary">
         <span v-if="filters.customer_id">客户账户：{{ props.customerContextLabel || `#${filters.customer_id}` }}</span>
         <span>订单 {{ summary.orders || 0 }}</span>
@@ -65,7 +78,7 @@
     </section>
 
     <section class="panel">
-      <div class="shipping-bar">
+      <div class="shipping-bar" v-show="!processingOnly">
         <div>
           <h3>顺丰发货</h3>
           <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel。上传成功后仅处理本次寄件列表。请先核对收件信息，再确认回填与发货。</p>
@@ -143,7 +156,7 @@
       <ShippingReturnPicker v-if="returnPicker" :rows="pickerRows" :batch-id="returnPicker.batchId" :order-id="returnPicker.id" :order-no="returnPicker.no"
         :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" @stale="resetStaleReturn()" />
       <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
-      <div class="bulk-order-bar">
+      <div class="bulk-order-bar" v-show="!processingOnly">
         <button class="secondary" type="button" @click="openBatchStatus" :disabled="!selectedOrderIDs.length">批量修改状态（{{ selectedOrderIDs.length }}）</button>
         <span>订单处理已选 {{ selectedVoidableOrderIDs.length }} 个</span>
         <button class="danger-action" type="button" @click="voidSelectedOrders" :disabled="bulkVoiding || !selectedVoidableOrderIDs.length">
@@ -151,7 +164,7 @@
         </button>
         <small>表头复选框点一次全选当前页正常订单，再点一次取消全选；部分选择时显示横杆。逐单选择原因及处置后预览；取消、关闭和退款分别记录。</small>
       </div>
-      <div class="combined-document-bar">
+      <div class="combined-document-bar" v-show="!processingOnly">
         <div class="combined-document-status">
           <strong>组合单据</strong>
           <span>已选 {{ selectedOrderIDs.length }} 个</span>
@@ -168,7 +181,7 @@
         <table>
           <thead>
             <tr>
-              <th class="select-col">
+              <th class="select-col" v-show="!processingOnly">
                 <label class="select-all-cell" title="当前页正常订单全选/取消">
                   <input
                     type="checkbox"
@@ -186,16 +199,50 @@
               <th>日期</th>
               <th>客户</th>
               <th>负责人</th>
-              <th>金额</th>
+              <th v-show="!processingOnly">金额</th>
               <th>类型</th>
-              <th>快递信息</th>
+              <th v-show="!processingOnly">快递信息</th>
               <th>订单状态</th>
-              <th>操作</th>
+              <th v-show="!processingOnly">操作</th>
             </tr>
           </thead>
           <tbody>
-            <template v-for="row in rows" :key="row.id">
-            <tr :class="[orderRowClass(row), 'expandable-order', { 'inline-open': inlineDetail.id === Number(row.id) }]" @click="handleInlineRowClick(row, $event)">
+            <template v-for="row in listedRows" :key="isProcessing(row) ? 'pj-' + row.processing_request_id : row.id">
+            <template v-if="isProcessing(row)">
+              <tr :class="{ 'expandable-order': canCopyProduction(row), 'inline-open': production?.row === row, voided: row.is_void }" @click="handleInlineRowClick(row, $event)">
+                <td v-show="!processingOnly" class="select-col">—</td>
+                <td class="processing-number">
+                  <span v-if="!canCopyProduction(row)">{{ row.order_no }}</span>
+                  <div v-else class="order-number-cell">
+                    <button class="inline-toggle" type="button" :aria-expanded="production?.row === row" :aria-controls="'production-' + row.processing_request_id"
+                      :aria-label="`${production?.row === row ? '收起' : '查看'}生产信息 ${row.order_no}`" @click.stop="toggleInline(row)">{{ production?.row === row ? '▾' : '▸' }}</button>
+                    <button class="order-link" type="button" @click.stop="toggleInline(row)">{{ row.order_no }}</button>
+                  </div>
+                  <OrderDetailsCopyButton v-if="canCopyProduction(row)" :processing-row="row" :scope="filters.scope" />
+                </td>
+                <td>
+                  <div class="date-stack">
+                    <span>申请：{{ row.document_date || '-' }}</span>
+                    <span v-if="row.expected_completion_date">期望：{{ row.expected_completion_date }}</span>
+                  </div>
+                </td>
+                <td>{{ row.customer }}</td>
+                <td>{{ row.responsible_name || '-' }}</td>
+                <td v-show="!processingOnly">—</td>
+                <td><span class="kind-badge">代加工</span></td>
+                <td v-show="!processingOnly">—</td>
+                <td class="processing-summary"><strong>{{ row.processing_status }}</strong><div>{{ row.processing_product_summary }}</div></td>
+                <td v-show="!processingOnly">{{ row.is_void ? '已失效' : '—' }}</td>
+              </tr>
+              <tr v-if="production?.row === row" class="inline-detail-row" :id="'production-' + row.processing_request_id">
+                <td :colspan="processingOnly ? 6 : 10">
+                  <p v-if="production.error" class="error" role="alert">{{ production.error }}</p>
+                  <pre v-else-if="production.text" class="production-text">{{ production.text }}</pre>
+                  <p v-else role="status">正在读取生产信息…</p>
+                </td>
+              </tr>
+            </template>
+            <tr v-else :class="[orderRowClass(row), 'expandable-order', { 'inline-open': inlineDetail.id === Number(row.id) }]" @click="handleInlineRowClick(row, $event)">
               <td class="select-col">
                 <input
                   type="checkbox"
@@ -207,7 +254,7 @@
               </td>
               <td>
                 <div class="order-number-cell">
-                  <button class="inline-toggle" type="button" :aria-expanded="inlineDetail.id === Number(row.id)" :aria-controls="`inline-order-${row.id}`" :aria-label="`${inlineDetail.id === Number(row.id) ? '收起' : '展开'}订单 ${row.order_no} 极简详情`" @click.stop="inlineOrders.toggle(row.id)">{{ inlineDetail.id === Number(row.id) ? '▾' : '▸' }}</button>
+                  <button class="inline-toggle" type="button" :aria-expanded="inlineDetail.id === Number(row.id)" :aria-controls="`inline-order-${row.id}`" :aria-label="`${inlineDetail.id === Number(row.id) ? '收起' : '展开'}订单 ${row.order_no} 极简详情`" @click.stop="toggleInline(row)">{{ inlineDetail.id === Number(row.id) ? '▾' : '▸' }}</button>
                   <button class="order-link" type="button" @click.prevent="openOrderDetailDrawer(row)">{{ row.order_no }}</button>
                 </div>
               </td>
@@ -273,7 +320,7 @@
                 <OrderResolutionButton :order-id="Number(row.id)" @changed="load" />
               </td>
             </tr>
-            <tr v-if="inlineDetail.id === Number(row.id)" class="inline-detail-row">
+            <tr v-if="!isProcessing(row) && inlineDetail.id === Number(row.id)" class="inline-detail-row">
               <td colspan="10">
                 <OrderInlineDetail :row="row" :state="inlineDetail" :customer-view="customerAccountActor || isCustomerAccountMode(actor)" @retry="inlineOrders.retry()">
                   <OrderVoucherButton v-if="canViewCombinedPayments && inlineDetail.detail?.payment_voucher" :asset="inlineDetail.detail.payment_voucher" :context="row.order_no" />
@@ -281,7 +328,7 @@
               </td>
             </tr>
             </template>
-            <tr v-if="!rows.length">
+            <tr v-if="!listedRows.length">
               <td colspan="10" class="muted">{{ onlyReturnMatches ? '当前筛选条件下没有本次匹配的订单' : '暂无订单' }}</td>
             </tr>
           </tbody>
@@ -515,6 +562,7 @@ import { paymentReview } from '../lib/order-finance-review.js'
 import { receiptActorIdentity } from '../lib/order-receipt.js'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
+import { fetchProcessingProductionText } from '../api/order-details-copy.js'
 import { currentReturnRows, shippingReturnBatchMatches, shippingReturnUploadMessage } from '../lib/shipping-return-upload.js'
 import PaginationControls from '../components/PaginationControls.vue'
 import { combinedDocumentSelectionSummary, selectedOrdersShareSameCustomer } from '../lib/combined-order-documents'
@@ -557,6 +605,11 @@ const canWriteInternalOrders = computed(() => {
     && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
 })
 const canManageShippingReturns = canWriteInternalOrders
+const canReadProcessing = computed(() => {
+  const actor = props.actor
+  if (!actor || props.customerAccountActor || isCustomerAccountMode(actor)) return false
+  return actorHasFullViewAccess(actor) || (actor.permissions?.includes('orders.read') && actor.permissions?.includes('stock.read'))
+})
 const canViewCombinedPayments = computed(() => {
   const actor = props.actor
   if (!actor || props.customerAccountActor || actor.account_type === 'channel_customer') return false
@@ -573,14 +626,45 @@ function customerDetailQuery() {
   return props.customerContextId ? `&customer_id=${Number(props.customerContextId)}` : ''
 }
 const inlineOrders = createOrderInlineDetails((id, generation) => apiGet(`/api/orders/${id}/detail?inline_generation=${generation}&lightweight=1${customerDetailQuery()}`), inlineDetail)
+const production = ref(null)
+function isProcessing(row) {
+  return Number(row?.processing_request_id) > 0
+}
+function canCopyProduction(row) {
+  return canReadProcessing.value && !row.is_void && !row.production_copy_blocked
+}
+async function toggleInline(row) {
+  if (!isProcessing(row)) {
+    production.value = null
+    return inlineOrders.toggle(row.id)
+  }
+  if (!canCopyProduction(row)) return
+  if (inlineDetail.id) inlineOrders.toggle(inlineDetail.id)
+  if (production.value?.row === row) {
+    production.value = null
+    return
+  }
+  // Each open owns its result. Late responses cannot update a different row or a reopened request.
+  const detail = reactive({ row, text: '', error: '' })
+  production.value = detail
+  try {
+    detail.text = (await fetchProcessingProductionText(row, filters.scope)).text
+  } catch (err) {
+    detail.error = err.message || '读取生产信息失败，请重试'
+  }
+}
 function handleInlineRowClick(row, event) {
   const selection = typeof window !== 'undefined' ? String(window.getSelection?.() || '') : ''
-  if (shouldToggleOrderRow(event, selection)) return inlineOrders.toggle(row.id)
+  if (shouldToggleOrderRow(event, selection)) return toggleInline(row)
 }
 
 const loading = ref(false)
 const error = ref('')
-const rows = ref([])
+const pageRows = ref([])
+// Only the render list includes processing requests. Sales actions, batch selection and drawer lookups use rows.
+const rows = computed(() => pageRows.value.filter(row => !isProcessing(row)))
+const listedRows = computed(() => canReadProcessing.value ? pageRows.value : rows.value)
+const processingOnly = computed(() => canReadProcessing.value && filters.order_kind === 'processing' && !rows.value.length)
 const payStatuses = ref([])
 const shipStatuses = ref([])
 const processStatuses = ref([])
@@ -711,6 +795,7 @@ const copyingOrderID = ref(0)
 
 const filters = reactive({
   scope: 'all',
+  order_kind: 'all',
   highlight_order_id: 0,
   q: '',
   from: '',
@@ -750,6 +835,7 @@ const allSelectedDocumentsShipped = computed(() => selectedDocumentRows.value.le
 function applyUrlFilters() {
   const params = new URL(window.location.href).searchParams
   filters.scope = orderListScopeForRequest(props.viewParams?.scope || params.get('scope') || 'all')
+  filters.order_kind = props.viewParams?.order_kind || params.get('order_kind') || 'all'
   filters.order_id = Number(props.viewParams?.order_id || params.get('order_id') || 0)
   filters.highlight_order_id = Number(props.viewParams?.highlight_order_id || props.viewParams?.order_id || params.get('highlight_order_id') || 0)
   filters.customer_id = Number(props.customerContextId || props.viewParams?.customer_id || params.get('customer_id') || 0)
@@ -772,6 +858,7 @@ function applyUrlFilters() {
 
 function buildUrl(nextPage) {
   const url = new URL('/api/orders', window.location.origin)
+  if (canReadProcessing.value) url.searchParams.set('order_kind', filters.order_kind)
   for (const key of ['q', 'from', 'to', 'void']) {
     if (filters[key]) url.searchParams.set(key, filters[key])
   }
@@ -791,6 +878,8 @@ function buildUrl(nextPage) {
 function updateBrowserUrl(nextPage) {
   const url = new URL(window.location.href)
   url.searchParams.set('view', 'orders')
+  if (canReadProcessing.value) url.searchParams.set('order_kind', filters.order_kind)
+  else url.searchParams.delete('order_kind')
   for (const key of ['q', 'from', 'to', 'void']) {
     if (filters[key]) url.searchParams.set(key, filters[key])
     else url.searchParams.delete(key)
@@ -820,6 +909,14 @@ async function setScope(scope) {
   filters.scope = orderListScopeForRequest(scope)
   filters.highlight_order_id = 0
   await loadPage(1)
+}
+
+function clearSalesStatuses() {
+  filters.pay_status_id = 0
+  filters.ship_status_id = 0
+  filters.process_status_id = 0
+  filters.ship_ready = false
+  return loadPage(1)
 }
 
 function openSalesOrderDrawer(row) {
@@ -1116,7 +1213,7 @@ function senderDisplay(row) {
 
 function toggleOrderSelection(row, checked) {
   const id = Number(row?.id || 0)
-  if (!id || row?.is_void) return
+  if (!id || row?.is_void || isProcessing(row)) return
   if (checked) {
     if (!selectedOrderIDs.value.includes(id)) selectedOrderIDs.value = [...selectedOrderIDs.value, id]
     if (isShipReady(row) && orderSenderIDs[id] === undefined) orderSenderIDs[id] = 0
@@ -1451,7 +1548,7 @@ async function loadSenderProfiles() {
 function applyOrderPage(data) {
   const currentDetailID = Number(activeOrderDetail.value?.id || 0)
   const previousDrawerTrackingNo = activeOrderDetail.value?.ship_tracking_no || ''
-  rows.value = data.rows || []
+  pageRows.value = data.rows || []
   if (currentDetailID) {
     const refreshed = rows.value.find((row) => Number(row.id) === currentDetailID)
     if (refreshed) {
@@ -1471,7 +1568,7 @@ function applyOrderPage(data) {
   processStatuses.value = data.process_statuses || []
   summary.value = data.summary || {}
   const pagination = paginationFromApi(data)
-  totalOrders.value = pagination.total || Number(summary.value.orders || rows.value.length || 0)
+  totalOrders.value = pagination.total || Number(summary.value.orders || listedRows.value.length || 0)
   hasPrev.value = pagination.hasPrev
   hasNext.value = pagination.hasNext
   page.value = pagination.page
@@ -1482,6 +1579,7 @@ function applyOrderPage(data) {
 let loadSequence = 0
 async function load(silent = false) {
   inlineOrders.reset()
+  production.value = null
   const token = ++loadSequence
   if (!silent) { loading.value = true; error.value = '' }
   try {
@@ -1539,16 +1637,19 @@ onMounted(() => {
 
 watch(() => props.viewParams, async () => {
   const nextScope = orderListScopeForRequest(props.viewParams?.scope || 'all')
+  const nextKind = props.viewParams?.order_kind || 'all'
   const nextHighlightID = Number(props.viewParams?.highlight_order_id || props.viewParams?.order_id || 0)
   const nextOrderID = Number(props.viewParams?.order_id || 0)
   const nextCustomerID = Number(props.customerContextId || props.viewParams?.customer_id || 0)
   if (
     filters.scope === nextScope
+    && filters.order_kind === nextKind
     && Number(filters.highlight_order_id || 0) === nextHighlightID
     && Number(filters.order_id || 0) === nextOrderID
     && Number(filters.customer_id || 0) === nextCustomerID
   ) return
   filters.scope = nextScope
+  filters.order_kind = nextKind
   filters.highlight_order_id = nextHighlightID
   filters.order_id = nextOrderID
   filters.customer_id = nextCustomerID
@@ -1557,7 +1658,7 @@ watch(() => props.viewParams, async () => {
 
 async function refreshConfirmationOrder() { const id=activeOrderDetail.value?.id; await load(); if(id) await loadOrderDetail(id) }
 let stopConfirmationRefresh
-onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || returnPicker.value || returnReview.value || trackingExcelLoading.value ? undefined : load(true)) })
+onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || production.value || returnPicker.value || returnReview.value || trackingExcelLoading.value ? undefined : load(true)) })
 onConfirmationUnmount(() => { loadSequence++; detailSequence++; inlineOrders.reset(); stopConfirmationRefresh?.() })
 </script>
 
@@ -1566,6 +1667,7 @@ onConfirmationUnmount(() => { loadSequence++; detailSequence++; inlineOrders.res
 .recipient-editor:not(:empty) + .recipient-preview { display: none; }
 
 .list-help { color: #68716b; font-size: 13px; margin: 0 0 12px; }
+.filter-hint { color: #8a4b12; font-size: 13px; margin: 10px 0 0; }
 .expandable-order { cursor: pointer; }
 .table-wrap > table > thead th:nth-child(3) { min-width: 145px; }
 .table-wrap > table > thead th:nth-child(4) { min-width: 100px; }
@@ -1577,6 +1679,9 @@ onConfirmationUnmount(() => { loadSequence++; detailSequence++; inlineOrders.res
 button.inline-toggle { height: 26px; min-width: 26px; padding: 0; border: 1px solid #c8d6cc; background: #f5faf6; color: #286343; flex: none; }
 .inline-toggle:focus-visible { outline: 2px solid #26734d; outline-offset: 2px; }
 .inline-detail-row > td { padding: 0 8px 12px; background: #f6faf7; }
+.processing-summary { min-width: 215px; max-width: 330px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.processing-number .order-number-cell { margin-bottom: 5px; }
+.production-text { margin: 12px 8px 0; max-width: calc(100vw - 110px); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
 
 .order-summary { display: grid; gap: 10px; }
 .order-summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-size: 13px; }
@@ -1597,6 +1702,7 @@ h2 { margin: 0; font-size: 20px; }
 .scope-tabs button.active { background: #1f1f1f; color: #fff; }
 .filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-items: end; }
 .order-search { grid-column: span 3; }
+@media (min-width: 901px) { .order-search.compact { grid-column: span 2; } }
 .order-search input::placeholder { font-size: 13px; }
 label span { display: block; color: #666; font-size: 12px; margin-bottom: 5px; }
 input, select, textarea { width: 100%; border: 1px solid #cfc8bf; border-radius: 6px; padding: 7px 9px; font: inherit; background: #fff; }

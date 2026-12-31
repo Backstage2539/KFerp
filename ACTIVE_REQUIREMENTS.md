@@ -1,3 +1,15 @@
+### PR-879-PROCESSING-SPEC-MULTI
+
+- 分支 codex/processing-spec-multi，Van 验收。代加工一条费用规则可勾选多项商品规格，发布后仍可统一维护。
+- DEV-PR879-SCOPE 保存同组标识，核对重复收费、逐规格定档与通用价。DEV-PR879-VIEW 连续勾选、移除、列表和编辑回显。
+- 19 项定向 Go 测试含隔离 PostgreSQL 与 HTTP、75 项定向 Vue 测试、104 个 Go 测试包、2,504 项前端测试和 Vite 构建通过。Chrome 已核对桌面与手机交互。验证命令及手册见 orderapp-remote/docs/acceptance/2026-12-31-processing-spec-multi.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+
+### PR-878-PROCESSING-ORDERS
+
+- 分支 codex/processing-orders-1231，Van 验收。员工订单列表显示代加工订单，支持直接复制生产信息。
+- DEV-PR878-LIST 统一列表分页、查询、权限和销售金额隔离。DEV-PR878-COPY 按保存的加工信息生成生产文字。DEV-PR878-VIEW 展示代加工并隔离销售操作。
+- 隔离 PostgreSQL 16、员工接口、客户权限、88 项定向 Vue 交互、104 个 Go 测试包、2,498 项 Vue 测试、Vite 构建、三种宽度 Chrome 模拟接口和手册检查通过。目标为开发环境 ERP，保留小程序。见 orderapp-remote/docs/acceptance/2026-12-31-processing-orders.md。待 Van 验收。
+
 ### PR-877-PROCESSING-BAG-SPEC
 
 - 分支 codex/processing-bag-1231，Van 验收。排查 227g 袋装成品目标及烘焙批次试算，展示实际产品规格。

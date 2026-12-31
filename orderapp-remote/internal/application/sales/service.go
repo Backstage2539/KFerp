@@ -291,6 +291,10 @@ type InlineUpdateCommand struct {
 }
 
 type OrderListQuery struct {
+	// Only the internal order list opts into processing requests. Other callers
+	// depend on every returned ID belonging to a sales order.
+	OrderKind             string
+	ProcessingRequestID   int64
 	IncludeCustomerOrders bool    // Extend employee list and detail reads only. Never use for order mutations.
 	CustomerView          bool    // Customer-facing searches must not match internal payment records.
 	MatchedOrderIDs       []int64 // nil disables the batch filter; an empty match set returns no orders.
@@ -641,6 +645,13 @@ type OrdersSummary struct {
 }
 
 type OrderRow struct {
+	ProcessingRequestID      int64  `json:"processing_request_id,omitempty"`
+	ProcessingProductSummary string `json:"processing_product_summary,omitempty"`
+	ProcessingStatus         string `json:"processing_status,omitempty"`
+	ExpectedCompletionDate   string `json:"expected_completion_date,omitempty"`
+	ProductionText           string `json:"production_text,omitempty"`
+	ProductionCopyBlocked    bool   `json:"production_copy_blocked,omitempty"`
+
 	CustomerHistoryOnly   bool                     `json:"customer_history_only,omitempty"`
 	FulfillmentBillStatus string                   `json:"fulfillment_bill_status,omitempty"`
 	HasPaymentVoucher     bool                     `json:"has_payment_voucher,omitempty"`

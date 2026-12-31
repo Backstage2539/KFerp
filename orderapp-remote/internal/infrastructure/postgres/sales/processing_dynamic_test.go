@@ -173,17 +173,29 @@ func TestDynamicProcessingPublishedSpecsAndSingleProduct(t *testing.T) {
 	base := app.OutsourceTemplateRuleInput{Name: "普通", FeeType: "processing", Basis: "actual_units", UnitPrice: 1.2, ProcessingRulePricing: app.ProcessingRulePricing{OperationID: 10, DynamicProcessing: true, BillingUnit: "袋"}}
 	hand := base
 	hand.Name, hand.UnitPrice, hand.ProductID, hand.BomSpecID, hand.ProductName = "手封", 0.75, 80, 91, "伪造名称"
-	cmd := app.SaveOutsourceTemplateCommand{Name: "单工序", Actor: "财务", Rules: []app.OutsourceTemplateRuleInput{base, hand}}
+	hand.SpecGroup = 2
+	shared := hand
+	shared.ProductID, shared.BomSpecID = 84, 84
+	cmd := app.SaveOutsourceTemplateCommand{Name: "单工序", Actor: "财务", Rules: []app.OutsourceTemplateRuleInput{base, hand, shared}}
 	if err = app.NewService(repo).SaveOutsourceTemplate(ctx, cmd); err != nil {
 		t.Fatal(err)
 	}
 	templates, err := repo.ListOutsourceTemplates(ctx)
-	if err != nil || len(templates) != 1 || len(templates[0].Rules) != 2 || templates[0].Rules[1].ProductName != "手封" {
+	if err != nil || len(templates) != 1 || len(templates[0].Rules) != 3 {
 		t.Fatal(templates, err)
 	}
-	cmd.Rules[1].BomSpecID = 92
+	rules := templates[0].Rules
+	if rules[0].SpecGroup != 0 || rules[1].SpecGroup != 2 || rules[2].SpecGroup != 2 || rules[1].ID == rules[2].ID ||
+		rules[1].ProductName != "手封" || rules[1].BomSpecID != 91 || rules[2].ProductName != "共享" || rules[2].BomSpecID != 84 {
+		t.Fatalf("incorrect published group: %+v", rules)
+	}
+	cmd.Rules[2].BomSpecID = 91
 	if err = app.NewService(repo).SaveOutsourceTemplate(ctx, cmd); err == nil {
 		t.Fatal("accepted another product's spec")
+	}
+	after, err := repo.ListOutsourceTemplates(ctx)
+	if err != nil || len(after) != 1 || after[0].CurrentVersionID != templates[0].CurrentVersionID {
+		t.Fatalf("failed group should not publish a partial version: %+v, %v", after, err)
 	}
 	cmd2 := app.PreviewProcessingBillingCommand{CustomerID: 19, TemplateID: templates[0].ID, WorkOrderIDs: []int64{100}}
 	bill, err := repo.PreviewProcessingBilling(ctx, cmd2)
