@@ -13,6 +13,11 @@ test('relativeURLForHistory preserves hash fragments', () => {
   assert.equal(relativeURLForHistory(url), '/vue-shell?view=materials#detail')
 })
 
+test('PR878 离开订单列表时不把代加工筛选带到其他页面', () => {
+  const url = new URL('https://example.test/vue-shell?view=orders&order_kind=processing&scope=mine')
+  assert.equal(viewNavigationURL(url, 'order').search, '?view=order')
+})
+
 test('viewNavigationURL clears stale view params when opening a new entry view', () => {
   const url = new URL('https://erp.qacoohee.com/vue-shell?view=customers&edit_id=153&q=%E4%B8%89%E5%BE%84&scope=orders&highlight_order_id=152&shipping_return_batch_id=18')
 

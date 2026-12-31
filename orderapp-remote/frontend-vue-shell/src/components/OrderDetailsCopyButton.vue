@@ -1,8 +1,13 @@
 <script setup>
-import { ref, watch, onBeforeUnmount, onMounted, nextTick } from 'vue'
-import { fetchOrderDetailsText } from '../api/order-details-copy.js'
+import { computed, ref, watch, onBeforeUnmount, onMounted, nextTick } from 'vue'
+import { fetchOrderDetailsText, fetchProcessingProductionText } from '../api/order-details-copy.js'
 import { createOrderDetailsCopyAction } from '../lib/order-details-copy.js'
-const props = defineProps({ orderId: { type: [Number, String], required: true }, customerPortal: Boolean, customerId: { type: [Number, String], default: 0 } })
+const props = defineProps({
+  orderId: [Number, String], customerPortal: Boolean, customerId: { type: [Number, String], default: 0 },
+  processingRow: Object, scope: String,
+})
+const sourceID = computed(() => props.processingRow ? props.processingRow.processing_request_id : props.orderId)
+const subject = computed(() => props.processingRow ? '生产信息' : '订单详情')
 const busy = ref(false)
 const message = ref('')
 const manualText = ref('')
@@ -13,17 +18,21 @@ let timer
 let alive = true
 const source = Symbol('order-copy')
 const copyStarted = event => { if (event.detail !== source) reset() }
-const context = () => JSON.stringify([alive, props.orderId, props.customerId, props.customerPortal, typeof window === 'undefined' ? '' : window.localStorage?.getItem('auth_token') || ''])
+const identity = () => JSON.stringify([sourceID.value, props.customerId, props.customerPortal, props.scope,
+  props.processingRow?.customer_id, props.processingRow?.order_no, props.processingRow?.is_void])
+const context = () => JSON.stringify([alive, identity(), typeof window === 'undefined' ? '' : window.localStorage?.getItem('auth_token') || ''])
 const action = createOrderDetailsCopyAction({
   context,
-  fetchDetails: id => fetchOrderDetailsText(id, props.customerPortal, props.customerId),
+  fetchDetails: id => props.processingRow
+    ? fetchProcessingProductionText(props.processingRow, props.scope)
+    : fetchOrderDetailsText(id, props.customerPortal, props.customerId),
   writeText: text => {
     if (!globalThis.navigator?.clipboard?.writeText) return Promise.reject(new Error('clipboard unavailable'))
     return globalThis.navigator.clipboard.writeText(text)
   },
 })
 function reset() { action.invalidate(); busy.value = false; message.value = ''; manualText.value = ''; clearTimeout(timer) }
-watch(() => [props.orderId, props.customerId, props.customerPortal], reset, { flush: 'sync' })
+watch(identity, reset, { flush: 'sync' })
 onMounted(() => { if (typeof window !== 'undefined') window.addEventListener('kferp:order-copy-start', copyStarted) })
 onBeforeUnmount(() => { alive = false; reset(); if (typeof window !== 'undefined') window.removeEventListener('kferp:order-copy-start', copyStarted) })
 watch(manualText, async value => { await nextTick(); if (value) textArea.value?.focus(); else if (alive) copyButton.value?.focus() })
@@ -34,13 +43,13 @@ async function copy() {
   message.value = ''
   manualText.value = ''
   const scope = context()
-  const result = await action.copy(Number(props.orderId))
+  const result = await action.copy(Number(sourceID.value))
   busy.value = action.busy
   if (scope !== context() || !alive) return
   if (result.status === 'manual') manualText.value = result.text
   if (result.status === 'copied' || result.status === 'error') {
     failed.value = result.status === 'error'
-    message.value = failed.value ? result.message : '订单详情已复制'
+    message.value = failed.value ? result.message : subject.value + '已复制'
     clearTimeout(timer)
     timer = setTimeout(() => { message.value = '' }, 4000)
   }
@@ -48,14 +57,14 @@ async function copy() {
 </script>
 <template>
   <span class="order-copy-control" @click.stop>
-    <button ref="copyButton" type="button" class="order-copy-button" :disabled="busy || !Number(orderId)" :aria-busy="busy" title="复制已保存的订单详情文字，粘贴到生产群" @click.stop="copy">{{ busy ? '正在复制…' : '复制订单详情' }}</button>
+    <button ref="copyButton" type="button" class="order-copy-button" :disabled="busy || !Number(sourceID) || processingRow?.is_void" :aria-busy="busy" :title="'复制已保存的' + subject + '文字，粘贴到生产群'" @click.stop="copy">{{ busy ? '正在复制…' : '复制' + subject }}</button>
     <Teleport to="body">
       <div v-if="message" class="order-copy-toast" :class="{ failed }" :role="failed ? 'alert' : 'status'">{{ message }}</div>
       <div v-if="manualText" class="order-copy-mask" @click.self="manualText = ''" @keydown.esc="manualText = ''">
-        <section class="order-copy-dialog" role="dialog" aria-modal="true" aria-label="手动复制订单详情">
-          <header><h3>复制订单详情</h3><button type="button" @click="manualText = ''">关闭</button></header>
+        <section class="order-copy-dialog" role="dialog" aria-modal="true" :aria-label="'手动复制' + subject">
+          <header><h3>复制{{ subject }}</h3><button type="button" @click="manualText = ''">关闭</button></header>
           <p>浏览器未能自动复制，请选中下方文字后复制。</p>
-          <textarea ref="textArea" readonly :value="manualText" aria-label="订单详情文字" @focus="$event.target.select()" @click="$event.target.select()" />
+          <textarea ref="textArea" readonly :value="manualText" :aria-label="subject + '文字'" @focus="$event.target.select()" @click="$event.target.select()" />
         </section>
       </div>
     </Teleport>

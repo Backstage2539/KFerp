@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	fulfillment "orderapp/internal/application/customerfulfillment"
 	app "orderapp/internal/application/customerportal"
+	salesapp "orderapp/internal/application/sales"
+	salespg "orderapp/internal/infrastructure/postgres/sales"
 	httpfulfillment "orderapp/internal/interfaces/http/customerfulfillment"
 	portalhttp "orderapp/internal/interfaces/http/customerportal"
 	"strings"
@@ -142,6 +144,7 @@ func TestFulfillmentRoastedBagsWithBoxPricingHTTP(t *testing.T) {
 	ctx := context.Background()
 	// The same packaging operation is used for roasted bean bags and drip cartons.
 	_, err := pool.Exec(ctx, fmt.Sprintf(`
+ UPDATE %[1]s.customer_portal_profiles SET capability_template_key='processing_fulfillment';
  WITH op AS (INSERT INTO %[1]s.manufacturing_operations(name,code) VALUES('色选','SORT') RETURNING id)
  INSERT INTO %[1]s.process_route_operations(route_id,operation,operation_id,seq)
  SELECT r.id,'色选',op.id,2 FROM %[1]s.process_routes r CROSS JOIN op WHERE r.name='咖啡烘焙';
@@ -172,6 +175,26 @@ func TestFulfillmentRoastedBagsWithBoxPricingHTTP(t *testing.T) {
 			t.Fatalf("can_submit=%v quote=%+v", p.CanSubmit, q)
 		}
 	}
+	// Read the exact request snapshot back through the employee order list.
+	checkList := func(t *testing.T, order app.ProcessingRequest, green string) {
+		t.Helper()
+		res, err := salespg.NewRepository(pool, schema).ListOrders(ctx, salesapp.OrderListQuery{
+			OrderKind: "processing", ProcessingRequestID: order.ID, CustomerID: c.CustomerID, Limit: 1,
+		})
+		if err != nil || len(res.Rows) != 1 {
+			t.Fatalf("processing list: rows=%d err=%v", len(res.Rows), err)
+		}
+		row := res.Rows[0]
+		t.Log(row.ProductionText)
+		if row.ID != 0 || row.ProcessingRequestID != order.ID || row.OrderNo != order.RequestNo || row.OrderType != "代加工" {
+			t.Fatal(row)
+		}
+		for _, want := range []string{order.RequestNo, "227g", "20袋", green, "烘焙", "分装"} {
+			if !strings.Contains(row.ProductionText, want) {
+				t.Errorf("missing %q in %s", want, row.ProductionText)
+			}
+		}
+	}
 	t.Run("target", func(t *testing.T) {
 		var p app.ProcessingRequestPreview
 		post(t, path+"/preview", input(`"qty":20`), nil)
@@ -185,6 +208,7 @@ func TestFulfillmentRoastedBagsWithBoxPricingHTTP(t *testing.T) {
 		if order.ID == 0 || order.ProcessingPlan == nil || order.ProcessingPlan.PendingQty != 20 || order.ProcessingPlan.FixedBatch {
 			t.Fatalf("expected 20 pending bags, got %+v", order.ProcessingPlan)
 		}
+		checkList(t, order, "5.75kg")
 	})
 	t.Run("batch", func(t *testing.T) {
 		var menu, p app.ProcessingRequestPreview
@@ -220,5 +244,6 @@ func TestFulfillmentRoastedBagsWithBoxPricingHTTP(t *testing.T) {
 		if order.ID == 0 || order.ProcessingPlan == nil || !order.ProcessingPlan.FixedBatch {
 			t.Fatalf("expected fixed batch, got %+v", order.ProcessingPlan)
 		}
+		checkList(t, order, "6kg")
 	})
 }

@@ -36,9 +36,32 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	logSlowOrdersStage("options", startedAt, len(result.OrderTypes))
 	startedAt = time.Now()
 	versions := orderListVersions(r.schema, query, hasPending)
-	rows, hasNext, err := fetchOrderPage(ctx, r.pool, r.schema, query, versions)
+	if query.OrderKind == "processing" || query.OrderKind == "all" && processingMatchesFilters(query) {
+		if err := r.listWithProcessing(ctx, query, versions, &result); err != nil {
+			return salesapp.OrderListResult{}, err
+		}
+		logSlowOrdersStage("mixed list", startedAt, len(result.Rows))
+		return result, nil
+	}
+	rows, hasNext, err := r.salesOrderPage(ctx, query, versions)
 	if err != nil {
 		return salesapp.OrderListResult{}, err
+	}
+	logSlowOrdersStage("list", startedAt, len(rows))
+	startedAt = time.Now()
+	summary, err := fetchOrdersSummary(ctx, r.pool, r.schema, query, versions, true)
+	if err != nil {
+		return salesapp.OrderListResult{}, err
+	}
+	logSlowOrdersStage("summary", startedAt, summary.Orders)
+	result.Rows, result.Summary, result.HasNext = rows, summary, hasNext
+	return result, nil
+}
+
+func (r Repository) salesOrderPage(ctx context.Context, query salesapp.OrderListQuery, versions string) ([]salesapp.OrderRow, bool, error) {
+	rows, hasNext, err := fetchOrderPage(ctx, r.pool, r.schema, query, versions)
+	if err != nil {
+		return nil, false, err
 	}
 	ids := make([]int64, len(rows))
 	var fulfillmentIDs []int64
@@ -54,11 +77,11 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 	}
 	bills, err := r.fulfillmentBillStatuses(ctx, fulfillmentIDs)
 	if err != nil {
-		return salesapp.OrderListResult{}, err
+		return nil, false, err
 	}
 	states, err := r.financeStates(ctx, ids)
 	if err != nil {
-		return salesapp.OrderListResult{}, err
+		return nil, false, err
 	}
 	for i := range rows {
 		v := &rows[i]
@@ -66,15 +89,7 @@ func (r Repository) ListOrders(ctx context.Context, query salesapp.OrderListQuer
 		v.FulfillmentBillStatus = bills[v.ID]
 		financeDisplay(v.FinanceReview, v.GrandTotal, &v.PaidAmount, &v.UnpaidAmount)
 	}
-	logSlowOrdersStage("list", startedAt, len(rows))
-	startedAt = time.Now()
-	summary, err := fetchOrdersSummary(ctx, r.pool, r.schema, query, versions)
-	if err != nil {
-		return salesapp.OrderListResult{}, err
-	}
-	logSlowOrdersStage("summary", startedAt, summary.Orders)
-	result.Rows, result.Summary, result.HasNext = rows, summary, hasNext
-	return result, nil
+	return rows, hasNext, nil
 }
 
 func logSlowOrdersStage(stage string, startedAt time.Time, rows int) {
@@ -400,7 +415,7 @@ func auditIDTextToLabel(v *string, labels map[int64]string) *string {
 	return &label
 }
 
-func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string) (salesapp.OrdersSummary, error) {
+func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, query salesapp.OrderListQuery, versions string, countSales bool) (salesapp.OrdersSummary, error) {
 	where, args, _, err := filteredOrderListWhere(ctx, pool, schema, query)
 	if err != nil {
 		return salesapp.OrdersSummary{}, err
@@ -435,6 +450,9 @@ func fetchOrdersSummary(ctx context.Context, pool *pgxpool.Pool, schema string, 
 	var s salesapp.OrdersSummary
 	if err := pool.QueryRow(ctx, sql, args...).Scan(&s.TotalAmount, &s.PaidAmount, &s.PendingSettlementAmount); err != nil {
 		return salesapp.OrdersSummary{}, err
+	}
+	if !countSales {
+		return s, nil
 	}
 	countSQL := versions + fmt.Sprintf(
 		" SELECT count(*)::int,count(distinct o.customer_id)::int FROM versions o LEFT JOIN %s.customers c ON c.id=o.customer_id %s",

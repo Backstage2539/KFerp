@@ -47,6 +47,7 @@ const viewScopedParams = [
   'batch',
   'ship_ready',
   'shipping_return_batch_id',
+  'order_kind',
   'scope',
   'highlight_order_id',
   'tab',

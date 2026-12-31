@@ -286,7 +286,37 @@ func (h orderAPIHandler) list(c echo.Context) error {
 		matchedIDs = b.MatchedOrderIDs()
 	}
 	customerView := support.CustomerFulfillmentOrderScopeLimited(c) || c.Get("portal_customer_id") != nil
+	kind := strings.TrimSpace(c.QueryParam("order_kind"))
+	var requestID int64
+	if c.QueryParams().Has("processing_request_id") {
+		id, err := strconv.ParseInt(c.QueryParam("processing_request_id"), 10, 64)
+		if err != nil || id <= 0 || kind != "processing" {
+			return echo.NewHTTPError(http.StatusBadRequest, "代加工单编号无效")
+		}
+		requestID = id
+	}
+	switch kind {
+	case "", "sales":
+	case "all", "processing":
+		// Customer accounts can use this same endpoint. Material snapshots are
+		// restricted to staff who can already read internal processing history.
+		actor, ok, err := support.CurrentActor(c, h.authz)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusForbidden, "无法验证代加工订单查看权限")
+		}
+		if customerView || !ok || actor.AccountType == support.AccountTypeChannelCustomer || !actor.Can("orders.read") || !actor.Can("stock.read") {
+			if kind == "processing" {
+				return echo.NewHTTPError(http.StatusForbidden, "无权查看代加工订单")
+			}
+			kind = "sales"
+		}
+		c.Response().Header().Set("Cache-Control", "no-store")
+	default:
+		return echo.NewHTTPError(http.StatusBadRequest, "订单类型无效")
+	}
 	result, err := h.sales.ListOrders(c.Request().Context(), salesapp.OrderListQuery{
+		OrderKind:             kind,
+		ProcessingRequestID:   requestID,
 		CustomerView:          customerView,
 		MatchedOrderIDs:       matchedIDs,
 		Q:                     query.Q,
