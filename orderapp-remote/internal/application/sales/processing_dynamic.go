@@ -114,10 +114,17 @@ func dynamicRulesFor(item DynamicProcessingItem, rules []OutsourceTemplateRule) 
 		if op.ProductID > 0 {
 			product, spec = op.ProductID, op.BomSpecID
 		}
+		exact := r.ProductID > 0 && product == r.ProductID && spec == r.BomSpecID
+		// A shared packaging operation does not make standalone bags a carton.
+		// Only an explicit binding to these bags should require a conversion.
+		if !exact && r.Basis == BillingBasisActualUnits && dynamicCore(r.FeeType) && r.BillingUnit == "盒" &&
+			item.InventoryUnit == "袋" && op.OutputUnit == "袋" && item.BagsPerBox == 0 {
+			continue
+		}
 		if r.ProductID > 0 && dynamicCore(r.FeeType) && r.Basis == BillingBasisActualUnits && r.CombinedOperationID == 0 && r.OperationID > 0 {
 			needsPrice[r.OperationID] = true
 		}
-		if r.ProductID > 0 && (product != r.ProductID || spec != r.BomSpecID) {
+		if r.ProductID > 0 && !exact {
 			continue
 		}
 		key := dynamicKey(r.ProcessingRulePricing, r.FeeType, r.Basis)
@@ -148,19 +155,22 @@ func dynamicRulesFor(item DynamicProcessingItem, rules []OutsourceTemplateRule) 
 
 // A single-product order has no recursive processing plan. Only the price
 // for its actual operation and product can apply, never a bundled price.
-func SingleProductProcessingRules(product, spec int64, operations map[int64]ProcessingOperationMeasure, rules []OutsourceTemplateRule) ([]OutsourceTemplateRule, error) {
+func SingleProductProcessingRules(product, spec int64, metrics ProcessingBillingMetrics, rules []OutsourceTemplateRule) ([]OutsourceTemplateRule, error) {
 	if !DynamicProcessingEnabled(rules) {
 		return rules, nil
 	}
 	if product <= 0 || spec <= 0 {
 		for _, r := range rules {
-			_, present := operations[r.OperationID]
+			_, present := metrics.Operations[r.OperationID]
 			if r.ProductID > 0 && r.CombinedOperationID == 0 && (present || r.OperationID == 0) && (product <= 0 || r.ProductID == product) {
 				return nil, fmt.Errorf("工单缺少商品规格，无法区分适用单价，请核对计费模板")
 			}
 		}
 	}
-	return dynamicRulesFor(DynamicProcessingItem{ProductID: product, BomSpecID: spec, Operations: operations}, rules)
+	return dynamicRulesFor(DynamicProcessingItem{
+		ProductID: product, BomSpecID: spec, Operations: metrics.Operations,
+		InventoryUnit: metrics.InventoryUnit, BagsPerBox: metrics.BagsPerBox,
+	}, rules)
 }
 
 func lockedDynamicItem(item DynamicProcessingItem, locked *ProcessingQuote) (*DynamicProcessingItem, error) {

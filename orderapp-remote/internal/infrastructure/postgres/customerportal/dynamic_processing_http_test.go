@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"net/http"
 	"net/http/httptest"
@@ -26,10 +27,10 @@ func TestDynamicProcessingAcrossHTTPClients(t *testing.T) {
 func TestFulfillmentPlanningHTTP(t *testing.T) {
 	testProcessingHTTP(t, 1250)
 }
-func testProcessingHTTP(t *testing.T, beans int64) {
-	pool, schema, c := seedDynamicBox(t, 0, beans)
+func processingHTTPPost(t *testing.T, pool *pgxpool.Pool, schema string, customer int64) func(*testing.T, string, string, any) {
+	t.Helper()
 	for _, q := range []string{"UPDATE %[1]s.customer_portal_profiles SET enabled=true WHERE customer_id=%[2]d", "INSERT INTO %[1]s.mini_users(id,openid) VALUES(850,'mini-box')", "INSERT INTO %[1]s.customer_portal_user_bindings(mini_user_id,customer_id,role,status) VALUES(850,%[2]d,'owner','approved')", "INSERT INTO %[1]s.mini_sessions(token,mini_user_id,current_customer_id,expire_at) VALUES('customer',850,%[2]d,now()+interval '1 day')"} {
-		if _, err := pool.Exec(context.Background(), fmt.Sprintf(q, schema, c.CustomerID)); err != nil {
+		if _, err := pool.Exec(context.Background(), fmt.Sprintf(q, schema, customer)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,8 +45,8 @@ func testProcessingHTTP(t *testing.T, beans int64) {
 	})
 	svc := app.NewService(NewRepository(pool, schema), nil)
 	portalhttp.RegisterRoutes(e, portalhttp.Dependencies{CustomerPortal: svc})
-	httpfulfillment.RegisterRoutes(e, httpfulfillment.Dependencies{CustomerFulfillment: batchCustomerScope{upstreamCustomerScope{customer: c.CustomerID}}, SharedProcessing: svc})
-	post := func(url, body string, dest any) {
+	httpfulfillment.RegisterRoutes(e, httpfulfillment.Dependencies{CustomerFulfillment: batchCustomerScope{upstreamCustomerScope{customer: customer}}, SharedProcessing: svc})
+	return func(t *testing.T, url, body string, dest any) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -54,7 +55,7 @@ func testProcessingHTTP(t *testing.T, beans int64) {
 		e.ServeHTTP(rec, req)
 		if dest == nil {
 			if rec.Code < 400 || rec.Code >= 500 {
-				t.Fatalf("%s unexpected permission result %d %s", url, rec.Code, rec.Body.String())
+				t.Fatalf("%s expected client error, got %d %s", url, rec.Code, rec.Body.String())
 			}
 			return
 		}
@@ -65,6 +66,11 @@ func testProcessingHTTP(t *testing.T, beans int64) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func testProcessingHTTP(t *testing.T, beans int64) {
+	pool, schema, c := seedDynamicBox(t, 0, beans)
+	post := processingHTTPPost(t, pool, schema, c.CustomerID)
 	const mini = "/api/mini/processing-requests"
 	const web = "/api/customer-processing/portal/processing-requests"
 	internal := fmt.Sprintf("/api/customer-processing/internal/%d/processing-requests", c.CustomerID)
@@ -72,14 +78,14 @@ func testProcessingHTTP(t *testing.T, beans int64) {
 	input := func(rev string) string {
 		return fmt.Sprintf(`{"dynamic_processing":true,"work_order_type_id":%d,"type_version_id":%d,"product_id":%d,"bom_spec_id":%d,"qty":10,"idempotency_key":"dynamic-http","plan_revision":%q}`, c.WorkOrderTypeID, c.TypeVersionID, c.ProductID, c.BomSpecID, rev)
 	}
-	post(mini+"/preview", input(""), &a)
-	post(web+"/preview", input(""), &b)
+	post(t, mini+"/preview", input(""), &a)
+	post(t, web+"/preview", input(""), &b)
 	if a.PricingQuote != nil || b.PricingQuote == nil || a.ProcessingPlan == nil || b.ProcessingPlan == nil || !a.CanSubmit || !b.CanSubmit || b.ProcessingPlan.Revision == "" {
 		t.Fatalf("inconsistent plan/permissions mini=%+v web=%+v", a.ProcessingPlan, b.ProcessingPlan)
 	}
 	var created app.ProcessingRequest
 	if beans > 0 {
-		post(internal, input(b.ProcessingPlan.Revision), &created)
+		post(t, internal, input(b.ProcessingPlan.Revision), &created)
 		if created.ProcessingPlan == nil || len(created.ProcessingPlan.Batches) != 0 || created.ProcessingPlan.PendingQty != 10 || created.Status != "awaiting_schedule" {
 			t.Fatalf("齐料履约下单应全量待安排，得到 %s %v", created.Status, created.ProcessingPlan != nil && len(created.ProcessingPlan.Batches) > 0)
 		}
@@ -96,37 +102,123 @@ func testProcessingHTTP(t *testing.T, beans int64) {
 			}
 		}
 		pending := fmt.Sprintf(`{"pending_request_id":%d,"manage_batches":true,"production_planning":true}`, created.ID)
-		post(internal+"/preview", pending, nil)
+		post(t, internal+"/preview", pending, nil)
 		endpoint := fmt.Sprintf("/api/production/processing-requests/%d", created.ID)
 		var check app.ProcessingRequestPreview
-		post(endpoint+"/preview", "{}", &check)
+		post(t, endpoint+"/preview", "{}", &check)
 		if !check.CanSubmit || check.ProcessingPlan == nil || check.ProcessingPlan.ReadyQty != 10 || check.PricingQuote != nil {
 			t.Fatal("planner did not get a safe material check")
 		}
 		confirm := fmt.Sprintf(`{"qty":6,"plan_revision":%q,"idempotency_key":"plan-6"}`, check.ProcessingPlan.Revision)
-		post(internal, strings.Replace(pending, "}", ","+confirm[1:], 1), nil)
+		post(t, internal, strings.Replace(pending, "}", ","+confirm[1:], 1), nil)
 		if count("customer_processing_material_reservations") != 0 {
 			t.Fatal("preview or forged submit held stock")
 		}
 		var res app.ProcessingRequest
-		post(endpoint+"/arrange", confirm, &res)
-		post(endpoint+"/arrange", confirm, &res)
+		post(t, endpoint+"/arrange", confirm, &res)
+		post(t, endpoint+"/arrange", confirm, &res)
 		if res.ProcessingPlan == nil || len(res.ProcessingPlan.Batches) != 1 || res.ProcessingPlan.PendingQty != 4 || count("customer_processing_production_demands") != 1 {
 			t.Fatal("partial allocation or idempotency failed")
 		}
-		post(endpoint+"/arrange", strings.Replace(confirm, "plan-6", "retry-6", 1), nil)
+		post(t, endpoint+"/arrange", strings.Replace(confirm, "plan-6", "retry-6", 1), nil)
 		return
 	}
-	post(mini, input(a.ProcessingPlan.Revision), &created)
+	post(t, mini, input(a.ProcessingPlan.Revision), &created)
 	if created.ProcessingPlan == nil || created.PricingQuote != nil || created.Status != "awaiting_materials" || len(created.ProcessingPlan.Batches) != 0 {
 		t.Fatal("missing or invalid waiting record")
 	}
 	closeBody := fmt.Sprintf(`{"pending_request_id":%d,"idempotency_key":"finish-http","close_pending":true,"manage_batches":true,"plan_revision":%q}`, created.ID, created.ProcessingPlan.Revision)
-	post(mini, closeBody, nil)
-	post(web, closeBody, nil)
+	post(t, mini, closeBody, nil)
+	post(t, web, closeBody, nil)
 	var closed app.ProcessingRequest
-	post(internal, closeBody, &closed)
+	post(t, internal, closeBody, &closed)
 	if closed.Status != "cancelled" || closed.ProcessingPlan == nil || closed.ProcessingPlan.ClosedQty != 10 {
 		t.Fatalf("employee close failed %+v", closed.ProcessingPlan)
 	}
+}
+
+func TestFulfillmentRoastedBagsWithBoxPricingHTTP(t *testing.T) {
+	pool, schema, c := seedDynamicBox(t, 0, 10000)
+	ctx := context.Background()
+	// The same packaging operation is used for roasted bean bags and drip cartons.
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+ WITH op AS (INSERT INTO %[1]s.manufacturing_operations(name,code) VALUES('色选','SORT') RETURNING id)
+ INSERT INTO %[1]s.process_route_operations(route_id,operation,operation_id,seq)
+ SELECT r.id,'色选',op.id,2 FROM %[1]s.process_routes r CROSS JOIN op WHERE r.name='咖啡烘焙';
+ UPDATE %[1]s.outsource_template_rules SET pricing_json=jsonb_set(pricing_json,'{operation_id}',
+ (SELECT to_jsonb(id) FROM %[1]s.manufacturing_operations WHERE name='熟豆分装')),fee_type='packaging'
+ WHERE version_id=819 AND name IN ('仅装盒','组合');
+ UPDATE %[1]s.production_bom_version_items i SET qty_per_unit=0.230
+ FROM %[1]s.production_bom_version_variants v, %[1]s.materials m
+ WHERE v.id=i.variant_id AND i.material_id=m.id AND m.is_semi_finished AND v.bom_spec_id=(SELECT id FROM %[1]s.production_bom_specs WHERE spec_key='bag-227');
+ UPDATE %[1]s.production_bom_version_items SET material_loss_rate=.2 WHERE version_id IN
+ (SELECT bom_version_id FROM %[1]s.production_bom_output_bindings b JOIN %[1]s.materials m ON b.output_id=m.id WHERE b.output_type='material' AND m.name='咖啡烘焙');`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var product app.ProcessingWorkOrderType
+	if err = pool.QueryRow(ctx, "SELECT draft FROM "+schema+".processing_work_order_types WHERE draft->>'spec_name'='227g'").Scan(&product); err != nil {
+		t.Fatal(err)
+	}
+	post := processingHTTPPost(t, pool, schema, c.CustomerID)
+	path := fmt.Sprintf("/api/customer-processing/internal/%d/processing-requests", c.CustomerID)
+	input := func(extra string) string {
+		return fmt.Sprintf(`{"product_id":%d,"bom_spec_id":%d,"work_order_type_id":%d,"type_version_id":%d,%s}`, product.ProductID, product.BomSpecID, product.ID, product.VersionID, extra)
+	}
+	check := func(t *testing.T, p app.ProcessingRequestPreview, kg float64) {
+		t.Helper()
+		q := p.PricingQuote
+		if !p.CanSubmit || len(p.Items) != 1 || p.Items[0].BomSpecID != product.BomSpecID || p.Items[0].Qty != 20 || p.Items[0].InventoryUnit != "袋" || q == nil || len(q.Lines) != 1 || q.Lines[0].FeeName != "烘焙" || q.Lines[0].BaseQuantity != kg || q.TotalAmount != kg*15 {
+			t.Fatalf("can_submit=%v quote=%+v", p.CanSubmit, q)
+		}
+	}
+	t.Run("target", func(t *testing.T) {
+		var p app.ProcessingRequestPreview
+		post(t, path+"/preview", input(`"qty":20`), nil)
+		post(t, path+"/preview", input(`"qty":20,"dynamic_processing":true`), &p)
+		check(t, p, 5.75)
+		if p.ProcessingPlan == nil || p.ProcessingPlan.Revision == "" {
+			t.Fatal("missing target revision")
+		}
+		var order app.ProcessingRequest
+		post(t, path, input(fmt.Sprintf(`"qty":20,"dynamic_processing":true,"plan_revision":%q,"idempotency_key":"target-bags"`, p.ProcessingPlan.Revision)), &order)
+		if order.ID == 0 || order.ProcessingPlan == nil || order.ProcessingPlan.PendingQty != 20 || order.ProcessingPlan.FixedBatch {
+			t.Fatalf("expected 20 pending bags, got %+v", order.ProcessingPlan)
+		}
+	})
+	t.Run("batch", func(t *testing.T) {
+		var menu, p app.ProcessingRequestPreview
+		post(t, path+"/preview", input(`"roast_batch":{}`), &menu)
+		if menu.RoastBatch == nil || len(menu.RoastBatch.CapacityG) == 0 || menu.CanSubmit {
+			t.Fatalf("missing batch options: %+v", menu.RoastBatch)
+		}
+		batch := func(rev string) string {
+			return input(fmt.Sprintf(`"roast_batch":{"custom":true,"input_g":6000,"lines":[{"work_order_type_id":%d,"qty":20}],"revision":%q},"idempotency_key":"roast-bags"`, product.ID, rev))
+		}
+		post(t, path+"/preview", batch(""), &p)
+		check(t, p, 6)
+		if p.RoastBatch == nil || p.RoastBatch.Revision == "" || p.PricingQuote.DynamicProcessing {
+			t.Fatal("missing fixed batch revision or wrong quote type")
+		}
+		// A real price publication between preview and submit must invalidate this batch.
+		_, err := pool.Exec(ctx, fmt.Sprintf(`
+ INSERT INTO %[1]s.outsource_template_versions(id,template_id,version_no,status) VALUES(820,819,2,'published');
+ INSERT INTO %[1]s.outsource_template_rules(version_id,fee_type,name,basis,unit_price,pricing_json,sort_order)
+ SELECT 820,fee_type,name,basis,unit_price,pricing_json,sort_order FROM %[1]s.outsource_template_rules WHERE version_id=819`, schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		post(t, path, batch(p.RoastBatch.Revision), nil)
+		var fresh app.ProcessingRequestPreview
+		post(t, path+"/preview", batch(""), &fresh)
+		check(t, fresh, 6)
+		if fresh.PricingQuote.TemplateVersionID != 820 || fresh.RoastBatch == nil || fresh.RoastBatch.Revision == p.RoastBatch.Revision {
+			t.Fatal("new price version did not refresh the batch revision")
+		}
+		var order app.ProcessingRequest
+		post(t, path, batch(fresh.RoastBatch.Revision), &order)
+		if order.ID == 0 || order.ProcessingPlan == nil || !order.ProcessingPlan.FixedBatch {
+			t.Fatalf("expected fixed batch, got %+v", order.ProcessingPlan)
+		}
+	})
 }

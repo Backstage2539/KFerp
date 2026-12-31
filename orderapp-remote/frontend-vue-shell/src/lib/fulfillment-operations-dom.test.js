@@ -1901,6 +1901,64 @@ const dynamicPlan = {revision:'r-plan',output_operation:'成品装盒',unit:'盒
 ]}
 const dynamicQuote = {template_name:'测试协议',version_no:3,total_amount:32,lines:[{fee_name:'制袋＋装盒',unit_price:4,base_quantity:8,billing_unit:'盒',amount:32}]}
 function enterQuantity(el,n) { el.value=String(n);el.dispatchEvent(new Event('input',{bubbles:true})) }
+for (const grouped of [false, true]) test('PR877 成品目标按当前产品规格试算 ' + (grouped ? '多规格切换' : '单规格 227g'), async t => {
+  const { component } = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const bag = { id: 25, version_id: 42, product_id: 210, bom_spec_id: 32, product_name: '日晒浅烘', output_unit: '袋', spec_name: '227g袋装', output_grams: 230, dynamic_processing: true, roast_required: true }
+  const large = { ...bag, id: 26, version_id: 43, bom_spec_id: 33, spec_name: '500g袋装' }
+  const product = { product_id: bag.product_id, product_name: bag.product_name, bom_spec_id: grouped ? 0 : bag.bom_spec_id }
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).endsWith('work-order-types')) return response({ rows: [bag, large] })
+    const body = JSON.parse(init.body)
+    if (!body.dynamic_processing) return response({ roast_batch: { capacity_g: [4000], options: [] } })
+    sent.push(body)
+    return response({ can_submit: true, processing_plan: { ...dynamicPlan, unit: '袋', target_qty: 20, nodes: [] } })
+  })
+  const app = createApp(component, { base: '/api/customer-processing/internal/41', prefill: { product } })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  const fieldset = document.querySelector('.type-order fieldset')
+  const select = fieldset.querySelector('select')
+  for (const spec of grouped ? [bag, large] : [bag]) {
+    if (grouped) {
+      select.value = String(spec.id)
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      assert.equal(select.options[select.selectedIndex].textContent, spec.spec_name + '（袋）')
+      assert.equal(fieldset.textContent.split(spec.spec_name).length, 2, '选择器之外不重复展示规格')
+    } else {
+      assert.equal(select, null)
+      assert.match(fieldset.textContent, /产品规格\s*227g袋装.*目标产量（袋）/s)
+      button('按烘焙批次').click()
+      await flush()
+      assert.doesNotMatch(fieldset.textContent, /产品规格/)
+      button('按成品目标').click()
+      await flush()
+      assert.match(fieldset.textContent, /产品规格\s*227g袋装/)
+    }
+    assert.equal(button('确认下单').disabled, true)
+    enterQuantity(fieldset.querySelector('input[type=number]'), 20)
+    await flush()
+    button('用料试算').click()
+    await flush()
+    assert.equal(sent.at(-1).bom_spec_id, spec.bom_spec_id)
+    assert.equal(sent.at(-1).qty, 20)
+    assert.equal(button('确认下单').disabled, false)
+  }
+})
+
+test('PR877 成品规格缺失时不把配方用量当成规格', async t => {
+  const { component } = await loadComponent('../components/ProcessingTypeOrderForm.vue')
+  const product = { id: 25, product_id: 210, bom_spec_id: 32, product_name: '日晒浅烘', output_unit: '袋', output_grams: 230, dynamic_processing: true }
+  t.mock.method(globalThis, 'fetch', async () => response({ rows: [product] }))
+  const app = createApp(component, { base: '/api/customer-processing/internal/41', prefill: { product } })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  assert.match(document.querySelector('.type-order fieldset').textContent, /产品规格\s*未记录规格/)
+})
+
 for (const ready of [0,6,10]) test('PR861 按目标下单，当前可做 '+ready+' 盒时均提交全部数量和试算版本',async t=>{
   const {component}=await loadComponent('../components/ProcessingTypeOrderForm.vue')
   const product={id:25,version_id:42,product_id:210,bom_spec_id:32,bom_variant_id:43,product_name:'组合挂耳',output_unit:'盒',spec_name:'10袋装',dynamic_processing:true,roast_downstream:true}

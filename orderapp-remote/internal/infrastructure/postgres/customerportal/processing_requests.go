@@ -332,7 +332,9 @@ func (r Repository) prepareProcessingRequestTx(ctx context.Context, tx pgx.Tx, c
 		if err != nil {
 			return preparedProcessingRequest{}, err
 		}
-		if dynamic && cmd.PricingRequestID == 0 {
+		// Roast orders use their own batch revision, including the quote.
+		// Only reject stale single-target requests that omitted the dynamic plan.
+		if dynamic && cmd.RoastBatch == nil && cmd.PricingRequestID == 0 {
 			return preparedProcessingRequest{}, customerportalapp.ProcessingQuantityError("计费模板已更新，请刷新商品后重新试算")
 		}
 		privateConfig = p

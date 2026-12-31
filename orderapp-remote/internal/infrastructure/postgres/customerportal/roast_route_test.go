@@ -168,3 +168,50 @@ func TestRoastRouteSeparateBagQuote(t *testing.T) {
 		t.Fatalf("preview=%+v price=%+v", b, preview.PricingQuote)
 	}
 }
+
+func TestRoastBatchWithSharedPackagingAndDynamicPrices(t *testing.T) {
+	pool, schema, cmd := seedDynamicBox(t, 0, 10000)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+ INSERT INTO %[1]s.manufacturing_workstation_operations(workstation_id,operation_id)
+ SELECT w.id,o.id FROM %[1]s.manufacturing_workstations w CROSS JOIN %[1]s.manufacturing_operations o WHERE w.name='熟豆分装' AND o.name='挂耳装盒';
+ UPDATE %[1]s.products SET is_processing_product=true WHERE name='10g';
+ UPDATE %[1]s.production_bom_version_items SET component_type='finished_product' WHERE component_type='product';
+ UPDATE %[1]s.process_route_operations SET operation_id=(SELECT id FROM %[1]s.manufacturing_operations WHERE name='挂耳装盒') WHERE operation='熟豆分装'`, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first app.ProcessingWorkOrderType
+	if err = pool.QueryRow(ctx, "SELECT draft FROM "+schema+".processing_work_order_types WHERE draft->>'spec_name'='227g'").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewRepository(pool, schema)
+	cmd.ProcessingWorkOrderInput = app.ProcessingWorkOrderInput{ProductID: first.ProductID, BomSpecID: first.BomSpecID, WorkOrderTypeID: first.ID, TypeVersionID: first.VersionID, RoastBatch: &app.RoastInput{InputG: 4000}}
+	menu, err := repo.PreviewProcessingRequest(ctx, cmd)
+	if err != nil || menu.RoastBatch == nil || len(menu.RoastBatch.Options) != 4 {
+		t.Fatalf("options %+v: %v", menu.RoastBatch, err)
+	}
+	var second, bag, box int64
+	for _, o := range menu.RoastBatch.Options {
+		switch o.Kind {
+		case "bean":
+			if o.TypeID != first.ID {
+				second = o.TypeID
+			}
+		case "filter":
+			bag = o.TypeID
+		case "carton":
+			box = o.TypeID
+		}
+	}
+	cmd.RoastBatch.Lines = []app.RoastChoice{{TypeID: first.ID, Qty: 2}, {TypeID: second, Qty: 2}}
+	got, err := repo.PreviewProcessingRequest(ctx, cmd)
+	if err != nil || !got.CanSubmit || len(got.Items) != 2 || got.PricingQuote == nil || len(got.PricingQuote.Lines) != 1 || got.PricingQuote.TotalAmount != 60 {
+		t.Errorf("expected one shared roasting charge, got %+v: %v", got.RoastBatch, err)
+	}
+	cmd.RoastBatch.Lines[1] = app.RoastChoice{TypeID: bag, Qty: 20, BoxTypeID: box}
+	got, err = repo.PreviewProcessingRequest(ctx, cmd)
+	if err == nil || !strings.Contains(err.Error(), "组合价") || got.CanSubmit {
+		t.Errorf("fixed batch must not substitute separate prices for a bundle: %+v, %v", got.RoastBatch, err)
+	}
+}
