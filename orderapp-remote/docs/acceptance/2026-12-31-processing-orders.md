@@ -17,3 +17,5 @@
 ## 本地检查
 
 隔离库运行 14 项 sales 定向测试和 customerportal 的目标及批次 HTTP 测试，均通过，无跳过。前端 88 项定向测试通过。全量检查首次因磁盘保护中止，清理 Go 编译缓存后重跑，发现销售搜索提示回归。恢复原提示后重跑 scripts/verify_kferp.sh 的 changed、backend、frontend 均通过，含 104 个 Go 测试包、2,498 项前端测试和 Vite 构建。全量 Go 检查未连接业务数据库。
+
+开发服务器的 Node 20 环境未提供全局 navigator，复制测试首次执行报错。关闭本机 Node 的全局 navigator 后同样复现。测试已独立注入剪贴板并在结束后还原全局属性，使用 --no-experimental-global-navigator 重跑 PR878 的 11 项用例均通过。此调整只涉及测试环境。
