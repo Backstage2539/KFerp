@@ -3,6 +3,7 @@ package sales
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -36,13 +37,30 @@ func DynamicProcessingEnabled(rules []OutsourceTemplateRule) bool {
 	return false
 }
 
+func sameSpecGroupPricing(a, b OutsourceTemplateRuleInput) bool {
+	return a.Name == b.Name && a.FeeType == b.FeeType && a.Basis == b.Basis &&
+		a.OperationID == b.OperationID && a.CombinedOperationID == b.CombinedOperationID &&
+		a.BillingUnit == b.BillingUnit && a.UnitPrice == b.UnitPrice && slices.Equal(a.Tiers, b.Tiers)
+}
+
 func validateDynamicTemplate(input []OutsourceTemplateRuleInput) error {
 	active := false
 	for _, r := range input {
 		active = active || r.DynamicProcessing
 	}
 	seen := map[dynamicSlot]string{}
+	groups := map[int]int{}
 	for i, r := range input {
+		if r.SpecGroup != 0 {
+			if r.SpecGroup < 0 || !active || r.ProductID <= 0 || r.BomSpecID <= 0 || r.MaterialID != 0 {
+				return fmt.Errorf("%s 多选分组仅适用于按下单量锁价的指定商品规格", r.Name)
+			}
+			if first, ok := groups[r.SpecGroup]; !ok {
+				groups[r.SpecGroup] = i
+			} else if !sameSpecGroupPricing(input[first], r) {
+				return fmt.Errorf("%s 同组商品规格的计费规则和阶梯单价须一致", r.Name)
+			}
+		}
 		if !active {
 			if r.CombinedOperationID != 0 || r.ProductID != 0 || r.BomSpecID != 0 {
 				return fmt.Errorf("请启用按下单量锁价后再设置商品规格及组合工序")

@@ -86,6 +86,32 @@ func TestDynamicProcessingTemplateScopeAndTierLock(t *testing.T) {
 		t.Error("accepted different template version")
 	}
 }
+func TestDynamicProcessingSpecGroupPricesEachSpecSeparately(t *testing.T) {
+	general := dynamicRule(1, 10, "通用", "袋", 3)
+	first := dynamicRule(2, 10, "包装", "袋", 2)
+	first.SpecGroup, first.ProductID, first.BomSpecID = 2, 80, 81
+	first.Tiers = []ProcessingTier{{0, 2}, {100, 1}}
+	second := first
+	second.ID, second.BomSpecID = 3, 82
+	rules := []OutsourceTemplateRule{general, first, second}
+	item := func(line int, spec int64, quantity float64) DynamicProcessingItem {
+		return DynamicProcessingItem{LineNo: line, ProductID: 80, BomSpecID: spec, Qty: quantity, InventoryUnit: "袋",
+			Operations: map[int64]ProcessingOperationMeasure{10: {OutputUnit: "袋", OutputQty: quantity}}}
+	}
+	tpl := ProcessingQuote{TemplateVersionID: 77}
+	quote, err := CalculateDynamicProcessingQuote(tpl, rules, []DynamicProcessingItem{item(1, 81, 60), item(2, 82, 100), item(3, 83, 10)}, nil)
+	if err != nil || len(quote.Lines) != 3 || quote.TotalAmount != 250 ||
+		quote.Lines[0].RuleID != first.ID || quote.Lines[0].UnitPrice != 2 ||
+		quote.Lines[1].RuleID != second.ID || quote.Lines[1].UnitPrice != 1 ||
+		quote.Lines[2].RuleID != general.ID || quote.Lines[2].UnitPrice != 3 {
+		t.Fatalf("independent tiers and general fallback: %+v, %v", quote, err)
+	}
+	batch, err := CalculateDynamicProcessingQuote(tpl, rules, []DynamicProcessingItem{item(2, 82, 20)}, &quote)
+	if err != nil || len(batch.Lines) != 1 || batch.Lines[0].RuleID != second.ID || batch.TotalAmount != 20 {
+		t.Fatalf("second spec lost its locked tier: %+v, %v", batch, err)
+	}
+}
+
 func TestDynamicProcessingNeverGuessesMissingPrice(t *testing.T) {
 	rules := dynamicBoxRules()
 	template := ProcessingQuote{TemplateVersionID: 77}

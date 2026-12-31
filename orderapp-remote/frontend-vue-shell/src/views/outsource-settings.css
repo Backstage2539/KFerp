@@ -129,11 +129,28 @@ input:disabled, select:disabled { color: var(--muted); background: #edf0f2; }
 .spec-picker label { display: inline-block; color: #4c5864; font-size: 13px; margin: 0 8px 5px 0; }
 .spec-picker small { color: var(--muted); font-size: 12px; }
 .spec-picker .related { color: var(--accent); font-weight: 600; }
-.spec-picker .spec-summary { display: block; color: var(--accent); margin-top: 4px; }
-.spec-picker .error { margin-top: 5px; }
+.spec-picker .spec-summary { color: var(--accent); font-weight: 600; }
+.spec-picker .missing-scope { color: #aa312a; }
+.selected-specs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 144px; overflow: auto; }
+.spec-chip {
+  display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  padding-left: 9px; border: 1px solid #c0e1d8; border-radius: 6px;
+  background: #eaf7f2; color: #135d50; font-size: 12px;
+}
+.spec-chip span { padding-block: 4px; }
+.spec-chip.invalid { background: #fff1ef; color: #aa312a; border-color: #f4c5c0; }
+.spec-chip .remove-spec { flex: none; width: 30px; }
+.spec-chip .remove-spec:hover:not(:disabled) { background: #0001; color: inherit; }
 .spec-picker :deep(input) { text-overflow: ellipsis; }
 .spec-picker :deep(.select-menu) { position: static; margin-top: 4px; max-height: min(344px, 36dvh); overscroll-behavior: contain; }
-.spec-picker :deep(.select-option) { white-space: normal; overflow-wrap: anywhere; }
+.spec-picker :deep(.select-option) { position: relative; padding-left: 36px; white-space: normal; overflow-wrap: anywhere; }
+.spec-picker :deep(.select-option)::before {
+  content: ''; position: absolute; top: 50%; left: 9px; transform: translateY(-50%);
+  border: 1px solid #b6c1cc; border-radius: 4px; background: white; width: 16px; height: 16px;
+  display: grid; place-items: center; font-size: 13px; line-height: 1;
+}
+.spec-picker :deep(.select-option.selected)::before { content: '✓'; background: #174ea6; border-color: #174ea6; color: white; }
+.spec-picker :deep(.select-option.active) { box-shadow: inset 0 0 0 1px #96b3df; }
 .combo-help { grid-column: 1 / -1; }
 .check { min-height: 37px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
