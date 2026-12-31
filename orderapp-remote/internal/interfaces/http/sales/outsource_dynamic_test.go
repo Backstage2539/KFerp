@@ -35,6 +35,24 @@ func TestDynamicProcessingTemplateAPI(t *testing.T) {
 	submit(strings.Replace(combo, `"product_id":10`, `"product_id":0`, 1)+","+pure, 400)
 	submit(combo+","+pure+","+pure, 400)
 	submit(combo, 400)
+
+	// Each selected spec has its own row, even when edited as one rule.
+	const first = `{"name":"装盒","fee_type":"processing","basis":"actual_units","dynamic_processing":true,"spec_group":2,"product_id":10,"bom_spec_id":11,"operation_id":9,"billing_unit":"盒","unit_price":1,"tiers":[{"min_quantity":0,"unit_price":1}]}`
+	second := strings.Replace(first, `"bom_spec_id":11`, `"bom_spec_id":12`, 1)
+	submit(pure+","+first+","+second, 200)
+	data, _ = json.Marshal(repo.saved[1].Rules)
+	if strings.Count(string(data), `"spec_group":2`) != 2 {
+		t.Errorf("group lost or copied to general price: %s", data)
+	}
+	submit(first+","+first, 400)
+	submit(first+","+strings.Replace(second, `"unit_price":1}]`, `"unit_price":2}]`, 1), 400)
+	submit(first+","+strings.Replace(second, `"operation_id":9`, `"operation_id":8`, 1), 400)
+	submit(strings.Replace(first, `"spec_group":2`, `"spec_group":-1`, 1), 400)
+	submit(strings.Replace(first, `"product_id":10,"bom_spec_id":11,`, "", 1), 400)
+	submit(`{"name":"滤纸","fee_type":"material","dynamic_processing":true,"basis":"factory_material_consumed","spec_group":1,"material_id":9,"billing_unit":"个","unit_price":1}`, 400)
+	if len(repo.saved) != 2 {
+		t.Fatalf("invalid group reached repository: %d saves", len(repo.saved))
+	}
 }
 
 func (*templateEditorRepo) ListProcessingSpecOptions(context.Context) ([]app.ProcessingSpecOption, error) {

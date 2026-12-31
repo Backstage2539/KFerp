@@ -12,6 +12,7 @@
         role="combobox"
         :aria-expanded="open"
         :aria-controls="listboxId"
+        :aria-activedescendant="open && filteredOptions[activeIndex] ? listboxId + '-' + activeIndex : undefined"
         @focus="openMenu"
         @click="!open && openMenu($event)"
         @input="handleInput"
@@ -35,17 +36,20 @@
         @click="toggleMenu"
       >v</button>
     </div>
-    <div v-if="open" :id="listboxId" class="select-menu" role="listbox">
+    <div v-if="open" :id="listboxId" class="select-menu" role="listbox" :aria-multiselectable="selectedValues ? true : undefined">
       <slot name="menu-header" />
       <button
         v-for="(option, index) in filteredOptions"
         :key="optionKey(option)"
+        :id="listboxId + '-' + index"
         class="select-option"
         :class="{ selected: isSelected(option), active: index === activeIndex }"
         type="button"
         role="option"
         :aria-selected="isSelected(option)"
-        @mousedown.prevent="choose(option)"
+        :tabindex="selectedValues ? -1 : undefined"
+        @mousedown.left.prevent="choose(option, index)"
+        @click="$event.detail === 0 && selectedValues && choose(option, index)"
       >
         <slot name="option" :option="option" :label="labelOf(option)" :meta="metaOf(option)">
           <strong>{{ labelOf(option) }}</strong>
@@ -65,6 +69,8 @@ import { defaultOptionLabel, filterSearchableOptions } from '../lib/searchable-s
 const props = defineProps({
   inputId: String,
   modelValue: { type: [Number, String], default: 0 },
+  // Controlled multi-select. The parent handles toggles (including exclusive choices).
+  selectedValues: Array,
   options: { type: Array, default: () => [] },
   optionLabel: { type: Function, default: defaultOptionLabel },
   optionMeta: { type: Function, default: () => '' },
@@ -87,6 +93,7 @@ const open = ref(false)
 const query = ref('')
 const activeIndex = ref(0)
 const listboxId = `searchable-select-${Math.random().toString(36).slice(2)}`
+const checked = computed(() => props.selectedValues && new Set(props.selectedValues.map(String)))
 
 const selectedOption = computed(() => {
   const current = String(props.modelValue ?? '')
@@ -120,6 +127,7 @@ function optionKey(option) {
 }
 
 function isSelected(option) {
+  if (checked.value) return checked.value.has(String(valueOf(option)))
   return String(valueOf(option)) === String(props.modelValue)
 }
 
@@ -127,9 +135,16 @@ function syncQueryToSelection() {
   query.value = selectedOption.value ? labelOf(selectedOption.value) : ''
 }
 
+function resetHighlight() {
+  const first = filteredOptions.value[0]
+  // Opening the unfiltered list must not arm an unselected, exclusive first option.
+  activeIndex.value = !first || (props.selectedValues && !query.value.trim() && !isSelected(first)) ? -1 : 0
+}
+
 function openMenu(event) {
   if (props.disabled) return
   open.value = true
+  if (props.selectedValues) resetHighlight()
   if (selectedOption.value) activeIndex.value = filteredOptions.value.findIndex(isSelected)
   emit('focus')
   emit('open')
@@ -152,6 +167,7 @@ function toggleMenu() {
     inputEl.value?.focus()
     return
   }
+  if (props.selectedValues) resetHighlight()
   open.value = true
   emit('open')
 }
@@ -166,7 +182,13 @@ function handleInput(event) {
   }
 }
 
-function choose(option) {
+function choose(option, index = activeIndex.value) {
+  if (props.disabled) return
+  if (props.selectedValues) {
+    activeIndex.value = index
+    emit('select', option)
+    return
+  }
   const value = valueOf(option)
   query.value = labelOf(option)
   open.value = false
@@ -176,7 +198,7 @@ function choose(option) {
 
 function clearSelection() {
   query.value = ''
-  activeIndex.value = filteredOptions.value.length ? 0 : -1
+  resetHighlight()
   open.value = true
   if (!props.requireExplicitSelection && String(props.modelValue ?? '') !== String(props.emptyValue)) {
     emit('update:modelValue', props.emptyValue)
@@ -222,9 +244,7 @@ watch(selectedOption, () => {
   if (!open.value) syncQueryToSelection()
 }, { immediate: true })
 
-watch(filteredOptions, () => {
-  activeIndex.value = filteredOptions.value.length ? 0 : -1
-})
+watch(filteredOptions, resetHighlight)
 
 watch([open, activeIndex], ([visible], [wasVisible]) => {
   if (!props.requireExplicitSelection || !visible) return

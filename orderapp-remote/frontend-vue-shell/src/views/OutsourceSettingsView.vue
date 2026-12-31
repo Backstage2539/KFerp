@@ -54,7 +54,10 @@
               <span>费用名称</span><span>计费来源</span><span>适用工序</span><span>单价 / 倍率</span>
             </div>
             <div v-for="rule in row.rules" :key="rule.id" class="details">
-              <strong>{{ rule.name }}<small v-if="rule.product_id" class="scope-name">{{ rule.product_name }} · {{ rule.spec_name }}</small></strong>
+              <strong>
+                {{ rule.name }}
+                <small v-for="spec in rule.scopes" :key="spec.key" class="scope-name">{{ spec.label }} · #{{ spec.key }}</small>
+              </strong>
               <span>{{ basisLabel(rule.basis) }}<template v-if="rule.material_name"> · {{ rule.material_name }}</template></span>
               <span><template v-if="rule.combined_operation_id">{{ rule.combined_operation_name }} ＋ </template>{{ rule.operation_name || '整工单通用' }}</span>
               <div class="prices">
@@ -89,7 +92,7 @@
 
           <div class="lock-setting">
             <label class="check"><input v-model="form.dynamic_processing" type="checkbox" />按下单量锁价，分批按实结算</label>
-            <p v-if="form.dynamic_processing">每个商品规格单独定档。普通、手封等同一工序的不同价格请选择对应规格，未指定规格的规则作为通用价。</p>
+            <p v-if="form.dynamic_processing">同价的商品规格可在一条规则中多选，每个规格单独定档。不同价格请分开设置，通用价用于没有指定价格的规格。</p>
             <p v-else>沿用原有计费方式。启用锁价后可按商品规格和制袋装盒组合定价，新版本只用于新订单。</p>
           </div>
           <div class="rule-head">
@@ -152,28 +155,32 @@
             </div>
             <div v-if="form.dynamic_processing && !isMaterial(rule)" class="scope-fields">
               <div class="spec-picker">
-                <label :for="'fee-spec-' + rule.local_id">适用商品规格</label>
-                <small>可搜客户、商品、规格或编号</small>
+                <label :for="'fee-spec-' + rule.local_id">适用商品规格（可多选）</label>
+                <small class="spec-summary" role="status">{{ rule.specKeys[0] === 'general' ? '通用价' : '已选 ' + rule.specKeys.length + ' 项' }}</small>
                 <SearchableSelect
                   :input-id="'fee-spec-' + rule.local_id"
-                  :model-value="rule.specKey || 'general'"
+                  :selected-values="rule.specKeys"
                   :options="specOptions"
                   :max-options="specOptions.length"
                   :disabled="saving"
                   require-explicit-selection
-                  placeholder="输入关键词，空格分隔"
+                  placeholder="搜客户、商品、规格或编号，空格分隔"
                   empty-text="没有匹配的规格，试试其他关键词"
-                  @select="rule.specKey = $event.key"
+                  @select="toggleSpec(rule, $event.id)"
                 >
                   <template #option="{ option }">
                     <strong>{{ option.title }}</strong>
                     <small v-if="option.meta" :class="{ related: option.related }">{{ option.meta }}</small>
                   </template>
                 </SearchableSelect>
-                <small v-if="specSummaries.has(rule.specKey)" class="spec-summary">已选 · {{ specSummaries.get(rule.specKey) }}</small>
-                <p v-else-if="rule.specKey" class="error">
-                  {{ rule.specLabel }} #{{ rule.specKey }}（已失效，请重新选择）
-                </p>
+                <div v-if="rule.specKeys[0] !== 'general' && rule.specKeys.length" class="selected-specs">
+                  <div v-for="key in rule.specKeys" :key="key" class="spec-chip" :class="{ invalid: !specByKey.has(key) }">
+                    <span>{{ specByKey.get(key)?.title || rule.specLabels[key] }} · #{{ key }}<template v-if="!specByKey.has(key)">（已失效，请重新选择）</template></span>
+                    <button class="text remove-spec" type="button" :aria-label="'移除规格 ' + key"
+                      @pointerdown.stop @mousedown.prevent @click="toggleSpec(rule, key)"><IconX :size="15" /></button>
+                  </div>
+                </div>
+                <small v-if="!rule.specKeys.length" class="missing-scope">请选择商品规格或「通用价」。</small>
               </div>
               <label v-if="canCombine(rule)">
                 <span>制袋＋装盒组合价</span>
@@ -246,9 +253,32 @@ const form = ref(null)
 let nextRuleID = 1
 
 const specKey = r => r.product_id && r.bom_spec_id ? r.product_id + '/' + r.bom_spec_id : ''
-const specSummaries = computed(() => new Map(specs.value.map(spec => [
-  specKey(spec), spec.spec_name + '（' + spec.inventory_unit + '） · #' + specKey(spec),
-])))
+// Only rows explicitly grouped within this published version share an editor.
+function groupRules(rules = []) {
+  const result = []
+  const groups = new Map()
+  for (const row of rules) {
+    const key = specKey(row)
+    const group = row.dynamic_processing && key && row.spec_group > 0 ? row.spec_group : 0
+    let rule = groups.get(group)
+    if (!rule) {
+      rule = { ...row, scopes: [] }
+      result.push(rule)
+      if (group) groups.set(group, rule)
+    }
+    if (key) rule.scopes.push({ key, label: [row.product_name, row.spec_name].filter(Boolean).join(' · ') })
+  }
+  return result
+}
+function toggleSpec(rule, key) {
+  if (key === 'general') {
+    rule.specKeys = ['general']
+    return
+  }
+  const keys = rule.specKeys.filter(value => value !== 'general')
+  // Removing the last selection must not broaden a special price to all products.
+  rule.specKeys = keys.includes(key) ? keys.filter(value => value !== key) : [...keys, key]
+}
 const specOptions = computed(() => {
   // Renaming publishes a different template. Never infer bindings from a name.
   const templateID = form.value?.name === editingName.value ? form.value?.id : 0
@@ -260,12 +290,13 @@ const specOptions = computed(() => {
     const owner = spec.owner_customer_name || (spec.owner_customer_id > 0 ? '客户 #' + spec.owner_customer_id : '未指定客户')
     const title = spec.product_name + ' · ' + spec.spec_name + '（' + spec.inventory_unit + '）'
     const meta = [matches ? '关联客户 · ' + owner : owner, '#' + key, spec.spec_code].filter(Boolean).join(' · ')
-    const option = { id: key, key, title, meta, related: matches, label: title + ' · ' + owner + ' · #' + key, code: spec.spec_code }
+    const option = { id: key, title, meta, related: matches, label: title + ' · ' + owner + ' · #' + key, code: spec.spec_code }
     if (matches) related.push(option)
     else others.push(option)
   }
-  return [{ id: 'general', key: '', title: '通用价', label: '通用价' }, ...related, ...others]
+  return [{ id: 'general', title: '通用价', label: '通用价', meta: '选择后清除本条规则的指定规格' }, ...related, ...others]
 })
+const specByKey = computed(() => new Map(specOptions.value.map(option => [option.id, option])))
 const canCombine = rule => rule.basis === 'actual_units' && rule.billing_unit === '盒' && ['processing', 'packaging'].includes(rule.fee_type)
 function isMaterial(rule) { return rule.basis === 'factory_material_consumed' }
 function priceTiers(rule) {
@@ -295,7 +326,8 @@ function changeBasis(rule) {
 
 function draftRule(rule = { name: '', fee_type: 'processing', basis: 'actual_output_kg', unit_price: '' }) {
   return {
-    specKey: specKey(rule), specLabel: [rule.product_name, rule.spec_name].filter(Boolean).join(' · '),
+    specKeys: rule.scopes?.length ? rule.scopes.map(scope => scope.key) : ['general'],
+    specLabels: Object.fromEntries((rule.scopes || []).map(scope => [scope.key, scope.label])),
     combined_operation_id: rule.combined_operation_id || 0,
     local_id: nextRuleID++, name: rule.name, fee_type: rule.fee_type, basis: rule.basis,
     operation_id: rule.operation_id || 0, billing_unit: isMaterial(rule) ? '' : ruleUnit(rule),
@@ -341,7 +373,7 @@ async function loadTemplates() {
   try {
     const data = await apiGet('/api/outsource/templates')
     templateAccessDenied.value = false
-    templates.value = data.rows || []
+    templates.value = (data.rows || []).map(row => ({ ...row, rules: groupRules(row.rules || []) }))
     operations.value = data.operations || []
     specs.value = data.specs || []
     materials.value = data.materials || []
@@ -368,17 +400,19 @@ function validateDraft(draft) {
       if (rule.material_price === '') return '请填写厂供物料的约定单价。'
       continue
     }
-    if (!draft.dynamic_processing && (rule.specKey || (canCombine(rule) && rule.combined_operation_id))) {
+    if (!draft.dynamic_processing && (rule.specKeys[0] !== 'general' || (canCombine(rule) && rule.combined_operation_id))) {
       return '请重新启用按下单量锁价。若要改用原计费方式，请先选择「通用价」清除商品规格，取消组合工序，再核对各条单价。'
     }
     if (draft.dynamic_processing) {
-      if (rule.specKey && !specSummaries.value.has(rule.specKey)) return '商品规格已变更，请重新选择已发布的规格。'
+      if (!rule.specKeys.length) return '规则 ' + (index + 1) + ' 请选择商品规格或「通用价」。'
+      if (rule.specKeys.some(key => !specByKey.value.has(key))) return '规则 ' + (index + 1) + ' 的商品规格已变更，请移除失效项并重新选择。'
       if (['actual_units', 'actual_input_kg'].includes(rule.basis) && !rule.operation_id) return '按件或投入重量收费请选择具体的适用工序。'
       if (canCombine(rule) && rule.combined_operation_id) {
         if (rule.operation_id === rule.combined_operation_id) return '制袋和装盒须选择不同工序。'
-        if (!draft.rules.some(other => canCombine(other) && other.operation_id === rule.operation_id &&
-          !other.combined_operation_id && (!other.specKey || other.specKey === rule.specKey))) {
-          return '请增加同一装盒工序的单独装盒规则，填写约定单价。'
+        const singles = draft.rules.filter(other => canCombine(other) && other.operation_id === rule.operation_id && !other.combined_operation_id)
+        const missing = rule.specKeys.find(key => !singles.some(other => other.specKeys.includes('general') || other.specKeys.includes(key)))
+        if (missing) {
+          return '请增加同一装盒工序的单独装盒规则，覆盖' + (missing === 'general' ? '通用价' : '规格 #' + missing) + '。'
         }
       }
     }
@@ -388,14 +422,9 @@ function validateDraft(draft) {
 }
 
 function rulePayload(rule, index) {
-  const base = { name: rule.name, basis: rule.basis, sort_order: (index + 1) * 10 }
+  const base = { name: rule.name, basis: rule.basis }
   if (form.value.dynamic_processing) {
     base.dynamic_processing = true
-    if (!isMaterial(rule) && rule.specKey) {
-      const [product, spec] = rule.specKey.split('/').map(Number)
-      base.product_id = product
-      base.bom_spec_id = spec
-    }
     if (canCombine(rule) && rule.combined_operation_id) base.combined_operation_id = rule.combined_operation_id
   }
   if (isMaterial(rule)) {
@@ -404,10 +433,17 @@ function rulePayload(rule, index) {
       billing_unit: rule.material_unit, unit_price: rule.material_price,
     }
   }
-  return {
+  const pricing = {
     ...base, fee_type: rule.fee_type, operation_id: rule.operation_id, billing_unit: rule.billing_unit,
     unit_price: rule.tiers[0].unit_price, tiers: rule.tiers,
   }
+  if (!base.dynamic_processing || rule.specKeys[0] === 'general') return pricing
+  // Keep a distinct rule ID for each exact match and its locked price.
+  if (rule.specKeys.length > 1) pricing.spec_group = index + 1
+  return rule.specKeys.map(key => {
+    const [product_id, bom_spec_id] = key.split('/').map(Number)
+    return { ...pricing, product_id, bom_spec_id }
+  })
 }
 async function saveTemplate() {
   if (saving.value) return
@@ -420,7 +456,7 @@ async function saveTemplate() {
       name: draft.name, is_default: draft.is_default,
       roast_unit_price: Number(draft.roast_unit_price || 0), bean_pack_unit_price: Number(draft.bean_pack_unit_price || 0),
       drip_pack_unit_price: Number(draft.drip_pack_unit_price || 0), sc_unit_price: Number(draft.sc_unit_price || 0),
-      rules: draft.rules.map(rulePayload),
+      rules: draft.rules.flatMap(rulePayload).map((rule, index) => ({ ...rule, sort_order: (index + 1) * 10 })),
     } })
   } catch (err) {
     saveError.value = err.message || '发布模板失败'

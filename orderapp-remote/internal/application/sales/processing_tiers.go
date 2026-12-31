@@ -15,6 +15,9 @@ type ProcessingTier struct {
 
 // Tiers are inclusive lower bounds. The final tier has no upper bound.
 type ProcessingRulePricing struct {
+	// SpecGroup links multi-select rows within one version for editing only.
+	// Pricing and tier locks always use the individual product/spec and rule ID.
+	SpecGroup             int              `json:"spec_group,omitempty"`
 	DynamicProcessing     bool             `json:"dynamic_processing,omitempty"`
 	ProductID             int64            `json:"product_id,omitempty"`
 	BomSpecID             int64            `json:"bom_spec_id,omitempty"`
