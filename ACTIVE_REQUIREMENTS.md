@@ -1,3 +1,9 @@
+### PR-878-PROCESSING-ORDERS
+
+- 分支 codex/processing-orders-1231，Van 验收。员工订单列表显示代加工订单，支持直接复制生产信息。
+- DEV-PR878-LIST 统一列表分页、查询、权限和销售金额隔离。DEV-PR878-COPY 按保存的加工信息生成生产文字。DEV-PR878-VIEW 展示代加工并隔离销售操作。
+- 隔离 PostgreSQL 16、员工接口、客户权限、88 项定向 Vue 交互、104 个 Go 测试包、2,498 项 Vue 测试、Vite 构建、三种宽度 Chrome 模拟接口和手册检查通过。目标为开发环境 ERP，保留小程序。见 orderapp-remote/docs/acceptance/2026-12-31-processing-orders.md。待 Van 验收。
+
 ### PR-877-PROCESSING-BAG-SPEC
 
 - 分支 codex/processing-bag-1231，Van 验收。排查 227g 袋装成品目标及烘焙批次试算，展示实际产品规格。

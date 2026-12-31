@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['OrderShippingCorrection', 'ShippingReturnPicker', 'OrderPaymentSummary', 'OrderInlineDetail', 'OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
+    if (['OrderDetailsCopyButton', 'OrderShippingCorrection', 'ShippingReturnPicker', 'OrderPaymentSummary', 'OrderInlineDetail', 'OrderVoucherButton', 'OrderEntryView', 'OrderPurchaseProcessing', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'FulfillmentRecipientEditor', 'FulfillmentOrderFees', 'OrderItemWeights'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else code = code.replace(statement, `const ${name}={name:${JSON.stringify(name)},render(){return null}}`)
@@ -52,6 +52,184 @@ async function flush() { for (let i = 0; i < 5; i++) { await nextTick(); await n
 function button(text, root = document) { return [...root.querySelectorAll('button')].find(node => node.textContent.trim() === text) }
 
 const writer = { actor: { permissions: ['orders.write'] } }
+const processing = {
+  id: 0, processing_request_id: 117, order_type: '代加工', order_no: 'PJ-117', customer_id: 8, customer: '测试客户',
+  document_date: '2026-12-31', expected_completion_date: '2027-01-02', responsible_name: '负责人甲',
+  processing_status: '待安排', processing_product_summary: '日晒浅烘 · 227g袋装 × 20 袋', is_void: false,
+}
+
+const productionReader = { actor: { account_type: 'internal_employee', permissions: ['orders.read', 'stock.read'] } }
+async function processingList(t, getOrders, props = productionReader, search = '') {
+  const { component } = await loadComponent('../views/OrdersView.vue')
+  const url = window.location.href
+  window.history.replaceState({}, '', '/vue-shell?view=orders' + search)
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const u = new URL(path, window.location.origin)
+    if (u.pathname === '/api/orders') return response(await getOrders(u.searchParams, options))
+    if (u.pathname === '/api/orders/117/detail') return response(formData)
+    return response({})
+  })
+  const app = createApp(component, props)
+  t.after(() => { app.unmount(); window.history.replaceState({}, '', url) })
+  app.mount('#app')
+  await flush()
+}
+
+test('PR878 同一订单页面切换链接时同步类型，避免销售单详情沿用代加工筛选', async t => {
+  const { reactive } = await import('vue')
+  const viewParams = reactive({ order_kind: 'processing' })
+  const calls = []
+  await processingList(t, params => {
+    calls.push(params.get('order_kind'))
+    return { rows: params.get('order_kind') === 'processing' ? [processing] : [order] }
+  }, { ...productionReader, viewParams })
+  viewParams.order_kind = 'sales'
+  await flush()
+  delete viewParams.order_kind
+  viewParams.order_id = 117
+  await flush()
+  assert.deepEqual(calls, ['processing', 'sales', 'all'])
+  assert.ok(button('复制订单详情'))
+})
+
+test('PR878 已结束的加工单保留摘要，隐藏展开和复制入口', async t => {
+  const closed = { ...processing, processing_status: '已结束', production_copy_blocked: true }
+  await processingList(t, () => ({ rows: [closed] }), productionReader)
+  const row = document.querySelector('tbody tr')
+  assert.match(row.textContent, /已结束/)
+  assert.equal(row.querySelector('button'), null)
+  row.click(); await flush()
+  assert.equal(document.querySelector('.inline-detail-row'), null)
+})
+
+test('PR878 订单类型筛选保留范围和查询条件，代加工与同号销售单互不影响', async t => {
+  const requests = []
+  const sale = { ...order, process_status: '生产完成' }
+  const cancelled = { ...processing, processing_request_id: 118, order_no: 'PJ-118', processing_status: '已被替换', is_void: true }
+  await processingList(t, params => {
+    requests.push(Object.fromEntries(params))
+    return { rows: params.get('order_kind') === 'processing' ? [processing, cancelled] : [processing, sale, cancelled] }
+  }, productionReader, '&scope=mine&q=测试&void=all&page=3')
+  assert.equal(requests[0].order_kind, 'all')
+  const table = document.querySelector('.table-wrap')
+  const [pj, so, old] = table.querySelectorAll('tbody tr')
+  assert.equal(table.querySelectorAll('tbody tr').length, 3)
+  for (const value of ['PJ-117', '2027-01-02', '负责人甲', '代加工', '227g袋装 × 20 袋', '待安排']) {
+    assert.ok(pj.textContent.includes(value), '代加工列表行缺少 ' + value)
+  }
+  assert.doesNotMatch(pj.textContent, /销售单|出库单|发票|审计|员工登记|复制订单详情|发货|0\.00/)
+  assert.equal(pj.querySelector('input,a'), null)
+  assert.ok(button('复制生产信息', pj))
+  assert.ok(button('复制生产信息', pj.cells[1]))
+  assert.ok(button('复制订单详情', so))
+  assert.match(old.textContent, /已被替换/)
+  assert.ok(!button('复制生产信息', old) || button('复制生产信息', old).disabled)
+  const selectAll = table.querySelector('thead input')
+  selectAll.click(); await flush()
+  assert.equal(so.querySelector('input').checked, true)
+  assert.ok(button('批量修改状态（1）'))
+  assert.equal(button('组合销售单').disabled, true)
+  selectAll.click(); await flush()
+  button('勾选本页可发货').click(); await flush()
+  assert.ok(button('生成顺丰发货 Excel(1)'))
+  const select = [...document.querySelectorAll('.filters label')].find(label => label.textContent.includes('订单类型')).querySelector('select')
+  assert.deepEqual([...select.options].map(o => o.textContent), ['全部', '销售订单', '代加工'])
+  for (const kind of ['processing', 'sales']) {
+    select.value = kind
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    button('查询').click(); await flush()
+    const params = requests.at(-1)
+    assert.deepEqual([params.order_kind, params.scope, params.q, params.page, params.void], [kind, 'mine', '测试', '1', 'all'])
+    assert.equal(new URL(window.location.href).searchParams.get('order_kind'), kind)
+    if (kind === 'processing') {
+      assert.equal(document.querySelector('.shipping-bar').style.display, 'none')
+      assert.equal(document.querySelector('.bulk-order-bar').style.display, 'none')
+      assert.equal(selectAll.disabled, true)
+      assert.equal(button('批量修改状态（0）').disabled, true)
+      assert.equal(button('勾选本页可发货').disabled, true)
+    }
+  }
+})
+
+test('PR878 代加工筛选遇到销售状态条件时可单独清除，保留范围和客户条件', async t => {
+  const requests = []
+  await processingList(t, params => {
+    requests.push(Object.fromEntries(params))
+    return { rows: params.has('ship_ready') ? [] : [processing] }
+  }, { actor: { roles: [{code: 'admin'}] } }, '&order_kind=processing&scope=mine&customer_id=8&q=227g&ship_ready=1&ship_status_id=2&process_status_id=4&pay_status_id=5')
+  assert.equal(requests[0].order_kind, 'processing')
+  assert.equal(requests[0].ship_ready, '1')
+  assert.ok(button('清除销售状态筛选'))
+  button('清除销售状态筛选').click(); await flush()
+  assert.equal(button('清除销售状态筛选'), undefined)
+  assert.ok(button('PJ-117'))
+  const params = requests.at(-1)
+  assert.deepEqual([params.order_kind, params.scope, params.customer_id, params.q], ['processing', 'mine', '8', '227g'])
+  for (const key of ['ship_ready', 'ship_status_id', 'process_status_id', 'pay_status_id']) assert.equal(params[key], undefined)
+})
+
+test('PR878 查看和复制每次按当前客户和范围重读生产信息，拒绝旧单和错单，支持手动复制', async t => {
+  const reads = [], writes = []
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => writes.push(text) } })
+  t.after(() => { if (previous) Object.defineProperty(navigator, 'clipboard', previous); else delete navigator.clipboard })
+  let latest = { ...processing, production_text: '首次展开' }
+  let release
+  const other = { ...processing, processing_request_id: 119, order_no: 'PJ-119' }
+  await processingList(t, async (params, options) => {
+    if (!params.has('processing_request_id')) return { rows: [processing, other, order] }
+    reads.push([Object.fromEntries(params), options.cache])
+    if (params.get('processing_request_id') === '119') return new Promise(resolve => {
+      release = () => resolve({ rows: [{ ...other, production_text: '迟到的内容' }] })
+    })
+    return { rows: [latest] }
+  }, { actor: { basic_auth_admin: true } }, '&scope=fulfillment')
+  button('PJ-119').click(); await flush()
+  assert.equal(reads.length, 1, '点击加工单应按申请 ID 读取生产信息')
+  button('PJ-117').click(); await flush()
+  release(); await flush()
+  assert.match(document.querySelector('.inline-detail-row').textContent, /首次展开/)
+  assert.equal(document.querySelector('.order-detail-drawer'), null)
+  latest = { ...processing, production_text: '最新内容\n20 袋' }
+  const copy = button('复制生产信息')
+  copy.click(); await flush()
+  assert.deepEqual(writes, [latest.production_text])
+  assert.equal(reads.length, 3)
+  assert.deepEqual(reads.at(-1), [{ order_kind: 'processing', processing_request_id: '117', customer_id: '8', scope: 'fulfillment', void: 'all' }, 'no-store'])
+  for (const change of [{ customer_id: 9 }, { processing_request_id: 999 }, { is_void: true }, { order_no: 'PJ-OTHER' }, { production_text: '' }]) {
+    latest = { ...processing, production_text: '不能复制', ...change }
+    copy.click(); await flush()
+    assert.equal(writes.length, 1)
+    assert.ok(document.querySelector('.order-copy-toast[role="alert"]'))
+  }
+  navigator.clipboard.writeText = async () => { throw Error('denied') }
+  latest = { ...processing, production_text: '手动复制新内容' }
+  copy.click(); await flush()
+  assert.equal(document.querySelector('[aria-label="手动复制生产信息"] textarea').value, latest.production_text)
+  button('关闭', document.querySelector('.order-copy-dialog')).click()
+  document.querySelector('tbody tr:last-child .inline-toggle').click(); await flush()
+  assert.doesNotMatch(document.body.textContent, /首次展开|迟到的内容/)
+})
+
+for (const [role, props] of [
+  ['客户视角', { ...productionReader, customerAccountActor: true }],
+  ['仅订单权限', { actor: { permissions: ['orders.read'] } }],
+  ['仅库存权限', { actor: { permissions: ['stock.read'] } }],
+  ['无双读权限', { actor: { permissions: ['*'] } }],
+  ['门户账号', { actor: { ...productionReader.actor, account_type: 'channel_customer' } }],
+  ['门户员工', { actor: { ...productionReader.actor, allowed_views: ['customerProcessingPortal'] } }],
+]) test('PR878 不使用员工订单类型和生产信息 ' + role, async t => {
+  const requests = []
+  await processingList(t, params => {
+    requests.push(Object.fromEntries(params))
+    return { rows: [processing, order] }
+  }, props, '&order_kind=processing')
+  assert.equal(requests[0].order_kind, undefined)
+  assert.doesNotMatch(document.querySelector('.filters').textContent, /订单类型/)
+  assert.doesNotMatch(document.querySelector('tbody').textContent, /PJ-117|复制生产信息/)
+  assert.ok(button('SO-TEST-117'))
+})
+
 async function enterOrderEditor() {
   assert.equal(document.querySelector('.order-edit-panel'), null, '查看时不加载整单表单')
   button('修改订单', document.querySelector('.drawer-actions')).click()
