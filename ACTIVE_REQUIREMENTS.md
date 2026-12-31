@@ -1,3 +1,9 @@
+### PR-876-MINI-BILL-NET
+
+- 分支 codex/mini-bill-net-1231，Van 验收。小程序费用中心的应付总额按实际应付展示，省略内部调整。代发只显示应收费用及收货地址和货物名称、规格。
+- DEV-PR876-API 验证客户账单接口、兼容旧版和下载隔离。DEV-PR876-VIEW 验证已付与部分收款、合并账单、库存代发及同额留厂购货。正式 ERP 发布并生成正式小程序包，微信上传由 Van 操作。
+- 本地通过 901 项小程序、2,483 项 Vue、104 个 Go 测试包及小程序类型检查和构建。已核对客户接口响应和手机宽度预览。详见 orderapp-remote/docs/acceptance/2026-12-31-mini-bill-net.md。
+
 ### PR-875-PROCESSING-OUTPUTS
 
 - 分支 codex/fulfillment-package-outputs-1231，Van 验收。客户费用未出账的加工申请要列出包装成品、规格和实际数量，包装未单独收费也能核对。

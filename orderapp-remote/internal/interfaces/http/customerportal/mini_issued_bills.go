@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,46 @@ type miniIssuedBillReader interface {
 	ListIssuedBills(context.Context, fulfillment.BillingQuery) (fulfillment.BillingBillsPage, error)
 	GetIssuedBill(context.Context, int64, int64) (fulfillment.BillingBill, error)
 	GetBillingPDFSettings(context.Context, int64, int64) (fulfillment.BillingPDFSettings, error)
+}
+
+// miniIssuedBillJSON keeps the ledger and the separate document renderers
+// untouched. Older clients read total_amount_cents and amount_cents directly.
+func miniIssuedBillJSON(bill fulfillment.BillingBill) fulfillment.BillingBill {
+	if len(bill.Lines) > 0 {
+		bill = bill.CustomerDocument()
+	}
+	bill.TotalAmountCents = bill.ReceivedCents + bill.DueAmountCents
+	bill.AdjustmentCents = 0
+	for i := range bill.Lines {
+		line := &bill.Lines[i]
+		line.AmountCents = line.ReceivedCents + line.DueCents
+		line.AdjustmentCents = 0
+		if line.Detail == nil {
+			continue
+		}
+		detail := *line.Detail
+		if detail.FulfillmentMode == "stock" {
+			// Converted sales may only have items. Never copy their sales prices,
+			// quantities, or packaging calculations into a dispatch's cargo.
+			cargo := make([]fulfillment.BillingCargoItem, 0, len(detail.Cargo))
+			for _, c := range detail.Cargo {
+				cargo = append(cargo, fulfillment.BillingCargoItem{Name: c.Name, Spec: c.Spec})
+			}
+			if len(cargo) == 0 {
+				for _, item := range detail.Items {
+					cargo = append(cargo, fulfillment.BillingCargoItem{Name: item.Name, Spec: item.Spec})
+				}
+			}
+			detail = fulfillment.BillingLineDetail{
+				OrderID: detail.OrderID, OrderNo: detail.OrderNo, FulfillmentMode: detail.FulfillmentMode,
+				DeliveryMode: detail.DeliveryMode, ReceiverAddress: detail.ReceiverAddress,
+				Cargo: cargo, ChargeType: line.ChargeType,
+			}
+		}
+		detail.AmountCents = line.AmountCents
+		line.Detail = &detail
+	}
+	return bill
 }
 
 func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfillment, sales any, assetDir string) {
@@ -50,8 +91,12 @@ func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfi
 		if err != nil {
 			return miniCustomerFulfillmentError(c, err)
 		}
+		// Summary spans every filtered page, including payments on other pages.
+		rows.Summary.TotalAmountCents = rows.Summary.ReceivedCents + rows.Summary.DueAmountCents
+		rows.Summary.AdjustmentCents = 0
+		rows.Rows = slices.Clone(rows.Rows)
 		for i := range rows.Rows {
-			rows.Rows[i] = rows.Rows[i].CustomerCopy()
+			rows.Rows[i] = miniIssuedBillJSON(rows.Rows[i].CustomerCopy())
 		}
 		return c.JSON(200, rows)
 	})
@@ -90,7 +135,7 @@ func registerMiniIssuedBills(e *echo.Echo, svc Service, source MiniCustomerFulfi
 		}
 		bill = bill.CustomerCopy().OrderedLines(order)
 		if kind == "" {
-			return c.JSON(200, bill)
+			return c.JSON(200, miniIssuedBillJSON(bill))
 		}
 		var body []byte
 		mime := "application/pdf"

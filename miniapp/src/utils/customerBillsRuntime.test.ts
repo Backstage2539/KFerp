@@ -96,3 +96,55 @@ it('passes the scoped administrator preview token to the actual bills panel', as
   const root: Node = { type:'root',children:[],props:{} }, app = renderer.createApp({ render: () => h(Bills, { token:'preview-token' }) }); app.provide(ssrContextKey, { modules:new Set() }); app.mount(root)
   try { await settle(); expect(api.fetch).toHaveBeenCalledWith('preview-token', expect.anything()); expect(textOf(root)).toContain('CUSTOMER-74-BILL') } finally { app.unmount() }
 })
+
+it('shows the payable amount for a merged bill and only the original freight for a converted dispatch', async () => {
+  const stock = { order_id: 17, order_no: 'SO-DISPATCH', fulfillment_mode: 'stock', receiver_address: '咖啡路 8 号' }
+  const items = [{ item_name: '红岩', spec: '454g袋装', qty: '24', unit: '袋', unit_price: '43', line_total: '1032' }]
+  const bill = { batch_id: 17, settlement_no: 'CBM-MERGED', total_amount_cents: 347130, adjustment_cents: 103200,
+    current_received_cents: 0, current_due_amount_cents: 243930 }
+  const goods = { id: 1, source_type: 'order', source_id: 17, charge_type: 'order_goods', description: '订单款项',
+    amount_cents: 103200, adjustment_cents: 103200, receivable_cents: 0, received_cents: 0, due_cents: 0, detail: { ...stock, items } }
+  api.fetch.mockResolvedValue({ rows: [bill], total: 1, limit: 20, summary: { total_amount_cents: 347130, received_cents: 0, due_amount_cents: 243930, adjustment_cents: 103200 } })
+  api.detail.mockResolvedValue({ ...bill, lines: [
+    goods,
+    { id: 2, charge_type: 'shipping', description: '运费', amount_cents: 2710, received_cents: 0, due_cents: 2710,
+      detail: { ...stock, cargo: [{ name: '红岩', spec: '454g袋装', quantity: '24', unit: '袋' }], shipments: [{ tracking_no: 'OLD-WAYBILL' }] } },
+    { id: 3, charge_type: 'order_goods', description: '订单款项', amount_cents: 103200, received_cents: 0, due_cents: 103200,
+      detail: { order_no: 'SO-PURCHASE', delivery_mode: 'customer_stock', receiver_address: '留厂库存', items } },
+    { id: 4, charge_type: 'order_goods', description: '订单款项', amount_cents: 138020, received_cents: 0, due_cents: 138020, detail: { order_no: 'SO-OTHER' } },
+  ] })
+  const root: Node = { type: 'root', children: [], props: {} }, app = renderer.createApp({ render: () => h(Bills, { token: 'test' }) })
+  app.provide(ssrContextKey, { modules: new Set() }); app.mount(root)
+  try {
+    await settle()
+    const header = textOf(root)
+    expect(header).not.toMatch(/调整|冲减|3471\.30|1032\.00/)
+    expect(header).toMatch(/应付总额\s*¥2439\.30/)
+    expect(header).toMatch(/CBM-MERGED\s*¥2439\.30/)
+    findTapped(root, 'CBM-MERGED')!.props.onTap(); await settle()
+    const lines = (node: Node): Node[] => node.props.class === 'line' ? [node] : node.children.flatMap(lines)
+    const charges = lines(root).map(textOf)
+    expect(charges).toHaveLength(3)
+    const delivery = charges.filter(s => s.includes('SO-DISPATCH'))
+    expect(delivery).toHaveLength(1)
+    expect(delivery[0]).toMatch(/运费\s*¥27\.10.*收货地址\s*咖啡路 8 号.*订单货物\s*红岩 454g袋装/)
+    expect(delivery[0]).not.toMatch(/24袋|单价|金额|发货时间|OLD-WAYBILL|1032/)
+    expect(charges[1]).toMatch(/订单款项\s*¥1032\.00.*SO-PURCHASE.*留厂库存.*单价 ¥43/)
+    expect(textOf(root)).not.toMatch(/调整|冲减|3471\.30/)
+  } finally { app.unmount() }
+})
+
+it('preserves payments and uses the filtered summary across pages for the net customer total', async () => {
+  api.fetch.mockResolvedValue({ rows: [
+    { batch_id: 1, settlement_no: 'CB-PART', total_amount_cents: 10500, adjustment_cents: 500, current_received_cents: 2500, current_due_amount_cents: 7500 },
+    { batch_id: 2, settlement_no: 'CB-PAID', total_amount_cents: 6000, adjustment_cents: 0, current_received_cents: 6000, current_due_amount_cents: 0 },
+  ], total: 3, limit: 2, summary: { total_amount_cents: 18500, adjustment_cents: 500, received_cents: 8500, due_amount_cents: 9500 } })
+  const root: Node = { type: 'root', children: [], props: {} }, app = renderer.createApp({ render: () => h(Bills, { token: 'test' }) })
+  app.provide(ssrContextKey, { modules: new Set() }); app.mount(root)
+  try {
+    await settle()
+    expect(textOf(root)).toMatch(/应付总额\s*¥180\.00.*账后已付\s*¥85\.00.*当前未付\s*¥95\.00/)
+    expect(textOf(root)).toMatch(/CB-PART\s*¥100\.00.*未付 ¥75\.00.*CB-PAID\s*¥60\.00.*已付/)
+    expect(textOf(root)).not.toContain('调整')
+  } finally { app.unmount() }
+})

@@ -2659,7 +2659,16 @@ export function fetchEmployeeFreightTemplates(token:string){return readEntryPart
 
 export type IssuedBillLine = {
   id: number; description: string; charge_type: string; source_no?: string; amount_cents: number; occurred_at?: string
-  detail?: { order_no?: string; delivery_mode?: string; receiver_address?: string; other_fee_cents?: number; other_fee_note?: string; items?: Array<{ item_name: string; spec: string; qty: string; unit: string; unit_price: string; line_total: string }>; shipments?: Array<{ tracking_no: string; shipped_at: string; settlement_weight_kg?: string }> }
+  source_type?: string; source_id?: number
+  adjustment_cents?: number; receivable_cents?: number; due_cents?: number; received_cents?: number
+  issued_received_cents?: number; cash_received_cents?: number; settled_out_cents?: number
+  detail?: {
+    order_id?: number; order_no?: string; fulfillment_mode?: string; delivery_mode?: string; receiver_address?: string
+    other_fee_cents?: number; other_fee_note?: string
+    cargo?: Array<{ name: string; spec?: string }>
+    items?: Array<{ item_name: string; spec: string; qty: string; unit: string; unit_price: string; line_total: string }>
+    shipments?: Array<{ tracking_no: string; shipped_at: string; settlement_weight_kg?: string }>
+  }
 }
 export type CustomerIssuedBill = { batch_id: number; settlement_no: string; issued_at: string; period_from: string; period_to: string; total_amount_cents: number; current_received_cents: number; current_due_amount_cents: number; adjustment_cents: number; lines?: IssuedBillLine[] }
 export type CustomerIssuedBillSummary = { count: number; unpaid_count: number; total_amount_cents: number; received_cents: number; due_amount_cents: number; adjustment_cents: number }
