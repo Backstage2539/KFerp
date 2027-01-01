@@ -16,6 +16,7 @@ import (
 // can issue a charge for this work order.
 type UnbilledProcessingItem struct {
 	RequestID       int64
+	FlowWorkOrderID int64
 	OutputDemandID  int64
 	TemplateID      int64
 	VersionID       int64
@@ -93,9 +94,11 @@ func (r Repository) UnbilledProcessingDetails(ctx context.Context, tx pgx.Tx, cu
 		return nil, err
 	}
 	templates := make(map[int64]salesapp.OutsourceTemplate)
-	out := make([]UnbilledProcessingItem, 0, len(items))
-	for _, item := range items {
-		err := r.priceUnbilledProcessingWork(ctx, tx, customerID, &item, templates)
+	var finals []int64
+	hasUpstream := false
+	for i := range items {
+		item := &items[i]
+		err := r.priceUnbilledProcessingWork(ctx, tx, customerID, item, templates)
 		if errors.Is(err, errNoMatchingProcessingCharge) {
 			// A separate packaging or grinding step can be free under this
 			// agreement. Missing work measurements still require a review.
@@ -119,11 +122,24 @@ func (r Repository) UnbilledProcessingDetails(ctx context.Context, tx pgx.Tx, cu
 			}
 			item.NeedsReview = true
 		}
-		if item.NeedsReview || len(item.Lines) > 0 || item.OutputDemandID > 0 {
-			out = append(out, item)
+		if !item.NeedsReview && item.BatchNo == "" && item.VersionID > 0 {
+			if item.OutputDemandID > 0 {
+				finals = append(finals, item.WorkOrderID)
+			} else {
+				hasUpstream = true
+			}
 		}
 	}
-	return out, nil
+	if hasUpstream {
+		flows, err := r.legacyProcessingFlowsTx(ctx, tx, customerID, finals)
+		if err != nil {
+			return nil, err
+		}
+		assignLegacyProcessingFlows(items, flows)
+	}
+	return slices.DeleteFunc(items, func(item UnbilledProcessingItem) bool {
+		return !item.NeedsReview && len(item.Lines) == 0 && item.OutputDemandID == 0 && item.FlowWorkOrderID == 0
+	}), nil
 }
 
 func (r Repository) priceUnbilledProcessingWork(ctx context.Context, tx pgx.Tx, customerID int64, item *UnbilledProcessingItem, templates map[int64]salesapp.OutsourceTemplate) error {

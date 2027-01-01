@@ -1,3 +1,9 @@
+### PR-881-LEGACY-PROCESSING-FLOW
+
+- 分支 codex/legacy-processing-flow，Van 验收。统一旧加工申请的成品流程展示和出账前改费。
+- DEV-PR881-FLOW 按原申请明细核对工单归属，整组试算、保存和记录调整。DEV-PR881-VIEW 成品工序、免费包装、修改费用与出账。
+- 隔离 PostgreSQL 接口与 Go 定向 33 项、常规 Go 104 个包、Vue 2,512 项、Vite 构建及 Chrome 双宽度模拟验证通过。见 orderapp-remote/docs/acceptance/2027-01-01-legacy-processing-flow.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+
 ### PR-880-MANUAL-TRACKING
 
 - 分支 codex/manual-tracking-weight-0101，Van 验收。已接单待发货代发快递单在详情手工回填单号。
