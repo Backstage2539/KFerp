@@ -648,6 +648,10 @@ func operationMenuFeature(meta *string, field string) (string, string) {
 		return "设置 / 销售单设置", "查看销售单设置"
 	case strings.HasPrefix(target, "/api/settings/sender") || strings.HasPrefix(target, "/settings/sender"):
 		return "设置 / 发货人设置", "维护发货人"
+	case target == "/api/settings/logistics/manual-freight/preview":
+		return "订单销售 / 订单列表", "预览实际运费"
+	case target == "/api/settings/logistics/manual-freight/confirm":
+		return "订单销售 / 订单列表", "手工确认实际运费"
 	case strings.HasPrefix(target, "/api/settings/logistics") || strings.HasPrefix(target, "/settings/logistics"):
 		return "设置 / 物流设置", "维护物流设置"
 	case strings.HasPrefix(target, "/api/outsource/templates") || strings.HasPrefix(target, "/settings/outsource"):

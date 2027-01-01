@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	domain "orderapp/internal/domain/freight"
 	salesdomain "orderapp/internal/domain/sales"
+	"strings"
 )
 
 // ReceivableState counts each existing shipping charge once, irrespective of order type.
@@ -229,6 +230,12 @@ func (r *Repository) recordActualCostTx(ctx context.Context, tx pgx.Tx, p actual
 		return e
 	}
 	after := map[string]any{"actual_cents": actual, "target_cents": p.decision.TargetCents, "delta_cents": delta, "reason": p.decision.Reason, "request_key": key}
+	if strings.HasPrefix(key, "manual:") {
+		after["source"] = "manual"
+		after["order_id"], after["customer_id"] = p.orderID, p.customerID
+		after["carrier_id"], after["tracking_no"] = p.carrierID, tracking
+		after["surcharge_cents"] = p.state.Surcharge
+	}
 	if p.groupID > 0 {
 		after["shipping_return_group_id"] = p.groupID
 	}
