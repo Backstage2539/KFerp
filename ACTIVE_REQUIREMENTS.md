@@ -1,3 +1,9 @@
+### PR-882-CUSTOMER-RETURN-RECENTS
+
+- 分支 codex/customer-return-recents-0101，Van 验收。员工按最近选择切换客户，在当前客户下回传寄件列表。
+- DEV-PR882-RECENT 客户下拉按员工最近选择排序，保留搜索和原有可见范围。DEV-PR882-RETURN 上传、匹配、核对和回填限定当前客户，保留既有发货权限和跨客户冲突校验。
+- 隔离库及接口定向 37 项、常规 Go 测试 104 个包、Vue 测试 2,522 项、Vite 构建与 Chrome 模拟交互通过。见 orderapp-remote/docs/acceptance/2027-01-01-customer-return-recents.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+
 ### PR-881-LEGACY-PROCESSING-FLOW
 
 - 分支 codex/legacy-processing-flow，Van 验收。统一旧加工申请的成品流程展示和出账前改费。

@@ -58,13 +58,14 @@
           <span>客户</span>
           <SearchableSelect
             v-model="workspaceCustomerId"
-            :options="workspaceCustomerOptions"
+            :options="sortedWorkspaceCustomers"
             :option-label="customerOptionLabel"
             :option-meta="customerOptionMeta"
             :option-value="optionNumericValue"
             placeholder="选择客户"
             empty-text="没有匹配客户"
-            @open="loadWorkspaceCustomers" />
+            @open="loadWorkspaceCustomers"
+            @select="rememberWorkspaceCustomer" />
         </label>
         <label v-if="showWorkspaceOrderSelector" class="workspace-customer view-context-order">
           <span>订单</span>
@@ -314,6 +315,9 @@ import {
   WORKSPACE_CUSTOMERS_REFRESH_EVENT,
   customerOptionLabel,
   customerOptionMeta,
+  recentCustomerKey,
+  parseRecentCustomerIDs,
+  sortCustomersByRecency,
   defaultWorkspaceEntryKey,
   isCustomerAccountActor,
   menuGroupsForWorkspaceMode,
@@ -370,6 +374,8 @@ const workspaceMode = ref(legacyWorkspaceModeForViewContext(initialViewContext))
 const workspaceCustomerId = ref(customerIDForViewContext(initialViewContext))
 const workspaceOrderId = ref(orderIDForViewContext(initialViewContext))
 const workspaceCustomerOptions = ref([])
+const recentCustomerIDs = ref([])
+const sortedWorkspaceCustomers = computed(() => sortCustomersByRecency(workspaceCustomerOptions.value, recentCustomerIDs.value))
 const workspaceOrderOptions = ref([])
 const viewContextPresets = ref([])
 const workspaceCustomersLoaded = ref(false)
@@ -889,6 +895,22 @@ function handleWorkspaceCustomerChange(event) {
   }
 }
 
+function loadRecentCustomers(event) {
+  const key = recentCustomerKey(currentActor.value)
+  if (event?.key && event.key !== key) return
+  recentCustomerIDs.value = key ? parseRecentCustomerIDs(readStorage(key)) : []
+}
+
+async function rememberWorkspaceCustomer(option) {
+  // Let the view switch run first. A blocked navigation must not promote the attempted choice.
+  await nextTick()
+  const id = optionNumericValue(option)
+  if (!showWorkspaceCustomerSelector.value || !id || customerIDForViewContext(currentViewContext.value) !== id) return
+  recentCustomerIDs.value = [id, ...recentCustomerIDs.value.filter(previous => previous !== id)]
+  const key = recentCustomerKey(currentActor.value)
+  if (key) writeStorage(key, JSON.stringify(recentCustomerIDs.value))
+}
+
 function handleWorkspaceCustomersRefresh() {
   workspaceCustomersLoaded.value = false
   void loadWorkspaceCustomers({ force: true }).catch(() => {})
@@ -1163,6 +1185,7 @@ async function loadActor() {
   }
   try {
     currentActor.value = await fetchCurrentActor()
+    loadRecentCustomers()
     await loadUISettings()
     if (isCustomerAccountActor(currentActor.value)) {
       await loadCustomerAccountContext()
@@ -1237,6 +1260,7 @@ onMounted(async () => {
   if (!isCustomerActor.value && workspaceCustomerId.value > 0) void loadWorkspaceCustomers()
   if (workspaceOrderId.value > 0) void loadWorkspaceOrders()
   window.addEventListener('resize', handleResize)
+  window.addEventListener('storage', loadRecentCustomers)
   window.addEventListener('touchstart', handleTouchStart, { passive: true })
   window.addEventListener('touchend', handleTouchEnd, { passive: true })
   window.addEventListener('kferp:navigate-view', handleNavigateView)
@@ -1249,6 +1273,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   shellUpdateMonitor?.stop()
   window.removeEventListener('resize', handleResize)
+  window.removeEventListener('storage', loadRecentCustomers)
   window.removeEventListener('touchstart', handleTouchStart)
   window.removeEventListener('touchend', handleTouchEnd)
   window.removeEventListener('kferp:navigate-view', handleNavigateView)

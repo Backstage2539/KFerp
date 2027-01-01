@@ -33,6 +33,29 @@ export function workspaceViewParams(params = {}, { mode = FACTORY_WORKSPACE_MODE
   })
 }
 
+export function recentCustomerKey(actor) {
+  if (!actor || isCustomerAccountActor(actor)) return ''
+  const employeeID = Number(actor.employee_id)
+  if (Number.isSafeInteger(employeeID) && employeeID > 0) return `kferp.workspace.recentCustomers.employee-${employeeID}`
+  return actor.basic_auth_admin ? 'kferp.workspace.recentCustomers.basic-admin' : ''
+}
+
+export function parseRecentCustomerIDs(raw) {
+  try {
+    const ids = JSON.parse(raw || '[]')
+    return Array.isArray(ids) ? [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))] : []
+  } catch {
+    return []
+  }
+}
+
+export function sortCustomersByRecency(options, ids) {
+  if (!ids.length) return options
+  const rank = new Map(ids.map((id, index) => [id, index]))
+  const position = option => rank.get(Number(option.id)) ?? ids.length
+  return [...options].sort((a, b) => position(a) - position(b))
+}
+
 export function customerOptionLabel(option) {
   return option?.name || option?.company_name || `客户 #${option?.id || ''}`
 }

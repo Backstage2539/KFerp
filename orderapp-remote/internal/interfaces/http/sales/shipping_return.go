@@ -23,6 +23,24 @@ func shippingReturnStaff(c echo.Context) error {
 	}
 	return nil
 }
+
+// Staff share the latest file. Each request limits order data and writes to
+// the selected customer without changing the permissions of customer accounts.
+func shippingReturnView(c echo.Context, s *app.Service) (app.ShippingReturnRepository, error) {
+	if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		return nil, err
+	}
+	customerID, valid := support.OptionalCustomerID(c)
+	if !valid {
+		return nil, c.JSON(http.StatusBadRequest, map[string]string{"error": "客户编号无效"})
+	}
+	repo, err := s.ShippingReturns()
+	if err != nil {
+		return nil, c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+	}
+	return repo.ForShippingReturnCustomer(customerID), nil
+}
+
 func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublisher) {
 	list := func(c echo.Context) error {
 		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
@@ -39,7 +57,8 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		return c.JSON(200, map[string]any{"templates": v})
 	}
 	e.POST("/api/orders/shipping-return-rematch", func(c echo.Context) error {
-		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		repo, err := shippingReturnView(c, s)
+		if err != nil || c.Response().Committed {
 			return err
 		}
 		var body struct {
@@ -48,10 +67,6 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		}
 		if c.Bind(&body) != nil || body.BatchID <= 0 || len(body.RowIDs) > 10000 {
 			return c.JSON(400, map[string]string{"error": "请选择有效导入批次和寄件行"})
-		}
-		repo, err := s.ShippingReturns()
-		if err != nil {
-			return c.JSON(503, map[string]string{"error": err.Error()})
 		}
 		result, err := repo.RematchShippingReturn(c.Request().Context(), support.ActorOf(c), body.BatchID, body.RowIDs)
 		if errors.Is(err, app.StaleShippingReturnBatch) {
@@ -64,16 +79,13 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 	})
 	e.POST("/api/orders/shipping-return-batches/:id/confirm", confirmShippingReturns(s, m))
 	e.GET("/api/orders/shipping-return-batches/:id", func(c echo.Context) error {
-		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		repo, err := shippingReturnView(c, s)
+		if err != nil || c.Response().Committed {
 			return err
 		}
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id <= 0 {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "请选择有效导入批次"})
-		}
-		repo, err := s.ShippingReturns()
-		if err != nil {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		}
 		batch, err := repo.ShippingReturnBatch(c.Request().Context(), id)
 		if err != nil {
@@ -103,12 +115,9 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		return list(c)
 	})
 	e.GET("/api/orders/shipping-return-candidates", func(c echo.Context) error {
-		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		r, err := shippingReturnView(c, s)
+		if err != nil || c.Response().Committed {
 			return err
-		}
-		r, err := s.ShippingReturns()
-		if err != nil {
-			return c.JSON(503, map[string]string{"error": err.Error()})
 		}
 		current, rows, err := r.ShippingReturnCandidateSnapshot(c.Request().Context(), 0)
 		if err != nil {
@@ -119,7 +128,8 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 	e.GET("/api/orders/:id/shipping-correction", shippingCorrection(s))
 	e.POST("/api/orders/:id/shipping-correction", shippingCorrection(s))
 	e.POST("/api/orders/:id/shipping-return-selection", func(c echo.Context) error {
-		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		r, err := shippingReturnView(c, s)
+		if err != nil || c.Response().Committed {
 			return err
 		}
 		oid, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -137,10 +147,6 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 		if !d.ValidSelectionIDs(body.CandidateIDs) {
 			return c.JSON(400, map[string]string{"error": "请选择有效且不重复的快递单"})
 		}
-		r, err := s.ShippingReturns()
-		if err != nil {
-			return c.JSON(503, map[string]string{"error": err.Error()})
-		}
 		v, err := r.SelectShippingReturns(c.Request().Context(), support.ActorOf(c), oid, body.CandidateIDs, body.Version)
 		if errors.Is(err, app.StaleShippingReturnBatch) {
 			return staleShippingReturn(c)
@@ -153,12 +159,9 @@ func registerShippingReturnRoutes(e *echo.Echo, s *app.Service, m MessagePublish
 	})
 }
 func importShippingReturn(c echo.Context, s *app.Service, data []byte, name string) error {
-	if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+	r, err := shippingReturnView(c, s)
+	if err != nil || c.Response().Committed {
 		return err
-	}
-	r, err := s.ShippingReturns()
-	if err != nil {
-		return c.JSON(503, map[string]string{"error": err.Error()})
 	}
 	templates, err := r.ShippingReturnTemplates(c.Request().Context())
 	if err != nil {

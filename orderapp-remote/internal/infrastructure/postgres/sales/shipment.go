@@ -258,9 +258,9 @@ func (r Repository) FillShipmentTrackingByOrderNo(ctx context.Context, cmd sales
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
 		SELECT id FROM %s.orders
-		WHERE order_no=ANY($1::text[]) AND COALESCE(is_void,false)=false
+		WHERE order_no=ANY($1::text[]) AND COALESCE(is_void,false)=false AND ($2::bigint=0 OR customer_id=$2)
 		ORDER BY id
-	`, r.schema), orderNos)
+	`, r.schema), orderNos, cmd.CustomerID)
 	if err != nil {
 		return salesapp.FillShipmentTrackingResult{}, err
 	}
@@ -278,6 +278,9 @@ func (r Repository) FillShipmentTrackingByOrderNo(ctx context.Context, cmd sales
 		return salesapp.FillShipmentTrackingResult{}, err
 	}
 	rows.Close()
+	if cmd.CustomerID > 0 && len(impactedOrderIDs) == 0 {
+		return salesapp.FillShipmentTrackingResult{Total: len(cmd.Items)}, nil
+	}
 	if err := r.lockShipmentOrdersAndFinishedIdentitiesTx(ctx, tx, impactedOrderIDs); err != nil {
 		return salesapp.FillShipmentTrackingResult{}, err
 	}
@@ -290,9 +293,9 @@ func (r Repository) FillShipmentTrackingByOrderNo(ctx context.Context, cmd sales
 		err := tx.QueryRow(ctx, fmt.Sprintf(`
 			SELECT id
 			FROM %s.orders
-			WHERE order_no=$1 AND COALESCE(is_void,false)=false
+			WHERE order_no=$1 AND COALESCE(is_void,false)=false AND ($2::bigint=0 OR customer_id=$2)
 			FOR UPDATE
-		`, r.schema), item.OrderNo).Scan(&orderID)
+		`, r.schema), item.OrderNo, cmd.CustomerID).Scan(&orderID)
 		if err == pgx.ErrNoRows {
 			continue
 		}

@@ -1,4 +1,4 @@
-import { currentReturnRows } from './shipping-return-upload.js'
+import { currentReturnRows, shippingReturnURL } from './shipping-return-upload.js'
 import { apiSend } from '../api/client.js'
 
 export function cleanReturnPhone(value) {
@@ -66,12 +66,12 @@ function requestItem({row, order}) {
 }
 
 // Correlate by both identifiers. A lost response may follow a committed shipment.
-export async function submitReview(batchId, entries, progress) {
+export async function submitReview(batchId, entries, progress, customerId) {
   const results = []
   for (let offset = 0; offset < entries.length; offset += 50) {
     const chunk = entries.slice(offset, offset + 50)
     try {
-      const response = await apiSend('/api/orders/shipping-return-batches/' + batchId + '/confirm', {
+      const response = await apiSend(shippingReturnURL(`/api/orders/shipping-return-batches/${batchId}/confirm`, customerId), {
         body: { items:chunk.map(requestItem) },
       })
       const byID = new Map(response.results.map(item => [item.row_id, item]))

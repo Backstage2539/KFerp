@@ -10,6 +10,38 @@ import (
 	"orderapp/internal/infrastructure/postgres/freight"
 )
 
+// customerReturnRowsTx fences changes to the shared file itself. Rebuild the
+// scope from live matches (orders may have changed since import) and the final
+// owner of applied rows. A nil set means factory scope, an empty set means none.
+func (r Repository) customerReturnRowsTx(ctx context.Context, tx pgx.Tx, batchID int64) (map[int64]bool, error) {
+	if r.returnCustomerID == 0 {
+		return nil, nil
+	}
+	candidates, err := r.matchShippingReturns(ctx, tx, 0, batchID, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[int64]bool, len(candidates))
+	for _, row := range candidates {
+		visible[row.ID] = true
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id FROM %[1]s.shipping_return_rows r
+		JOIN %[1]s.orders o ON o.id=r.selected_order_id
+		WHERE r.batch_id=$1 AND r.status='applied' AND o.customer_id=$2`, r.schema), batchID, r.returnCustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = true
+	}
+	return visible, rows.Err()
+}
+
 // RematchShippingReturn only updates pending candidates. It never invokes selection.
 func (r Repository) RematchShippingReturn(ctx context.Context, actor string, batchID int64, rowIDs []int64) (d.Batch, error) {
 	tx, err := r.pool.Begin(ctx)
@@ -23,7 +55,11 @@ func (r Repository) RematchShippingReturn(ctx context.Context, actor string, bat
 	if err = r.requireCurrentReturnBatchTx(ctx, tx, batchID); err != nil {
 		return d.Batch{}, err
 	}
-	if err = r.rematchShippingReturnTx(ctx, tx, actor, batchID, rowIDs); err != nil {
+	visible, err := r.customerReturnRowsTx(ctx, tx, batchID)
+	if err != nil {
+		return d.Batch{}, err
+	}
+	if err = r.rematchShippingReturnTx(ctx, tx, actor, batchID, rowIDs, visible); err != nil {
 		return d.Batch{}, err
 	}
 	out, err := r.finishReturnBatchTx(ctx, tx, batchID)
@@ -31,12 +67,12 @@ func (r Repository) RematchShippingReturn(ctx context.Context, actor string, bat
 	return out, err
 }
 
-func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, actor string, batchID int64, rowIDs []int64) error {
+func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, actor string, batchID int64, rowIDs []int64, visible map[int64]bool) error {
 	if batchID <= 0 {
 		return fmt.Errorf("请选择导入批次")
 	}
 	for _, id := range rowIDs {
-		if id <= 0 {
+		if id <= 0 || (visible != nil && !visible[id]) {
 			return fmt.Errorf("无效的寄件行")
 		}
 	}
@@ -59,6 +95,12 @@ func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, acto
 		}
 		if count != len(unique) {
 			return fmt.Errorf("寄件行不属于所选批次")
+		}
+	}
+	if visible != nil && len(rowIDs) == 0 {
+		rowIDs = make([]int64, 0, len(visible))
+		for id := range visible {
+			rowIDs = append(rowIDs, id)
 		}
 	}
 	pending, err := tx.Query(ctx, fmt.Sprintf(`SELECT id,payload FROM %s.shipping_return_rows WHERE batch_id=$1 AND status='pending' AND ($2::bigint[] IS NULL OR id=ANY($2)) ORDER BY id FOR UPDATE`, r.schema), batchID, rowIDs)
@@ -119,7 +161,7 @@ func (r Repository) rematchShippingReturnTx(ctx context.Context, tx pgx.Tx, acto
 		}
 		changed = append(changed, item.ID)
 	}
-	if err = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", batchID, "rematch", nil, map[string]any{"row_ids": changed, "matched_only": true}); err != nil {
+	if err = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", batchID, "rematch", nil, map[string]any{"row_ids": changed, "matched_only": true, "customer_id": r.returnCustomerID}); err != nil {
 		return err
 	}
 	return nil
