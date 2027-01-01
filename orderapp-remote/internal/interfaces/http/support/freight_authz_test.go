@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestManualFreightStaffAndOperationLog(t *testing.T) {
+	for _, tc := range []struct{ route, label string }{
+		{"preview", "预览实际运费"},
+		{"confirm", "手工确认实际运费"},
+	} {
+		path := "/api/settings/logistics/manual-freight/" + tc.route
+		if !isInternalCustomerStockRequest(path) || requiredPermissionForRequest(http.MethodPost, path) != "settings.write" {
+			t.Fatal("must use the same staff guard as freight import", path)
+		}
+		if menu, action := operationMenuFeature(nil, "POST "+path); menu != "订单销售 / 订单列表" || action != tc.label {
+			t.Errorf("%s: %s / %s", path, menu, action)
+		}
+	}
+}
+
 func TestFreightAuthorizationSeparatesPortalAndInternalPolicies(t *testing.T) {
 	for _, path := range []string{"/api/customer-processing/portal/freight/preview", "/api/mini/employee/freight-preview", "/api/mini/shipping-regions"} {
 		if isInternalCustomerStockRequest(path) {
