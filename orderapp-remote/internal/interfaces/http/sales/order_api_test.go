@@ -4903,13 +4903,26 @@ func TestOrdersShippingExcelAPICreatesShipmentRecord(t *testing.T) {
 	}
 }
 
-func TestOrdersShippingTrackingAPIMarksOrdersShipped(t *testing.T) {
+func newShippingTrackingTestDB(t *testing.T, ctx context.Context) (*pgxpool.Pool, string) {
+	t.Helper()
 	pool, schema := newOrderAPITestDB(t)
-	ctx := context.Background()
 	seedOrderAPITestData(t, ctx, pool, schema)
 	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
+	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
+		ALTER TABLE %[1]s.stock_ledger_entries ADD COLUMN IF NOT EXISTS owner_customer_id bigint NOT NULL DEFAULT 0;
+		CREATE TABLE %[1]s.product_bom_spec_authorities(product_id bigint PRIMARY KEY, state text NOT NULL DEFAULT 'legacy', configured boolean NOT NULL DEFAULT false);
+		CREATE TABLE %[1]s.customer_direct_ship_request_allocations(
+			order_id bigint, order_item_id bigint, product_id bigint, bom_spec_id bigint, bom_variant_id bigint,
+			spec_g bigint, warehouse_code text, batch_id bigint, allocated_qty numeric, status text);
+	`, schema))
+	return pool, schema
+}
+
+func TestOrdersShippingTrackingAPIMarksOrdersShipped(t *testing.T) {
+	ctx := context.Background()
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.orders(id, order_no, order_date, customer_id, order_type_id, pay_status_id, ship_status_id, process_status_id, grand_total, is_void)
 		VALUES (26, 'SO-SHIPMENT-TRACK', '2026-04-28', 3, 1, 2, 1, (SELECT id FROM %s.order_process_statuses WHERE name='生产完成' LIMIT 1), 88, false);
@@ -4966,12 +4979,8 @@ func TestOrdersShippingTrackingAPIMarksOrdersShipped(t *testing.T) {
 }
 
 func TestOrdersShippingTrackingAPIDeductsReservedLegacyFinishedInventoryOnce(t *testing.T) {
-	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
-	seedOrderAPITestData(t, ctx, pool, schema)
-	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	seedOrderAPILegacyFinishedInventory(t, ctx, pool, schema)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.ship_statuses(id,name) VALUES (2,'已发货') ON CONFLICT DO NOTHING;
@@ -5067,16 +5076,12 @@ func TestOrdersShippingTrackingAPIDeductsReservedLegacyFinishedInventoryOnce(t *
 }
 
 func TestOrdersShippingTrackingAPIDeductsOrderSourceWarehouseWithoutAllocation(t *testing.T) {
-	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
-	seedOrderAPITestData(t, ctx, pool, schema)
-	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.ship_statuses(id,name) VALUES (2,'已发货') ON CONFLICT DO NOTHING;
-		INSERT INTO %s.orders(id, order_no, order_date, customer_id, order_type_id, pay_status_id, ship_status_id, process_status_id, grand_total, is_void, source_warehouse, portal_service_code)
-		VALUES (32, 'SO-CUSTOMER-WH-SHIP', '2026-05-04', 3, 1, 2, 1, (SELECT id FROM %s.order_process_statuses WHERE name='无需生产' LIMIT 1), 100, false, 'cust_147_processing', 'processing_ship');
+		INSERT INTO %s.orders(id, order_no, order_date, customer_id, order_type_id, pay_status_id, ship_status_id, process_status_id, grand_total, is_void, source_warehouse, portal_service_code, receiver_name, receiver_phone, receiver_address)
+		VALUES (32, 'SO-CUSTOMER-WH-SHIP', '2026-05-04', 3, 1, 2, 1, (SELECT id FROM %s.order_process_statuses WHERE name='无需生产' LIMIT 1), 100, false, 'cust_147_processing', 'processing_ship', '测试员', '13800000000', '测试地址');
 		INSERT INTO %s.order_items(order_id,line_no,product_id,item_name,qty,unit,spec,unit_price,line_total)
 		VALUES (32,1,7,'橘皮乌龙',2,'袋','454g',50,100);
 		INSERT INTO %s.finished_inventory(product_id,spec_g,warehouse,onhand_units,onhand_loose_g)
@@ -5113,10 +5118,10 @@ func TestOrdersShippingTrackingAPIDeductsOrderSourceWarehouseWithoutAllocation(t
 		t.Fatalf("inventory after shipment customer=%d public=%d, want customer=1 public=9", customerUnits, publicUnits)
 	}
 	var deductionCount, ledgerCount int64
-	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.order_stock_deductions WHERE order_id=32 AND batch_code='SOURCE-WH:cust_147_processing' AND deducted_g=908`, schema)).Scan(&deductionCount); err != nil {
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.order_stock_deductions WHERE order_id=32 AND batch_code='LEGACY-FP-7-454' AND deducted_g=908`, schema)).Scan(&deductionCount); err != nil {
 		t.Fatalf("query source warehouse deductions: %v", err)
 	}
-	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.stock_ledger_entries WHERE source_doc_type='sales_order_shipment' AND source_doc_id=32 AND warehouse='cust_147_processing' AND qty_change_g=-908`, schema)).Scan(&ledgerCount); err != nil {
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.stock_ledger_entries WHERE source_doc_type='sales_order_shipment' AND source_doc_id=32 AND warehouse='cust_147_processing' AND source_batch_code='LEGACY-FP-7-454' AND qty_change_g=-908`, schema)).Scan(&ledgerCount); err != nil {
 		t.Fatalf("query source warehouse ledger: %v", err)
 	}
 	if deductionCount != 1 || ledgerCount != 1 {
@@ -5125,12 +5130,8 @@ func TestOrdersShippingTrackingAPIDeductsOrderSourceWarehouseWithoutAllocation(t
 }
 
 func TestOrdersShippingTrackingAPIDeductsDefaultFinishedInventoryWithoutAllocation(t *testing.T) {
-	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
-	seedOrderAPITestData(t, ctx, pool, schema)
-	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.ship_statuses(id,name) VALUES (2,'已发货') ON CONFLICT DO NOTHING;
 		INSERT INTO %s.orders(id, order_no, order_date, customer_id, order_type_id, pay_status_id, ship_status_id, process_status_id, grand_total, is_void)
@@ -5163,10 +5164,10 @@ func TestOrdersShippingTrackingAPIDeductsDefaultFinishedInventoryWithoutAllocati
 		t.Fatalf("finished inventory after produced shipment = %d units + %dg, want 1 + 0g", units, looseG)
 	}
 	var deductionCount, ledgerCount int64
-	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.order_stock_deductions WHERE order_id=33 AND batch_code='SOURCE-WH:finished_goods' AND deducted_g=908`, schema)).Scan(&deductionCount); err != nil {
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.order_stock_deductions WHERE order_id=33 AND batch_code='LEGACY-FP-7-454' AND deducted_g=908`, schema)).Scan(&deductionCount); err != nil {
 		t.Fatalf("query default warehouse deductions: %v", err)
 	}
-	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.stock_ledger_entries WHERE source_doc_type='sales_order_shipment' AND source_doc_id=33 AND warehouse='finished_goods' AND qty_change_g=-908`, schema)).Scan(&ledgerCount); err != nil {
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.stock_ledger_entries WHERE source_doc_type='sales_order_shipment' AND source_doc_id=33 AND warehouse='finished_goods' AND source_batch_code='LEGACY-FP-7-454' AND qty_change_g=-908`, schema)).Scan(&ledgerCount); err != nil {
 		t.Fatalf("query default warehouse ledger: %v", err)
 	}
 	if deductionCount != 1 || ledgerCount != 1 {
@@ -5175,12 +5176,8 @@ func TestOrdersShippingTrackingAPIDeductsDefaultFinishedInventoryWithoutAllocati
 }
 
 func TestOrdersShippingTrackingAPIDeductsDefaultFinishedBatchWithoutAllocation(t *testing.T) {
-	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
-	seedOrderAPITestData(t, ctx, pool, schema)
-	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	seedOrderAPIFinishedBatches(t, ctx, pool, schema)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.ship_statuses(id,name) VALUES (2,'已发货') ON CONFLICT DO NOTHING;

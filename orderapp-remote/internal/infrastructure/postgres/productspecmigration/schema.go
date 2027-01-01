@@ -404,6 +404,8 @@ BEGIN
 				  AND source_batch.batch_code=COALESCE(to_jsonb(NEW)->>'batch_code','')
 				  AND source_batch.spec_g=COALESCE(NULLIF(to_jsonb(NEW)->>'spec_g','')::bigint,0)
 				  AND source_batch.owner_customer_id=COALESCE((to_jsonb(source_order)->>'customer_id')::bigint,0)
+				  AND NOT (TG_OP='INSERT' AND TG_TABLE_NAME='order_stock_batch_allocations' AND COALESCE(to_jsonb(source_order)->>'fulfillment_mode','')='on_demand'
+				           AND COALESCE((to_jsonb(NEW)->>'allocated_g')::bigint,0)>0)
 			) INTO frozen_production_identity_derived;
 			END IF;
 			-- An ordinary sale may reserve a company batch frozen to the same
@@ -965,6 +967,89 @@ BEGIN
 			    AND COALESCE((SELECT l.warehouse FROM %[1]s.stock_ledger_entries l WHERE l.source_batch_code=source.batch_code AND l.item_type=source.item_type AND l.item_id=source.item_id AND l.bom_spec_id=source.bom_spec_id AND l.owner_customer_id=source.owner_customer_id ORDER BY l.id DESC LIMIT 1),'finished_goods')=to_jsonb(NEW)->>'from_warehouse'
 			 ) INTO frozen_production_identity_derived;
 			END IF;
+		END IF;
+		-- A made-to-order weight sale can ship a frozen factory batch after
+		-- republishing. Validate the same line, owner and lot at all three
+		-- inserts. The warehouse balance alone cannot identify a variant.
+		IF NOT frozen_production_identity_derived AND TG_OP='INSERT' AND (
+		     (TG_TABLE_NAME='order_stock_batch_allocations' AND (to_jsonb(NEW)->>'allocated_g')::bigint>0)
+		  OR (TG_TABLE_NAME='stock_ledger_entries' AND to_jsonb(NEW)->>'source_doc_type'='sales_order_shipment' AND (to_jsonb(NEW)->>'qty_change_g')::bigint<0)
+		  OR (TG_TABLE_NAME='order_stock_deductions' AND to_jsonb(NEW)->>'source_doc_type'='sales_order_shipment_inventory_sync_v2' AND (to_jsonb(NEW)->>'deducted_g')::bigint>0))
+		  AND EXISTS (SELECT 1 FROM %[1]s.production_bom_version_variants variant JOIN %[1]s.production_bom_versions ver ON ver.id=variant.version_id
+		              WHERE variant.id=business_bom_variant_id AND ver.status='archived')
+		  AND to_regclass('%[1]s.warehouses') IS NOT NULL AND to_regclass('%[1]s.orders') IS NOT NULL AND to_regclass('%[1]s.order_items') IS NOT NULL
+		  AND to_regclass('%[1]s.stock_batches') IS NOT NULL AND to_regclass('%[1]s.stock_ledger_entries') IS NOT NULL
+		  AND to_regclass('%[1]s.order_stock_batch_allocations') IS NOT NULL AND to_regclass('%[1]s.order_stock_deductions') IS NOT NULL THEN
+			DECLARE
+				doc jsonb := to_jsonb(NEW);
+				allocating boolean := TG_TABLE_NAME='order_stock_batch_allocations';
+				outbound boolean := TG_TABLE_NAME='stock_ledger_entries';
+				sale_id bigint := (CASE WHEN allocating THEN doc->>'order_id' ELSE doc->>'source_doc_id' END)::bigint;
+				lot_code text := CASE WHEN outbound THEN doc->>'source_batch_code' ELSE doc->>'batch_code' END;
+				grams bigint := CASE WHEN allocating THEN (doc->>'allocated_g')::bigint WHEN outbound THEN -(doc->>'qty_change_g')::bigint ELSE (doc->>'deducted_g')::bigint END;
+			BEGIN
+				SELECT EXISTS (
+				 WITH demand AS (
+				   SELECT i.id,(i.qty-COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)) *
+				     CASE WHEN lower(btrim(i.unit)) IN ('kg','千克','公斤') THEN 1000 ELSE 1 END AS need_g
+				   FROM %[1]s.order_items i
+				   JOIN %[1]s.production_bom_version_variants v ON v.id=i.bom_variant_id AND v.bom_spec_id=i.bom_spec_id
+				   WHERE i.order_id=sale_id AND i.product_id=business_product_id AND i.bom_spec_id=business_bom_spec_id AND i.bom_variant_id=business_bom_variant_id
+				     AND to_jsonb(i)->>'product_kind'='generic' AND COALESCE((to_jsonb(i)->>'resolution_closed_qty')::numeric,0)>=0
+				     AND ((lower(btrim(i.unit)) IN ('kg','千克','公斤') AND lower(btrim(v.inventory_unit)) IN ('kg','千克','公斤'))
+				       OR (lower(btrim(i.unit)) IN ('g','克') AND lower(btrim(v.inventory_unit)) IN ('g','克')))
+				 ), assigned AS (
+				   SELECT a.*,sum(a.allocated_g) OVER (PARTITION BY a.order_item_id) AS line_g
+				   FROM %[1]s.order_stock_batch_allocations a WHERE a.order_id=sale_id
+				 )
+				 SELECT 1 FROM %[1]s.orders sale
+				 JOIN %[1]s.warehouses wh ON wh.code='finished_goods' AND wh.active AND wh.customer_id=0 AND NOT COALESCE((to_jsonb(wh)->>'is_virtual')::boolean,false)
+				 JOIN %[1]s.stock_batches b ON b.batch_code=lot_code AND b.item_type='finished_product' AND b.item_id=business_product_id
+				   AND b.bom_spec_id=business_bom_spec_id AND b.bom_variant_id=business_bom_variant_id AND b.spec_g=0 AND b.owner_customer_id=0
+				 JOIN LATERAL (SELECT l.* FROM %[1]s.stock_ledger_entries l WHERE l.source_batch_code=b.batch_code
+				   AND l.item_type=b.item_type AND l.item_id=b.item_id ORDER BY l.id DESC LIMIT 1) last_move
+				   ON last_move.warehouse=wh.code AND last_move.owner_customer_id=0 AND last_move.spec_g=0
+				   AND last_move.bom_spec_id=b.bom_spec_id AND last_move.bom_variant_id=b.bom_variant_id
+				 WHERE sale.id=sale_id AND NOT sale.is_void AND to_jsonb(sale)->>'confirmation_status'='accepted'
+				   AND to_jsonb(sale)->>'portal_service_code'='direct_ship' AND to_jsonb(sale)->>'fulfillment_mode'='on_demand'
+				   AND to_jsonb(sale)->>'delivery_mode'='ship' AND COALESCE(NULLIF(sale.source_warehouse,''),'finished_goods')=wh.code
+				   AND NOT COALESCE((to_jsonb(sale)->>'fulfillment_paused')::boolean,false)
+				   AND COALESCE(to_jsonb(sale)->>'resolution_status','open') NOT IN ('closed','cancelled','canceled')
+				   AND lower(btrim(b.quality_status)) NOT IN ('hold','held','frozen','blocked','rejected','reject','failed','冻结','冻结批次','不合格','拒收')
+				   AND (doc->>'spec_g')::bigint=0 AND b.remaining_units=0 AND b.remaining_g>=0
+				   AND (outbound OR ((doc->>'batch_id')::bigint=b.id AND (doc->>'order_id')::bigint=sale.id))
+				   AND NOT EXISTS (SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=sale.id AND d.batch_id=b.id)
+				   AND CASE WHEN allocating THEN
+				     doc->>'warehouse'=wh.code AND COALESCE((doc->>'request_id')::bigint,0)=0
+				     AND (doc->>'allocated_units')::bigint=0 AND (doc->>'need_units')::bigint=0
+				     AND EXISTS (SELECT 1 FROM demand i WHERE i.id=(doc->>'order_item_id')::bigint AND i.need_g=(doc->>'need_g')::bigint
+				       AND grams+COALESCE((SELECT sum(a.allocated_g) FROM assigned a WHERE a.order_item_id=i.id),0)<=i.need_g
+				       AND NOT EXISTS (SELECT 1 FROM assigned a WHERE a.order_item_id=i.id AND a.batch_id=b.id))
+				     AND grams<=b.remaining_g-COALESCE((SELECT sum(a.allocated_g) FROM %[1]s.order_stock_batch_allocations a
+				       JOIN %[1]s.orders prior ON prior.id=a.order_id AND NOT prior.is_void WHERE a.batch_id=b.id
+				       AND NOT EXISTS (SELECT 1 FROM %[1]s.order_stock_deductions d WHERE d.order_id=a.order_id AND d.batch_id=b.id)),0)
+				   ELSE
+				     (SELECT sum(a.allocated_g)=grams AND bool_and((i.id IS NOT NULL AND a.need_g=i.need_g AND a.line_g=i.need_g
+				       AND a.product_id=b.item_id AND a.bom_spec_id=b.bom_spec_id AND a.bom_variant_id=b.bom_variant_id
+				       AND a.spec_g=0 AND a.batch_code=b.batch_code AND a.warehouse=wh.code AND COALESCE((to_jsonb(a)->>'request_id')::bigint,0)=0
+				       AND a.allocated_g>0 AND a.need_units=0 AND a.allocated_units=0) IS TRUE)
+				      FROM assigned a LEFT JOIN demand i ON i.id=a.order_item_id WHERE a.batch_id=b.id)
+				     AND CASE WHEN outbound THEN
+				       doc->>'item_type'='finished_product' AND doc->>'warehouse'=wh.code AND (doc->>'owner_customer_id')::bigint=0
+				       AND (doc->>'qty_before_units')::bigint=0 AND (doc->>'qty_change_units')::bigint=0 AND (doc->>'qty_after_units')::bigint=0
+				       AND (doc->>'qty_after_g')::bigint=b.remaining_g AND (doc->>'qty_before_g')::bigint=b.remaining_g+grams
+				       -- Production receipts report the warehouse total after receipt, not the lot's balance.
+				       AND b.remaining_g+grams=CASE WHEN last_move.source_doc_type='production_operation_event' THEN last_move.qty_change_g ELSE last_move.qty_after_g END
+				       AND NOT EXISTS (SELECT 1 FROM %[1]s.stock_ledger_entries posted WHERE posted.source_doc_type='sales_order_shipment'
+				         AND posted.source_doc_id=sale.id AND posted.source_batch_code=b.batch_code)
+				     ELSE
+				       (doc->>'deducted_units')::bigint=0 AND last_move.source_doc_type='sales_order_shipment' AND last_move.source_doc_id=sale.id
+				       AND last_move.qty_change_units=0 AND last_move.qty_change_g=-grams AND last_move.qty_after_g=b.remaining_g
+				       AND last_move.qty_before_g=b.remaining_g+grams
+				     END
+				   END
+				) INTO frozen_production_identity_derived;
+			END;
 		END IF;
 		IF frozen_production_identity_derived THEN
 			RETURN NEW;

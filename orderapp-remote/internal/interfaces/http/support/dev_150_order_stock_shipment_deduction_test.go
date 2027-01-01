@@ -38,7 +38,7 @@ func TestOrderStockShipmentDeductionAPICoverageExists(t *testing.T) {
 		"TestOrdersSingleShippingTrackingAPIDeductsReservedFinishedBatch",
 		"POST /api/orders/31/shipping-tracking",
 		"TestOrdersShippingTrackingAPIDeductsOrderSourceWarehouseWithoutAllocation",
-		"SOURCE-WH:cust_147_processing",
+		"warehouse='cust_147_processing' AND source_batch_code='LEGACY-FP-7-454'",
 	} {
 		if !strings.Contains(orderAPITest, want) {
 			t.Fatalf("order_api_test.go missing shipment stock deduction coverage %q", want)

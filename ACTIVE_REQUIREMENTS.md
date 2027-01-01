@@ -1,3 +1,9 @@
+### PR-880-MANUAL-TRACKING
+
+- 分支 codex/manual-tracking-weight-0101，Van 验收。已接单待发货代发快递单在详情手工回填单号。
+- DEV-PR880-VIEW 恢复独立回填并保留权限及更正限制。DEV-PR880-STOCK 无库存代发的称重成品按同规格版本的实际可用克数出库。
+- 隔离库定向 Go 测试及子测试 19 项、常规 Go 测试 104 个包、Vue 测试 2,506 项、Vite 构建与 Chrome 模拟回填通过。见 orderapp-remote/docs/acceptance/2027-01-01-manual-tracking.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+
 ### PR-879-PROCESSING-SPEC-MULTI
 
 - 分支 codex/processing-spec-multi，Van 验收。代加工一条费用规则可勾选多项商品规格，发布后仍可统一维护。
