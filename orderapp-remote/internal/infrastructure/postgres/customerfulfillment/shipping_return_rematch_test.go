@@ -200,3 +200,50 @@ func TestShippingReturnWeightBackfillRejectsConflictsAndRollsBackWithoutAudit(t 
 		t.Fatalf("rematch failure left committed weight=%d %v", count, err)
 	}
 }
+
+func TestShippingReturnCustomerReuploadPreservesOtherCustomer(t *testing.T) {
+	f := newFulfillmentEditFixture(t)
+	ctx := context.Background()
+	r := sp.NewRepository(f.pool, f.schema)
+	if _, err := f.pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[1]s.customers(id,name) VALUES(601,'甲'),(602,'乙');
+		INSERT INTO %[1]s.orders(order_no,customer_id,order_date,receiver_name,receiver_phone)
+		VALUES ('AA',601,'2026-12-25','王甲','13800001111'),('BB',602,'2026-12-25','王乙','13800002222')`, f.schema)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := d.DefaultTemplate()
+	cfg.CarrierID = 1
+	rows := []d.Row{
+		{RowNo: 2, TrackingNo: "SF-A", Receiver: "王*", Phone: "138****1111", Status: "pending"},
+		{RowNo: 3, TrackingNo: "SF-B", Receiver: "王*", Phone: "138****2222", Status: "pending"},
+	}
+	scoped := r.ForShippingReturnCustomer(601)
+	b, err := scoped.ImportShippingReturn(ctx, "tester", "test.xlsx", "reupload", cfg, rows)
+	if err != nil || b.Pending != 1 || b.Total != 1 || b.Rows[0].TrackingNo != "SF-A" {
+		t.Fatalf("customer preview %+v %v", b, err)
+	}
+	all, err := r.ShippingReturnBatch(ctx, b.ID)
+	if err != nil || all.Pending != 2 {
+		t.Fatalf("factory preview %+v %v", all, err)
+	}
+	other := all.Rows[1].ID
+	if _, err = f.pool.Exec(ctx, fmt.Sprintf("UPDATE %s.shipping_return_rows SET result='保留提示' WHERE id=$1", f.schema), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = scoped.RematchShippingReturn(ctx, "tester", b.ID, []int64{other}); err == nil {
+		t.Error("accepted an explicit rematch outside the selected customer")
+	}
+	empty, err := r.ForShippingReturnCustomer(501).RematchShippingReturn(ctx, "tester", b.ID, nil)
+	if err != nil || empty.Total != 0 || len(empty.Rows) != 0 {
+		t.Fatalf("empty customer view must not fall back to factory: %+v %v", empty, err)
+	}
+	rows[0].SettlementWeightKG, rows[1].SettlementWeightKG = "1.200", "2.300"
+	replayed, err := scoped.ImportShippingReturn(ctx, "tester", "test.xlsx", "reupload", cfg, rows)
+	if err != nil || replayed.WeightBackfilled != 1 || replayed.Total != 1 || replayed.Rows[0].SettlementWeightKG != "1.200" {
+		t.Errorf("scoped reupload changed %d weights: %v", replayed.WeightBackfilled, err)
+	}
+	all, err = r.ShippingReturnBatch(ctx, b.ID)
+	if err != nil || len(all.Rows) != 2 || all.Rows[1].SettlementWeightKG != "" || !strings.Contains(all.Rows[1].Error, "保留提示") {
+		t.Fatalf("another customer's weight or previous failure was overwritten: %v", err)
+	}
+}

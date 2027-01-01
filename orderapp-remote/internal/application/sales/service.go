@@ -812,8 +812,9 @@ type FillShipmentTrackingCommand struct {
 }
 
 type FillShipmentTrackingByOrderNoCommand struct {
-	Actor string
-	Items []ShipmentTrackingByOrderNoItemCommand
+	CustomerID int64
+	Actor      string
+	Items      []ShipmentTrackingByOrderNoItemCommand
 }
 
 type FillOrderTrackingCommand struct {

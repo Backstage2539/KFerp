@@ -11,7 +11,7 @@ import (
 )
 
 func (o *returnOrder) scan(row pgx.Row) error {
-	return row.Scan(&o.id, &o.name, &o.phone, &o.version, &o.date, &o.number, &o.customer, &o.receiver, &o.receiverPhone, &o.correction)
+	return row.Scan(&o.id, &o.customerID, &o.name, &o.phone, &o.version, &o.date, &o.number, &o.customer, &o.receiver, &o.receiverPhone, &o.correction)
 }
 
 // Legacy customer contact fallback may suggest an order for manual review.
@@ -129,6 +129,11 @@ func (r Repository) matchShippingReturns(ctx context.Context, q progresspg.Queri
 				continue
 			}
 			byRow[id]++
+			// Count competing orders across the factory before narrowing the
+			// visible candidates. A hidden match must still prevent bulk shipping.
+			if r.returnCustomerID > 0 && o.customerID != r.returnCustomerID {
+				continue
+			}
 			v := item
 			v.ID, v.BatchID, v.OrderID, v.Version = id, bid, o.id, o.version
 			v.OrderNo, v.OrderDate, v.CustomerName = o.number, o.date, o.customer

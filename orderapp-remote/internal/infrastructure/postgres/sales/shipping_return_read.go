@@ -46,7 +46,9 @@ func (r Repository) finishReturnBatchTx(ctx context.Context, tx pgx.Tx, id int64
 		}
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT r.id,r.payload,r.status,COALESCE(o.id,0),COALESCE(o.order_no,''),COALESCE(to_char(o.order_date,'YYYY-MM-DD'),''),COALESCE(c.name,''),r.result,coalesce(o.receiver_name,''),coalesce(o.receiver_phone,'')
- FROM %[1]s.shipping_return_rows r LEFT JOIN %[1]s.orders o ON o.id=r.selected_order_id LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE r.batch_id=$1 ORDER BY r.id`, r.schema), id)
+ FROM %[1]s.shipping_return_rows r LEFT JOIN %[1]s.orders o ON o.id=r.selected_order_id LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE r.batch_id=$1
+ AND ($2::bigint=0 OR (r.status='applied' AND o.customer_id=$2) OR (r.status='pending' AND r.selected_order_id IS NULL))
+ ORDER BY r.id`, r.schema), id, r.returnCustomerID)
 	if err != nil {
 		return b, err
 	}
@@ -57,6 +59,10 @@ func (r Repository) finishReturnBatchTx(ctx context.Context, tx pgx.Tx, id int64
 		var status, no, date, customer, result string
 		if err = rows.Scan(&rid, &v, &status, &oid, &no, &date, &customer, &result, &v.OrderReceiver, &v.OrderPhone); err != nil {
 			return b, err
+		}
+		// Unmatched and skipped rows have no reliable customer attribution.
+		if r.returnCustomerID > 0 && status == "pending" && len(byRow[rid]) == 0 {
+			continue
 		}
 		v.ID, v.BatchID, v.Status = rid, id, status
 		v.OrderID, v.OrderNo, v.OrderDate, v.CustomerName = oid, no, date, customer

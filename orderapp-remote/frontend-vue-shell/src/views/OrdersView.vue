@@ -82,6 +82,10 @@
         <div>
           <h3>顺丰发货</h3>
           <p>订单生产完成、标记“无需生产”或进入“库存待发货”后，用订单列表选择框勾选并生成顺丰发货 Excel。上传成功后仅处理本次寄件列表。请先核对收件信息，再确认回填与发货。</p>
+          <p v-if="returnCustomerLabel">
+            <template v-if="returnTemplateID">寄件列表全厂共用，上传后将替换当前列表。这里只显示「{{ returnCustomerLabel }}」的候选和已回填订单。</template>
+            <template v-else>旧格式按备注中的订单号直接发货，只处理「{{ returnCustomerLabel }}」的订单。</template>
+          </p>
           <button class="secondary" type="button" @click="openShippingReturnManual">回传使用说明</button>
         </div>
         <div class="shipping-actions">
@@ -99,8 +103,7 @@
           <button class="primary" type="button" @click="generateShippingExcel" :disabled="shippingLoading || !selectedOrderIDs.length || !allSelectedOrdersShipReady">
             {{ shippingLoading ? '生成中' : `生成顺丰发货 Excel(${selectedShipReadyOrderIDs.length})` }}
           </button>
-          <span v-if="customerContextId" class="muted">批量回传寄件列表请切回工厂总览。</span>
-          <label v-else class="tracking-upload">
+          <label v-if="showReturnControls" class="tracking-upload">
             <span>回传 Excel</span>
             <select v-model="returnTemplateID" :disabled="trackingExcelLoading" aria-label="回传模板">
               <option value="">旧格式：按备注订单号直接发货</option>
@@ -108,7 +111,7 @@
             </select>
             <input ref="trackingExcelInput" type="file" accept=".xlsx,.xls" :disabled="trackingExcelLoading" @change="handleTrackingExcelFile" />
           </label>
-          <button v-if="!customerContextId" class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
+          <button v-if="showReturnControls" class="secondary" type="button" @click="uploadTrackingExcel" :disabled="!canManageShippingReturns || trackingExcelLoading || !trackingExcelFile">
             {{ trackingExcelLoading ? '处理中' : returnTemplateID ? '上传核对' : '上传并发货' }}
           </button>
         </div>
@@ -151,10 +154,11 @@
         </ul>
       </details>
       <ShippingReturnReview v-if="returnReview" :key="returnReview.id" :rows="returnReview.rows" :batch-id="returnReview.id"
+        :customer-context-id="customerContextId" :customer-label="returnCustomerLabel"
         :can-write="canManageShippingReturns" @close="returnReview = null" @finished="returnReviewFinished"
         @refresh="refreshReturnReview" @pick="openReturnPicker($event)" />
       <ShippingReturnPicker v-if="returnPicker" :rows="pickerRows" :batch-id="returnPicker.batchId" :order-id="returnPicker.id" :order-no="returnPicker.no"
-        :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" @stale="resetStaleReturn()" />
+        :customer-context-id="customerContextId" :can-write="canManageShippingReturns" @close="returnPicker = null" @saved="returnSelectionSaved" @stale="resetStaleReturn()" />
       <div v-if="shippingError" class="notice error">{{ shippingError }}</div>
       <div class="bulk-order-bar" v-show="!processingOnly">
         <button class="secondary" type="button" @click="openBatchStatus" :disabled="!selectedOrderIDs.length">批量修改状态（{{ selectedOrderIDs.length }}）</button>
@@ -564,7 +568,7 @@ import { receiptActorIdentity } from '../lib/order-receipt.js'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { apiGet, apiSend } from '../api/client'
 import { fetchProcessingProductionText } from '../api/order-details-copy.js'
-import { currentReturnRows, shippingReturnBatchMatches, shippingReturnUploadMessage } from '../lib/shipping-return-upload.js'
+import { currentReturnRows, shippingReturnBatchMatches, shippingReturnUploadMessage, shippingReturnURL } from '../lib/shipping-return-upload.js'
 import PaginationControls from '../components/PaginationControls.vue'
 import { combinedDocumentSelectionSummary, selectedOrdersShareSameCustomer } from '../lib/combined-order-documents'
 import { customerFulfillmentOrderFees } from '../lib/customer-fulfillment'
@@ -594,6 +598,7 @@ import SalesOrderView from './SalesOrderView.vue'
 const props = defineProps({
   viewParams: { type: Object, default: () => ({}) },
   workspaceMode: { type: String, default: '' },
+  viewContext: { type: Object, default: null },
   customerContextId: { type: [Number, String], default: 0 },
   customerContextLabel: { type: String, default: '' },
   customerAccountActor: { type: Boolean, default: false },
@@ -606,6 +611,15 @@ const canWriteInternalOrders = computed(() => {
     && Boolean(actorHasFullViewAccess(actor) || actor?.permissions?.includes('*') || actor?.permissions?.includes('orders.write'))
 })
 const canManageShippingReturns = canWriteInternalOrders
+const showReturnControls = computed(() => {
+  if (props.viewContext?.type === 'order') return false
+  if (!props.customerContextId && props.workspaceMode !== 'customer') return true
+  const id = Number(props.customerContextId)
+  return canManageShippingReturns.value && Number.isSafeInteger(id) && id > 0
+})
+const returnCustomerLabel = computed(() => props.customerContextId && showReturnControls.value
+  ? props.customerContextLabel || `客户 #${props.customerContextId}` : '')
+const returnURL = path => shippingReturnURL(path, props.customerContextId)
 const canReadProcessing = computed(() => {
   const actor = props.actor
   if (!actor || props.customerAccountActor || isCustomerAccountMode(actor)) return false
@@ -859,7 +873,8 @@ function applyUrlFilters() {
   filters.process_status_id = Number(params.get('process_status_id') || 0)
   filters.ship_ready = params.get('ship_ready') === '1'
   const batchID = Number(params.get('shipping_return_batch_id'))
-  if (!props.customerContextId && Number.isSafeInteger(batchID) && batchID > 0) {
+  const sameCustomer = !props.customerContextId || params.get('customer_id') === String(props.customerContextId)
+  if (showReturnControls.value && sameCustomer && Number.isSafeInteger(batchID) && batchID > 0) {
     returnBatchID.value = batchID
     onlyReturnMatches.value = true
   }
@@ -887,6 +902,7 @@ function buildUrl(nextPage) {
 }
 
 function updateBrowserUrl(nextPage) {
+  if (disposed) return
   const url = new URL(window.location.href)
   url.searchParams.set('view', 'orders')
   if (canReadProcessing.value) url.searchParams.set('order_kind', filters.order_kind)
@@ -1441,7 +1457,7 @@ async function refreshReturnReview() {
   trackingExcelLoading.value = true
   shippingError.value = ''
   try {
-    const data = await apiGet(`/api/orders/shipping-return-batches/${id}`)
+    const data = await apiGet(returnURL(`/api/orders/shipping-return-batches/${id}`))
     if (id !== activeReturnID.value) return
     if (staleReport(data, id)) return await resetStaleReturn()
     previewReturnBatch(data)
@@ -1499,7 +1515,7 @@ async function rematchShippingReturn() {
   trackingExcelLoading.value = true
   shippingError.value = ''
   try {
-    const data = await apiSend('/api/orders/shipping-return-rematch', { body:{ batch_id:id } })
+    const data = await apiSend(returnURL('/api/orders/shipping-return-rematch'), { body:{ batch_id:id } })
     if (id !== returnBatchID.value) return
     if (staleReport(data, id)) return await resetStaleReturn()
     previewReturnBatch(data)
@@ -1514,7 +1530,7 @@ async function rematchShippingReturn() {
 }
 
 async function uploadTrackingExcel() {
-  if (trackingExcelLoading.value) return
+  if (!canManageShippingReturns.value || !showReturnControls.value || trackingExcelLoading.value) return
   if (!trackingExcelFile.value) {
     shippingError.value = '请选择回传 Excel'
     return
@@ -1526,7 +1542,7 @@ async function uploadTrackingExcel() {
     const body = new FormData()
     body.append('file', trackingExcelFile.value)
     if (returnTemplateID.value) body.append('template_id', returnTemplateID.value)
-    const data = await apiSend('/api/orders/shipping-tracking-excel', { body })
+    const data = await apiSend(returnURL('/api/orders/shipping-tracking-excel'), { body })
     clearReturnSelection()
     trackingExcelFile.value = null
     if (trackingExcelInput.value) trackingExcelInput.value.value = ''
@@ -1590,7 +1606,10 @@ function applyOrderPage(data) {
 }
 
 let loadSequence = 0
+let disposed = false
 async function load(silent = false) {
+  // App remounts the order list on customer switches. A late upload must not reload the old list.
+  if (disposed) return
   inlineOrders.reset()
   production.value = null
   const token = ++loadSequence
@@ -1602,9 +1621,9 @@ async function load(silent = false) {
     })
     const batchID = returnBatchID.value
     const orders = apiGet(buildUrl(page.value))
-    const extras = Promise.allSettled(props.customerContextId ? [] : [
+    const extras = showReturnControls.value && Promise.allSettled([
       readReturnData('/api/orders/shipping-return-templates'),
-      batchID ? apiGet(`/api/orders/shipping-return-batches/${batchID}`) : readReturnData('/api/orders/shipping-return-candidates'),
+      batchID ? apiGet(returnURL(`/api/orders/shipping-return-batches/${batchID}`)) : readReturnData(returnURL('/api/orders/shipping-return-candidates')),
     ])
     const [ordersResult] = await Promise.allSettled([orders])
     if (token !== loadSequence) return
@@ -1613,7 +1632,7 @@ async function load(silent = false) {
       if (!silent) loading.value = false
     } else if (!batchID) throw ordersResult.reason
 
-    if (props.customerContextId) return
+    if (!extras) return
     const [templates, result] = await extras
     if (token !== loadSequence || batchID !== returnBatchID.value) return
     const data = result.value
@@ -1672,7 +1691,7 @@ watch(() => props.viewParams, async () => {
 async function refreshConfirmationOrder() { const id=activeOrderDetail.value?.id; await load(); if(id) await loadOrderDetail(id) }
 let stopConfirmationRefresh
 onConfirmationMount(() => { stopConfirmationRefresh=visibleOrderRefresh(() => loading.value || inlineDetail.id || production.value || returnPicker.value || returnReview.value || trackingExcelLoading.value ? undefined : load(true)) })
-onConfirmationUnmount(() => { loadSequence++; detailSequence++; inlineOrders.reset(); stopConfirmationRefresh?.() })
+onConfirmationUnmount(() => { disposed = true; loadSequence++; detailSequence++; inlineOrders.reset(); stopConfirmationRefresh?.() })
 </script>
 
 <style scoped>

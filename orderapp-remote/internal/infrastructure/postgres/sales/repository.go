@@ -31,6 +31,7 @@ import (
 
 type Repository struct {
 	applyingFinanceOrder int64 // Set only on the transaction-local review copy.
+	returnCustomerID     int64 // Request-local order scope for the shared shipping return file.
 	// Set only on the request-local copy used to read a scoped order catalog.
 	entryCustomerID          int64
 	entryPublicationIDs      []int64
