@@ -482,6 +482,99 @@ test('on-demand full editor shows its authorized pricing and submits quantity th
   }
 })
 
+test('PR880 可改单价的无库存代发单在详情直接回填，失败保留输入，成功重新读取发货状态和明细', async t => {
+  const { component } = await loadComponent('../views/OrdersView.vue')
+  const saved = { ...editData, fulfillment_mode: 'on_demand', confirmation_status: 'accepted', process_status: '待生产',
+    ship_status: '待发货', ship_tracking_no: '', shipping_return_managed: true, resolution_status: 'open' }
+  const writes = []
+  let complete
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const path = new URL(url).pathname
+    if (options.method === 'POST') {
+      writes.push({ path, body: JSON.parse(options.body) })
+      if (writes.length === 1) return response({ error: '备货未完成' }, 400)
+      if (writes.length === 2) return response({ updated: 0 })
+      await new Promise(resolve => { complete = resolve })
+      Object.assign(saved, { ship_tracking_no: 'SF-ONE\nSF-TWO', ship_status: '已发货', receiver_company: '发货后详情' })
+      return response({ updated: 1 })
+    }
+    if (path === '/api/orders') return response({ rows: [{ ...saved, receiver_company: undefined, items: undefined }] })
+    if (path.endsWith('/detail')) return response({ edit_data: { ...saved } })
+    if (path.endsWith('/fulfillment')) return response({ ...context, fulfillment_mode: 'on_demand', price_only: true })
+    return response({ rows: [], profiles: [] })
+  })
+  const app = createApp(component, writer)
+  app.config.warnHandler = () => {}
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  app.mount('#app')
+  await flush()
+  button(saved.order_no).click()
+  await flush()
+  const drawer = document.querySelector('.order-detail-drawer')
+  const input = drawer.querySelector('.tracking-fill textarea')
+  assert.ok(input, '整单可编辑时仍应提供独立快递单号输入框')
+  assert.match(drawer.querySelector('.tracking-fill').textContent, /发货.*扣/)
+  const submit = button('回填', drawer)
+  assert.ok(submit.disabled)
+  input.value = 'SF-ONE，SF-TWO，SF-ONE'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  submit.click()
+  await flush()
+  assert.match(drawer.textContent, /备货未完成/)
+  assert.equal(input.value, 'SF-ONE，SF-TWO，SF-ONE')
+  submit.click()
+  await flush()
+  assert.match(drawer.textContent, /未回填|未更新/)
+  assert.doesNotMatch(drawer.textContent, /已发货/)
+  submit.click()
+  submit.click()
+  await flush()
+  assert.ok(input.disabled && submit.disabled)
+  assert.deepEqual(writes, Array(3).fill({ path: '/api/orders/117/shipping-tracking', body: { tracking_no: 'SF-ONE\nSF-TWO' } }))
+  complete()
+  await flush()
+  assert.equal(drawer.querySelector('.tracking-fill'), null)
+  assert.match(drawer.querySelector('.tracking-preview').textContent, /SF-ONE\s+SF-TWO/)
+  assert.match(drawer.textContent, /发货后详情/)
+  assert.match(drawer.querySelector('.order-summary').textContent, /已发货/)
+  assert.match(document.querySelector('.status-stack').textContent, /已发货/)
+})
+
+test('PR880 库存代发详情只为内部可写、正常履约的已接单快递单提供手动回填', async t => {
+  const { component } = await loadComponent('../views/OrdersView.vue')
+  const saved = { ...editData, confirmation_status: 'accepted', ship_status: '待发货', resolution_status: 'open' }
+  const rows = [{}, { confirmation_required: true }, { ship_status: '未发货' }, { fulfillment_paused: true },
+    { resolution_status: 'closed' }, { confirmation_status: 'pending' }, { ship_status: '部分发货', can_edit: false },
+    { confirmation_required: true, confirmation_status: 'pending' }, { is_void: true }, { ship_method: 'local_delivery' }, { ship_method: 'pickup' },
+    { ship_method: 'self_pickup' }, { delivery_mode: 'customer_stock' }, { fulfillment_mode: '', portal_service_code: 'product_order' }]
+    .map((patch, i) => ({ ...saved, ...patch, id: i + 1, order_no: 'SO-TEST-' + i }))
+  t.mock.method(globalThis, 'fetch', async url => {
+    const path = new URL(url).pathname
+    if (path === '/api/orders') return response({ rows })
+    if (path.endsWith('/detail')) return response({ edit_data: rows[Number(path.split('/')[3]) - 1] })
+    if (path.endsWith('/fulfillment')) return response(context)
+    return response({ rows: [], profiles: [] })
+  })
+  for (const props of [writer, { actor: { permissions: ['orders.read'] } }, { ...writer, customerAccountActor: true }]) {
+    const app = createApp(component, props)
+    app.config.warnHandler = () => {}
+    try {
+      app.mount('#app')
+      await flush()
+      for (const row of props === writer ? rows : rows.slice(0, 1)) {
+        button(row.order_no).click()
+        await flush()
+        assert.equal(Boolean(button('回填')), props === writer && row.id <= 3, row.order_no)
+        button('关闭', document.querySelector('.drawer-head')).click()
+        await flush()
+      }
+    } finally {
+      app.unmount()
+    }
+  }
+})
+
 test('无库存代发生产完成待发货时只改原行单价，核算与保存使用相同商品和数量', async t => {
   const { component } = await loadComponent('../views/OrdersView.vue')
   const original = globalThis.fetch, writes = [], errors = []
