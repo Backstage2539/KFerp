@@ -84,6 +84,13 @@ let retryAppend = false
 let sequence = 0
 let returningOrderID = 0
 let loadedToken = session.token
+let paymentEditing = false
+let refreshDeferred = false
+
+function onPaymentEditing(active: boolean) {
+  paymentEditing = active
+  if (!active && refreshDeferred) void load()
+}
 
 async function load(append = false) {
   if (append && (loading.value || !hasNext.value || q.value.trim() !== activeQuery)) return
@@ -92,6 +99,8 @@ async function load(append = false) {
   const token = session.token
   rememberEmployeeOrderListQuery(query, session.employeeID)
   if (!append) {
+    paymentEditing = false
+    refreshDeferred = false
     nextCursor.value = ''
     hasNext.value = false
     rows.value = []
@@ -121,7 +130,8 @@ async function load(append = false) {
 
 async function refreshRow(id: number) {
   // Only the server can tell whether an edited order still matches recipient, amount and status filters.
-  if (activeQuery || filtered.value) return load()
+  if (activeQuery || filtered.value || (refreshDeferred && rows.value.some(row => row.customer_history_only))) return load()
+  refreshDeferred = false
   const requestSequence = sequence
   const token = session.token
   try {
@@ -173,6 +183,10 @@ onShow(() => {
     rows.value = []
     hasNext.value = false
     returningOrderID = 0
+  } else if (paymentEditing) {
+    // Returning from the camera, album or preview must not unmount the row holding the draft.
+    refreshDeferred = true
+    return
   }
   const id = returningOrderID
   returningOrderID = 0
@@ -222,7 +236,7 @@ onShow(() => { void refreshMiniappShareMenu() })
           <text class="meta">{{ row.order_date }} · {{ employeeOrderProgressLabel(row) }}</text>
           <text class="open-hint">查看完整订单 ›</text>
         </navigator>
-        <EmployeeOrderListStatus :order="row" @changed="refreshRow" />
+        <EmployeeOrderListStatus :order="row" @payment-editing="onPaymentEditing" @changed="refreshRow" />
         <view class="payment-row">
           <EmployeePaymentSummary :order="row" />
           <EmployeeVoucherPreview class="voucher-link" v-if="!row.customer_history_only && row.has_payment_voucher" :order-id="row.id" />
