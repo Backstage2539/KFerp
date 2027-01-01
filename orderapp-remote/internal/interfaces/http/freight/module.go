@@ -81,6 +81,21 @@ func RegisterRoutes(e *echo.Echo, pool *pgxpool.Pool, schema string, quoter Quot
 		return v, nil
 	}
 	actor := support.ActorOf
+	manualFreight := func(confirm bool) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			var in repo.ManualFreightInput
+			if err := c.Bind(&in); err != nil {
+				return fail(c, fmt.Errorf("请核对运单和金额，实际运费最多保留两位小数"))
+			}
+			result, err := r.ManualFreight(c.Request().Context(), in, confirm, actor(c))
+			if err != nil {
+				return fail(c, err)
+			}
+			return c.JSON(http.StatusOK, result)
+		}
+	}
+	e.POST("/api/settings/logistics/manual-freight/preview", manualFreight(false))
+	e.POST("/api/settings/logistics/manual-freight/confirm", manualFreight(true))
 	e.GET("/api/settings/logistics/shipping-templates/:id/versions", func(c echo.Context) error {
 		tid, err := id(c, "id")
 		if err != nil {

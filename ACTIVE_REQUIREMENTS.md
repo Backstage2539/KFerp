@@ -1,3 +1,9 @@
+### PR-883-MANUAL-FREIGHT
+
+- 分支 codex/manual-freight-0101，Van 验收。快递单在订单详情按运单手填实际运费，核对附加费与应收后确认。
+- DEV-PR883-FEE 复用实际运费入账规则，按订单、客户和运单校验首录，防止重复入账。DEV-PR883-VIEW 订单详情预览、确认和回显。
+- 已通过 31 项运费定向验证（含隔离 PostgreSQL、HTTP 和子测试）、104 个 Go 测试包、2,527 项 Vue 测试、Vite 构建及本地 Chrome 双宽度模拟。目标为开发环境 ERP，保留小程序，待 Van 验收。命令及手册见 orderapp-remote/docs/acceptance/2027-01-01-manual-freight.md。
+
 ### PR-882-CUSTOMER-RETURN-RECENTS
 
 - 分支 codex/customer-return-recents-0101，Van 验收。员工按最近选择切换客户，在当前客户下回传寄件列表。

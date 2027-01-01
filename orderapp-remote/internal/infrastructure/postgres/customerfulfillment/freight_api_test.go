@@ -22,8 +22,8 @@ import (
 func TestFreightThreeSceneAPIAndPolicyIsolation(t *testing.T) {
 	pool, schema := newMiniDirectShipTestDB(t)
 	ctx := context.Background()
-	seedMiniDirectShipStock(t, pool, schema)
-	seedManualFreightWeight(t, pool, schema, 911, 1000)
+	seedMiniDirectShipCanonicalStock(t, pool, schema)
+	items := []app.FulfillmentFeeItem{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}
 	if _, e := pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.logistics_companies(id,name,active)VALUES(705,'PR705独立物流',true);INSERT INTO %s.logistics_products(id,company_id,name,active)VALUES(705,705,'PR705物流产品',true)`, schema, schema)); e != nil {
 		t.Fatal(e)
 	}
@@ -51,10 +51,10 @@ func TestFreightThreeSceneAPIAndPolicyIsolation(t *testing.T) {
 		call(http.MethodPut, "/api/customer-fulfillment/501/shipping-policies/"+scene, map[string]any{"template_id": saved.ID, "surcharge_cents": 1000, "expected_revision": 0}, 200)
 	}
 	// Other customer has no configuration and cannot inherit a policy.
-	call(http.MethodPost, "/api/customer-fulfillment/502/freight/preview", map[string]any{"province": "云南省", "items": []map[string]any{{"product_id": 911, "qty": 1}}}, 400)
+	call(http.MethodPost, "/api/customer-fulfillment/502/freight/preview", map[string]any{"province": "云南省", "items": items}, 400)
 	call(http.MethodPut, "/api/customer-fulfillment/501/settings", map[string]any{"expected_revision": 0, "modes": []map[string]any{{"mode": "stock", "enabled": true, "warehouse_code": "DEV-E2E-A1", "fee_configured": true, "fixed_fee_cents": 300, "shipping_template_id": saved.ID}, {"mode": "on_demand", "enabled": true, "fee_configured": true, "fixed_fee_cents": 300, "shipping_template_id": saved.ID}}}, 200)
 	var sale domain.Snapshot
-	json.Unmarshal(call(http.MethodPost, "/api/customer-fulfillment/501/freight/preview", map[string]any{"fulfillment_mode": "stock", "province": "云南", "items": []map[string]any{{"product_id": 911, "qty": 1}}}, 200), &sale)
+	json.Unmarshal(call(http.MethodPost, "/api/customer-fulfillment/501/freight/preview", map[string]any{"fulfillment_mode": "stock", "province": "云南", "items": items}, 200), &sale)
 	if sale.Policy.Scene != "sale" || sale.EstimatedTotalCents != 2000 || sale.CurrentReceivableCents != 0 {
 		t.Fatal(sale)
 	}
@@ -62,7 +62,7 @@ func TestFreightThreeSceneAPIAndPolicyIsolation(t *testing.T) {
 	// freight snapshots are signed, including the district-specific rule.
 	for _, mode := range []string{"stock", "on_demand"} {
 		body := func(city, district string) map[string]any {
-			return map[string]any{"fulfillment_mode": mode, "province": "云南省", "city": city, "district": district, "items": []map[string]any{{"product_id": 911, "qty": 1}}}
+			return map[string]any{"fulfillment_mode": mode, "province": "云南省", "city": city, "district": district, "items": items}
 		}
 		var legacy, canonical app.FulfillmentFeeQuote
 		if err := json.Unmarshal(call(http.MethodPost, "/api/customer-fulfillment/501/fees/preview", body("大理市", "大理古城"), 200), &legacy); err != nil {
@@ -78,18 +78,18 @@ func TestFreightThreeSceneAPIAndPolicyIsolation(t *testing.T) {
 	}
 	for _, scene := range []string{"stock", "on_demand"} {
 		var q app.FulfillmentFeeQuote
-		json.Unmarshal(call(http.MethodPost, "/api/customer-fulfillment/501/fees/preview", map[string]any{"fulfillment_mode": scene, "province": "云南", "items": []map[string]any{{"product_id": 911, "qty": 1}}}, 200), &q)
+		json.Unmarshal(call(http.MethodPost, "/api/customer-fulfillment/501/fees/preview", map[string]any{"fulfillment_mode": scene, "province": "云南", "items": items}, 200), &q)
 		if q.ServiceFeeCents != 300 || q.ShippingFeeCents != 0 || q.Freight == nil || q.Freight.EstimatedTotalCents != 2000 {
 			t.Fatal(q)
 		}
 	}
 	// No client may bypass order protocol confirmation or forge surcharge/free shipping.
-	_, err := svc.SubmitMiniDirectShip(ctx, app.MiniDirectShipCommand{CustomerID: 501, FulfillmentMode: "stock", RecipientName: "测试", RecipientPhone: "13800000000", Province: "云南", DetailAddress: "独立验收路", Items: []app.MiniDirectShipItemCommand{{ProductID: 911, SpecG: 1000, Qty: 1}}, IdempotencyKey: "freight-old-client"})
+	_, err := svc.SubmitMiniDirectShip(ctx, app.MiniDirectShipCommand{CustomerID: 501, FulfillmentMode: "stock", RecipientName: "测试", RecipientPhone: "13800000000", Province: "云南", DetailAddress: "独立验收路", Items: []app.MiniDirectShipItemCommand{{ProductID: 911, BomSpecID: 9111, BomVariantID: 9112, Qty: 1}}, IdempotencyKey: "freight-old-client"})
 	if err == nil || !strings.Contains(err.Error(), "更新客户端") {
 		t.Fatal("old client", err)
 	}
 	zero := int64(0)
-	_, err = r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: "stock", Province: "云南", Items: []app.FulfillmentFeeItem{{ProductID: 911, Qty: 1}}, FreightOverride: &domain.Override{SurchargeCents: &zero, Reason: "customer forged"}})
+	_, err = r.QuoteFulfillmentFees(ctx, app.FulfillmentFeeQuoteCommand{CustomerID: 501, FulfillmentMode: "stock", Province: "云南", Items: items, FreightOverride: &domain.Override{SurchargeCents: &zero, Reason: "customer forged"}})
 	if err == nil {
 		t.Fatal("customer override accepted")
 	}

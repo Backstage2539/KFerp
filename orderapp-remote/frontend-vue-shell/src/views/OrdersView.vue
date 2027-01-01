@@ -414,13 +414,19 @@
               <span>快递单号（可多个）</span>
               <small v-if="pendingDirectShip">回填会确认发货，并按订单扣减库存。请核对单号后再提交。</small>
               <div class="tracking-fill-row">
-                <textarea v-model.trim="drawerTrackingNo" :disabled="drawerTrackingSaving" rows="2" placeholder="多个单号可用换行、逗号或分号分隔" />
-                <button class="primary" type="button" @click="fillOrderTracking" :disabled="drawerTrackingSaving || !!dateDraft || !trackingInputSummary(drawerTrackingNo)">
+                <textarea v-model.trim="drawerTrackingNo" :disabled="drawerTrackingSaving || manualFreight?.saving" rows="2" placeholder="多个单号可用换行、逗号或分号分隔" />
+                <button class="primary" type="button" @click="fillOrderTracking" :disabled="detailBusy || !!dateDraft || !trackingInputSummary(drawerTrackingNo)">
                   {{ drawerTrackingSaving ? '回填中' : '回填' }}
                 </button>
               </div>
             </label>
-            <OrderShippingCorrection ref="shippingCorrectionPanel" v-if="canCorrectShipping && !dateDraft && !dateSaving" :key="activeOrderDetail.id"
+            <template v-if="manualFreightSource">
+              <p v-if="!manualFreightSource.tracking_no" class="list-help">本单有多票运单，暂不支持手动填写实际运费。</p>
+              <OrderManualFreight v-else ref="manualFreight" :source="manualFreightSource"
+                :key="[receiptIdentity, manualFreightSource.order_id, manualFreightSource.customer_id, manualFreightSource.tracking_no].join('/')"
+                :actual-cents="activeOrderDetail.freight?.actual_cost_cents" @saved="manualFreightSaved" />
+            </template>
+            <OrderShippingCorrection ref="shippingCorrectionPanel" v-if="canCorrectShipping && !dateDraft && !dateSaving && !manualFreight?.saving" :key="activeOrderDetail.id"
               :order-id="Number(activeOrderDetail.id)" :can-select="hasCorrectionCandidates(activeOrderDetail)"
               @saved="shippingCorrectionSaved" @pick="openReturnPicker(activeOrderDetail)" />
           </section>
@@ -547,6 +553,7 @@
 <script setup>
 import ProductionReturnLink from '../components/ProductionReturnLink.vue'
 import ShippingReturnReview from '../components/ShippingReturnReview.vue'
+import OrderManualFreight from '../components/OrderManualFreight.vue'
 import OrderShippingCorrection from '../components/OrderShippingCorrection.vue'
 import ShippingReturnPicker from '../components/ShippingReturnPicker.vue'
 import OrderBatchStatusDialog from '../components/OrderBatchStatusDialog.vue'
@@ -583,6 +590,7 @@ import { formatTrackingSummary, isOrderShipReady, trackingInputSummary, normaliz
 import { orderTypeLabels, shouldToggleOrderRow, createOrderInlineDetails } from '../lib/order-list-inline'
 import { orderListScopeForRequest } from '../lib/order-scope'
 import { actorHasFullViewAccess, isCustomerAccountMode } from '../lib/menu-permissions.js'
+import { isCustomerAccountActor } from '../lib/workspace-mode.js'
 import { normalizePageSize, paginationFromApi } from '../lib/pagination'
 import { replaceHistoryURL } from '../lib/url-state'
 import DeliveryNoteView from './DeliveryNoteView.vue'
@@ -739,14 +747,31 @@ const dateDraft = ref(null)
 const dateSaving = ref(false)
 const dateError = ref('')
 const savedDate = ref('')
-const detailBusy = computed(() => dateSaving.value || drawerTrackingSaving.value || shippingCorrectionPanel.value?.saving)
+const manualFreight = ref(null)
+const manualFreightSource = computed(() => {
+  const { actor, customerAccountActor, customerContextId } = props
+  const row = activeOrderDetail.value
+  if (!row || !actor || customerAccountActor || isCustomerAccountMode(actor) || isCustomerAccountActor(actor) ||
+      !(actorHasFullViewAccess(actor) || actor.permissions?.includes('*') || actor.permissions?.includes('settings.write'))) return null
+  if (!courierOrder.value || row.is_void || row.ship_status !== '已发货' || row.fulfillment_paused ||
+      ((row.confirmation_required || row.confirmation_status) && row.confirmation_status !== 'accepted')) return null
+  if (editorOpen.value || dateDraft.value || dateSaving.value || shippingCorrectionPanel.value?.open || drawerTrackingSaving.value) return null
+  const orderID = Number(row.id), customerID = Number(row.customer_id)
+  const scope = Number(customerContextId || filters.customer_id)
+  if (!Number.isSafeInteger(orderID) || orderID <= 0 || !Number.isSafeInteger(customerID) || customerID <= 0 ||
+      (scope && customerID !== scope)) return null
+  const tickets = normalizeTrackingInput(row.ship_tracking_no)
+  if (!tickets.length || (showTrackingFill.value && trackingInputSummary(drawerTrackingNo.value) !== tickets.join('\n'))) return null
+  return { order_id: orderID, customer_id: customerID, tracking_no: tickets.length === 1 ? tickets[0] : '' }
+})
+const detailBusy = computed(() => dateSaving.value || drawerTrackingSaving.value || shippingCorrectionPanel.value?.saving || manualFreight.value?.saving)
 function canRequestDateEdit(row) {
   if (!row || !canWriteInternalOrders.value || row.is_void || row.confirmation_required || row.fulfillment_paused
       || (row.resolution_status && row.resolution_status !== 'open') || (row.confirmation_status && row.confirmation_status !== 'accepted')) return false
   const review = paymentReview(row)
   return !review.checked && !review.pendingCorrection
 }
-const canEditDate = computed(() => !editorOpen.value && !shippingCorrectionPanel.value?.open && !drawerTrackingSaving.value
+const canEditDate = computed(() => !editorOpen.value && !shippingCorrectionPanel.value?.open && !drawerTrackingSaving.value && !manualFreight.value?.saving
   && !!activeOrderDetail.value?.edit_revision && canRequestDateEdit(activeOrderDetail.value))
 
 function beginDateEdit() {
@@ -1480,6 +1505,15 @@ function openReturnPicker(order) {
   if (!activeReturnID.value || trackingExcelLoading.value) return
   returnReview.value = null
   returnPicker.value = { id: Number(order.order_id || order.id), no: order.order_no, batchId: activeReturnID.value }
+}
+
+async function manualFreightSaved({ order_id, customer_id, tracking_no }) {
+  editorFeeSummary.value = null
+  await load()
+  const source = manualFreightSource.value
+  if (!disposed && source?.order_id === order_id && source.customer_id === customer_id && source.tracking_no === tracking_no) {
+    await loadOrderDetail(order_id)
+  }
 }
 
 async function shippingCorrectionSaved({ orderId, removed, selected }) {
