@@ -3083,3 +3083,82 @@ test('合并账单预览及提交遇到冲突后清空勾选，网络重试沿�
   assert.equal(button('合并账单'), undefined)
   assert.equal(select(), null)
 })
+
+test('未出账库存代发按加工主单互相定位，多批次展开核对并保留原勾选', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const source = { request_no: 'PJ-5', batch_no: 'PJ-6', batch_code: 'FP-502', product_name: '日晒', spec: '227g袋装', quantity: '20', unit: '袋' }
+  const fee = {
+    id: 'shipping', source_type: 'customer_fee_item', source_no: 'SF-1', charge_type: 'shipping', due_cents: 1250,
+    detail: { order_id: 9, order_no: 'SO-9', fulfillment_mode: 'stock', cargo: [{ name: '日晒', spec: '227g袋装' }] },
+    processing_sources: [
+      source, { ...source, batch_code: 'FP-503', tracking_no: 'SF-2', quantity: '2' },
+      { ...source, request_no: 'PJ-7', batch_no: '', batch_code: 'FP-504' },
+      { ...source, request_no: '', batch_no: '', batch_code: 'FP-999' },
+    ],
+  }
+  const work = {
+    id: 'work', source_type: 'processing_work_order', charge_type: 'processing_work', source_no: 'PJ-5',
+    processing_items: [{ source_id: 2, processing: { product_name: '日晒', work_order_no: 'WO-2', batch_no: 'PJ-6' } }],
+  }
+  const opened = []
+  const selected = new Map([[fee.id, fee]])
+  const lines = ref([fee, { ...fee, id: 'service', charge_type: 'direct_ship_service', source_no: 'SO-9', due_cents: 100 }, work])
+  const mode = ref('unbilled')
+  const app = createApp({ render: () => h(component, {
+    mode: mode.value, lines: lines.value, selected, chargeTypeLabel: type => type,
+    onOpenOrder: order => opened.push(order.id), onSelectOrder: () => assert.fail('定位未出账明细不应改变勾选'),
+  }, { select: () => h('input', { type: 'checkbox' }) }) })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  const [order, processing] = document.querySelector('.billing-table').tBodies
+  assert.match(order.textContent, /SO-9.*代加工.*PJ-5.*PJ-7/)
+  assert.equal(order.textContent.split('PJ-5').length, 2)
+  assert.doesNotMatch(order.textContent, /PJ-6|FP-502/)
+  assert.ok(order.querySelector('input').indeterminate)
+  assert.equal(button('PJ-7'), undefined, '未在本页的加工单保留单号，不提供空跳转')
+  button('PJ-5').click()
+  await flush()
+  assert.equal(order.rows.length, 1)
+  assert.match(processing.textContent, /本页代发.*SO-9.*WO-2/)
+  assert.equal(document.activeElement, processing.querySelector('button[aria-expanded=true]'))
+  const back = [...processing.querySelectorAll('button')].find(b => b.textContent === 'SO-9')
+  back.click()
+  await flush()
+  assert.equal(document.activeElement, order.querySelector('button[aria-expanded=true]'))
+  assert.ok(processing.querySelector('button[aria-expanded=true]'))
+  assert.ok(order.querySelector('input').indeterminate)
+  assert.deepEqual(opened, [])
+  const details = order.querySelector('.line-detail').textContent
+  for (const label of ['PJ-5', 'PJ-6', 'FP-502', '日晒', '227g袋装', '20袋', 'FP-503', 'SF-2', '2袋', 'PJ-7', 'FP-504', '未追溯到代加工单', 'FP-999']) {
+    assert.ok(details.includes(label), label)
+  }
+  assert.equal(details.split('FP-502').length, 2)
+  order.querySelector('[aria-label="查看原订单 SO-9"]').click()
+  assert.deepEqual(opened, [9])
+  const otherFee = { ...fee, id: 'other', detail: { ...fee.detail, order_id: 10, order_no: 'SO-10' } }
+  lines.value = [fee, work, otherFee, { ...work, id: 'review', confirmation_status: 'needs_review' }]
+  await nextTick()
+  assert.match(processing.textContent, /本页代发.*SO-9.*等 2 单/)
+  assert.doesNotMatch(processing.textContent, /SO-10/)
+  button('PJ-5').click()
+  await flush()
+  assert.equal(document.querySelectorAll('.billing-table button[aria-expanded=true]').length, 2)
+  assert.match(processing.textContent, /本页代发.*SO-9.*SO-10/)
+  processing.querySelector('[aria-label="定位本页代发单 SO-10"]').click()
+  await flush()
+  assert.equal(order.rows.length, 1)
+  assert.equal(document.activeElement.closest('tbody'), document.querySelector('.billing-table').tBodies[2])
+  lines.value = [fee]
+  await nextTick()
+  assert.equal(button('PJ-5'), undefined)
+  assert.match(order.textContent, /代加工.*PJ-5/)
+  for (const value of ['preview', 'issued']) {
+    mode.value = value
+    await nextTick()
+    if (value === 'issued') {
+      button('展开').click()
+      await nextTick()
+    }
+    assert.doesNotMatch(document.querySelector('.billing-table').textContent, /PJ-5|FP-502|20袋/)
+  }
+})

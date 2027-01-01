@@ -47,6 +47,14 @@
               <span v-if="selections.get(line)?.indeterminate" class="fee-count partial">已选 {{ selections.get(line).count }}/{{ line.orderItems.length }}</span>
               <span v-else class="fee-count">{{ line.orderItems.length }} 项</span>
             </div>
+            <small v-if="links.requests.has(index)" class="related-orders">
+              代加工
+              <template v-for="number in links.requests.get(index)" :key="number">
+                <button v-if="links.processing.has(number)" type="button" :aria-label="'定位本页代加工单 ' + number"
+                  @click="showRelated(links.processing.get(number))">{{ number }}</button>
+                <span v-else>{{ number }}</span>
+              </template>
+            </small>
             <small v-if="mode === 'unbilled' && !expanded.has(line)">{{ feeNames(line) }}</small>
           </td>
           <td v-if="!line.orderItems" data-label="费用类型" class="charge">
@@ -69,6 +77,13 @@
             <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing' && !financeOnly" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
             <button v-else-if="linkedOrder(line)" type="button" @click="$emit('open-order', { id: linkedOrder(line) })">{{ sourceNumber(line) }}</button>
             <span v-else>{{ sourceNumber(line) }}</span>
+            <small v-if="line.processing_items?.length && links.orders.has(line.source_no)" class="related-orders">
+              本页代发
+              <button v-for="position in links.orders.get(line.source_no).slice(0, expanded.has(line) ? undefined : 1)"
+                :key="position" type="button" :aria-label="'定位本页代发单 ' + displayLines[position].source_no"
+                @click="showRelated([position])">{{ displayLines[position].source_no }}</button>
+              <span v-if="!expanded.has(line) && links.orders.get(line.source_no).length > 1">等 {{ links.orders.get(line.source_no).length }} 单</span>
+            </small>
             <small v-if="showBillSource && line.source_settlement_no">来源 {{ line.source_settlement_no }}</small>
             <small v-if="mode === 'unbilled' && !line.processing_items?.length && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
           </td>
@@ -97,7 +112,7 @@
             <td data-label="本次出账" class="amount balance">{{ moneyFromCents(line.amount_cents) }}</td>
           </template>
           <td v-if="mode !== 'preview'" class="disclosure">
-            <button v-if="canExpand(line)" type="button"
+            <button v-if="canExpand(line)" type="button" :id="`${detailId}-toggle-${index}`"
               :aria-expanded="expanded.has(line)" :aria-controls="expanded.has(line) ? `${detailId}-${index}` : undefined"
               :aria-label="`${expanded.has(line) ? '收起' : '展开'}${sourceNumber(line)} ${line.orderItems ? '费用' : line.description || chargeTypeLabel(line.charge_type)}明细`"
               @click="toggleDetail(line)">{{ expanded.has(line) ? '收起' : '展开' }}</button>
@@ -144,6 +159,16 @@
               <div v-for="(item, i) in dispatchCargo(line.detail)" :key="i" class="product">
                 <span>{{ item.name || '未记录' }}</span>
                 <span v-if="!item.spec || !item.name?.includes(item.spec)">{{ item.spec || '规格未记录' }}</span>
+              </div>
+            </div>
+            <div v-if="mode === 'unbilled' && line.processing_sources?.length" class="order-cargo">
+              <strong>实际出库来源</strong>
+              <div v-for="(source, i) in line.processing_sources" :key="i" class="product dispatch-batch">
+                <strong>{{ source.request_no ? '代加工 ' + source.request_no : '未追溯到代加工单' }}</strong>
+                <span>{{ processingOutputLabel({ ...source, spec_name: source.spec }) }}</span>
+                <span v-if="source.batch_no">生产子单 {{ source.batch_no }}</span>
+                <span v-if="source.batch_code">库存批次 {{ source.batch_code }}</span>
+                <span v-if="source.tracking_no">运单号 {{ source.tracking_no }}</span>
               </div>
             </div>
           </td>
@@ -226,7 +251,7 @@
 import BillingServiceFeeBasis from './BillingServiceFeeBasis.vue'
 import ProcessingStageList from './ProcessingStageList.vue'
 import { finishedOutputs, processingOutputLabel, processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
-import { computed, reactive, useId, watch } from 'vue'
+import { computed, nextTick, reactive, useId, watch } from 'vue'
 import { shouldToggleOrderRow } from '../lib/order-list-inline.js'
 import { basisLabel } from '../lib/processing-fee-basis.js'
 import { groupBillingOrderLines, isSelectableBillingRow, moneyFromCents, pageSelectionState } from '../lib/customer-billing.js'
@@ -248,6 +273,25 @@ defineEmits(['select-order', 'open-order', 'open-processing','preview-work','edi
 const issuedReceivedLabel = computed(() => props.mergedSource ? '合并时已收' : '出账后已收')
 const issuedDueLabel = computed(() => props.mergedSource ? '合并时未收' : '当前未收')
 const displayLines = computed(() => props.mode === 'issued' ? props.lines : groupBillingOrderLines(props.lines))
+// A PJ may have separate rows for priced work and work awaiting review.
+// Keep off-page numbers visible without inferring a target from product names.
+const links = computed(() => {
+  const requests = new Map(), processing = new Map(), orders = new Map()
+  if (props.mode === 'unbilled') displayLines.value.forEach((line, index) => {
+    if (line.processing_items?.length && line.source_no) {
+      if (!processing.has(line.source_no)) processing.set(line.source_no, [])
+      processing.get(line.source_no).push(index)
+    }
+    if (!line.orderItems || !line.processing_sources?.length) return
+    const numbers = new Set(line.processing_sources.map(source => source.request_no).filter(Boolean))
+    if (numbers.size) requests.set(index, numbers)
+    for (const number of numbers) {
+      if (!orders.has(number)) orders.set(number, [])
+      orders.get(number).push(index)
+    }
+  })
+  return { requests, processing, orders }
+})
 const expandable = computed(() => displayLines.value.filter(canExpand))
 const selections = computed(() => {
   const states = new Map()
@@ -301,6 +345,16 @@ watch(() => props.lines, lines => {
 function toggleDetail(line) {
   if (expanded.has(line)) expanded.delete(line)
   else expanded.add(line)
+}
+
+async function showRelated(positions) {
+  const page = displayLines.value
+  for (const index of positions) expanded.add(page[index])
+  await nextTick()
+  if (page !== displayLines.value) return
+  const toggle = document.getElementById(`${detailId}-toggle-${positions[0]}`)
+  toggle?.focus({ preventScroll: true })
+  toggle?.closest('tr')?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function serviceFee(line) {
@@ -560,6 +614,15 @@ th {
 .order-number > div { flex-wrap: wrap; gap: 3px 9px; }
 .order-number button { font-weight: 600; font-size: 15px; }
 .order-number small { margin-top: 2px; }
+.unbilled-table .related-orders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  align-items: baseline;
+}
+.related-orders button { font-size: inherit; font-weight: 550; text-decoration: underline dotted; text-underline-offset: 3px; }
+.dispatch-batch span { text-wrap: pretty; }
+.order-cargo .dispatch-batch + .dispatch-batch { border-top: 1px dashed #d7e2dd; padding-top: 5px; margin-top: 5px; }
 .fee-count { font-size: 12px; border-radius: 4px; background: #f1f5f4; color: #586e77; padding: 1px 6px; }
 .fee-count.partial, .order-summary:not(:last-child) .fee-count { background: #dcefe5; color: #106b43; }
 .order-summary .balance { font-size: 16px; }

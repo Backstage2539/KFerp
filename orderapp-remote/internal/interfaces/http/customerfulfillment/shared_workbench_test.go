@@ -127,7 +127,8 @@ func TestUnbilledDripRowsRequireFinancialAccessAndBoundCustomer(t *testing.T) {
 	}{
 		{"/api/customer-fulfillment/149/billing/unbilled", []string{"stock.read"}, true, false, 200},
 		{"/api/customer-fulfillment/149/billing/unbilled", []string{"finance.read"}, true, true, 200},
-		{"/api/customer-processing/portal/fulfillment/billing/unbilled?customer_id=999", nil, true, true, 200},
+		{"/api/customer-fulfillment/149/billing/unbilled?group_orders=1", []string{"finance.read"}, true, true, 200},
+		{"/api/customer-processing/portal/fulfillment/billing/unbilled?customer_id=999&group_orders=1", nil, true, true, 200},
 		{"/api/customer-processing/portal/fulfillment/billing/unbilled", nil, false, false, 403},
 	} {
 		svc := &fakeCustomerFulfillmentService{customerOverviewResult: app.CustomerPortalOverview{CustomerID: 149}}
@@ -141,6 +142,9 @@ func TestUnbilledDripRowsRequireFinancialAccessAndBoundCustomer(t *testing.T) {
 		RegisterRoutes(e, Dependencies{CustomerFulfillment: svc, Authz: historyEmployeePermissions{codes: tc.permissions}})
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest("GET", tc.path, nil))
+		if svc.unbilledQuery.IncludeStockSources != (tc.path == "/api/customer-fulfillment/149/billing/unbilled?group_orders=1") {
+			t.Fatalf("unexpected internal shipment trace access for %s", tc.path)
+		}
 		if rec.Code != tc.status || svc.unbilledQuery.IncludePurchaseProcessing != tc.include || tc.status == 200 && svc.unbilledQuery.CustomerID != 149 {
 			t.Fatalf("%s: status=%d query=%+v", tc.path, rec.Code, svc.unbilledQuery)
 		}
