@@ -29,7 +29,11 @@ func (r *Repository) attachProcessingOutputs(ctx context.Context, tx pgx.Tx, cus
 	// Choose the charged sibling before looking at the page. If every
 	// sibling still needs review, the output belongs on that review row.
 	anchor := make(map[int64]int64)
+	flowAnchor := make(map[int64]int64)
 	for _, item := range work {
+		if len(item.Lines) > 0 && item.FlowWorkOrderID != 0 {
+			flowAnchor[item.FlowWorkOrderID] = item.WorkOrderID
+		}
 		if len(item.Lines) > 0 || (item.NeedsReview && anchor[item.RequestID] == 0) {
 			anchor[item.RequestID] = item.WorkOrderID
 		}
@@ -37,12 +41,18 @@ func (r *Repository) attachProcessingOutputs(ctx context.Context, tx pgx.Tx, cus
 	var ids, demands []int64
 	outputs := make(map[int64]salespg.UnbilledProcessingItem)
 	for _, item := range work {
-		if item.OutputDemandID == 0 {
+		free := !item.NeedsReview && len(item.Lines) == 0
+		// Also carry an unpriced upstream operation in an identified flow.
+		// It has no finished-product demand and is never a billing source.
+		if item.OutputDemandID == 0 && !(free && item.FlowWorkOrderID != 0) {
 			continue
 		}
-		free := !item.NeedsReview && len(item.Lines) == 0
 		if free {
-			byWork[item.WorkOrderID] = byWork[anchor[item.RequestID]]
+			id := anchor[item.RequestID]
+			if item.FlowWorkOrderID != 0 {
+				id = flowAnchor[item.FlowWorkOrderID]
+			}
+			byWork[item.WorkOrderID] = byWork[id]
 		}
 		if byWork[item.WorkOrderID] == nil {
 			continue
@@ -64,7 +74,7 @@ func (r *Repository) attachProcessingOutputs(ctx context.Context, tx pgx.Tx, cus
   COALESCE(cards.operation,''),COALESCE(cards.qty,0)::float8,COALESCE(cards.unit,'')
  FROM unnest($2::bigint[],$3::bigint[]) AS picked(work_id,demand_id)
  JOIN %[1]s.work_orders w ON w.id=picked.work_id AND COALESCE(w.customer_id,0) IN (0,$1)
- JOIN %[1]s.customer_processing_production_demands d ON d.id=picked.demand_id AND d.customer_id=$1
+ LEFT JOIN %[1]s.customer_processing_production_demands d ON d.id=picked.demand_id AND d.customer_id=$1
   AND (COALESCE(d.product_id,0)=0 OR d.product_id=w.product_id)
   AND (COALESCE(d.bom_spec_id,0)=0 OR d.bom_spec_id=w.bom_spec_id)
   AND (COALESCE(d.bom_variant_id,0)=0 OR d.bom_variant_id=w.bom_variant_id)
@@ -83,6 +93,7 @@ func (r *Repository) attachProcessingOutputs(ctx context.Context, tx pgx.Tx, cus
   FROM %[1]s.job_cards j WHERE j.work_order_id=w.id AND j.status='completed'
   GROUP BY j.sequence_no ORDER BY j.sequence_no DESC NULLS LAST LIMIT 1
  ) cards ON true
+ WHERE picked.demand_id=0 OR d.id IS NOT NULL
  ORDER BY w.id`, r.schema), customerID, ids, demands)
 	if err != nil {
 		return err
@@ -101,6 +112,9 @@ func (r *Repository) attachProcessingOutputs(ctx context.Context, tx pgx.Tx, cus
 			WorkOrderID: id, WorkOrderNo: item.WorkOrderNo, BatchNo: item.BatchNo,
 			ProductName: item.ProductName, SpecName: spec, Unit: unit, OperationName: operation,
 			Uncharged: !item.NeedsReview && len(item.Lines) == 0,
+		}
+		if item.FlowWorkOrderID != 0 {
+			o.FlowWorkOrderID, o.VersionID, o.VersionNo = item.FlowWorkOrderID, item.VersionID, item.VersionNo
 		}
 		switch {
 		case recorded:

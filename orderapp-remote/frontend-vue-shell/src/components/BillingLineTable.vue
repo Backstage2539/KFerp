@@ -52,7 +52,7 @@
           <td v-if="!line.orderItems" data-label="费用类型" class="charge">
             <template v-if="line.processing_items?.length">
               <template v-if="line.processing_outputs?.length">
-                <div class="finished-output" v-for="output in line.processing_outputs" :key="output.work_order_id">{{ processingOutputLabel(output) }}</div>
+                <div class="finished-output" v-for="output in finishedOutputs(line)" :key="output.work_order_id">{{ processingOutputLabel(output) }}</div>
               </template>
               <template v-else>{{ productLabel(line) }}</template>
               <small class="stage-trail">{{ stageTrail(line) }}</small>
@@ -225,7 +225,7 @@
 <script setup>
 import BillingServiceFeeBasis from './BillingServiceFeeBasis.vue'
 import ProcessingStageList from './ProcessingStageList.vue'
-import { processingOutputLabel, processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
+import { finishedOutputs, processingOutputLabel, processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
 import { computed, reactive, useId, watch } from 'vue'
 import { shouldToggleOrderRow } from '../lib/order-list-inline.js'
 import { basisLabel } from '../lib/processing-fee-basis.js'

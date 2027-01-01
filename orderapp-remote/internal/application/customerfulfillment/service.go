@@ -125,6 +125,7 @@ type BillingServiceFee struct {
 }
 
 type BillingProcessingDetail struct {
+	FlowWorkOrderID int64   `json:"flow_work_order_id,omitempty"`
 	Manual          bool    `json:"manual,omitempty"`
 	CalculatedCents int64   `json:"calculated_cents,omitempty"`
 	TemplateID      int64   `json:"template_id,omitempty"`
@@ -149,15 +150,18 @@ type BillingProcessingDetail struct {
 // BillingProcessingOutput describes the finished product, independently of
 // the measurements used to price each operation.
 type BillingProcessingOutput struct {
-	WorkOrderID   int64    `json:"work_order_id"`
-	WorkOrderNo   string   `json:"work_order_no"`
-	ProductName   string   `json:"product_name"`
-	SpecName      string   `json:"spec_name"`
-	Quantity      *float64 `json:"quantity,omitempty"`
-	Unit          string   `json:"unit,omitempty"`
-	OperationName string   `json:"operation_name,omitempty"`
-	BatchNo       string   `json:"batch_no,omitempty"`
-	Uncharged     bool     `json:"uncharged,omitempty"`
+	FlowWorkOrderID int64    `json:"flow_work_order_id,omitempty"`
+	VersionID       int64    `json:"template_version_id,omitempty"`
+	VersionNo       int64    `json:"version_no,omitempty"`
+	WorkOrderID     int64    `json:"work_order_id"`
+	WorkOrderNo     string   `json:"work_order_no"`
+	ProductName     string   `json:"product_name"`
+	SpecName        string   `json:"spec_name"`
+	Quantity        *float64 `json:"quantity,omitempty"`
+	Unit            string   `json:"unit,omitempty"`
+	OperationName   string   `json:"operation_name,omitempty"`
+	BatchNo         string   `json:"batch_no,omitempty"`
+	Uncharged       bool     `json:"uncharged,omitempty"`
 }
 
 type BillingCharge struct {

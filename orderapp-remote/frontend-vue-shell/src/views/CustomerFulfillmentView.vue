@@ -952,7 +952,7 @@ function openWorkPreview(works) {
   workEditor.value={ works,editing:false }
 }
 function editWork(work) {
-  if (canBillProcessing.value) workEditor.value={works:[work],editing:true}
+  if (canBillProcessing.value) workEditor.value={works:Array.isArray(work) ? work : [work],editing:true}
 }
 async function refreshWorkFees() {
   workEditor.value=null
