@@ -11,7 +11,7 @@ import { chooseEmployeePaymentVoucher } from '../utils/employeePaymentVoucher'
 import { useSessionStore } from '../stores/session'
 
 const props = defineProps<{ order: EmployeeOrder }>()
-const emit = defineEmits<{ changed: [id: number] }>()
+const emit = defineEmits<{ changed: [id: number]; paymentEditing: [active: boolean] }>()
 const session = useSessionStore()
 const detail = ref<EmployeeOrderDetailResponse>()
 const field = ref<'pay' | 'ship' | ''>('')
@@ -26,6 +26,7 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const locked = computed(() => props.order.customer_history_only || employeeOrderFinance(props.order.finance_review).locked)
+watch(() => field.value === 'pay' && !locked.value, active => emit('paymentEditing', active))
 const options = computed(() => {
   if (field.value === 'ship') return detail.value?.status_options?.ship_statuses || []
   const pay = detail.value?.status_options?.pay_statuses || []

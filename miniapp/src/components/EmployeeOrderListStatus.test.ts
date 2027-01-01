@@ -4,22 +4,38 @@ import * as Vue from 'vue'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import Editor from './EmployeeOrderListStatus.vue'
 import Preview from './EmployeeVoucherPreview.vue'
+import Orders from '../pages/employee-orders/employee-orders.vue'
 import type { EmployeeOrder } from '../api/customerPortal'
 
-const api = vi.hoisted(() => ({ detail: vi.fn(), update: vi.fn(), choose: vi.fn(), preview: vi.fn() }))
-vi.mock('../api/customerPortal', () => ({ fetchEmployeeOrderDetail: api.detail, updateEmployeeOrderStatus: api.update }))
+const api = vi.hoisted(() => ({
+  detail: vi.fn(), update: vi.fn(), choose: vi.fn(), preview: vi.fn(),
+  list: vi.fn(), onShow: vi.fn(), session: { token: 'employee' },
+}))
+vi.mock('../api/customerPortal', () => ({
+  fetchEmployeeOrderDetail: api.detail, updateEmployeeOrderStatus: api.update, fetchEmployeeOrderPage: api.list,
+}))
 vi.mock('../utils/employeePaymentVoucher', async original => ({
   ...await original<typeof import('../utils/employeePaymentVoucher')>(), chooseEmployeePaymentVoucher: api.choose, previewEmployeePaymentVoucher: api.preview,
 }))
-vi.mock('../stores/session', () => ({ useSessionStore: () => ({ token: 'employee' }) }))
+vi.mock('../stores/session', () => ({ useSessionStore: () => api.session }))
+vi.mock('@dcloudio/uni-app', () => ({
+  onShow: api.onShow, onHide: vi.fn(), onReachBottom: vi.fn(), onShareAppMessage: vi.fn(), onShareTimeline: vi.fn(),
+}))
+vi.mock('./EnvironmentBadge.vue', () => ({ default: () => null }))
+vi.mock('./PullUpBrandFooter.vue', () => ({ default: () => null }))
+vi.mock('./EmployeePaymentSummary.vue', () => ({ default: () => null }))
+vi.mock('./OrderDetailsCopyButton.vue', () => ({ default: () => null }))
 
 // Render UniApp's real template with Vue so these checks exercise its tap and picker handlers.
-for (const [filename, component] of [['./EmployeeOrderListStatus.vue', Editor], ['./EmployeeVoucherPreview.vue', Preview]] as const) {
+for (const [filename, component] of [
+  ['./EmployeeOrderListStatus.vue', Editor], ['./EmployeeVoucherPreview.vue', Preview],
+  ['../pages/employee-orders/employee-orders.vue', Orders],
+] as const) {
   const { descriptor } = parse(readFileSync(new URL(filename, import.meta.url), 'utf8'))
   const id = 'employee-order-list-status-test'
   const script = compileScript(descriptor, { id })
   const compiled = compileTemplate({ filename, id, source: descriptor.template!.content,
-    compilerOptions: { bindingMetadata: script.bindings, isCustomElement: tag => ['view', 'picker', 'text'].includes(tag) },
+    compilerOptions: { bindingMetadata: script.bindings, isCustomElement: tag => ['view', 'picker', 'text', 'navigator'].includes(tag) },
   })
   const renderCode = compiled.code.replace(/import \{([^}]+)\} from "vue"/g, (_line, bindings: string) => 'const {' + bindings.replace(/ as /g, ':') + '} = Vue')
     .replace('export function render', 'function render')
@@ -55,6 +71,7 @@ const ship = [{ id: 1, name: '未发货' }, { id: 2, name: '已发货' }]
 const cleanup: Array<() => void> = []
 beforeEach(() => {
   vi.resetAllMocks()
+  api.session.token = 'employee'
   vi.stubGlobal('uni', { showToast: vi.fn() })
   vi.stubGlobal('Document', class {})
   vi.stubGlobal('ShadowRoot', class {})
@@ -62,14 +79,15 @@ beforeEach(() => {
   api.choose.mockResolvedValue({ id: 87, filename: '付款截图.png', tempPath: 'wxfile://tmp/new.png' })
 })
 afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.unstubAllGlobals() })
-function mount(overrides: Record<string, unknown> = {}) {
+function mount(overrides: Record<string, unknown> = {}, inList = false) {
   const order = { id: 42, pay_status_id: 1, pay_status: '未付款', ship_status_id: 1, ship_status: '未发货',
     grand_total: '100.00', prepayment_amount: '0.00', edit_revision: 'r1', payment_method: '现金', confirmation_required: false, ...overrides }
   api.detail.mockResolvedValue({ order, can_update_status: true, can_update_ship_status: !order.confirmation_required,
     status_options: { pay_statuses: pay, ship_statuses: ship } })
   const root = element('root')
   const changed = vi.fn()
-  const app = renderer.createApp(Editor, { order: order as unknown as EmployeeOrder, onChanged: changed })
+  api.list.mockResolvedValue({ rows: [order], has_next: false })
+  const app = inList ? renderer.createApp(Orders) : renderer.createApp(Editor, { order: order as unknown as EmployeeOrder, onChanged: changed })
   app.provide(Vue.ssrContextKey, { modules: new Set() })
   app.mount(root)
   cleanup.push(() => app.unmount())
@@ -91,6 +109,75 @@ function mount(overrides: Record<string, unknown> = {}) {
   }
   return { root, changed, find, tap, status, button, selectStatus, input }
 }
+
+async function resumeList() {
+  api.onShow.mock.calls[0][0]()
+  await Promise.resolve() // The page starts its load without awaiting it.
+  await Vue.nextTick()
+}
+
+async function editUnpaidOrder() {
+  const ui = mount({ payment_method: '' }, true)
+  await resumeList()
+  await ui.tap(ui.status('未付款'))
+  await ui.selectStatus(2)
+  ui.find(el => el.type === 'picker' && text(el).includes('请选择收款方式')).props.onChange({ detail: { value: 0 } })
+  await Vue.nextTick()
+  return ui
+}
+
+it('keeps the payment sheet on album and preview return and submits the voucher only on save', async () => {
+  const ui = await editUnpaidOrder()
+  const picking = ui.tap(ui.button('相册'))
+  await resumeList()
+  await picking
+  expect(text(ui.root)).toContain('修改付款状态')
+  await ui.tap(ui.button('查看付款凭证'))
+  await resumeList()
+  expect(text(ui.root)).toContain('微信支付')
+  expect(api.update).not.toHaveBeenCalled()
+  const paid = { id: 42, pay_status: '已付款', payment_voucher_asset_id: 87 }
+  api.detail.mockResolvedValueOnce({ order: paid })
+  await ui.tap(ui.button('保存'))
+  expect(api.update).toHaveBeenCalledTimes(1)
+  expect(api.update).toHaveBeenCalledWith('employee', 42, expect.objectContaining({
+    pay_status_id: 3, payment_method: '微信支付', payment_voucher_asset_id: 87, edit_revision: 'r1',
+  }))
+  expect(text(ui.root)).not.toContain('修改付款状态')
+  expect(text(ui.status('付款'))).toContain('已付款')
+  expect(api.list).toHaveBeenCalledOnce()
+})
+
+it('allows retry after cancelling selection or failing upload and resumes refresh after closing the sheet', async () => {
+  const ui = await editUnpaidOrder()
+  api.choose.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('上传失败'))
+  await ui.tap(ui.button('相册'))
+  await resumeList()
+  expect(text(ui.root)).toContain('修改付款状态')
+  await ui.tap(ui.button('相册'))
+  await resumeList()
+  expect(text(ui.root)).toContain('上传失败')
+  await ui.tap(ui.button('相册'))
+  expect(text(ui.root)).toContain('更换凭证')
+  expect(api.list).toHaveBeenCalledOnce()
+  await ui.tap(ui.button('取消'))
+  expect(api.list).toHaveBeenCalledTimes(2)
+  api.list.mockClear()
+  await resumeList()
+  expect(api.list).toHaveBeenCalledOnce()
+  expect(api.update).not.toHaveBeenCalled()
+})
+
+it('discards the payment draft when another employee resumes the page', async () => {
+  const ui = await editUnpaidOrder()
+  await ui.tap(ui.button('相册'))
+  api.session.token = 'another-employee'
+  api.list.mockResolvedValue({ rows: [], has_next: false })
+  await resumeList()
+  expect(text(ui.root)).not.toContain('修改付款状态')
+  expect(text(ui.root)).toContain('没有找到订单')
+  expect(api.update).not.toHaveBeenCalled()
+})
 
 it('highlights only the unpaid payment dropdown and follows the draft selection', async () => {
   const ui = mount()
