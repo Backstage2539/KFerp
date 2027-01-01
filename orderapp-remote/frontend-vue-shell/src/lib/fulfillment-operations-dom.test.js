@@ -2461,6 +2461,183 @@ test('包装收费时仅补工单规格，缺失实产和规格时不推算', as
   assert.equal(detail.match(/不单独收费/g).length, 2)
 })
 
+function legacyFlow() {
+  const common = { flow_work_order_id: 267, template_version_id: 12, version_no: 2, batch_no: 'PJ-9' }
+  const roast = { ...common, work_order_no: 'WO-272', product_name: '半成品', product_quantity: 11.644, product_unit: 'kg',
+    operation_name: '咖啡烘焙+除石', basis: 'actual_input_kg', base_quantity: 14.2, billing_unit: 'kg', unit_price: 11, rule_id: 7 }
+  const pack = { ...common, work_order_id: 267, work_order_no: 'WO-267', product_name: '卡蒂姆', spec_name: '227g袋装',
+    operation_name: '包装', quantity: 50, unit: '袋', uncharged: true }
+  return {
+    id: 'flow', source_no: 'PJ-1', charge_type: 'processing_work', confirmation_status: 'pending_billing',
+    processing_items: [{ id: 'roast', source_id: 272, description: '烘焙费', display_amount_cents: 15620, processing: roast }],
+    processing_outputs: [pack], processing_total_cents: 15620, display_amount_cents: 15620,
+  }
+}
+
+async function mountLegacyFlow(t, group, modifyPreview = () => {}) {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const { pathname } = new URL(url, window.location.origin)
+    if (pathname.endsWith('/overview')) return response({ customer_id: 8, customer_name: '测试客户', capabilities: ['settlement'] })
+    if (pathname.endsWith('/billing/unbilled')) return response({ fee_options: [{value:'processing_work'}], rows: [group], total: 1 })
+    if (!init.body) return response({ rows: [] })
+    const body = JSON.parse(init.body)
+    calls.push({ pathname, body })
+    if (pathname.endsWith('/confirm')) return response({ result: { settlement_no: 'CPB-1' } })
+    const lines = [{ work_order_id: 272, rule_id: 7, fee_name: '烘焙费', operation_name: '咖啡烘焙+除石', amount: 156.20 }]
+    if (body.mode === 'latest' || !group.processing_outputs[0].uncharged) {
+      lines.push({ work_order_id: 267, rule_id: 7, fee_name: '包装费', operation_name: '包装', amount: 25 })
+    }
+    const preview = {
+      customer_id: 8, template_version_id: 12, template_version_no: body.mode === 'latest' ? 3 : 2, template_name: '测试模板',
+      preview_hash: body.mode || 'issue', total_amount: lines.length === 2 ? 181.20 : 156.20, lines,
+      work_orders: (body.work_order_ids || [body.work_order_id]).map(work_order_id => ({ work_order_id })),
+    }
+    modifyPreview(preview)
+    return response({ preview })
+  })
+  const app = createApp(component, { actor: {basic_auth_admin:true}, customerContextId: 8, viewParams: {tab:'fees'} })
+  app.config.warnHandler = () => {}
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  app.mount('#app')
+  await flush()
+  button('展开').click(); await flush()
+  return calls
+}
+
+test('关联旧工单以成品为标题串联实产和免费包装，统一按最新模板补费、改金额，普通出账仅包含已计费工单', async t => {
+  const calls = await mountLegacyFlow(t, legacyFlow())
+  const detail = document.querySelector('.line-detail')
+  assert.equal(detail.querySelectorAll('.work-stage').length, 1)
+  assert.match(detail.querySelector('header').textContent, /卡蒂姆.*227g袋装.*50袋.*PJ-9.*V2/)
+  const stages = [...detail.querySelectorAll('ol .stage')]
+  assert.equal(stages.length, 2)
+  assert.match(stages[0].textContent, /1咖啡烘焙\+除石.*WO-272.*14\.2 kg.*156\.20/)
+  assert.match(stages[1].textContent, /2包装.*WO-267.*不单独收费/)
+  assert.equal(detail.querySelectorAll('button').length, 1)
+  button('修改费用').click(); await flush()
+  const dialog = document.querySelector('.processing-editor')
+  const scope = { customer_id: 8, work_order_id: 267, work_order_ids: [267,272] }
+  assert.deepEqual(calls[0].body, { ...scope, mode: 'manual' })
+  assert.match(dialog.textContent, /WO-272.*烘焙费.*WO-267.*不单独收费.*按最新模板更新/)
+  assert.equal(dialog.querySelectorAll('input').length, 1)
+  button('按最新模板更新').click(); await flush()
+  assert.deepEqual(calls[1].body, { ...scope, mode: 'latest' })
+  assert.match(dialog.textContent, /V3.*181\.20.*WO-267.*包装费/)
+  const pack = dialog.querySelector('[aria-label="包装费金额"]')
+  enterQuantity(pack, '12.123')
+  enterQuantity(dialog.querySelector('textarea'), '包装费协商')
+  await flush()
+  assert.ok(button('保存费用').disabled)
+  enterQuantity(pack, '12.50'); await flush()
+  assert.equal(dialog.querySelector('[aria-label="烘焙费金额"]').value, '156.20')
+  assert.match(dialog.textContent, /168\.70.*差额 \+12\.50/)
+  button('保存费用').click(); await flush()
+  assert.deepEqual(calls[2].body, {
+    ...scope, mode: 'latest', preview_hash: 'latest', reason: '包装费协商',
+    lines: [{work_order_id: 267, rule_id: 7, amount_cents: 1250}],
+  })
+  // The mock intentionally keeps the old (free packaging) snapshot for ordinary issue.
+  button('预览出账').click(); await flush()
+  assert.deepEqual(calls[3].body.work_order_ids, [272])
+  button('确认加工出账').click(); await flush()
+  assert.deepEqual(calls[4].body.work_order_ids, [272])
+})
+
+function pricedLegacyFlow() {
+  const group = legacyFlow()
+  const pack = group.processing_outputs[0]
+  pack.uncharged = false
+  group.processing_items.unshift({ id: 'pack', source_id: 267, description: '包装费', display_amount_cents: 2500,
+    processing: { ...pack, rule_id: 7, basis: 'actual_units', base_quantity: 50, billing_unit: '袋', unit_price: 0.5 } })
+  group.processing_items[1].outside_filter = true
+  group.processing_total_cents = 18120
+  group.display_amount_cents = 2500
+  return group
+}
+
+test('关联旧工单按上游在前展示收费工序，按工单和规则区分同一规则的手动改费', async t => {
+  const calls = await mountLegacyFlow(t, pricedLegacyFlow())
+  assert.equal(document.querySelector('.stage-trail').textContent, '咖啡烘焙+除石 → 包装')
+  assert.match(document.querySelector('.line-detail').textContent, /筛中金额 ¥25\.00.*整单 ¥181\.20.*1咖啡.*2包装/)
+  assert.equal(document.querySelectorAll('.line-detail .actions button').length, 1)
+  button('修改费用').click(); await flush()
+  const dialog = document.querySelector('.processing-editor')
+  enterQuantity(dialog.querySelector('[aria-label="烘焙费金额"]'), '0')
+  enterQuantity(dialog.querySelector('textarea'), '免烘焙费')
+  await flush()
+  assert.match(dialog.textContent, /25\.00.*差额 -156\.20/)
+  button('保存费用').click(); await flush()
+  assert.deepEqual(calls[1].body.lines, [{work_order_id: 272, rule_id: 7, amount_cents: 0}])
+  button('预览出账').click(); await flush()
+  assert.deepEqual(calls[2].body.work_order_ids, [267,272])
+})
+
+test('关联旧工单不同历史版本禁止合并出账，改费只用最新版本', async t => {
+  const group = pricedLegacyFlow()
+  Object.assign(group.processing_items[0].processing, { template_version_id: 11, version_no: 1 })
+  const calls = await mountLegacyFlow(t, group)
+  button('预览出账').click(); await flush()
+  assert.match(document.querySelector('.processing-editor').textContent, /不同费用模板版本/)
+  assert.equal(calls.length, 0)
+  button('取消').click(); await flush()
+  button('修改费用').click(); await flush()
+  assert.equal(calls[0].body.mode, 'latest')
+  assert.ok(!button('手动修改金额') || button('手动修改金额').disabled)
+})
+
+test('关联旧工单改费拒绝缺免费工单或串入其他工单的预览', async t => {
+  await mountLegacyFlow(t, legacyFlow(), preview => {
+    if (preview.preview_hash === 'manual') preview.work_orders = [{work_order_id: 272}]
+    else preview.lines.push({work_order_id: 269, rule_id: 7, amount: 99})
+  })
+  button('修改费用').click(); await flush()
+  for (const mode of ['手动修改金额','按最新模板更新']) {
+    button(mode).click(); await flush()
+    assert.match(document.querySelector('.processing-editor').textContent, /预览与所选工单不一致/)
+    assert.ok(button('保存费用').disabled)
+  }
+})
+
+test('关联旧工单按实际成品编号改费，最新模板仍缺少包装规则时保留免费节点，取消不保存', async t => {
+  const group = legacyFlow()
+  group.processing_items[0].source_id = 211
+  group.processing_items[0].processing.work_order_no = 'WO-211'
+  const calls = await mountLegacyFlow(t, group, preview => {
+    preview.lines = [{ ...preview.lines[0], work_order_id: 211 }]
+    preview.total_amount = 156.20
+  })
+  button('修改费用').click(); await flush()
+  button('按最新模板更新').click(); await flush()
+  assert.equal(calls[1].body.work_order_id, 267)
+  assert.deepEqual(calls[1].body.work_order_ids, [211,267])
+  assert.match(document.querySelector('.processing-editor').textContent, /156\.20.*WO-267.*不单独收费.*生产管理.*代加工费用模板/)
+  button('取消').click(); await flush()
+  assert.ok(calls.every(call => call.pathname.endsWith('/reprice/preview')))
+})
+
+test('关联旧工单只把标记一致的上游放入对应的成品卡片，免费上游不列为成品，读权限无改费入口', async t => {
+  const group = pricedLegacyFlow()
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const roast = group.processing_items.pop()
+  group.processing_outputs.push({ ...roast.processing, work_order_id: 272, uncharged: true, quantity: 11.644, unit: 'kg' })
+  group.processing_items.push({ ...roast, id: 'other', source_id: 278, processing: {
+    ...roast.processing, work_order_no: 'WO-278', flow_work_order_id: 0,
+  } })
+  const app = createApp(component, { lines: [group], mode: 'unbilled', canBill: false, chargeTypeLabel: () => '代加工' })
+  app.mount('#app')
+  t.after(() => { app.unmount(); document.body.innerHTML = '<div id="app"></div>' })
+  assert.doesNotMatch(document.querySelector('.line-summary').textContent, /半成品/)
+  button('展开').click(); await flush()
+  const cards = document.querySelectorAll('.work-stage')
+  assert.equal(cards.length, 2)
+  assert.match(cards[0].textContent, /1咖啡.*WO-272.*不单独收费.*2包装.*WO-267/)
+  assert.doesNotMatch(cards[0].textContent, /WO-278/)
+  assert.match(cards[1].textContent, /WO-278/)
+  assert.equal(document.querySelectorAll('.line-detail button').length, 0)
+})
+
 test('费用页整单关联工序，调费前核对新旧金额，按完整工单确认后查看加工账单',async t=>{
  const {component}=await loadComponent('../views/CustomerFulfillmentView.vue')
  const calls=[]

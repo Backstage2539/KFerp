@@ -20,7 +20,7 @@ func appendProcessingCharges(rows []app.BillingCharge, work []salespg.UnbilledPr
 	for _, item := range work {
 		source := app.BillingSource{ChargeType: processingWorkCharge, SourceType: "processing_work_order", SourceID: item.WorkOrderID}
 		base := app.BillingCharge{BillingSource: source, ID: billingSourceID(source.ChargeType, source.SourceType, source.SourceID), SourceNo: item.RequestNo, OccurredAt: item.Date, ConfirmationStatus: "pending_billing"}
-		detail := app.BillingProcessingDetail{TemplateID: item.TemplateID, VersionID: item.VersionID, ProductQuantity: item.ProductQuantity, ProductUnit: item.ProductUnit, Updated: item.Updated, WorkOrderNo: item.WorkOrderNo, ProductName: item.ProductName, BatchNo: item.BatchNo, VersionNo: item.VersionNo}
+		detail := app.BillingProcessingDetail{FlowWorkOrderID: item.FlowWorkOrderID, TemplateID: item.TemplateID, VersionID: item.VersionID, ProductQuantity: item.ProductQuantity, ProductUnit: item.ProductUnit, Updated: item.Updated, WorkOrderNo: item.WorkOrderNo, ProductName: item.ProductName, BatchNo: item.BatchNo, VersionNo: item.VersionNo}
 		if item.NeedsReview {
 			base.Processing = &detail
 			base.Description = "请核对计价模板与工单实绩"

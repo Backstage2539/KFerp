@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
 	app "orderapp/internal/application/customerfulfillment"
@@ -18,7 +19,8 @@ import (
 	api "orderapp/internal/interfaces/http/customerfulfillment"
 )
 
-func TestUnbilledProcessingOutputsHTTP(t *testing.T) {
+func unbilledProcessingHTTPFixture(t *testing.T) (*echo.Echo, *pgxpool.Pool, string, func(string)) {
+	t.Helper()
 	pool, s, _ := salespg.ProcessingBillingFixtureForHTTP(t)
 	ctx := context.Background()
 	repo := salespg.NewRepository(pool, s)
@@ -63,6 +65,11 @@ func TestUnbilledProcessingOutputsHTTP(t *testing.T) {
 		return func(c echo.Context) error { c.Set("basic_auth_admin", true); return next(c) }
 	})
 	api.RegisterRoutes(e, api.Dependencies{CustomerFulfillment: app.NewService(pg.NewRepository(pool, s))})
+	return e, pool, s, exec
+}
+
+func TestUnbilledProcessingOutputsHTTP(t *testing.T) {
+	e, _, _, exec := unbilledProcessingHTTPFixture(t)
 	type output struct {
 		ID        int64   `json:"work_order_id"`
 		Work      string  `json:"work_order_no"`

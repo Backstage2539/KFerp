@@ -123,38 +123,143 @@ func (r Repository) RepriceProcessing(ctx context.Context, cmd app.RepriceProces
 		return empty, err
 	}
 	defer tx.Rollback(ctx)
-	id, customer := cmd.WorkOrderID, cmd.CustomerID
-	ids := []int64{id}
+	flow := len(cmd.WorkOrderIDs) > 0
+	ids := []int64{cmd.WorkOrderID}
+	if flow {
+		ids = slices.Clone(cmd.WorkOrderIDs)
+		slices.Sort(ids)
+	}
 	if save {
-		// Same lock and order as final confirmation. An edit that waited for an
-		// issue must recheck the standard bill before it may write.
-		var lockedID int64
-		if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT id FROM %s.work_orders WHERE id=$1 AND status='completed' FOR UPDATE", r.schema), id).Scan(&lockedID); err != nil {
-			return empty, fmt.Errorf("请核对已完工工单: %w", err)
+		// Take the same locks, in the same order, as billing confirmation.
+		for _, id := range ids {
+			var locked int64
+			if err = tx.QueryRow(ctx, fmt.Sprintf("SELECT id FROM %s.work_orders WHERE id=$1 AND status='completed' FOR UPDATE", r.schema), id).Scan(&locked); err != nil {
+				return empty, fmt.Errorf("请核对已完工工单: %w", err)
+			}
 		}
 	}
-	current, changes, err := r.processingPricesTx(ctx, tx, customer, ids)
+	if flow {
+		linked, err := r.legacyProcessingFlowTx(ctx, tx, cmd.CustomerID, cmd.WorkOrderID)
+		if err != nil {
+			return empty, err
+		}
+		if !slices.Equal(linked, ids) {
+			return empty, fmt.Errorf("加工流程的关联工单已变化，请刷新费用列表")
+		}
+	}
+
+	// Resolve the old version independently. An earlier edit may have
+	// upgraded just the roast, leaving its free packaging on the old quote.
+	parts := make([]processingPriceEdit, len(ids))
+	fingerprints := make([][2]string, len(ids))
+	var result app.ProcessingBillingPreview
+	for i, id := range ids {
+		part, err := r.prepareProcessingEditTx(ctx, tx, cmd, id, save)
+		if err != nil {
+			return empty, err
+		}
+		parts[i] = part
+		fingerprints[i] = [2]string{part.previous.PreviewHash, part.candidate.PreviewHash}
+		next := part.candidate
+		if i == 0 {
+			result = next
+			result.Lines = nil
+			result.WorkOrders = nil
+		} else if result.TemplateID != next.TemplateID || result.TemplateVersionID != next.TemplateVersionID {
+			return empty, fmt.Errorf("流程内工单的计价版本不同，请先按最新模板更新")
+		}
+		result.WorkOrders = append(result.WorkOrders, next.WorkOrders...)
+		result.Lines = append(result.Lines, next.Lines...)
+	}
+	if len(result.Lines) == 0 {
+		return empty, fmt.Errorf("工单没有可更新的费用")
+	}
+	// Bind every stage (including the ones with no fee), its prior revision
+	// and the published price to one preview. Edits are keyed by work + rule.
+	token, err := processingHash(cmd.CustomerID, cmd.WorkOrderID, ids, cmd.Mode, fingerprints)
 	if err != nil {
 		return empty, err
 	}
+	if save && cmd.PreviewHash != token {
+		return empty, fmt.Errorf("模板、工单或费用已变化，请重新预览")
+	}
+	edits := make(map[int64][]app.ProcessingRepriceLine)
+	for _, line := range cmd.Lines {
+		id := line.WorkOrderID
+		if !flow {
+			id = cmd.WorkOrderID
+		}
+		edits[id] = append(edits[id], line)
+	}
+	changes := processingOverrides{}
+	for i, id := range ids {
+		part := &parts[i]
+		if cmd.Mode == "manual" && len(edits[id]) == 0 {
+			if part.change.Revision > 0 {
+				changes[id] = part.change
+			}
+			continue
+		}
+		change := part.change
+		for _, line := range edits[id] {
+			change.Amounts[line.RuleID] = *line.AmountCents
+		}
+		change.Revision++
+		change.Reason = cmd.Reason
+		part.change = change
+		changes[id] = change
+	}
+	if err = finalizeProcessingPreview(&result, changes); err != nil {
+		return empty, err
+	}
+	if !save {
+		result.PreviewHash = token
+		return result, nil
+	}
+	for i, id := range ids {
+		if cmd.Mode == "manual" && len(edits[id]) == 0 {
+			continue
+		}
+		if err = r.saveProcessingEditTx(ctx, tx, cmd, id, parts[i]); err != nil {
+			return empty, err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return empty, err
+	}
+	return result, nil
+}
+
+type processingPriceEdit struct {
+	version             int64
+	previous, candidate app.ProcessingBillingPreview
+	change              processingOverride
+}
+
+func (r Repository) prepareProcessingEditTx(ctx context.Context, tx pgx.Tx, cmd app.RepriceProcessingCommand, id int64, save bool) (processingPriceEdit, error) {
+	customer, ids, flow := cmd.CustomerID, []int64{id}, len(cmd.WorkOrderIDs) > 0
+	current, changes, err := r.processingPricesTx(ctx, tx, customer, ids)
+	if err != nil {
+		return processingPriceEdit{}, err
+	}
 	if current == 0 && (cmd.Mode != "manual" || cmd.TemplateID <= 0) {
-		return empty, fmt.Errorf("旧工单尚未锁价，请先选择已发布的费用模板")
+		return processingPriceEdit{}, fmt.Errorf("旧工单尚未锁价，请先选择已发布的费用模板")
 	}
 	if save && current == 0 {
 		if _, err = tx.Exec(ctx, fmt.Sprintf("SELECT id FROM %s.outsource_templates WHERE id=$1 FOR SHARE", r.schema), cmd.TemplateID); err != nil {
-			return empty, err
+			return processingPriceEdit{}, err
 		}
 	}
 	template, rules, err := r.loadProcessingBillingTemplateTx(ctx, tx, cmd.TemplateID, current, current > 0)
 	if err != nil {
-		return empty, err
+		return processingPriceEdit{}, err
 	}
 	if cmd.TemplateID != 0 && cmd.TemplateID != template.ID {
-		return empty, fmt.Errorf("此工单已有约定模板，不能改用其他模板")
+		return processingPriceEdit{}, fmt.Errorf("此工单已有约定模板，不能改用其他模板")
 	}
-	previous, err := r.buildProcessingBillingPreviewTx(ctx, tx, customer, ids, template, rules, processingPreviewOptions{unpriced: current == 0, changes: changes})
+	previous, err := r.buildProcessingBillingPreviewTx(ctx, tx, customer, ids, template, rules, processingPreviewOptions{unpriced: current == 0, changes: changes, allowUncharged: flow})
 	if err != nil {
-		return empty, err
+		return processingPriceEdit{}, err
 	}
 	previousTemplate := template
 	change := changes[id]
@@ -165,12 +270,12 @@ func (r Repository) RepriceProcessing(ctx context.Context, cmd app.RepriceProces
 		if save {
 			// Template publishing updates the parent row under an exclusive lock.
 			if _, err = tx.Exec(ctx, fmt.Sprintf("SELECT id FROM %s.outsource_templates WHERE id=$1 FOR SHARE", r.schema), template.ID); err != nil {
-				return empty, err
+				return processingPriceEdit{}, err
 			}
 		}
 		template, rules, err = r.loadProcessingBillingTemplateTx(ctx, tx, template.ID, 0, false)
 		if err != nil {
-			return empty, err
+			return processingPriceEdit{}, err
 		}
 		change.Amounts = nil
 	}
@@ -181,45 +286,24 @@ func (r Repository) RepriceProcessing(ctx context.Context, cmd app.RepriceProces
 	changes[id] = change
 	candidate := previous
 	if cmd.Mode == "latest" {
-		candidate, err = r.buildProcessingBillingPreviewTx(ctx, tx, customer, ids, template, rules, processingPreviewOptions{unpriced: current == 0, changes: changes})
+		candidate, err = r.buildProcessingBillingPreviewTx(ctx, tx, customer, ids, template, rules, processingPreviewOptions{unpriced: current == 0, changes: changes, allowUncharged: flow})
 		if err != nil {
-			return empty, err
+			return processingPriceEdit{}, err
 		}
 		if err = app.ValidateProcessingCoverage(previousTemplate, previous.Lines, template, candidate.Lines); err != nil {
-			return empty, err
+			return processingPriceEdit{}, err
 		}
 	}
-	if len(candidate.Lines) == 0 {
-		return empty, fmt.Errorf("工单没有可更新的费用")
-	}
-	// The manual form opens on the current amounts. The token binds the
-	// editable rule set and revision, not the user's as-yet unentered prices.
-	token, err := processingHash(cmd.Mode, previous.PreviewHash, candidate.PreviewHash)
-	if err != nil {
-		return empty, err
-	}
-	if save && cmd.PreviewHash != token {
-		return empty, fmt.Errorf("模板、工单或费用已变化，请重新预览")
-	}
-	for _, line := range cmd.Lines {
-		change.Amounts[line.RuleID] = *line.AmountCents
-	}
-	change.Revision++
-	change.Reason = cmd.Reason
-	changes[id] = change
-	if !save && len(cmd.Lines) == 0 {
-		candidate.PreviewHash = token
-		return candidate, nil
-	}
-	// Preserve the before-image for the operation log and apply exactly the
-	// same quantities used to validate this request's preview.
+	return processingPriceEdit{version: current, previous: previous, candidate: candidate, change: change}, nil
+}
+
+func (r Repository) saveProcessingEditTx(ctx context.Context, tx pgx.Tx, cmd app.RepriceProcessingCommand, id int64, part processingPriceEdit) error {
+	customer, change, previous, candidate := cmd.CustomerID, part.change, part.previous, part.candidate
+	// Keep each audit's before image untouched and report only this work
+	// order's lines and subtotal, even when several share the same rule ID.
 	candidate.Lines = slices.Clone(candidate.Lines)
-	if err = finalizeProcessingPreview(&candidate, changes); err != nil {
-		return empty, err
-	}
-	if !save {
-		candidate.PreviewHash = token
-		return candidate, nil
+	if err := finalizeProcessingPreview(&candidate, processingOverrides{id: change}); err != nil {
+		return err
 	}
 	result, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s.processing_billing_overrides AS prev(work_order_id,customer_id,source_version_id,template_version_id,amounts_json,revision,reason,updated_by)
  VALUES($1,$2,NULLIF($3::bigint,0),$4,$5,$6,$7,$8)
@@ -228,21 +312,18 @@ func (r Repository) RepriceProcessing(ctx context.Context, cmd app.RepriceProces
  WHERE prev.customer_id=EXCLUDED.customer_id AND prev.revision=EXCLUDED.revision-1`, r.schema),
 		id, customer, change.SourceVersion, change.Version, change.Amounts, change.Revision, cmd.Reason, cmd.Actor)
 	if err != nil {
-		return empty, err
+		return err
 	}
 	if result.RowsAffected() != 1 {
-		return empty, fmt.Errorf("工单费用已变化，请重新预览")
+		return fmt.Errorf("工单费用已变化，请重新预览")
 	}
 	err = pg.AuditInsertTx(ctx, tx, r.schema, cmd.Actor, "customer_processing_bill", &id, "reprice", pg.StrPtr("total_amount"), pg.StrPtr(fmt.Sprintf("%.2f", previous.TotalAmount)), pg.StrPtr(fmt.Sprintf("%.2f", candidate.TotalAmount)), pg.AuditMeta{
-		"customer_id": customer, "work_order_id": id, "work_order_no": candidate.WorkOrders[0].WorkOrderNo, "reason": cmd.Reason, "mode": cmd.Mode,
-		"template_id": template.ID, "before_template_version_id": current, "template_version_id": change.Version, "revision": change.Revision,
+		"customer_id": customer, "flow_work_order_ids": cmd.WorkOrderIDs, "work_order_id": id, "work_order_no": candidate.WorkOrders[0].WorkOrderNo, "reason": cmd.Reason, "mode": cmd.Mode,
+		"template_id": candidate.TemplateID, "before_template_version_id": part.version, "template_version_id": change.Version, "revision": change.Revision,
 		"before_lines": previous.Lines, "lines": candidate.Lines, "total_amount": candidate.TotalAmount,
 	})
 	if err != nil {
-		return empty, err
+		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return empty, err
-	}
-	return candidate, nil
+	return nil
 }

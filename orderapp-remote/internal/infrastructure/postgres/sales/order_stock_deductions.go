@@ -606,10 +606,26 @@ var errReservedVariantMismatch = errors.New("实际成品批次与预留的规�
 func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, orderID int64, warehouse, actor string, purchase bool, already ...orderStockDeductionAllocation) error {
 	// Existing reservations are handled separately and retain their batch identity.
 	// For an unreserved factory sale constrain FIFO before choosing any batches.
-	var ordinary bool
+	var ordinary, onDemand bool
 	if !purchase && warehouse == "finished_goods" {
-		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT "+ordinaryFactorySale+" FROM %s.orders o WHERE o.id=$1", r.schema), orderID).Scan(&ordinary); err != nil {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT `+ordinaryFactorySale+`,
+  COALESCE(to_jsonb(o)->>'fulfillment_mode','')='on_demand'
+  AND COALESCE(to_jsonb(o)->>'portal_service_code','')='direct_ship'
+  AND COALESCE(to_jsonb(o)->>'delivery_mode','ship')='ship'
+ FROM %s.orders o WHERE o.id=$1`, r.schema), orderID).Scan(&ordinary, &onDemand); err != nil {
 			return err
+		}
+	}
+	var bulk []bulkDeliveryLine
+	bulkIDs := []int64{} // A NULL array would also filter out ordinary order lines.
+	if onDemand {
+		var err error
+		bulk, err = r.onDemandBulkLines(ctx, tx, orderID)
+		if err != nil {
+			return err
+		}
+		for _, l := range bulk {
+			bulkIDs = append(bulkIDs, l.id)
 		}
 	}
 	requireVariant := func(spec, variant int64) bool {
@@ -626,12 +642,12 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 		       SUM(GREATEST(0,COALESCE(oi.qty,0)-COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)))::bigint AS units
 		FROM %s.order_items oi
 		LEFT JOIN %s.products p ON p.id=oi.product_id
-		WHERE oi.order_id=$1 AND oi.qty>COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)
+		WHERE oi.order_id=$1 AND oi.id <> ALL($2::bigint[]) AND oi.qty>COALESCE((to_jsonb(oi)->>'resolution_closed_qty')::numeric,0)
 		GROUP BY oi.product_id, oi.bom_spec_id, oi.bom_variant_id, oi.item_name, p.name,
 		         CASE WHEN COALESCE(oi.bom_spec_id,0)>0 THEN 0
 		              ELSE COALESCE(NULLIF(regexp_replace(COALESCE(oi.spec,''), '[^0-9]', '', 'g'), ''), '0')::bigint
 		         END
-	`, r.schema, r.schema), orderID)
+	`, r.schema, r.schema), orderID, bulkIDs)
 	if err != nil {
 		return err
 	}
@@ -711,10 +727,19 @@ func (r Repository) deductRemainingDeliveryTx(ctx context.Context, tx pgx.Tx, or
 		}
 		allocations = append(allocations, alloc)
 	}
-	if err := lockFinishedInventoryIdentitiesTx(ctx, tx, r.schema, allocations); err != nil {
+	identities := allocations
+	for _, l := range bulk {
+		identities = append(identities, l.orderStockDeductionAllocation)
+	}
+	if err := lockFinishedInventoryIdentitiesTx(ctx, tx, r.schema, identities); err != nil {
 		return err
 	}
 
+	if len(bulk) > 0 {
+		if err := r.deductOnDemandBulkTx(ctx, tx, orderID, bulk, actor); err != nil {
+			return err
+		}
+	}
 	if len(items) > 0 {
 		preview, err := r.previewOrderStockBatches(ctx, tx, items, orderID, true, warehouse)
 		if err != nil {

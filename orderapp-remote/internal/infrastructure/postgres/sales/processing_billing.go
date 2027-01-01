@@ -363,9 +363,12 @@ func (r Repository) loadProcessingBillingTemplateTx(ctx context.Context, tx pgx.
 var errNoMatchingProcessingCharge = errors.New("没有匹配的计费工序，请核对价目模板")
 
 type processingPreviewOptions struct {
-	confirming bool
-	unpriced   bool
-	changes    processingOverrides
+	// Only a verified legacy flow can include a completed, unpriced stage.
+	// Normal billing must still reject work orders without a matching fee.
+	allowUncharged bool
+	confirming     bool
+	unpriced       bool
+	changes        processingOverrides
 }
 
 func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.Tx, customerID int64, workOrderIDs []int64, template salesapp.OutsourceTemplate, rules []salesapp.OutsourceTemplateRule, opts processingPreviewOptions) (salesapp.ProcessingBillingPreview, error) {
@@ -455,7 +458,7 @@ func (r Repository) buildProcessingBillingPreviewTx(ctx context.Context, tx pgx.
 		} else if len(metrics.LockedLines) > 0 {
 			subtotal = salesapp.ApplyProcessingLocks(lines, metrics.LockedLines)
 		}
-		if len(lines) == 0 && !roast {
+		if len(lines) == 0 && !roast && !opts.allowUncharged {
 			return salesapp.ProcessingBillingPreview{}, fmt.Errorf("工单 %s %w", metrics.WorkOrderNo, errNoMatchingProcessingCharge)
 		}
 		for _, line := range lines {

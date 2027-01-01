@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	salesapp "orderapp/internal/application/sales"
 	postgressales "orderapp/internal/infrastructure/postgres/sales"
 
 	"github.com/labstack/echo/v4"
@@ -22,8 +23,10 @@ func TestOrderAPICutoverBOMSpecStockAllocatesAndDeductsOneToOneUnits(t *testing.
 	// The focused sales test upgrades the legacy fixture shape at the stock
 	// boundary. The stock module's own migrations are verified in its package.
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
+		ALTER TABLE %[1]s.stock_batches ADD COLUMN IF NOT EXISTS owner_customer_id BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE %[1]s.stock_batches ADD COLUMN IF NOT EXISTS bom_spec_id BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE %[1]s.stock_batches ADD COLUMN IF NOT EXISTS bom_variant_id BIGINT NOT NULL DEFAULT 0;
+		ALTER TABLE %[1]s.stock_ledger_entries ADD COLUMN IF NOT EXISTS owner_customer_id BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE %[1]s.stock_ledger_entries ADD COLUMN IF NOT EXISTS bom_spec_id BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE %[1]s.stock_ledger_entries ADD COLUMN IF NOT EXISTS bom_variant_id BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE %[1]s.finished_inventory ADD COLUMN IF NOT EXISTS bom_spec_id BIGINT NOT NULL DEFAULT 0;
@@ -37,15 +40,24 @@ func TestOrderAPICutoverBOMSpecStockAllocatesAndDeductsOneToOneUnits(t *testing.
 	seedOrderAPIBOMSpecIdentity(t, ctx, pool, schema)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		UPDATE %[1]s.product_bom_spec_migrations SET state='ready' WHERE product_id=7;
+		CREATE TABLE %[1]s.work_orders(id bigint PRIMARY KEY,product_id bigint,bom_spec_id bigint,bom_variant_id bigint,bom_version_id bigint,batch_id bigint,order_nos text);
+		CREATE TABLE %[1]s.produce_running_items(id bigint PRIMARY KEY,product_id bigint,bom_spec_id bigint,bom_variant_id bigint,batch_id bigint);
+		INSERT INTO %[1]s.produce_running_items VALUES (601,7,9001,9101,501);
+		CREATE TABLE %[1]s.customer_order_production_demands(order_id bigint);
+		ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS fulfillment_mode text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS delivery_mode text NOT NULL DEFAULT 'ship';
+		ALTER TABLE %[1]s.order_items ADD COLUMN IF NOT EXISTS customer_product_reference_id bigint, ADD COLUMN IF NOT EXISTS material_source_mode text;
+		ALTER TABLE %[1]s.order_stock_batch_allocations ADD COLUMN IF NOT EXISTS order_item_id bigint NOT NULL DEFAULT 0,
+			ADD COLUMN IF NOT EXISTS warehouse text NOT NULL DEFAULT 'finished_goods', ADD COLUMN IF NOT EXISTS request_id bigint DEFAULT 0;
+		INSERT INTO %[1]s.ship_statuses(id,name) VALUES (2,'已发货') ON CONFLICT DO NOTHING;
 		INSERT INTO %[1]s.finished_inventory(
 			product_id,bom_spec_id,bom_variant_id,spec_g,warehouse,onhand_units,onhand_loose_g
-		) VALUES (7,9001,9051,0,'finished_goods',4,0);
+		) VALUES (7,9001,9101,0,'finished_goods',4,0);
 		INSERT INTO %[1]s.stock_batches(
 			id,batch_code,item_type,item_id,item_name,bom_spec_id,bom_variant_id,spec_g,
 			source_doc_type,source_doc_id,source_batch_id,qty_g,qty_units,
 			remaining_g,remaining_units,quality_status,operator,created_at
 		) VALUES (
-			201,'FP-BOM-SPEC-9001','finished_product',7,'橘皮乌龙 227g 袋装',9001,9051,0,
+			201,'FP-BOM-SPEC-9001','finished_product',7,'橘皮乌龙 227g 袋装',9001,9101,0,
 			'production_run',601,'PB-BOM-SPEC-9001',0,4,0,4,'pass','生产员','2026-08-17 08:00:00+08'
 		);
 		INSERT INTO %[1]s.stock_ledger_entries(
@@ -54,12 +66,16 @@ func TestOrderAPICutoverBOMSpecStockAllocatesAndDeductsOneToOneUnits(t *testing.
 			qty_before_g,qty_change_g,qty_after_g,
 			qty_before_units,qty_change_units,qty_after_units,operator,created_at
 		) VALUES (
-			'finished_product',7,'橘皮乌龙 227g 袋装',9001,9051,0,'finished_goods',
+			'finished_product',7,'橘皮乌龙 227g 袋装',9001,9101,0,'finished_goods',
 			'production_run',601,'FP-BOM-SPEC-9001','PB-BOM-SPEC-9001',
 			0,0,0,0,4,4,'生产员','2026-08-17 08:00:00+08'
 		);
 		UPDATE %[1]s.product_bom_spec_migrations SET state='cutover' WHERE product_id=7;
 	`, schema))
+
+	if _, err := pool.Exec(ctx, fmt.Sprintf("UPDATE %s.stock_batches SET bom_variant_id=9051 WHERE id=201", schema)); err == nil || !strings.Contains(err.Error(), "bom_variant_not_current") {
+		t.Fatalf("mismatched batch variant error=%v, want bom_variant_not_current", err)
+	}
 
 	e := newOrderAPITestEcho(pool, schema)
 	identity := map[string]any{
@@ -79,13 +95,16 @@ func TestOrderAPICutoverBOMSpecStockAllocatesAndDeductsOneToOneUnits(t *testing.
 	if previewRec.Code != http.StatusOK {
 		t.Fatalf("POST stock preview status=%d body=%s", previewRec.Code, previewRec.Body.String())
 	}
+	var preview salesapp.OrderStockBatchPreview
+	if err := json.Unmarshal(previewRec.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Lines) != 1 || preview.Lines[0].BomVariantID != 9101 || len(preview.Lines[0].Allocations) != 1 || preview.Lines[0].Allocations[0].BomVariantID != 9101 {
+		t.Fatalf("expected both order and batch at variant 9101, got %+v", preview.Lines)
+	}
 	for _, want := range []string{
 		`"product_id":7`,
 		`"bom_spec_id":9001`,
-		`"bom_variant_id":9101`,
-		// The inventory batch comes from an older BOM version. It remains usable
-		// because bom_spec_id is the stable stock key; variant is trace only.
-		`"bom_variant_id":9051`,
 		`"spec_g":0`,
 		`"need_units":2`,
 		`"available_units":4`,

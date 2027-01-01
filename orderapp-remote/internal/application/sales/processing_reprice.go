@@ -8,19 +8,23 @@ import (
 
 // Amounts are explicit cents. An omitted amount cannot accidentally waive a fee.
 type ProcessingRepriceLine struct {
+	WorkOrderID int64  `json:"work_order_id,omitempty"`
 	RuleID      int64  `json:"rule_id"`
 	AmountCents *int64 `json:"amount_cents"`
 }
 
 type RepriceProcessingCommand struct {
-	TemplateID  int64                   `json:"template_id,omitempty"`
-	CustomerID  int64                   `json:"customer_id"`
-	WorkOrderID int64                   `json:"work_order_id"`
-	Mode        string                  `json:"mode"`
-	Lines       []ProcessingRepriceLine `json:"lines"`
-	Reason      string                  `json:"reason"`
-	PreviewHash string                  `json:"preview_hash"`
-	Actor       string                  `json:"-"`
+	// Only legacy flows include a membership list. WorkOrderID then identifies
+	// the final receipt, not the owner of every fee in the request.
+	WorkOrderIDs []int64                 `json:"work_order_ids,omitempty"`
+	TemplateID   int64                   `json:"template_id,omitempty"`
+	CustomerID   int64                   `json:"customer_id"`
+	WorkOrderID  int64                   `json:"work_order_id"`
+	Mode         string                  `json:"mode"`
+	Lines        []ProcessingRepriceLine `json:"lines"`
+	Reason       string                  `json:"reason"`
+	PreviewHash  string                  `json:"preview_hash"`
+	Actor        string                  `json:"-"`
 }
 
 func (c RepriceProcessingCommand) Validate(save bool) error {
@@ -30,9 +34,22 @@ func (c RepriceProcessingCommand) Validate(save bool) error {
 	if save && (strings.TrimSpace(c.PreviewHash) == "" || strings.TrimSpace(c.Reason) == "") {
 		return fmt.Errorf("请先预览并填写费用调整原因")
 	}
+	flow := c.WorkOrderIDs != nil
+	members := make(map[int64]bool, len(c.WorkOrderIDs))
+	if flow {
+		for _, id := range c.WorkOrderIDs {
+			if id <= 0 || members[id] {
+				return fmt.Errorf("流程工单无效或重复")
+			}
+			members[id] = true
+		}
+		if len(members) < 2 || !members[c.WorkOrderID] {
+			return fmt.Errorf("请核对成品及关联工单")
+		}
+	}
 	switch c.Mode {
 	case "latest":
-		if len(c.Lines) > 0 {
+		if !flow && len(c.Lines) > 0 {
 			return fmt.Errorf("按最新模板更新时不能同时修改金额")
 		}
 	case "manual":
@@ -42,12 +59,20 @@ func (c RepriceProcessingCommand) Validate(save bool) error {
 	default:
 		return fmt.Errorf("请选择费用更新方式")
 	}
-	seen := map[int64]bool{}
+	seen := map[[2]int64]bool{}
 	for _, line := range c.Lines {
-		if line.RuleID <= 0 || seen[line.RuleID] || line.AmountCents == nil || *line.AmountCents < 0 || *line.AmountCents >= 100_000_000_000_000 {
+		if (flow && !members[line.WorkOrderID]) || (!flow && line.WorkOrderID != 0 && line.WorkOrderID != c.WorkOrderID) {
+			return fmt.Errorf("费用项目与所选工单不一致")
+		}
+		id := line.WorkOrderID
+		if !flow {
+			id = c.WorkOrderID
+		}
+		key := [2]int64{id, line.RuleID}
+		if line.RuleID <= 0 || seen[key] || line.AmountCents == nil || *line.AmountCents < 0 || *line.AmountCents >= 100_000_000_000_000 {
 			return fmt.Errorf("费用项目重复或金额无效")
 		}
-		seen[line.RuleID] = true
+		seen[key] = true
 	}
 	return nil
 }

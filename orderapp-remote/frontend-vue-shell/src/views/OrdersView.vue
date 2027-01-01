@@ -408,8 +408,9 @@
             </div>
             <label v-if="showTrackingFill" class="tracking-fill">
               <span>快递单号（可多个）</span>
+              <small v-if="pendingDirectShip">回填会确认发货，并按订单扣减库存。请核对单号后再提交。</small>
               <div class="tracking-fill-row">
-                <textarea v-model.trim="drawerTrackingNo" rows="2" placeholder="多个单号可用换行、逗号或分号分隔" />
+                <textarea v-model.trim="drawerTrackingNo" :disabled="drawerTrackingSaving" rows="2" placeholder="多个单号可用换行、逗号或分号分隔" />
                 <button class="primary" type="button" @click="fillOrderTracking" :disabled="drawerTrackingSaving || !!dateDraft || !trackingInputSummary(drawerTrackingNo)">
                   {{ drawerTrackingSaving ? '回填中' : '回填' }}
                 </button>
@@ -704,9 +705,19 @@ const canOpenEditor = computed(() => {
 })
 const courierOrder = computed(() => !drawerRetained.value && activeOrderDetail.value?.ship_method !== 'self_pickup'
   && !isNonCourierShipMethod(activeOrderDetail.value?.ship_method))
+const pendingDirectShip = computed(() => {
+  const row = activeOrderDetail.value
+  return row?.portal_service_code === 'direct_ship' && ['stock', 'on_demand'].includes(row.fulfillment_mode) && !isShipped(row)
+})
 const showTrackingFill = computed(() => {
   const row = activeOrderDetail.value
   if (row?.is_void || !courierOrder.value || !canWriteInternalOrders.value || shippedDirectShip.value || activeOrderCopyID()) return false
+  if (pendingDirectShip.value) {
+    // 代发编辑器没有配送字段，整单可编辑或仅可改价时也需要独立回填。
+    if (editorOpen.value || row.fulfillment_paused ||
+        (row.resolution_status && row.resolution_status !== 'open') || (row.confirmation_status && row.confirmation_status !== 'accepted')) return false
+    return ['待发货', '未发货'].includes(row.ship_status) && (row.confirmation_status === 'accepted' || row.can_edit === false)
+  }
   if (editorOpen.value) return !orderEditorCanEdit.value
   return Boolean(row?.confirmation_required || row?.can_edit === false || (row?.fulfillment_mode && isShipped(row)))
 })
@@ -1309,7 +1320,8 @@ async function generateShippingExcel() {
 async function fillOrderTracking() {
   const orderID = Number(activeOrderDetail.value?.id || 0)
   const trackingNo = trackingInputSummary(drawerTrackingNo.value)
-  if (!orderID || !trackingNo || activeOrderCopyID() || shippedDirectShip.value) return
+  if (!orderID || !trackingNo || !showTrackingFill.value || detailBusy.value || dateDraft.value) return
+  const refreshDirectShip = pendingDirectShip.value
   drawerTrackingSaving.value = true
   shippingError.value = ''
   shippingMessage.value = ''
@@ -1317,10 +1329,11 @@ async function fillOrderTracking() {
     const data = await apiSend(`/api/orders/${activeOrderDetail.value.id}/shipping-tracking`, {
       body: { tracking_no: trackingNo },
     })
+    if (Number(data.updated) !== 1) throw new Error('订单未更新，请重新核对订单状态。')
     shippingMessage.value = `已回填 ${formatTrackingSummary(trackingNo)}，并标记 ${Number(data.updated || 0)} 个订单已发货`
+    Object.assign(activeOrderDetail.value, { ship_tracking_no: trackingNo, ship_status: '已发货' })
     await load()
-    const refreshed = rows.value.find((row) => Number(row.id) === orderID)
-    activeOrderDetail.value = refreshed ? { ...refreshed } : { ...activeOrderDetail.value, ship_tracking_no: trackingNo, ship_status: '已发货' }
+    if (refreshDirectShip) await loadOrderDetail(orderID)
     drawerTrackingNo.value = activeOrderDetail.value.ship_tracking_no || trackingNo
   } catch (err) {
     shippingError.value = err.message || '回填失败'

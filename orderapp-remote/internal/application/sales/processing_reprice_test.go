@@ -1,6 +1,9 @@
 package sales
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestProcessingRepriceValidation(t *testing.T) {
 	zero := int64(0)
@@ -67,5 +70,31 @@ func TestProcessingRepriceChecksEachBasisOnTheSameOperation(t *testing.T) {
 	}
 	if err := ValidateProcessingCoverage(OutsourceTemplate{}, before, OutsourceTemplate{}, before[:1]); err == nil {
 		t.Error("per-piece rule cannot replace a second charge on input weight")
+	}
+}
+
+func TestLegacyFlowRepriceRequiresExactWorkAndRule(t *testing.T) {
+	var c RepriceProcessingCommand
+	err := json.Unmarshal([]byte(`{"customer_id":19,"work_order_id":188,"work_order_ids":[188,192],"mode":"latest","reason":"协商价","preview_hash":"token","lines":[{"work_order_id":188,"rule_id":20,"amount_cents":0},{"work_order_id":192,"rule_id":20,"amount_cents":300}]}`), &c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Validate(true); err != nil {
+		t.Fatalf("two different work orders can override the same rule: %v", err)
+	}
+	for _, raw := range []string{
+		`{"work_order_ids":[188,188]}`, `{"work_order_ids":[192,193]}`, `{"work_order_ids":[188]}`, `{"work_order_ids":[188,-1]}`,
+		`{"lines":[{"rule_id":20,"amount_cents":1}]}`,
+		`{"lines":[{"work_order_id":193,"rule_id":20,"amount_cents":1}]}`,
+		`{"lines":[{"work_order_id":188,"rule_id":20,"amount_cents":0},{"work_order_id":188,"rule_id":20,"amount_cents":1}]}`,
+	} {
+		bad := c
+		bad.Lines = nil
+		if err = json.Unmarshal([]byte(raw), &bad); err != nil {
+			t.Fatal(err)
+		}
+		if bad.Validate(true) == nil {
+			t.Errorf("invalid scope accepted %s", raw)
+		}
 	}
 }
