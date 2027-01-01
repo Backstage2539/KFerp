@@ -150,6 +150,9 @@ function orderSummary(id, rows) {
   return {
     id: 'billing-order-' + id,
     order_id: id, orderItems: rows, source_no: number,
+    // Each fee carries the same whole-order dispatch record, including split parcels.
+    processing_sources: primary?.fulfillment_mode === 'stock'
+      ? rows.find(row => row.processing_sources?.length)?.processing_sources : undefined,
     occurred_at: goods?.occurred_at || rows[0].occurred_at,
     charge_type: goods?.charge_type || rows[0].charge_type,
     confirmation_status: statuses.size > 1 ? 'mixed' : rows[0].confirmation_status,

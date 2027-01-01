@@ -48,6 +48,7 @@ func (a api) unbilledCharges(c echo.Context) error {
 			return actorErr
 		}
 		query.IncludePurchaseProcessing = ok && actor.Can("finance.read")
+		query.IncludeStockSources = query.IncludePurchaseProcessing && query.GroupOrders && c.Path() == "/api/customer-fulfillment/:customer_id/billing/unbilled"
 		if c.Path() == "/api/finance/customer-processing-billing/unbilled/:customer_id" {
 			if !query.IncludePurchaseProcessing {
 				return echo.NewHTTPError(http.StatusForbidden, "无权查看加工费用")

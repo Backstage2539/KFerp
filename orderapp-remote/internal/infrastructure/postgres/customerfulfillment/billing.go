@@ -121,6 +121,11 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 			row.Detail = detail
 		}
 	}
+	if includeProcessing && query.IncludeStockSources {
+		if err := r.attachStockProcessingSources(ctx, tx, query.CustomerID, page.Rows); err != nil {
+			return app.BillingPage{}, err
+		}
+	}
 	if err := r.attachBillingServiceFees(ctx, tx, query.CustomerID, page.Rows); err != nil {
 		return app.BillingPage{}, err
 	}

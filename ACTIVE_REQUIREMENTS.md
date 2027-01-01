@@ -1,3 +1,9 @@
+### PR-884-STOCK-PROCESSING-TRACE
+
+- 分支 codex/billing-fulfillment-processing-trace，Van 验收。客户履约费用未出账中按库存代发实际出库批次追溯加工申请。
+- DEV-PR884-TRACE 已出库批次到加工主单、生产子单，校验客户与商品规格。DEV-PR884-VIEW 按订单展示来源与发货明细，保留费用和勾选。
+- 隔离库及接口定向 14 项、常规 Go 104 个包、Vue 2,529 项、Vite 构建及 Chrome 双宽度模拟通过。命令与手册见 orderapp-remote/docs/acceptance/2027-01-01-stock-processing-trace.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+
 ### PR-883-MANUAL-FREIGHT
 
 - 分支 codex/manual-freight-0101，Van 验收。快递单在订单详情按运单手填实际运费，核对附加费与应收后确认。

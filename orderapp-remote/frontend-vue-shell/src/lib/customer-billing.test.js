@@ -168,3 +168,23 @@ test('合并账单仅允许未收清的有效履约账单，原单和预览不�
     assert.equal(canMergeBill({ ...issued, ...props }), false)
   }
 })
+
+test('库存代发同单多笔费用只保留一份出库来源，保留同一加工单的分包与批次', async () => {
+  const { groupBillingOrderLines } = await import('./customer-billing.js')
+  const processing_sources = [
+    { request_no: 'PJ-1', batch_code: 'FP-1', tracking_no: 'SF-1', quantity: '2' },
+    { request_no: 'PJ-1', batch_code: 'FP-1', tracking_no: 'SF-2', quantity: '3' },
+    { request_no: 'PJ-2', batch_code: 'FP-2', tracking_no: 'SF-2', quantity: '1' },
+  ]
+  const fee = {
+    id: 'shipping', source_no: 'SF-1', charge_type: 'shipping', due_cents: 1250, processing_sources,
+    detail: { order_id: 3, order_no: 'SO-3', fulfillment_mode: 'stock' },
+  }
+  const [stock, other] = groupBillingOrderLines([
+    { ...fee, id: 'service', charge_type: 'direct_ship_service', source_no: 'SO-3', due_cents: 50 },
+    fee, { ...fee, id: 'other', detail: { order_id: 4, order_no: 'SO-4', fulfillment_mode: 'on_demand' } },
+  ])
+  assert.deepEqual(stock.processing_sources, processing_sources)
+  assert.equal(stock.due_cents, 1300)
+  assert.equal(other.processing_sources, undefined)
+})

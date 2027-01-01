@@ -90,6 +90,7 @@ type CreateSettlementCommand struct {
 }
 
 type BillingQuery struct {
+	IncludeStockSources       bool `json:"-"`
 	GroupOrders               bool
 	OrderDateSort             string
 	GroupProcessing           bool
@@ -164,7 +165,21 @@ type BillingProcessingOutput struct {
 	Uncharged       bool     `json:"uncharged,omitempty"`
 }
 
+// BillingProcessingSource describes a shipped batch on an internal order row.
+// It is never part of a settlement source, preview or customer bill snapshot.
+type BillingProcessingSource struct {
+	RequestNo   string `json:"request_no"`
+	BatchNo     string `json:"batch_no,omitempty"`
+	BatchCode   string `json:"batch_code,omitempty"`
+	TrackingNo  string `json:"tracking_no,omitempty"`
+	ProductName string `json:"product_name"`
+	Spec        string `json:"spec"`
+	Quantity    string `json:"quantity"`
+	Unit        string `json:"unit"`
+}
+
 type BillingCharge struct {
+	ProcessingSources    []BillingProcessingSource `json:"processing_sources,omitempty"`
 	ProcessingOutputs    []BillingProcessingOutput `json:"processing_outputs,omitempty"`
 	ProcessingItems      []BillingCharge           `json:"processing_items,omitempty"`
 	ProcessingTotalCents int64                     `json:"processing_total_cents,omitempty"`
