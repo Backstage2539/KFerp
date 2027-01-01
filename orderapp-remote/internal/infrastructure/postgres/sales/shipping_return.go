@@ -16,6 +16,11 @@ import (
 	"strings"
 )
 
+func (r Repository) ForShippingReturnCustomer(customerID int64) app.ShippingReturnRepository {
+	r.returnCustomerID = customerID
+	return r
+}
+
 func ensureShippingReturnSchema(ctx context.Context, p *pgxpool.Pool, s string) error {
 	_, e := p.Exec(ctx, fmt.Sprintf(`
  ALTER TABLE %[1]s.orders ADD COLUMN IF NOT EXISTS shipping_correction_id bigint;
@@ -151,7 +156,7 @@ func (r Repository) SaveShippingReturnTemplates(ctx context.Context, actor strin
 }
 
 type returnOrder struct {
-	id                      int64
+	id, customerID          int64
 	name, phone, version    string
 	date, number, customer  string
 	receiver, receiverPhone string
@@ -169,7 +174,7 @@ func returnOrderSQL(s string) string {
  OR (o.shipping_correction_id IS NOT NULL AND o.portal_service_code='direct_ship'
  AND EXISTS (SELECT 1 FROM %[1]s.ship_statuses ss WHERE ss.id=o.ship_status_id AND ss.name='已发货')))`, s),
 	}
-	return fmt.Sprintf(`SELECT o.id,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,
+	return fmt.Sprintf(`SELECT o.id,coalesce(o.customer_id,0),CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_name,'') ELSE coalesce(nullif(o.receiver_name,''),nullif(c.contact,''),c.name,'') END,CASE WHEN o.portal_service_code IN ('direct_ship','product_order','processing_ship') THEN coalesce(o.receiver_phone,'') ELSE coalesce(nullif(o.receiver_phone,''),c.phone,'') END,
  md5(to_jsonb(o)::text || coalesce((SELECT ':'||revision::text FROM %[1]s.shipping_return_current),'')),
  coalesce(to_char(o.order_date,'YYYY-MM-DD'),''),coalesce(o.order_no,''),coalesce(c.name,''),coalesce(o.receiver_name,''),coalesce(o.receiver_phone,''),o.shipping_correction_id IS NOT NULL
  FROM %[1]s.orders o LEFT JOIN %[1]s.customers c ON c.id=o.customer_id WHERE %[2]s AND coalesce(o.ship_tracking_no,'')='' AND NOT EXISTS(SELECT 1 FROM %[1]s.order_shipping_trackings t WHERE t.order_id=o.id) AND coalesce(o.ship_method,'') NOT IN ('pickup','self_pickup','local_delivery')`, s, strings.Join(where, " AND "))
@@ -190,11 +195,15 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 		if e = r.activateReturnBatchTx(ctx, tx, b.ID); e != nil {
 			return b, e
 		}
-		backfilled, skipped, err := r.backfillReturnWeightsTx(ctx, tx, actor, b.ID, items)
+		visible, err := r.customerReturnRowsTx(ctx, tx, b.ID)
 		if err != nil {
 			return b, err
 		}
-		if err = r.rematchShippingReturnTx(ctx, tx, actor, b.ID, nil); err != nil {
+		backfilled, skipped, err := r.backfillReturnWeightsTx(ctx, tx, actor, b.ID, items, visible)
+		if err != nil {
+			return b, err
+		}
+		if err = r.rematchShippingReturnTx(ctx, tx, actor, b.ID, nil, visible); err != nil {
 			return b, err
 		}
 		out, err := r.finishReturnBatchTx(ctx, tx, b.ID)
@@ -264,7 +273,7 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 			}
 		}
 	}
-	if e = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", b.ID, "import", nil, map[string]any{"file": name, "hash": hash, "rows": len(items)}); e != nil {
+	if e = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", b.ID, "import", nil, map[string]any{"file": name, "hash": hash, "rows": len(items), "customer_id": r.returnCustomerID}); e != nil {
 		return b, e
 	}
 	// Upload only records the batch. All shipping requires explicit confirmation.
@@ -273,7 +282,7 @@ func (r Repository) ImportShippingReturn(ctx context.Context, actor, name, hash 
 
 // A repeated upload uses the same hash, template ID and revision. Only fill
 // missing metadata on uniquely matching file rows; never rerun shipment/fees.
-func (r Repository) backfillReturnWeightsTx(ctx context.Context, tx pgx.Tx, actor string, batchID int64, incoming []d.Row) (int, int, error) {
+func (r Repository) backfillReturnWeightsTx(ctx context.Context, tx pgx.Tx, actor string, batchID int64, incoming []d.Row, visible map[int64]bool) (int, int, error) {
 	type existingRow struct {
 		id     int64
 		status string
@@ -314,6 +323,9 @@ func (r Repository) backfillReturnWeightsTx(ctx context.Context, tx pgx.Tx, acto
 	changes := []map[string]any{}
 	skipped := 0
 	for _, old := range stored {
+		if visible != nil && !visible[old.id] {
+			continue
+		}
 		v, found := byRow[old.row.RowNo]
 		if !found {
 			if old.row.SettlementWeightKG == "" && (old.status == "applied" || old.status == "pending") {
@@ -345,7 +357,7 @@ func (r Repository) backfillReturnWeightsTx(ctx context.Context, tx pgx.Tx, acto
 		changes = append(changes, map[string]any{"row_id": old.id, "row_no": v.RowNo, "tracking_no": v.TrackingNo, "weight_kg": v.SettlementWeightKG})
 	}
 	if len(changes) > 0 {
-		if err = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", batchID, "backfill_settlement_weight", nil, map[string]any{"rows": changes, "skipped": skipped}); err != nil {
+		if err = freight.NewRepository(r.pool, r.schema).Audit(ctx, tx, actor, "shipping_return", batchID, "backfill_settlement_weight", nil, map[string]any{"rows": changes, "skipped": skipped, "customer_id": r.returnCustomerID}); err != nil {
 			return 0, 0, err
 		}
 	}
@@ -457,6 +469,16 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 		}
 	}
 	if group.replayed {
+		if r.returnCustomerID > 0 {
+			var belongs bool
+			e = tx.QueryRow(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s.orders WHERE id=$1 AND customer_id=$2)", r.schema), oid, r.returnCustomerID).Scan(&belongs)
+			if e != nil {
+				return out, e
+			}
+			if !belongs {
+				return out, app.ShippingReturnConflict("订单不属于当前客户")
+			}
+		}
 		return out, nil
 	}
 	if e = r.requireCurrentReturnBatchTx(ctx, tx, group.items[0].BatchID); e != nil {
@@ -469,6 +491,9 @@ func (r Repository) selectShippingReturn(ctx context.Context, actor string, oid 
 	}
 	if e != nil {
 		return out, e
+	}
+	if r.returnCustomerID > 0 && eligible.customerID != r.returnCustomerID {
+		return out, app.ShippingReturnConflict("订单不属于当前客户")
 	}
 	if eligible.version != version {
 		return out, app.ShippingReturnConflict("订单已变化，请刷新后重新选择快递单")

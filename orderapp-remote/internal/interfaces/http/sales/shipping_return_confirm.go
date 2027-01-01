@@ -49,7 +49,8 @@ func reviewedShippingReturns(c echo.Context) ([]app.ShippingReturnChoice, bool) 
 
 func confirmShippingReturns(s *app.Service, m MessagePublisher) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		if err := shippingReturnStaff(c); err != nil || c.Response().Committed {
+		repo, err := shippingReturnView(c, s)
+		if err != nil || c.Response().Committed {
 			return err
 		}
 		batchID, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -59,10 +60,6 @@ func confirmShippingReturns(s *app.Service, m MessagePublisher) echo.HandlerFunc
 		choices, ok := reviewedShippingReturns(c)
 		if !ok {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "每次可确认 1 至 50 条完整记录，订单、寄件行和运单号均不可重复"})
-		}
-		repo, err := s.ShippingReturns()
-		if err != nil {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "寄件回传服务不可用"})
 		}
 		ctx, actor := c.Request().Context(), support.ActorOf(c)
 		results := make([]app.ShippingReturnOutcome, 0, len(choices))

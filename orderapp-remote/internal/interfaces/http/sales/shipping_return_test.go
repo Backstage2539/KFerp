@@ -16,10 +16,49 @@ import (
 
 type returnAPIRepo struct {
 	app.Repository
-	imported  int
-	selected  int
-	selection []int64
-	confirmed []confirmReturnCall
+	scopedCustomer int64
+	imported       int
+	selected       int
+	selection      []int64
+	confirmed      []confirmReturnCall
+}
+
+func (r *returnAPIRepo) ForShippingReturnCustomer(id int64) app.ShippingReturnRepository {
+	r.scopedCustomer = id
+	return r
+}
+
+func TestShippingReturnCustomerScope(t *testing.T) {
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/orders/shipping-return-candidates", ""},
+		{"GET", "/api/orders/shipping-return-batches/1", ""},
+		{"POST", "/api/orders/shipping-return-rematch", `{"batch_id":1}`},
+		{"POST", "/api/orders/3/shipping-return-selection", `{"candidate_id":1,"version":"v1"}`},
+		{"POST", "/api/orders/shipping-return-batches/1/confirm", confirmReturnBody(1)},
+	} {
+		for _, scope := range []string{"42", "0", "", "-3", "12&customer_id=42", "bogus"} {
+			r := &returnAPIRepo{}
+			e := echo.New()
+			e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+				return func(c echo.Context) error {
+					c.Set("employee_id", int64(7))
+					return next(c)
+				}
+			})
+			registerOrderShippingExcelRoutes(e, app.NewService(r), nil)
+			req := httptest.NewRequest(tc.method, tc.path+"?customer_id="+scope, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			res := httptest.NewRecorder()
+			e.ServeHTTP(res, req)
+			if scope == "42" {
+				if res.Code != 200 || r.scopedCustomer != 42 {
+					t.Errorf("%s got status=%d customer=%d", tc.path, res.Code, r.scopedCustomer)
+				}
+			} else if res.Code != 400 || r.selected != 0 || len(r.confirmed) > 0 {
+				t.Errorf("%s invalid customer %q got status=%d", tc.path, scope, res.Code)
+			}
+		}
+	}
 }
 
 func (r *returnAPIRepo) RematchShippingReturn(context.Context, string, int64, []int64) (d.Batch, error) {
@@ -125,7 +164,10 @@ func TestShippingReturnAPI(t *testing.T) {
 	if denied.Code != 400 || r.imported != 0 {
 		t.Fatalf("unbound employee must not import/backfill: %d %s", denied.Code, denied.Body)
 	}
-	res := call(http.MethodPost, "/api/orders/shipping-tracking-excel", m.FormDataContentType(), body, true)
+	res := call(http.MethodPost, "/api/orders/shipping-tracking-excel?customer_id=42", m.FormDataContentType(), body, true)
+	if r.scopedCustomer != 42 {
+		t.Fatalf("upload customer=%d", r.scopedCustomer)
+	}
 	if res.Code != 200 || r.imported != 1 || !strings.Contains(res.Body.String(), `"actual_cents":0`) || !strings.Contains(res.Body.String(), `"settlement_weight_kg":"7.000"`) {
 		t.Fatal(res.Code, res.Body, r.imported)
 	}

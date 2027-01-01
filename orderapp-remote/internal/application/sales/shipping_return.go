@@ -31,6 +31,8 @@ const StaleShippingReturnBatch ShippingReturnConflict = "已有新的寄件列�
 func (e ShippingReturnConflict) Error() string { return string(e) }
 
 type ShippingReturnRepository interface {
+	// ForShippingReturnCustomer returns a request-local view. Zero keeps the factory view.
+	ForShippingReturnCustomer(int64) ShippingReturnRepository
 	ConfirmShippingReturn(context.Context, string, int64, ShippingReturnChoice) (FillShipmentTrackingResult, error)
 	ShippingReturnBatch(context.Context, int64) (d.Batch, error)
 	RematchShippingReturn(context.Context, string, int64, []int64) (d.Batch, error)

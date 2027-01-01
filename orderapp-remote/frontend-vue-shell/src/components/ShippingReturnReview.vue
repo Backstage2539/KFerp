@@ -4,7 +4,7 @@
       <section role="dialog" aria-modal="true" aria-labelledby="sf-review-title">
         <header>
           <div>
-            <h2 id="sf-review-title">{{ results ? '本次回填结果' : '本次回传 · 批量核对与回填' }}</h2>
+            <h2 id="sf-review-title">{{ results ? '本次回填结果' : '本次回传 · 批量核对与回填' }}<template v-if="customerLabel"> · {{ customerLabel }}</template></h2>
             <p v-if="results" role="status">已确认 {{ succeeded.length }} 单，实际运费 {{ cost(succeeded) }}，其余 {{ results.length - succeeded.length }} 单请核对结果。</p>
             <p v-else>共 {{ rows.length }} 行。按快递下单日排除后续订单。请核对两侧收件人和电话后四位，只有同月、双方唯一且可发货的订单可批量回填。</p>
           </div>
@@ -73,7 +73,7 @@
               </tr>
             </tbody>
           </table>
-          <p v-else class="empty">当前范围没有记录</p>
+          <p v-else class="empty">{{ customerContextId && !rows.length ? '本次寄件列表中，当前客户没有候选或已回填订单。' : '当前范围没有记录' }}</p>
         </div>
         <div class="pages">
           <span>共 {{ filtered.length }} 行</span>
@@ -106,6 +106,8 @@ import { cleanReturnPhone, reviewRows, submitReview } from '../lib/shipping-retu
 const props = defineProps({
   rows: { type:Array, required:true },
   batchId: { type:Number, required:true },
+  customerContextId: { type:[Number, String], default:0 },
+  customerLabel: { type:String, default:'' },
   canWrite: { type:Boolean, default:false },
 })
 const emit = defineEmits(['close','finished','refresh','pick'])
@@ -177,7 +179,7 @@ async function submit() {
   const snapshot = chosen.value.slice()
   busy.value = true
   try {
-    results.value = await submitReview(props.batchId, snapshot, count => { completed.value = count })
+    results.value = await submitReview(props.batchId, snapshot, count => { completed.value = count }, props.customerContextId)
     switchGroup('all')
     emit('finished', succeeded.value.length, snapshot.length - succeeded.value.length)
   } finally {
@@ -192,7 +194,7 @@ header,footer,.tools,.pages,nav,.check { display:flex; align-items:center; gap:1
 header,footer,.tools { justify-content:space-between; padding:14px 20px; }
 header,footer { background:#f5f9f6; }
 h2,p { margin:0; }
-h2 { font-size:19px; }
+h2 { font-size:19px; overflow-wrap:anywhere; }
 p,small { color:#56675f; }
 p { font-size:13px; margin-top:4px; }
 button,input { font:inherit; }

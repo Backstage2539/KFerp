@@ -5421,12 +5421,8 @@ func TestOrdersListIncludesLatestShipmentSender(t *testing.T) {
 }
 
 func TestOrdersShippingTrackingExcelAPIMarksOrdersByRemarkOrderNo(t *testing.T) {
-	pool, schema := newOrderAPITestDB(t)
 	ctx := context.Background()
-	seedOrderAPITestData(t, ctx, pool, schema)
-	if err := postgressales.EnsureSchema(ctx, pool, schema); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	pool, schema := newShippingTrackingTestDB(t, ctx)
 	mustExecOrderAPITestSQL(t, ctx, pool, fmt.Sprintf(`
 		INSERT INTO %s.orders(id, order_no, order_date, customer_id, order_type_id, pay_status_id, ship_status_id, process_status_id, grand_total, is_void)
 		VALUES (27, 'SO-20260428-0001', '2026-04-28', 3, 1, 2, 1, (SELECT id FROM %s.order_process_statuses WHERE name='生产完成' LIMIT 1), 88, false);
@@ -5472,6 +5468,19 @@ func TestOrdersShippingTrackingExcelAPIMarksOrdersByRemarkOrderNo(t *testing.T) 
 	}
 
 	e := newOrderAPITestEcho(pool, schema)
+	// A valid number copied into another customer's file cannot ship this order.
+	for _, tc := range []struct {
+		scope string
+		want  int
+	}{{"99", http.StatusOK}, {"3&customer_id=99", http.StatusBadRequest}} {
+		req := httptest.NewRequest(http.MethodPost, "/api/orders/shipping-tracking-excel?customer_id="+tc.scope, bytes.NewReader(body.Bytes()))
+		req.Header.Set(echo.HeaderContentType, writer.FormDataContentType())
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.want || (rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), `"updated":0`)) {
+			t.Fatalf("legacy upload scope=%s got %d %s", tc.scope, rec.Code, rec.Body)
+		}
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/orders/shipping-tracking-excel", &body)
 	req.Header.Set(echo.HeaderContentType, writer.FormDataContentType())
 	rec := httptest.NewRecorder()

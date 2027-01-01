@@ -182,13 +182,18 @@ func registerOrderShippingExcelRoutes(e *echo.Echo, salesSvc *salesapp.Service, 
 		if c.FormValue("template_id") != "" {
 			return importShippingReturn(c, salesSvc, data, file.Filename)
 		}
+		customerID, valid := support.OptionalCustomerID(c)
+		if !valid {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "客户编号无效"})
+		}
 		items, err := parseShipmentTrackingExcel(bytes.NewReader(data))
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
 		res, err := salesSvc.FillShipmentTrackingByOrderNo(c.Request().Context(), salesapp.FillShipmentTrackingByOrderNoCommand{
-			Actor: support.ActorOf(c),
-			Items: items,
+			CustomerID: customerID,
+			Actor:      support.ActorOf(c),
+			Items:      items,
 		})
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})

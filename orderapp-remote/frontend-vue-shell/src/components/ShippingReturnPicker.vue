@@ -53,12 +53,14 @@
 </template>
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { shippingReturnURL } from '../lib/shipping-return-upload.js'
 import { cleanReturnPhone } from '../lib/shipping-return-review.js'
 import { apiSend } from '../api/client'
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   batchId: { type: Number, required: true },
+  customerContextId: { type: [Number, String], default: 0 },
   orderId: { type: Number, required: true },
   orderNo: { type: String, default: '' },
   canWrite: { type: Boolean, default: true },
@@ -110,7 +112,7 @@ async function submit() {
   const body = ids.length === 1 ? { candidate_id: ids[0] } : { candidate_ids: ids }
   body.version = selectedRows.value[0].version
   try {
-    await apiSend(`/api/orders/${props.orderId}/shipping-return-selection`, { body })
+    await apiSend(shippingReturnURL(`/api/orders/${props.orderId}/shipping-return-selection`, props.customerContextId), { body })
     emit('saved')
   } catch (err) {
     if (err.code === 'shipping_return_batch_stale') {
