@@ -156,7 +156,7 @@ func filterBillingCharges(rows []app.BillingCharge, query app.BillingQuery) app.
 	}
 	var page app.BillingPage
 	if query.GroupOrders {
-		page = pageOrderCharges(selected, query.Page, query.Limit)
+		page = pageOrderCharges(selected, query)
 	} else {
 		page = pageBillingCharges(selected, query.Page, query.Limit)
 	}
@@ -189,10 +189,73 @@ func (r *Repository) attachBillingServiceFees(ctx context.Context, tx pgx.Tx, cu
 	return nil
 }
 
-// Keep the wire representation flat so preview and issue still use individual
-// fee sources. Count orders before paging, after filtering. Processing parents
-// and unrelated fees each consume one slot even if their source numbers match.
-func pageOrderCharges(rows []app.BillingCharge, page, limit int) app.BillingPage {
+const stockDispatchReference = "stock_dispatch_reference"
+
+// A request may have separate ready and review rows. Preserve both, but
+// display its dispatches only once, under the ready row when available.
+func dispatchParents(rows []app.BillingCharge) map[string]int {
+	parents := make(map[string]int)
+	for i, row := range rows {
+		if row.ChargeType != processingWorkCharge || row.SourceNo == "" || len(row.ProcessingItems) == 0 {
+			continue
+		}
+		if _, ok := parents[row.SourceNo]; !ok || row.ConfirmationStatus == "pending_billing" {
+			parents[row.SourceNo] = i
+		}
+	}
+	return parents
+}
+
+type billingGroups struct {
+	requests map[string]int
+	rows     [][]*app.BillingCharge
+}
+
+// Allocate at the first occurrence (order or request) in date order.
+func (g *billingGroups) slot(request string) int {
+	if index, ok := g.requests[request]; ok {
+		return index
+	}
+	index := len(g.rows)
+	g.rows = append(g.rows, nil)
+	if request != "" {
+		g.requests[request] = index
+	}
+	return index
+}
+
+// Shipped lines are ordered by parcel and line ID. The first traceable PJ
+// holds the real fees. Other PJs show a read-only reference with no charge.
+func (g *billingGroups) dispatchSlot(row *app.BillingCharge) int {
+	first := -1
+	seen := make(map[string]bool)
+	for _, source := range row.ProcessingSources {
+		no := source.RequestNo
+		if no == "" || seen[no] {
+			continue
+		}
+		seen[no] = true
+		index := g.slot(no)
+		if first < 0 {
+			first = index
+			continue
+		}
+		ref := &app.BillingCharge{
+			ID:            fmt.Sprintf("dispatch_ref:%d:%s", row.OrderID, no),
+			BillingSource: app.BillingSource{ChargeType: stockDispatchReference, SourceType: stockDispatchReference},
+			OrderID:       row.OrderID, SourceNo: source.OrderNo, OccurredAt: row.OccurredAt,
+			DispatchParentNo: no, ProcessingSources: row.ProcessingSources,
+		}
+		g.rows[index] = append(g.rows[index], ref)
+	}
+	return first
+}
+
+// Keep the wire representation flat so preview and issue use the original
+// charge sources. A page slot can hold a PJ and all its SO fees, even when
+// the PJ itself is out of range or has already been billed.
+func pageOrderCharges(rows []app.BillingCharge, query app.BillingQuery) app.BillingPage {
+	page, limit := query.Page, query.Limit
 	if page < 1 {
 		page = 1
 	}
@@ -200,30 +263,48 @@ func pageOrderCharges(rows []app.BillingCharge, page, limit int) app.BillingPage
 		limit = 50
 	}
 	result := app.BillingPage{Rows: []app.BillingCharge{}, Page: page, Limit: limit}
-	positions := make(map[int64]int)
-	groups := make([][]int, 0)
-	for i, l := range rows {
-		processing := l.ChargeType == purchaseProcessingCharge || l.ChargeType == processingWorkCharge
-		if !processing {
-			result.FeeTotal++
-		}
-		if !processing && l.OrderID > 0 {
-			if index, ok := positions[l.OrderID]; ok {
-				groups[index] = append(groups[index], i)
-				continue
-			}
-			positions[l.OrderID] = len(groups)
-		}
-		groups = append(groups, []int{i})
+	nest := query.GroupProcessing && query.IncludeStockSources
+	var parents map[string]int
+	if nest {
+		parents = dispatchParents(rows)
 	}
-	result.Total, result.OrderTotal = len(groups), len(positions)
-	if page-1 > len(groups)/limit {
+	orders := make(map[int64]int)
+	groups := billingGroups{requests: make(map[string]int)}
+	for i := range rows {
+		row := &rows[i]
+		if row.ChargeType == purchaseProcessingCharge || row.ChargeType == processingWorkCharge {
+			request := ""
+			if parent, ok := parents[row.SourceNo]; ok && parent == i {
+				request = row.SourceNo
+			}
+			index := groups.slot(request)
+			groups.rows[index] = append(groups.rows[index], row)
+			continue
+		}
+		result.FeeTotal++
+		index, found := orders[row.OrderID]
+		if !found {
+			index = -1
+			if nest && row.OrderID > 0 && len(row.ProcessingSources) > 0 {
+				index = groups.dispatchSlot(row)
+			}
+			if index < 0 {
+				index = groups.slot("")
+			}
+			if row.OrderID > 0 {
+				orders[row.OrderID] = index
+			}
+		}
+		groups.rows[index] = append(groups.rows[index], row)
+	}
+	result.Total, result.OrderTotal = len(groups.rows), len(orders)
+	if page-1 > len(groups.rows)/limit {
 		return result
 	}
 	start := (page - 1) * limit
-	for _, group := range groups[start:min(start+limit, len(groups))] {
-		for _, i := range group {
-			result.Rows = append(result.Rows, rows[i])
+	for _, group := range groups.rows[start:min(start+limit, len(groups.rows))] {
+		for _, row := range group {
+			result.Rows = append(result.Rows, *row)
 		}
 	}
 	return result

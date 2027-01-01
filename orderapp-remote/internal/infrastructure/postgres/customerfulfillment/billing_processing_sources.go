@@ -30,14 +30,15 @@ func stockProcessingQuantity(units, grams int64, unit string) (string, string) {
 	return strconv.FormatInt(units, 10), unit
 }
 
-// The same SO can supply several fee rows. Trace the visible orders once, with
+// The same SO can supply several fee rows. Trace candidate orders before paging, with
 // no date or billing-status condition on the source processing request.
-func (r *Repository) attachStockProcessingSources(ctx context.Context, tx pgx.Tx, customerID int64, rows []app.BillingCharge) error {
+func (r *Repository) attachStockProcessingSources(ctx context.Context, tx pgx.Tx, customerID int64, rows []app.BillingCharge, feeType string) error {
 	indexes := make(map[int64][]int)
 	var ids []int64
 	for i, row := range rows {
-		d := row.Detail
-		if d == nil || d.FulfillmentMode != "stock" || row.OrderID <= 0 || d.OrderID != row.OrderID {
+		// picked restricts the candidates to this customer's non-void stock
+		// dispatches. Expensive line details are still loaded only on this page.
+		if row.OrderID <= 0 || row.ChargeType == processingWorkCharge || row.ChargeType == purchaseProcessingCharge || (feeType != "" && row.ChargeType != feeType) {
 			continue
 		}
 		if len(indexes[row.OrderID]) == 0 {
@@ -59,7 +60,7 @@ func (r *Repository) attachStockProcessingSources(ctx context.Context, tx pgx.Tx
 	for records.Next() {
 		var order, units, grams int64
 		var s app.BillingProcessingSource
-		if err := records.Scan(&order, &s.RequestNo, &s.BatchNo, &s.BatchCode, &s.TrackingNo, &s.ProductName, &s.Spec, &s.Quantity, &s.Unit, &units, &grams); err != nil {
+		if err := records.Scan(&order, &s.OrderNo, &s.RequestNo, &s.RequestDate, &s.BatchNo, &s.BatchCode, &s.TrackingNo, &s.ProductName, &s.Spec, &s.Quantity, &s.Unit, &units, &grams); err != nil {
 			return err
 		}
 		if s.Quantity == "" {
@@ -89,7 +90,7 @@ func (r *Repository) attachStockProcessingSources(ctx context.Context, tx pgx.Tx
 // UNION on stable batch identities terminates even for a malformed cycle.
 const stockProcessingSourcesSQL = `
 WITH RECURSIVE picked AS (
- SELECT id FROM %[1]s.orders WHERE customer_id=$1 AND id=ANY($2::bigint[])
+ SELECT id,order_no FROM %[1]s.orders WHERE customer_id=$1 AND id=ANY($2::bigint[])
  AND portal_service_code='direct_ship' AND fulfillment_mode='stock' AND NOT coalesce(is_void,false)
 ), shipped AS (
  SELECT p.order_id,p.id parcel_id,x.id line_id,x.product_id,x.bom_spec_id,x.bom_variant_id,x.spec_g,x.batch_id,x.batch_code,
@@ -121,6 +122,7 @@ WITH RECURSIVE picked AS (
  AND a.bom_spec_id=b.bom_spec_id AND a.bom_variant_id=b.bom_variant_id AND (b.bom_spec_id>0 OR b.spec_g=a.spec_g)
 ), requests AS (
  SELECT b.shipped_id, min(coalesce(parent.request_no,p.request_no)) request_no,
+        to_char(min(coalesce(parent.created_at,p.created_at)) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') request_date,
         min(CASE WHEN parent.id IS NOT NULL THEN p.request_no ELSE '' END) batch_no,
         min(i.spec_name) spec,min(coalesce(nullif(i.inventory_unit,''),w.inventory_unit)) unit
  FROM origin b
@@ -148,8 +150,9 @@ WITH RECURSIVE picked AS (
       OR (b.source_doc_type='production_run' AND b.source_doc_id=w.running_item_id AND w.running_item_id>0))
  GROUP BY b.shipped_id HAVING count(DISTINCT p.id)=1
 )
-SELECT s.order_id,coalesce(r.request_no,''),coalesce(r.batch_no,''),CASE WHEN s.shipped_id IS NOT NULL THEN s.batch_code ELSE '' END,s.tracking_no,
+SELECT s.order_id,coalesce(o.order_no,''),coalesce(r.request_no,''),coalesce(r.request_date,''),coalesce(r.batch_no,''),
+       CASE WHEN s.shipped_id IS NOT NULL THEN s.batch_code ELSE '' END,s.tracking_no,
        coalesce(nullif(s.product_name,''),s.item_name,''),coalesce(nullif(s.spec,''),r.spec,''),
        s.qty,coalesce(nullif(s.unit,''),r.unit,''),s.units,s.grams
- FROM dispatched s LEFT JOIN requests r ON r.shipped_id=s.shipped_id
+ FROM dispatched s JOIN picked o ON o.id=s.order_id LEFT JOIN requests r ON r.shipped_id=s.shipped_id
  ORDER BY s.order_id,s.parcel_id,s.line_id`

@@ -1,8 +1,15 @@
+### PR-885-PROCESSING-DISPATCH-GROUPS
+
+- 分支 codex/processing-dispatch-groups，Van 验收。未出账按代加工单展开库存代发订单，外层不重复展示。
+- DEV-PR885-GROUP 关联后整组分页，保留原始费用和筛选。DEV-PR885-VIEW 加工单下查看每张代发单数量、服务费、运费和小计。
+- 通过隔离库及接口定向 19 项、Go 104 个包、Vue 2,532 项、Vite 构建及 Chrome 三种宽度模拟。验证见 orderapp-remote/docs/acceptance/2027-01-01-processing-dispatch-groups.md。仅部署开发环境 ERP，保留小程序，待 Van 验收。
+
 ### PR-884-STOCK-PROCESSING-TRACE
 
 - 分支 codex/billing-fulfillment-processing-trace，Van 验收。客户履约费用未出账中按库存代发实际出库批次追溯加工申请。
 - DEV-PR884-TRACE 已出库批次到加工主单、生产子单，校验客户与商品规格。DEV-PR884-VIEW 按订单展示来源与发货明细，保留费用和勾选。
-- 隔离库及接口定向 14 项、常规 Go 104 个包、Vue 2,529 项、Vite 构建及 Chrome 双宽度模拟通过。命令与手册见 orderapp-remote/docs/acceptance/2027-01-01-stock-processing-trace.md。目标为开发环境 ERP，保留小程序，待 Van 验收。
+- 隔离库及接口定向 14 项、常规 Go 104 个包、Vue 2,529 项、Vite 构建及 Chrome 双宽度模拟通过。命令与手册见 orderapp-remote/docs/acceptance/2027-01-01-stock-processing-trace.md。
+- 开发环境已部署 b7ad04c83（功能 6b190f253），保留原小程序。履约页、手册及 PR/DEV 接口均为 200，未登录费用接口为 401。核对两笔库存代发，分包 300 袋与 200 袋、整单 20 袋的主单与批次均吻合。备份 /opt/stacks/erp/orderapp.backup.deploy-20270101213134-b7ad04c83b3a。待 Van 验收。
 
 ### PR-883-MANUAL-FREIGHT
 

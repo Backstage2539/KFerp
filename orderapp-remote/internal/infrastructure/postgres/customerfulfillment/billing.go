@@ -101,6 +101,11 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		rows = append(rows, processing...)
 	}
 	sortBillingCharges(rows)
+	if includeProcessing && query.IncludeStockSources {
+		if err := r.attachStockProcessingSources(ctx, tx, query.CustomerID, rows, query.FeeType); err != nil {
+			return app.BillingPage{}, err
+		}
+	}
 	page := filterBillingCharges(rows, query)
 	if query.GroupProcessing && len(work) > 0 {
 		if err := r.attachProcessingOutputs(ctx, tx, query.CustomerID, page.Rows, work); err != nil {
@@ -109,7 +114,7 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 	}
 	for i := range page.Rows {
 		row := &page.Rows[i]
-		if row.Processing != nil || row.SourceType == "purchase_processing_item" {
+		if row.Processing != nil || row.SourceType == "purchase_processing_item" || row.ChargeType == stockDispatchReference {
 			continue
 		}
 		line := app.SettlementLineSummary{ChargeType: row.ChargeType, SourceType: row.SourceType, SourceID: row.SourceID, AmountCents: row.DueCents}
@@ -119,11 +124,6 @@ func (r *Repository) ListUnbilledCharges(ctx context.Context, query app.BillingQ
 		}
 		if detail != nil && detail.OrderID > 0 {
 			row.Detail = detail
-		}
-	}
-	if includeProcessing && query.IncludeStockSources {
-		if err := r.attachStockProcessingSources(ctx, tx, query.CustomerID, page.Rows); err != nil {
-			return app.BillingPage{}, err
 		}
 	}
 	if err := r.attachBillingServiceFees(ctx, tx, query.CustomerID, page.Rows); err != nil {

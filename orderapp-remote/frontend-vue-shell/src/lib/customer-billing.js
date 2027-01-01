@@ -70,7 +70,7 @@ export function visibleChargeSelection(rows = [], selected = new Set()) {
 }
 
 export function isSelectableBillingRow(row) {
-  if (row?.charge_type === 'purchase_processing' || row?.charge_type === 'processing_work') return false
+  if (['purchase_processing', 'processing_work', 'stock_dispatch_reference'].includes(row?.charge_type)) return false
   const amount = row?.due_cents ?? row?.amount_cents
   return row?.confirmation_status !== 'pending_billing' && (amount === undefined || Number(amount) > 0)
 }
@@ -111,7 +111,7 @@ export function billingPartialAllocation(lines, values) {
 // Order numbers and waybills are display values. A processing job can also
 // reference its sales order, but it has its own selection and billing flow.
 export function billingOrderID(row) {
-  if (row.charge_type === 'processing_work' || row.charge_type === 'purchase_processing') return 0
+  if (['purchase_processing', 'processing_work', 'stock_dispatch_reference'].includes(row.charge_type)) return 0
   if (Number(row.order_id) > 0) return Number(row.order_id)
   if (Number(row.detail?.order_id) > 0) return Number(row.detail.order_id)
   return row.source_type === 'order' && Number(row.source_id) > 0 ? Number(row.source_id) : 0
@@ -184,4 +184,68 @@ export function groupBillingOrderLines(rows) {
     groups.get(id).push(row)
   }
   return result.map(entry => typeof entry === 'number' ? orderSummary(entry, groups.get(entry)) : entry)
+}
+
+// A missing fee is distinct from a recorded zero. Only real fee sources
+// contribute to subtotals, and a mixed shipment contributes its fees once.
+function dispatchSummary(sources, fees) {
+  const quantities = new Map()
+  for (const row of sources) {
+    if (!row.unit || !(Number(row.quantity) > 0)) continue
+    quantities.set(row.unit, (quantities.get(row.unit) || 0) + Number(row.quantity))
+  }
+  const quantity = [...quantities].map(([unit, n]) => Number(n.toFixed(9)) + ' ' + unit).join(' / ') || '—'
+  const sum = type => {
+    const amounts = fees.filter(row => row.charge_type === type && row.confirmation_status !== 'pending_billing' && row.due_cents != null)
+    return amounts.length ? amounts.reduce((total, row) => total + Number(row.due_cents), 0) : null
+  }
+  const service = sum('direct_ship_service'), freight = sum('shipping')
+  return { quantity, service, freight, total: service == null && freight == null ? null : (service || 0) + (freight || 0) }
+}
+
+export function groupUnbilledDispatches(rows) {
+  const lines = groupBillingOrderLines(rows)
+  const parents = new Map()
+  for (const line of lines) {
+    if (line.charge_type !== 'processing_work' || !line.processing_items?.length || !line.source_no) continue
+    if (!parents.has(line.source_no) || line.confirmation_status === 'pending_billing') parents.set(line.source_no, line)
+  }
+  // Keep the first position in the API's paged result. A PJ outside the
+  // current range or already billed supplies context only, never a new charge.
+  const related = new Map()
+  const groups = new Map()
+  for (const line of lines) {
+    const reference = line.charge_type === 'stock_dispatch_reference'
+    if (!line.orderItems && !reference) continue
+    const owner = line.processing_sources?.find(source => source.request_no)?.request_no
+    const number = reference ? line.dispatch_parent_no : owner
+    if (!owner || !number) continue
+    const sources = line.processing_sources.filter(source => source.request_no === number)
+    if (!sources.length) continue
+    if (!groups.has(number)) {
+      const parent = parents.get(number) || {
+        id: 'dispatch:' + number, source_no: number, occurred_at: sources[0].request_date,
+      }
+      const group = { ...parent, dispatch: { orders: [] } }
+      groups.set(number, group)
+      related.set(parent, group)
+    }
+    const group = groups.get(number)
+    group.dispatch.orders.push({
+      ...line, sources, feeParent: reference ? owner : '',
+      ...dispatchSummary(sources, line.orderItems || []),
+    })
+    related.set(line, group)
+  }
+  for (const { dispatch } of groups.values()) {
+    const sources = dispatch.orders.flatMap(order => order.sources)
+    const fees = dispatch.orders.flatMap(order => order.orderItems || [])
+    Object.assign(dispatch, dispatchSummary(sources, fees))
+  }
+  const visible = new Set()
+  for (const line of lines) {
+    if (related.has(line)) visible.add(related.get(line))
+    else if (line.charge_type !== 'stock_dispatch_reference') visible.add(line)
+  }
+  return [...visible]
 }

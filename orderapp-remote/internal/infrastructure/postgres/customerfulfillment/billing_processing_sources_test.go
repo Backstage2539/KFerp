@@ -13,7 +13,8 @@ import (
 	api "orderapp/internal/interfaces/http/customerfulfillment"
 )
 
-func TestStockProcessingSourcesHTTP(t *testing.T) {
+func seedStockProcessingSources(t *testing.T) (*Repository, func(string)) {
+	t.Helper()
 	pool, schema := seedPR703StockProduct(t)
 	exec := func(sql string) {
 		t.Helper()
@@ -55,17 +56,26 @@ func TestStockProcessingSourcesHTTP(t *testing.T) {
  VALUES(884,884,884,884,884,910,7031,7032,'A1',882,'FP-A',20,20);
  INSERT INTO %[1]s.order_stock_deductions(order_id,product_id,bom_spec_id,bom_variant_id,batch_id,batch_code,deducted_units,source_doc_type,source_doc_id)
  VALUES(884,910,7031,7032,882,'FP-A',20,'sales_order_shipment_inventory_sync_v2',884);`)
+	return NewRepository(pool, schema), exec
+}
+
+func TestStockProcessingSourcesHTTP(t *testing.T) {
+	repo, exec := seedStockProcessingSources(t)
 	type charge struct {
+		Type    string              `json:"charge_type"`
+		No      string              `json:"source_no"`
+		Parent  string              `json:"dispatch_parent_no"`
+		ID      int64               `json:"source_id"`
 		Sources []map[string]string `json:"processing_sources"`
 		Due     int64               `json:"due_cents"`
 	}
-	read := func(finance bool, filter string) []charge {
+	readPage := func(finance bool, filter string, groups, fees int, cents int64) []charge {
 		t.Helper()
 		e := echo.New()
 		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 			return func(c echo.Context) error { c.Set("basic_auth_admin", finance); return next(c) }
 		})
-		api.RegisterRoutes(e, api.Dependencies{CustomerFulfillment: app.NewService(NewRepository(pool, schema))})
+		api.RegisterRoutes(e, api.Dependencies{CustomerFulfillment: app.NewService(repo)})
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, httptest.NewRequest("GET", "/api/customer-fulfillment/501/billing/unbilled?date_from=2027-01-01&date_to=2027-01-01&group_orders=1&group_processing=1"+filter, nil))
 		var page struct {
@@ -73,17 +83,24 @@ func TestStockProcessingSourcesHTTP(t *testing.T) {
 			Total int      `json:"total"`
 			Cents int64    `json:"fulfillment_cents"`
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Rows) == 0 || (filter == "" && (len(page.Rows) != 2 || page.Cents != 1450)) {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Total != groups || len(page.Rows) != fees || page.Cents != cents {
 			t.Fatalf("billing changed: %d %s", w.Code, w.Body)
 		}
 		return page.Rows
+	}
+	read := func(finance bool, filter string) []charge {
+		t.Helper()
+		if filter == "&fee_type=shipping" {
+			return readPage(finance, filter, 1, 1, 1250)
+		}
+		return readPage(finance, filter, 1, 2, 1450)
 	}
 	for _, row := range read(true, "") {
 		if len(row.Sources) != 1 {
 			t.Fatalf("expected one shipped batch on each fee, got %+v", row)
 		}
 		s := row.Sources[0]
-		if s["request_no"] != "PJ-71" || s["batch_no"] != "PJ-72" || s["batch_code"] != "FP-A" || s["quantity"] != "20" || s["unit"] != "袋" || s["product_name"] != "零售咖啡" || s["spec"] != "454g袋" {
+		if s["request_date"] != "2026-12-31" || s["request_no"] != "PJ-71" || s["batch_no"] != "PJ-72" || s["batch_code"] != "FP-A" || s["quantity"] != "20" || s["unit"] != "袋" || s["product_name"] != "零售咖啡" || s["spec"] != "454g袋" {
 			t.Fatalf("incorrect shipment: %+v", s)
 		}
 	}
@@ -143,7 +160,16 @@ func TestStockProcessingSourcesHTTP(t *testing.T) {
  INSERT INTO %[1]s.customer_processing_parcel_items(parcel_id,order_item_id,product_id,bom_spec_id,bom_variant_id,spec_g,product_name,spec,unit,batch_id,batch_code,warehouse,shipped_qty,shipped_g,shipped_units)
  VALUES(51,884,910,7031,7032,0,'零售咖啡','454g袋','袋',882,'FP-A','A1',12,0,12),
        (52,884,910,7031,7032,0,'零售咖啡','454g袋','袋',883,'FP-B','A1',8,0,8);`)
-	src := read(true, "")[0].Sources
+	mixed := readPage(true, "", 2, 3, 1450)
+	checkRef := func(ref charge) {
+		t.Helper()
+		if ref.Type != "stock_dispatch_reference" || ref.Parent != "PJ-73" || ref.No != "SO-884" || ref.Due != 0 || ref.ID != 0 || len(ref.Sources) != 2 {
+			t.Fatalf("secondary request: %+v", ref)
+		}
+	}
+	checkRef(mixed[2])
+	checkRef(readPage(true, "&fee_type=shipping&limit=1&page=2", 2, 1, 1250)[0])
+	src := mixed[0].Sources
 	if len(src) != 2 || src[0]["request_no"] != "PJ-71" || src[0]["quantity"] != "12" || src[0]["tracking_no"] != "SF-884" || src[1]["request_no"] != "PJ-73" || src[1]["batch_no"] != "" || src[1]["quantity"] != "8" || src[1]["tracking_no"] != "SF-885" {
 		t.Fatalf("split parcel attribution: %+v", src)
 	}

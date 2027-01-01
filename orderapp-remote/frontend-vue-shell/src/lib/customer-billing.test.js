@@ -188,3 +188,42 @@ test('库存代发同单多笔费用只保留一份出库来源，保留同一�
   assert.equal(stock.due_cents, 1300)
   assert.equal(other.processing_sources, undefined)
 })
+
+test('代发只嵌在一张加工主单下，同号已核价优先，混发引用不参与勾选与费用合计', async () => {
+  const { groupUnbilledDispatches } = await import('./customer-billing.js')
+  const processing_sources = [
+    { request_no: '', quantity: '13', unit: '袋' },
+    { request_no: 'PJ-5', request_date: '2026-12-31', quantity: '0.2', unit: 'kg' },
+    { request_no: 'PJ-5', quantity: '0.1', unit: 'kg' },
+    { request_no: 'PJ-5', quantity: '2', unit: '袋' },
+    { request_no: 'PJ-7', request_date: '2026-12-30', quantity: '1', unit: '盒' },
+  ]
+  const order = { order_id: 9, source_no: 'SO-9', processing_sources, detail: { fulfillment_mode: 'stock', order_id: 9, order_no: 'SO-9' } }
+  const shipping = { ...order, id: 'freight', source_no: 'SF-9', charge_type: 'shipping', due_cents: 1250 }
+  const service = { ...order, id: 'fee', charge_type: 'direct_ship_service', due_cents: 0 }
+  const reference = { ...order, id: 'ref', charge_type: 'stock_dispatch_reference', dispatch_parent_no: 'PJ-7' }
+  const review = { id: 'review', source_no: 'PJ-5', charge_type: 'processing_work', processing_items: [{}], confirmation_status: 'needs_review' }
+  const priced = { ...review, id: 'priced', confirmation_status: 'pending_billing' }
+  const other = { ...shipping, id: 'extra', order_id: 12, detail: { order_id: 12 }, processing_sources: undefined }
+  const rows = [shipping, review, priced, reference, service, other]
+  assert.deepEqual([...togglePageSelection(rows, new Set(), true)], ['freight', 'extra'])
+  const result = groupUnbilledDispatches(rows)
+  assert.equal(result.length, 4)
+  const group = result.find(r => r.id === 'priced').dispatch
+  assert.equal(group.orders.length, 1)
+  assert.deepEqual(group.orders[0].orderItems, [shipping, service])
+  assert.equal(group.quantity, '0.3 kg / 2 袋')
+  assert.equal(group.service, 0)
+  assert.equal(group.freight, 1250)
+  assert.equal(group.total, 1250)
+  assert.equal(result.find(r => r.id === 'review').dispatch, undefined)
+  assert.equal(result.find(r => r.order_id === 12).orderItems.length, 1)
+  assert.equal(priced.dispatch, undefined)
+  const [readOnly] = groupUnbilledDispatches([reference])
+  assert.equal(readOnly.source_no, 'PJ-7')
+  assert.equal(readOnly.occurred_at, '2026-12-30')
+  assert.equal(readOnly.dispatch.orders[0].feeParent, 'PJ-5')
+  assert.equal(readOnly.dispatch.quantity, '1 盒')
+  assert.equal(readOnly.dispatch.total, null)
+  assert.equal(readOnly.dispatch.orders[0].orderItems, undefined)
+})
