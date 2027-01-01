@@ -3,15 +3,15 @@
     <div v-if="mode === 'unbilled' && (expandable.length || $slots.totals)" class="order-tools">
       <slot name="totals" />
       <div v-if="expandable.length" class="expand-actions" role="group" aria-label="本页费用明细">
-        <button type="button" :disabled="loading || expanded.size === expandable.length" @click="expandable.forEach(row => expanded.add(row))">
+        <button type="button" :disabled="loading || (!collapsed.size && expanded.size === expandable.length)" @click="expandAll">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5-5 5 5M5 13l5 5 5-5"/></svg>全部展开
         </button>
-        <button type="button" :disabled="loading || !expanded.size" @click="expanded.clear()">
+        <button type="button" :disabled="loading || (!expanded.size && collapsed.size === dispatchGroups.length)" @click="collapseAll">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 3 5 5 5-5M5 17l5-5 5 5"/></svg>全部收起
         </button>
       </div>
     </div>
-    <table class="billing-table" :class="{ 'fee-table': mode !== 'preview', 'unbilled-table': mode === 'unbilled', 'issued-table': mode === 'issued' }" aria-label="账单费用明细">
+    <table class="billing-table" :class="{ 'dispatch-only': dispatchGroups.length && dispatchGroups.length === displayLines.length, 'fee-table': mode !== 'preview', 'unbilled-table': mode === 'unbilled', 'issued-table': mode === 'issued' }" aria-label="账单费用明细">
       <thead>
         <tr>
           <th v-if="$slots.select" class="selection"><label v-if="$slots['select-all']"><slot name="select-all" /><span>全选本页履约费用</span></label></th>
@@ -30,8 +30,19 @@
           <th v-if="mode !== 'preview'" class="disclosure">明细</th>
         </tr>
       </thead>
-      <tbody v-for="(line, index) in displayLines" :key="line.id || `${line.charge_type}-${line.source_type}-${line.source_id}`">
-        <tr class="line-summary" :class="{ 'order-summary': line.orderItems }" @click="onSummaryClick($event, line)">
+      <tbody v-for="(line, index) in displayLines" :class="{ 'dispatch-body': line.dispatch }" :key="line.id || `${line.charge_type}-${line.source_type}-${line.source_id}`">
+        <tr v-if="line.dispatch" class="dispatch-group">
+          <td :colspan="detailColumns($slots.select)">
+            <BillingDispatchGroup :line="line" :expanded="expanded" :collapsed="collapsed.has(line)"
+              :selected="selected" :can-bill="canBill" :charge-type-label="chargeTypeLabel" :confirmation-label="confirmationLabel"
+              @toggle="toggleDetail" @toggle-list="collapsed.has(line) ? collapsed.delete(line) : collapsed.add(line)"
+              @open-order="$emit('open-order', $event)" @select-order="(rows, checked) => $emit('select-order', rows, checked)"
+              @edit-work="$emit('edit-work', $event)" @preview-work="$emit('preview-work', $event)">
+              <template #select="props"><slot name="select" v-bind="props" /></template>
+            </BillingDispatchGroup>
+          </td>
+        </tr>
+        <tr v-else class="line-summary" :class="{ 'order-summary': line.orderItems }" @click="onSummaryClick($event, line)">
           <td v-if="$slots.select" class="selection">
             <input v-if="line.orderItems && selected" type="checkbox" :aria-label="'选择' + line.source_no"
               :disabled="!line.orderItems.some(isSelectableBillingRow)" :checked="selections.get(line).checked"
@@ -47,14 +58,6 @@
               <span v-if="selections.get(line)?.indeterminate" class="fee-count partial">已选 {{ selections.get(line).count }}/{{ line.orderItems.length }}</span>
               <span v-else class="fee-count">{{ line.orderItems.length }} 项</span>
             </div>
-            <small v-if="links.requests.has(index)" class="related-orders">
-              代加工
-              <template v-for="number in links.requests.get(index)" :key="number">
-                <button v-if="links.processing.has(number)" type="button" :aria-label="'定位本页代加工单 ' + number"
-                  @click="showRelated(links.processing.get(number))">{{ number }}</button>
-                <span v-else>{{ number }}</span>
-              </template>
-            </small>
             <small v-if="mode === 'unbilled' && !expanded.has(line)">{{ feeNames(line) }}</small>
           </td>
           <td v-if="!line.orderItems" data-label="费用类型" class="charge">
@@ -77,13 +80,6 @@
             <button v-if="mode === 'unbilled' && line.charge_type === 'purchase_processing' && !financeOnly" type="button" @click="$emit('open-processing', { id: line.order_id, order_no: line.source_no })">{{ line.source_no }}</button>
             <button v-else-if="linkedOrder(line)" type="button" @click="$emit('open-order', { id: linkedOrder(line) })">{{ sourceNumber(line) }}</button>
             <span v-else>{{ sourceNumber(line) }}</span>
-            <small v-if="line.processing_items?.length && links.orders.has(line.source_no)" class="related-orders">
-              本页代发
-              <button v-for="position in links.orders.get(line.source_no).slice(0, expanded.has(line) ? undefined : 1)"
-                :key="position" type="button" :aria-label="'定位本页代发单 ' + displayLines[position].source_no"
-                @click="showRelated([position])">{{ displayLines[position].source_no }}</button>
-              <span v-if="!expanded.has(line) && links.orders.get(line.source_no).length > 1">等 {{ links.orders.get(line.source_no).length }} 单</span>
-            </small>
             <small v-if="showBillSource && line.source_settlement_no">来源 {{ line.source_settlement_no }}</small>
             <small v-if="mode === 'unbilled' && !line.processing_items?.length && line.processing?.work_order_no && line.processing.work_order_no !== sourceNumber(line)">{{ line.processing.work_order_no }}</small>
           </td>
@@ -112,7 +108,7 @@
             <td data-label="本次出账" class="amount balance">{{ moneyFromCents(line.amount_cents) }}</td>
           </template>
           <td v-if="mode !== 'preview'" class="disclosure">
-            <button v-if="canExpand(line)" type="button" :id="`${detailId}-toggle-${index}`"
+            <button v-if="canExpand(line)" type="button"
               :aria-expanded="expanded.has(line)" :aria-controls="expanded.has(line) ? `${detailId}-${index}` : undefined"
               :aria-label="`${expanded.has(line) ? '收起' : '展开'}${sourceNumber(line)} ${line.orderItems ? '费用' : line.description || chargeTypeLabel(line.charge_type)}明细`"
               @click="toggleDetail(line)">{{ expanded.has(line) ? '收起' : '展开' }}</button>
@@ -149,7 +145,7 @@
             </template>
           </tr>
         </template>
-        <tr v-if="(mode === 'preview' || expanded.has(line)) && (!line.orderItems || line.detail)"
+        <tr v-if="!line.dispatch && (mode === 'preview' || expanded.has(line)) && (!line.orderItems || line.detail)"
             :id="line.orderItems ? undefined : `${detailId}-${index}`" class="line-detail" :class="{ 'order-detail': line.orderItems }">
           <td v-if="line.detail?.fulfillment_mode === 'stock'" :colspan="detailColumns($slots.select)">
             <div>收货地址：{{ line.detail.receiver_address || '未记录' }}</div>
@@ -159,16 +155,6 @@
               <div v-for="(item, i) in dispatchCargo(line.detail)" :key="i" class="product">
                 <span>{{ item.name || '未记录' }}</span>
                 <span v-if="!item.spec || !item.name?.includes(item.spec)">{{ item.spec || '规格未记录' }}</span>
-              </div>
-            </div>
-            <div v-if="mode === 'unbilled' && line.processing_sources?.length" class="order-cargo">
-              <strong>实际出库来源</strong>
-              <div v-for="(source, i) in line.processing_sources" :key="i" class="product dispatch-batch">
-                <strong>{{ source.request_no ? '代加工 ' + source.request_no : '未追溯到代加工单' }}</strong>
-                <span>{{ processingOutputLabel({ ...source, spec_name: source.spec }) }}</span>
-                <span v-if="source.batch_no">生产子单 {{ source.batch_no }}</span>
-                <span v-if="source.batch_code">库存批次 {{ source.batch_code }}</span>
-                <span v-if="source.tracking_no">运单号 {{ source.tracking_no }}</span>
               </div>
             </div>
           </td>
@@ -244,17 +230,19 @@
       </tbody>
       <tbody v-if="mode === 'unbilled' && !loading && !lines.length"><tr><td :colspan="$slots.select ? 9 : 8">没有符合条件的未出账费用</td></tr></tbody>
     </table>
+    <p v-if="dispatchGroups.length" class="dispatch-note">代发小计只计入本次列出的代发服务费和运费。横杠表示未列出该项。</p>
   </div>
 </template>
 
 <script setup>
+import BillingDispatchGroup from './BillingDispatchGroup.vue'
 import BillingServiceFeeBasis from './BillingServiceFeeBasis.vue'
 import ProcessingStageList from './ProcessingStageList.vue'
 import { finishedOutputs, processingOutputLabel, processingWorks, productLabel, stageTrail } from '../lib/processing-fee-groups.js'
-import { computed, nextTick, reactive, useId, watch } from 'vue'
+import { computed, reactive, useId, watch } from 'vue'
 import { shouldToggleOrderRow } from '../lib/order-list-inline.js'
 import { basisLabel } from '../lib/processing-fee-basis.js'
-import { groupBillingOrderLines, isSelectableBillingRow, moneyFromCents, pageSelectionState } from '../lib/customer-billing.js'
+import { groupBillingOrderLines, groupUnbilledDispatches, isSelectableBillingRow, moneyFromCents, pageSelectionState } from '../lib/customer-billing.js'
 import { fulfillmentBusinessLabel as businessLabel } from '../lib/fulfillment-operations.js'
 
 const props = defineProps({
@@ -266,33 +254,23 @@ const props = defineProps({
   loading: Boolean,
   canBill: Boolean,
   financeOnly: Boolean,
+  customerPortal: Boolean,
   selected: Map,
 })
 defineEmits(['select-order', 'open-order', 'open-processing','preview-work','edit-work'])
 
 const issuedReceivedLabel = computed(() => props.mergedSource ? '合并时已收' : '出账后已收')
 const issuedDueLabel = computed(() => props.mergedSource ? '合并时未收' : '当前未收')
-const displayLines = computed(() => props.mode === 'issued' ? props.lines : groupBillingOrderLines(props.lines))
-// A PJ may have separate rows for priced work and work awaiting review.
-// Keep off-page numbers visible without inferring a target from product names.
-const links = computed(() => {
-  const requests = new Map(), processing = new Map(), orders = new Map()
-  if (props.mode === 'unbilled') displayLines.value.forEach((line, index) => {
-    if (line.processing_items?.length && line.source_no) {
-      if (!processing.has(line.source_no)) processing.set(line.source_no, [])
-      processing.get(line.source_no).push(index)
-    }
-    if (!line.orderItems || !line.processing_sources?.length) return
-    const numbers = new Set(line.processing_sources.map(source => source.request_no).filter(Boolean))
-    if (numbers.size) requests.set(index, numbers)
-    for (const number of numbers) {
-      if (!orders.has(number)) orders.set(number, [])
-      orders.get(number).push(index)
-    }
-  })
-  return { requests, processing, orders }
+const displayLines = computed(() => {
+  if (props.mode === 'issued') return props.lines
+  if (props.mode === 'unbilled' && !props.financeOnly && !props.customerPortal) return groupUnbilledDispatches(props.lines)
+  return groupBillingOrderLines(props.lines)
 })
-const expandable = computed(() => displayLines.value.filter(canExpand))
+const dispatchGroups = computed(() => displayLines.value.filter(line => line.dispatch))
+const expandable = computed(() => displayLines.value.flatMap(line => {
+  const rows = canExpand(line) ? [line] : []
+  return line.dispatch ? rows.concat(line.dispatch.orders) : rows
+}))
 const selections = computed(() => {
   const states = new Map()
   if (props.selected) {
@@ -335,7 +313,18 @@ function onSummaryClick(event, line) {
 
 const detailId = useId()
 const expanded = reactive(new Set())
+const collapsed = reactive(new Set())
+function expandAll() {
+  collapsed.clear()
+  expandable.value.forEach(row => expanded.add(row))
+}
+function collapseAll() {
+  expanded.clear()
+  dispatchGroups.value.forEach(row => collapsed.add(row))
+}
+
 watch(() => props.lines, lines => {
+  collapsed.clear()
   if (props.mode !== 'issued') return expanded.clear()
   // Keep open details attached to the same charge when the display order changes.
   const current = new Set(lines)
@@ -345,16 +334,6 @@ watch(() => props.lines, lines => {
 function toggleDetail(line) {
   if (expanded.has(line)) expanded.delete(line)
   else expanded.add(line)
-}
-
-async function showRelated(positions) {
-  const page = displayLines.value
-  for (const index of positions) expanded.add(page[index])
-  await nextTick()
-  if (page !== displayLines.value) return
-  const toggle = document.getElementById(`${detailId}-toggle-${positions[0]}`)
-  toggle?.focus({ preventScroll: true })
-  toggle?.closest('tr')?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function serviceFee(line) {
@@ -614,15 +593,16 @@ th {
 .order-number > div { flex-wrap: wrap; gap: 3px 9px; }
 .order-number button { font-weight: 600; font-size: 15px; }
 .order-number small { margin-top: 2px; }
-.unbilled-table .related-orders {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 7px;
-  align-items: baseline;
+.dispatch-group > td { padding: 7px 0; }
+.dispatch-note { margin: 7px 0 0; color: #536976; font-size: 12px; }
+.dispatch-only th:not(.selection) { display: none; }
+.dispatch-only th.selection { width: auto; display: block; background: transparent; padding: 0; color: #334c44; }
+.dispatch-only .selection label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.dispatch-only .selection span { display: inline; }
+@container bill (max-width: 950px) {
+  .dispatch-body { border: none; }
+  .dispatch-group > td { padding: 0; }
 }
-.related-orders button { font-size: inherit; font-weight: 550; text-decoration: underline dotted; text-underline-offset: 3px; }
-.dispatch-batch span { text-wrap: pretty; }
-.order-cargo .dispatch-batch + .dispatch-batch { border-top: 1px dashed #d7e2dd; padding-top: 5px; margin-top: 5px; }
 .fee-count { font-size: 12px; border-radius: 4px; background: #f1f5f4; color: #586e77; padding: 1px 6px; }
 .fee-count.partial, .order-summary:not(:last-child) .fee-count { background: #dcefe5; color: #106b43; }
 .order-summary .balance { font-size: 16px; }

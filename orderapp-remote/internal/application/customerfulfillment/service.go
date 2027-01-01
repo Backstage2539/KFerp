@@ -168,6 +168,8 @@ type BillingProcessingOutput struct {
 // BillingProcessingSource describes a shipped batch on an internal order row.
 // It is never part of a settlement source, preview or customer bill snapshot.
 type BillingProcessingSource struct {
+	OrderNo     string `json:"-"`
+	RequestDate string `json:"request_date,omitempty"`
 	RequestNo   string `json:"request_no"`
 	BatchNo     string `json:"batch_no,omitempty"`
 	BatchCode   string `json:"batch_code,omitempty"`
@@ -179,6 +181,7 @@ type BillingProcessingSource struct {
 }
 
 type BillingCharge struct {
+	DispatchParentNo     string                    `json:"dispatch_parent_no,omitempty"`
 	ProcessingSources    []BillingProcessingSource `json:"processing_sources,omitempty"`
 	ProcessingOutputs    []BillingProcessingOutput `json:"processing_outputs,omitempty"`
 	ProcessingItems      []BillingCharge           `json:"processing_items,omitempty"`

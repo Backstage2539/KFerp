@@ -1,6 +1,6 @@
 # PR-884 库存代发追溯代加工订单
 
-Van 负责业务验收。入口为「客户履约运营台 → 费用 → 未出账」。见[客户履约手册](../OP_MANUAL_CUSTOMER_FULFILLMENT.md#库存代发追溯代加工订单)。
+Van 负责业务验收。入口为「客户履约运营台 → 费用 → 未出账」。见[客户履约手册](../OP_MANUAL_CUSTOMER_FULFILLMENT.md#在代加工单下查看库存代发订单)。当前交互见 [PR-885](2027-01-01-processing-dispatch-groups.md)。
 
 ## DEV-PR884-TRACE 实际出库来源
 

@@ -1,4 +1,4 @@
-客户履约的未出账费用可[按订单展开与勾选](OP_MANUAL_CUSTOMER_FULFILLMENT.md#履约费用)，也可[从库存代发追溯代加工订单](OP_MANUAL_CUSTOMER_FULFILLMENT.md#库存代发追溯代加工订单)。正式账单的逐单小计和 Excel 分组见[导出及公章](OP_MANUAL_CUSTOMER_FULFILLMENT.md#导出及公章)。
+客户履约的未出账费用可[按订单展开与勾选](OP_MANUAL_CUSTOMER_FULFILLMENT.md#履约费用)，也可[在代加工单下查看库存代发订单](OP_MANUAL_CUSTOMER_FULFILLMENT.md#在代加工单下查看库存代发订单)。正式账单的逐单小计和 Excel 分组见[导出及公章](OP_MANUAL_CUSTOMER_FULFILLMENT.md#导出及公章)。
 
 客户交接后，在员工小程序[查看历史订单](OP_MANUAL_MINIAPP_EMPLOYEE_ERP.md#客户改派后查看历史订单)，核对原订单负责人和只读范围。
 

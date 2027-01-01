@@ -130,7 +130,7 @@
         </div>
 
         <BillingLineTable v-if="billingView === 'unbilled'" mode="unbilled" :lines="unbilledCharges" :loading="billingLoading"
-          :charge-type-label="chargeTypeLabel" :can-bill="canBillProcessing" :finance-only="financeOnly"
+          :charge-type-label="chargeTypeLabel" :can-bill="canBillProcessing" :finance-only="financeOnly" :customer-portal="customerAccountActor || isCustomerAccountMode(actor)"
           :selected="!financeOnly && canInternal('stock.write') ? selectedBillingSources : undefined"
           @select-order="toggleBillingRows" @preview-work="openWorkPreview" @edit-work="editWork"
           @open-order="openSalesOrderDrawer" @open-processing="openFulfillmentOrderDetail">

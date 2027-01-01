@@ -15,7 +15,7 @@ async function loadComponent(relative) {
   let code = compileScript(descriptor, { id: file.pathname, inlineTemplate: true }).content
   const imports = [...code.matchAll(/import (\w+) from ['"]([^'"]+\.vue)['"]/g)]
   for (const [statement, name, path] of imports) {
-    if (['BillingServiceFeeBasis', 'CustomerFulfillmentSettings', 'FulfillmentDefaultsEditor', 'CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
+    if (['BillingDispatchGroup', 'BillingServiceFeeBasis', 'CustomerFulfillmentSettings', 'FulfillmentDefaultsEditor', 'CustomerDirectShipForm', 'CustomerRecipientPicker', 'ProcessingBillEditor','ProcessingStageList','ProcessingIssuedBills','BillingLineTable', 'CustomerCustodyAdjustment', 'CustomerMaterialReceipt', 'OrderInlineDetail', 'OrderItemWeights', 'PurchaseProcessingHistory', 'PurchaseProcessingLine', 'PurchaseProcessingTotals', 'DataPanel', 'FulfillmentInventory', 'FulfillmentOperationsOverview', 'ProcessingCharges', 'ProcessingHistory', 'SearchableSelect', 'ProcessingPlanSummary', 'ProcessingPendingActions', 'ProcessingQuote', 'ProcessingTypeOrderForm', 'RoastOrderForm', 'CustomerProcessingPortalView'].includes(name)) {
       const dependency = await loadComponent(new URL(path, file).href)
       code = code.replace(statement, `import ${name} from ${JSON.stringify(dependency.url)}`)
     } else if (name === 'PDFStampPreview') {
@@ -3084,81 +3084,165 @@ test('合并账单预览及提交遇到冲突后清空勾选，网络重试沿�
   assert.equal(select(), null)
 })
 
-test('未出账库存代发按加工主单互相定位，多批次展开核对并保留原勾选', async t => {
+const dispatchFee = {
+  id: 'freight', charge_type: 'shipping', source_type: 'customer_fee_item', source_id: 41, source_no: 'SF-1',
+  order_id: 9, occurred_at: '2027-01-01', due_cents: 1250, confirmation_status: 'confirmed',
+  detail: { order_id: 9, order_no: 'SO-9', fulfillment_mode: 'stock', receiver_address: '测试地址' },
+  processing_sources: [
+    { request_no: 'PJ-5', request_date: '2026-12-31', batch_no: 'PJ-6', batch_code: 'FP-502', product_name: '日晒', spec: '227g袋装', quantity: '20', unit: '袋' },
+    { request_no: '', batch_code: 'FP-999', product_name: '日晒', quantity: '5', unit: '袋' },
+  ],
+}
+const dispatchWork = {
+  id: 'work', source_type: 'processing_work_order', charge_type: 'processing_work', source_no: 'PJ-5',
+  occurred_at: '2026-12-31', confirmation_status: 'pending_billing', display_amount_cents: 7900,
+  processing_items: [{ source_id: 2, display_amount_cents: 7900, processing: { product_name: '日晒', work_order_no: 'WO-2', batch_no: 'PJ-6', template_version_id: 1 } }],
+  processing_outputs: [{ work_order_id: 2, product_name: '日晒', spec_name: '227g袋装', quantity: 30, unit: '袋' }],
+}
+
+test('未出账按代加工订单嵌套代发子表，主行与子单操作互不干扰', async t => {
   const { component } = await loadComponent('../components/BillingLineTable.vue')
-  const source = { request_no: 'PJ-5', batch_no: 'PJ-6', batch_code: 'FP-502', product_name: '日晒', spec: '227g袋装', quantity: '20', unit: '袋' }
-  const fee = {
-    id: 'shipping', source_type: 'customer_fee_item', source_no: 'SF-1', charge_type: 'shipping', due_cents: 1250,
-    detail: { order_id: 9, order_no: 'SO-9', fulfillment_mode: 'stock', cargo: [{ name: '日晒', spec: '227g袋装' }] },
-    processing_sources: [
-      source, { ...source, batch_code: 'FP-503', tracking_no: 'SF-2', quantity: '2' },
-      { ...source, request_no: 'PJ-7', batch_no: '', batch_code: 'FP-504' },
-      { ...source, request_no: '', batch_no: '', batch_code: 'FP-999' },
-    ],
-  }
-  const work = {
-    id: 'work', source_type: 'processing_work_order', charge_type: 'processing_work', source_no: 'PJ-5',
-    processing_items: [{ source_id: 2, processing: { product_name: '日晒', work_order_no: 'WO-2', batch_no: 'PJ-6' } }],
-  }
-  const opened = []
-  const selected = new Map([[fee.id, fee]])
-  const lines = ref([fee, { ...fee, id: 'service', charge_type: 'direct_ship_service', source_no: 'SO-9', due_cents: 100 }, work])
-  const mode = ref('unbilled')
+  const opened = [], previewed = [], edited = []
+  const lines = ref([dispatchFee, dispatchWork])
   const app = createApp({ render: () => h(component, {
-    mode: mode.value, lines: lines.value, selected, chargeTypeLabel: type => type,
-    onOpenOrder: order => opened.push(order.id), onSelectOrder: () => assert.fail('定位未出账明细不应改变勾选'),
-  }, { select: () => h('input', { type: 'checkbox' }) }) })
+    mode: 'unbilled', lines: lines.value, canBill: true, selected: new Map(), chargeTypeLabel: () => '运费',
+    onOpenOrder: order => opened.push(order.id), onPreviewWork: works => previewed.push(works[0].id),
+    onEditWork: work => edited.push(work.id),
+  }, { select: ({ line }) => h('input', { type: 'checkbox', 'aria-label': line.id }) }) })
   app.mount('#app')
   t.after(() => app.unmount())
-  const [order, processing] = document.querySelector('.billing-table').tBodies
-  assert.match(order.textContent, /SO-9.*代加工.*PJ-5.*PJ-7/)
-  assert.equal(order.textContent.split('PJ-5').length, 2)
-  assert.doesNotMatch(order.textContent, /PJ-6|FP-502/)
-  assert.ok(order.querySelector('input').indeterminate)
-  assert.equal(button('PJ-7'), undefined, '未在本页的加工单保留单号，不提供空跳转')
-  button('PJ-5').click()
-  await flush()
-  assert.equal(order.rows.length, 1)
-  assert.match(processing.textContent, /本页代发.*SO-9.*WO-2/)
-  assert.equal(document.activeElement, processing.querySelector('button[aria-expanded=true]'))
-  const back = [...processing.querySelectorAll('button')].find(b => b.textContent === 'SO-9')
-  back.click()
-  await flush()
-  assert.equal(document.activeElement, order.querySelector('button[aria-expanded=true]'))
-  assert.ok(processing.querySelector('button[aria-expanded=true]'))
-  assert.ok(order.querySelector('input').indeterminate)
-  assert.deepEqual(opened, [])
-  const details = order.querySelector('.line-detail').textContent
-  for (const label of ['PJ-5', 'PJ-6', 'FP-502', '日晒', '227g袋装', '20袋', 'FP-503', 'SF-2', '2袋', 'PJ-7', 'FP-504', '未追溯到代加工单', 'FP-999']) {
-    assert.ok(details.includes(label), label)
-  }
-  assert.equal(details.split('FP-502').length, 2)
-  order.querySelector('[aria-label="查看原订单 SO-9"]').click()
+  const table = document.querySelector('.billing-table')
+  assert.equal(table.tBodies.length, 1)
+  assert.equal(table.querySelector('.order-summary'), null)
+  assert.match(table.textContent, /PJ-5.*2026-12-31.*日晒.*227g袋装.*30袋.*加工费.*¥79.00.*代发费用.*¥12.50/)
+  const child = table.querySelector('[aria-label="PJ-5 的库存代发订单"]')
+  assert.match(child.textContent, /库存代发订单.*发出数量.*代发服务费.*运费.*代发小计.*SO-9.*2027-01-01.*20 袋.*—.*¥12.50.*¥12.50/)
+  assert.doesNotMatch(child.textContent, /FP-502|SF-1|FP-999/)
+  button('SO-9').click()
   assert.deepEqual(opened, [9])
-  const otherFee = { ...fee, id: 'other', detail: { ...fee.detail, order_id: 10, order_no: 'SO-10' } }
-  lines.value = [fee, work, otherFee, { ...work, id: 'review', confirmation_status: 'needs_review' }]
+  button('明细').click()
   await nextTick()
-  assert.match(processing.textContent, /本页代发.*SO-9.*等 2 单/)
-  assert.doesNotMatch(processing.textContent, /SO-10/)
-  button('PJ-5').click()
-  await flush()
-  assert.equal(document.querySelectorAll('.billing-table button[aria-expanded=true]').length, 2)
-  assert.match(processing.textContent, /本页代发.*SO-9.*SO-10/)
-  processing.querySelector('[aria-label="定位本页代发单 SO-10"]').click()
-  await flush()
-  assert.equal(order.rows.length, 1)
-  assert.equal(document.activeElement.closest('tbody'), document.querySelector('.billing-table').tBodies[2])
-  lines.value = [fee]
+  for (const label of ['PJ-6', 'FP-502', 'SF-1', '测试地址', '未追溯到代加工单', 'FP-999']) assert.ok(child.textContent.includes(label), label)
+  button('加工明细').click()
   await nextTick()
-  assert.equal(button('PJ-5'), undefined)
-  assert.match(order.textContent, /代加工.*PJ-5/)
-  for (const value of ['preview', 'issued']) {
-    mode.value = value
+  assert.match(table.textContent, /WO-2/)
+  button('修改费用').click()
+  button('预览出账').click()
+  assert.deepEqual(edited, [2])
+  assert.deepEqual(previewed, [2])
+  button('代发 1 单').click()
+  await nextTick()
+  assert.doesNotMatch(table.textContent, /SO-9|SF-1/)
+  assert.match(table.textContent, /WO-2/)
+  button('代发 1 单').click()
+  await nextTick()
+  assert.match(table.textContent, /FP-502/)
+  button('全部收起').click()
+  await nextTick()
+  assert.doesNotMatch(table.textContent, /FP-502|WO-2|SO-9/)
+  assert.ok(button('全部收起').disabled)
+  button('全部展开').click()
+  await nextTick()
+  assert.match(table.textContent, /FP-502/)
+  assert.match(table.textContent, /WO-2/)
+  lines.value = [dispatchFee]
+  await nextTick()
+  assert.match(table.textContent, /PJ-5.*2026-12-31.*仅列代发.*加工费.*—.*代发费用.*¥12.50/)
+  assert.doesNotMatch(table.textContent, /预览出账|加工明细|× 20袋/)
+  assert.equal(table.querySelectorAll('input').length, 1)
+  lines.value = [{ ...dispatchFee, charge_type: 'stock_dispatch_reference', dispatch_parent_no: 'PJ-7', source_no: 'SO-9',
+    processing_sources: [...dispatchFee.processing_sources, { request_no: 'PJ-7', quantity: '2', unit: '袋' }] }]
+  await nextTick()
+  assert.match(table.textContent, /PJ-7.*SO-9.*2 袋.*费用见 PJ-5/)
+  assert.doesNotMatch(table.textContent, /¥12.50/)
+  assert.equal(table.querySelector('input'), null)
+})
+
+test('代发子单的整单、逐项和本页勾选只提交履约费用，金额按项合计一次', async t => {
+  const { component } = await loadComponent('../views/CustomerFulfillmentView.vue')
+  const service = { ...dispatchFee, id: 'service', charge_type: 'direct_ship_service', source_id: 42, source_no: 'SO-9', due_cents: 100,
+    service_fee: { mode: 'stock', pricing_source: 'current', settings_revision: 3, fixed_fee_cents: 100, calculated_service_fee_cents: 100, service_fee_cents: 100 } }
+  const extra = { ...dispatchFee, id: 'other', charge_type: 'other', source_id: 44, source_no: 'SO-9', description: '贴标补费', due_cents: 230 }
+  const other = { ...dispatchFee, id: 'shipping2', source_id: 43, order_id: 10, source_no: 'SF-2', due_cents: 500,
+    detail: { ...dispatchFee.detail, order_id: 10, order_no: 'SO-10' } }
+  const rows = [dispatchFee, service, other, extra, dispatchWork]
+  let sources
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/overview')) return response({ customer_id: 8, capabilities: ['settlement'], operations: {} })
+    if (path.endsWith('/billing/unbilled')) return response({ rows, fee_options: [{ value: 'processing_work' }], order_total: 2, fee_total: 4, selectable_total: 4, total: 1, fulfillment_cents: 2080, processing_cents: 7900 })
+    if (path.endsWith('/settlements/preview')) {
+      sources = JSON.parse(options.body).sources
+      return response({ fee_items: 4, total_amount_cents: 2080, lines: rows.slice(0, 4) })
+    }
+    return response({ rows: [], modes: [] })
+  })
+  const app = createApp(component, { customerContextId: 8, actor: { basic_auth_admin: true } })
+  app.config.warnHandler = () => {}
+  app.mount('#app')
+  t.after(() => app.unmount())
+  await flush()
+  button('费用').click()
+  await flush()
+  const table = document.querySelector('.unbilled-table')
+  assert.equal(table.tBodies.length, 1)
+  const children = table.querySelector('[aria-label="PJ-5 的库存代发订单"]')
+  assert.match(children.tFoot.textContent, /2 笔代发合计.*40 袋.*¥1.00.*¥17.50.*¥18.50/)
+  const all = table.querySelector('[aria-label="全选当前页"]')
+  const order = table.querySelector('[aria-label="选择SO-9"]')
+  const work = table.querySelector('[aria-label="合并加工出账 PJ-5"]')
+  order.click()
+  await nextTick()
+  assert.ok(all.indeterminate && order.checked && !work.checked)
+  button('明细').click()
+  await nextTick()
+  assert.match(children.textContent, /已确认.*现行履约设置 V3.*每单固定费 ¥1.00/)
+  assert.match(children.textContent, /另有.*¥2.30/)
+  assert.match(children.textContent, /贴标补费.*¥2.30/)
+  assert.equal(children.querySelectorAll('input:checked').length, 4)
+  children.querySelector('[aria-label="选择 SO-9 运费 SF-1"]').click()
+  await nextTick()
+  assert.ok(all.indeterminate && order.indeterminate)
+  all.click()
+  await nextTick()
+  assert.ok(all.checked && order.checked && !work.checked)
+  assert.match(document.querySelector('.order-selection').textContent, /2 笔订单.*4 项费用.*¥20.80/)
+  button('履约出账（4）').click()
+  await flush()
+  assert.deepEqual(sources.map(row => row.source_id).sort(), [41, 42, 43, 44])
+  assert.equal(document.querySelector('.billing-table:not(.unbilled-table)').tBodies.length, 2)
+})
+
+test('同页混发按主单分别列出数量，次要来源仅作引用，客户视图和出账不展示批次', async t => {
+  const { component } = await loadComponent('../components/BillingLineTable.vue')
+  const fee = { ...dispatchFee, processing_sources: [
+    ...dispatchFee.processing_sources, { request_no: 'PJ-7', request_date: '2026-12-20', quantity: '4', unit: '袋', batch_code: 'FP-704' },
+  ] }
+  const reference = { id: 'ref', charge_type: 'stock_dispatch_reference', source_type: 'stock_dispatch_reference',
+    dispatch_parent_no: 'PJ-7', order_id: 9, source_no: 'SO-9', processing_sources: fee.processing_sources }
+  const options = ref({ mode: 'unbilled', lines: [reference, fee] })
+  const app = createApp({ render: () => h(component, { ...options.value, selected: new Map(), chargeTypeLabel: () => '运费' }) })
+  app.mount('#app')
+  t.after(() => app.unmount())
+  const table = document.querySelector('.billing-table')
+  const [secondary, primary] = table.tBodies
+  assert.equal(table.tBodies.length, 2)
+  assert.match(secondary.textContent, /PJ-7.*4 袋.*费用见 PJ-5/)
+  assert.doesNotMatch(secondary.textContent, /¥/)
+  assert.match(primary.textContent, /PJ-5.*20 袋.*¥12.50/)
+  assert.equal(table.querySelectorAll('input').length, 1)
+  button('全部展开').click()
+  await nextTick()
+  assert.match(secondary.textContent, /FP-704/)
+  assert.doesNotMatch(secondary.textContent, /FP-502/)
+  assert.match(primary.textContent, /FP-502.*FP-704/)
+  for (const context of [{ mode: 'unbilled', customerPortal: true }, { mode: 'preview' }, { mode: 'issued' }]) {
+    options.value = { ...context, lines: [fee] }
     await nextTick()
-    if (value === 'issued') {
-      button('展开').click()
+    if (context.mode !== 'preview') {
+      table.querySelector('button[aria-expanded]').click()
       await nextTick()
     }
-    assert.doesNotMatch(document.querySelector('.billing-table').textContent, /PJ-5|FP-502|20袋/)
+    assert.doesNotMatch(table.textContent, /PJ-5|PJ-7|FP-502|FP-704|20袋|仅列代发/)
   }
 })
